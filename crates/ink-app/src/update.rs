@@ -15,6 +15,15 @@ pub const CHECKING_WATCHDOG_MS: u64 = 95_000;
 pub const SHOW_RETRY_DELAY_MS: u64 = 15_000;
 pub const MAX_SHOW_RETRY_ATTEMPTS: u8 = 3;
 pub const BOOT_RETRY_DELAYS_SECS: [u64; 3] = [15, 60, 240];
+pub const ERR_FEED_EXPIRED_KEY: &str = "update.error.feedExpired";
+
+pub fn localize_error_message(lang: ink_domain::i18n::Lang, message: &str) -> String {
+    if message == ERR_FEED_EXPIRED_KEY {
+        ink_domain::i18n::tr(lang, ERR_FEED_EXPIRED_KEY)
+    } else {
+        message.to_string()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CheckId(pub u64);
@@ -1693,7 +1702,7 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
                             offer: offer_clone,
                             step: Step::Apply,
                             retry: RetryAction::Redownload,
-                            message: "업데이트 서명 유효 기간이 지나 다시 받아야 해요".into(),
+                            message: ERR_FEED_EXPIRED_KEY.into(),
                         };
                         core.revision += 1;
                         effects.push(Effect::PublishSnapshot);
@@ -1857,7 +1866,7 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
                     offer,
                     step: Step::Apply,
                     retry: RetryAction::Redownload,
-                    message: "업데이트 서명 유효 기간이 지나 다시 받아야 해요".into(),
+                    message: ERR_FEED_EXPIRED_KEY.into(),
                 };
                 core.revision += 1;
                 effects.push(Effect::PublishSnapshot);
@@ -2861,6 +2870,11 @@ mod tests {
             let ko = tr(Lang::Ko, &message);
             assert!(!ko.is_empty());
             assert_ne!(ko, message, "missing ko translation for key: {message}");
+
+            let loc_en = super::localize_error_message(Lang::En, &message);
+            assert_eq!(loc_en, en);
+            let loc_ko = super::localize_error_message(Lang::Ko, &message);
+            assert_eq!(loc_ko, ko);
         }
     }
 }

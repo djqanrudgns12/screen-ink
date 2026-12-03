@@ -418,6 +418,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             }
             if matches!(event, RunEvent::Exit) {
                 update::flush_shutdown(_app);
+                #[cfg(windows)]
+                ink_platform_windows::events::shutdown();
             }
             if matches!(event, RunEvent::ExitRequested { code: Some(_), .. } | RunEvent::Exit) {
                 // 운영체제 종료·업데이트 재시작처럼 [끝내기] 밖에서 온 종료도 녹화를 마무리한다(C2-12, 한 번만 실행)

@@ -288,7 +288,7 @@ impl Microphone {
                 self.capture.GetBuffer(&mut ptr, &mut frames, &mut flags, None, Some(&mut qpc))?;
                 let guard = CaptureBufferGuard::new(&self.capture, frames);
                 if frames == 0 {
-                    guard.release()?;
+                    let _ = guard.release();
                     break;
                 }
                 let length = duration(frames);

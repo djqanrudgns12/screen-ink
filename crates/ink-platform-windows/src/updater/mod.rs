@@ -46,8 +46,19 @@ impl WinCheckError {
                 status: Some(code),
                 message: format!("HTTP {code}"),
             },
-            fetch::FetchError::TooLarge | fetch::FetchError::DisallowedHost | fetch::FetchError::InvalidUrl(_) => Self::InvalidFeed(err.to_string()),
-            fetch::FetchError::Transport(message) => Self::Transport { status: None, message },
+            fetch::FetchError::TooLarge
+            | fetch::FetchError::DisallowedHost
+            | fetch::FetchError::InvalidUrl(_)
+            | fetch::FetchError::SizeMismatch => Self::InvalidFeed(err.to_string()),
+            fetch::FetchError::Timeout => Self::Transport {
+                status: None,
+                message: "timeout".into(),
+            },
+            fetch::FetchError::CaptivePortal => Self::Transport {
+                status: None,
+                message: "captive portal".into(),
+            },
+            fetch::FetchError::Transport(message) | fetch::FetchError::Storage(message) => Self::Transport { status: None, message },
             fetch::FetchError::Cancelled => Self::Cancelled,
         }
     }
@@ -402,8 +413,8 @@ pub fn download_and_verify_asset_for(
     on_verifying: impl FnOnce(),
 ) -> Result<PathBuf, String> {
     let (_, _, allow_local) = feed::resolve_feed_urls().map_err(|e| {
-        log::warn!("resolve_feed_urls failed: {e}");
-        ink_domain::i18n::tr(lang, "update.fetch.downloadFailed")
+        log::warn!("event=resolve_feed_urls outcome=failed err={e}");
+        ink_domain::i18n::tr(lang, "update.fetch.invalidFeedUrl")
     })?;
     download_and_verify_asset_with_lang(
         spec,
@@ -464,13 +475,13 @@ pub fn download_and_verify_asset_with_lang(
     on_progress: &mut dyn FnMut(DownloadProgress),
     on_verifying: impl FnOnce(),
 ) -> Result<PathBuf, String> {
-    use ink_domain::i18n::{tr, trf};
+    use ink_domain::i18n::tr;
     if !enabled() {
         return Err(tr(lang, "update.fetch.cancelled"));
     }
     fs::create_dir_all(spec.cache).map_err(|e| {
-        let msg = e.to_string();
-        trf(lang, "update.fetch.transport", &[("msg", &msg)])
+        log::warn!("event=update_cache_dir outcome=failed kind=create_dir err={}", e.kind() as u32);
+        tr(lang, "update.fetch.storage")
     })?;
     let ext = if spec.filename.ends_with(".zip") { ".zip" } else { ".exe" };
     let tmp = Builder::new()
@@ -478,13 +489,15 @@ pub fn download_and_verify_asset_with_lang(
         .suffix(ext)
         .tempfile_in(spec.cache)
         .map_err(|e| {
-            let msg = e.to_string();
-            trf(lang, "update.fetch.transport", &[("msg", &msg)])
+            log::warn!("event=update_temp_file outcome=failed kind=tempfile err={}", e.kind() as u32);
+            tr(lang, "update.fetch.storage")
         })?
         .into_temp_path();
 
-    let (actual_size, actual_sha) =
-        fetch::download_stream(spec.url, &tmp, spec.size, allow_local, enabled, on_progress).map_err(|e| e.display_for(lang))?;
+    let (actual_size, actual_sha) = fetch::download_stream(spec.url, &tmp, spec.size, allow_local, enabled, on_progress).map_err(|e| {
+        log::warn!("event=download_stream outcome=failed kind={}", e.kind_label());
+        e.display_for(lang)
+    })?;
     if !enabled() {
         return Err(tr(lang, "update.fetch.cancelled"));
     }
@@ -516,8 +529,8 @@ pub fn download_and_verify_asset_with_lang(
     }
     let final_path = spec.cache.join(spec.filename);
     replace_file_atomic(tmp.as_ref(), &final_path).map_err(|e| {
-        let msg = e.to_string();
-        trf(lang, "update.fetch.transport", &[("msg", &msg)])
+        log::warn!("event=update_replace outcome=failed kind=replace err={}", e.kind() as u32);
+        tr(lang, "update.fetch.storage")
     })?;
     let _ = tmp.keep();
     Ok(final_path)

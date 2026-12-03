@@ -846,9 +846,7 @@ mod tests {
             "update.error.launchInstaller",
             "update.error.missingStaged",
             "update.error.noOffer",
-            "update.error.notNsis",
             "update.error.nsisOnly",
-            "update.error.pathEncode",
             "update.error.portableReveal",
             "update.error.preapplySpawn",
             "update.error.rateLimitedHold",
@@ -857,11 +855,15 @@ mod tests {
             "update.error.saveSeqReplace",
             "update.error.verifyFeedHold",
             "update.fetch.cancelled",
+            "update.fetch.captivePortal",
             "update.fetch.disallowedHost",
-            "update.fetch.downloadFailed",
             "update.fetch.httpStatus",
+            "update.fetch.invalidFeedUrl",
             "update.fetch.invalidUrl",
             "update.fetch.rateLimited",
+            "update.fetch.sizeMismatch",
+            "update.fetch.storage",
+            "update.fetch.timeout",
             "update.fetch.tooLarge",
             "update.fetch.transport",
             "update.fetch.verifyFailed",
@@ -873,6 +875,7 @@ mod tests {
             assert_ne!(en, key, "en missing: {key}");
             assert!(!en.chars().any(|c| ('가'..='힣').contains(&c)), "en has hangul for {key}: {en}");
         }
+        assert!(!crate::tr_for(Lang::Ko, "update.error.nsisOnly").contains("NSIS"));
         let path = std::env::temp_dir().join(format!("shookshok-staged-en-{}", std::process::id()));
         std::fs::write(&path, b"fixture").unwrap();
         let err = verify_staged_hash(Lang::En, &path, "abcd", Ok("dcba".into())).unwrap_err();

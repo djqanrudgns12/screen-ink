@@ -10,6 +10,7 @@
     normalizeUpdateState,
     resolveChannelProfile,
     resolveIncomingUpdate,
+    resolveUpdateErrorText,
     shouldAutoSwitchToStatus,
   } from '../models/updatePopup.js';
   import { attachSelfLayoutReporter } from '../models/selfLayoutReporter.js';
@@ -232,7 +233,7 @@
         percent: ui.progress.percent,
         transfer: '',
         detail: '',
-        errorText: ui.error?.message || t('updateUi.popup.subErrorFallback'),
+        errorText: resolveUpdateErrorText(ui.error, t),
         neutralText: '',
       };
     }

@@ -1027,7 +1027,7 @@ fn build_current_snapshot<R: Runtime>(app: &AppHandle<R>, core: &SchedulerCore, 
                 },
                 Some(UpdateError {
                     step: step_str.into(),
-                    message: message.clone(),
+                    message: super::scheduler::localize_error_message(lang, message),
                 }),
             ))
         }

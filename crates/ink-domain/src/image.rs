@@ -124,7 +124,11 @@ pub fn crop(frames: &[FrameRef], r: PhysRect) -> (u32, u32, Vec<u8>) {
 
 /// 자유형 경로를 홀짝 채우기 규칙으로 닫아 바깥 픽셀을 투명하게 만든다.
 pub fn mask_polygon(pixels: &mut [u8], rect: PhysRect, points: &[PhysPoint]) {
-    if rect.w <= 0 || rect.h <= 0 || points.len() < 3 {
+    if rect.w <= 0 || rect.h <= 0 {
+        return;
+    }
+    if points.len() < 3 {
+        pixels.fill(0);
         return;
     }
     let Some(row_bytes) = (rect.w as usize).checked_mul(4) else {

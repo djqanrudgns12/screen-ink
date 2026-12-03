@@ -70,10 +70,11 @@ fn fire(ev: SystemEvent) {
     }
 }
 
-pub(crate) fn map_wts_event(w: usize) -> Option<SystemEvent> {
+pub(crate) fn map_wts_event(w: usize, session_locked: bool) -> Option<SystemEvent> {
     match w {
         WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT | WTS_SESSION_LOGOFF => Some(SystemEvent::Lock),
-        WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => Some(SystemEvent::Unlock),
+        WTS_SESSION_UNLOCK => Some(SystemEvent::Unlock),
+        WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => (!session_locked).then_some(SystemEvent::Unlock),
         _ => None,
     }
 }
@@ -100,7 +101,8 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 }
             }
             WM_WTSSESSION_CHANGE => {
-                if let Some(ev) = map_wts_event(w) {
+                let locked = matches!(w, WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT) && secure_desktop_active();
+                if let Some(ev) = map_wts_event(w, locked) {
                     fire(ev);
                 }
             }
@@ -812,11 +814,18 @@ pub fn query_process_integrity_rid(pid: u32) -> Option<u32> {
         if needed < std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32 {
             return None;
         }
-        let mut buf = vec![0u8; needed as usize];
-        if GetTokenInformation(token, TokenIntegrityLevel, buf.as_mut_ptr().cast(), needed, &mut needed) == 0 {
+        let word_count = (needed as usize).div_ceil(std::mem::size_of::<usize>());
+        let mut buf = vec![0usize; word_count];
+        let buf_len = u32::try_from(buf.len().saturating_mul(std::mem::size_of::<usize>())).ok()?;
+        let mut returned = 0u32;
+        if GetTokenInformation(token, TokenIntegrityLevel, buf.as_mut_ptr().cast(), buf_len, &mut returned) == 0 {
             return None;
         }
-        let label = &*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL);
+        if (returned as usize) < std::mem::size_of::<TOKEN_MANDATORY_LABEL>() {
+            return None;
+        }
+        // SAFETY: `buf`는 `usize` 정렬과 충분한 길이를 보장하며 `read_unaligned`로 안전하게 복사한다.
+        let label = std::ptr::read_unaligned(buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>());
         let sid = label.Label.Sid;
         if sid.is_null() {
             return None;
@@ -909,11 +918,6 @@ impl ProcessIntegrityCache {
     }
 }
 
-/// 커서 아래 창이 더 높은 무결성 수준이면 훅 무응답 감지를 정상 상태로 보아 재설치를 억제한다.
-pub fn watchdog_suppress_for_higher_integrity(over_higher_integrity: bool) -> bool {
-    over_higher_integrity
-}
-
 /// 훅 재설치 시 아직 짝을 이루지 못한 버튼 업 대기가 남아 있으면 일시 상태 초기화를 미룬다.
 pub fn should_defer_hook_transient_reset(pending_ups_mask: u8) -> bool {
     pending_ups_mask != 0
@@ -968,14 +972,16 @@ mod tests {
     #[test]
     fn wts_세션_전환과_원격_해제는_잠금과_해제로_매핑된다() {
         use ink_app::SystemEvent;
-        assert_eq!(super::map_wts_event(super::WTS_SESSION_LOCK), Some(SystemEvent::Lock));
-        assert_eq!(super::map_wts_event(super::WTS_CONSOLE_DISCONNECT), Some(SystemEvent::Lock));
-        assert_eq!(super::map_wts_event(super::WTS_REMOTE_DISCONNECT), Some(SystemEvent::Lock));
-        assert_eq!(super::map_wts_event(super::WTS_SESSION_LOGOFF), Some(SystemEvent::Lock));
-        assert_eq!(super::map_wts_event(super::WTS_SESSION_UNLOCK), Some(SystemEvent::Unlock));
-        assert_eq!(super::map_wts_event(super::WTS_CONSOLE_CONNECT), Some(SystemEvent::Unlock));
-        assert_eq!(super::map_wts_event(super::WTS_REMOTE_CONNECT), Some(SystemEvent::Unlock));
-        assert_eq!(super::map_wts_event(0x99), None);
+        assert_eq!(super::map_wts_event(super::WTS_SESSION_LOCK, false), Some(SystemEvent::Lock));
+        assert_eq!(super::map_wts_event(super::WTS_CONSOLE_DISCONNECT, false), Some(SystemEvent::Lock));
+        assert_eq!(super::map_wts_event(super::WTS_REMOTE_DISCONNECT, false), Some(SystemEvent::Lock));
+        assert_eq!(super::map_wts_event(super::WTS_SESSION_LOGOFF, false), Some(SystemEvent::Lock));
+        assert_eq!(super::map_wts_event(super::WTS_SESSION_UNLOCK, true), Some(SystemEvent::Unlock));
+        assert_eq!(super::map_wts_event(super::WTS_CONSOLE_CONNECT, false), Some(SystemEvent::Unlock));
+        assert_eq!(super::map_wts_event(super::WTS_REMOTE_CONNECT, false), Some(SystemEvent::Unlock));
+        assert_eq!(super::map_wts_event(super::WTS_CONSOLE_CONNECT, true), None);
+        assert_eq!(super::map_wts_event(super::WTS_REMOTE_CONNECT, true), None);
+        assert_eq!(super::map_wts_event(0x99, false), None);
     }
 
     #[test]
@@ -990,7 +996,7 @@ mod tests {
     }
 
     #[test]
-    fn watchdog_높은_권한_창_위_재설치_안함() {
+    fn 무결성_캐시_ttl과_조회_실패_폴백을_검증한다() {
         use std::time::{Duration, Instant};
         let mut cache = super::ProcessIntegrityCache::with_self(100, Some(0x2000), Duration::from_secs(30), 16);
         let t0 = Instant::now();
@@ -1000,7 +1006,6 @@ mod tests {
             calls += 1;
             Some(0x3000)
         }));
-        assert!(super::watchdog_suppress_for_higher_integrity(true));
 
         // TTL 내 동일 PID 재조회는 캐시를 사용해 probe를 다시 부르지 않는다.
         assert!(cache.is_pid_higher_with(200, t0 + Duration::from_secs(5), |_| {
@@ -1016,14 +1021,13 @@ mod tests {
         }));
         assert_eq!(calls, 2);
 
-        // 조회 실패나 낮은 무결성은 재설치를 억제하지 않는다.
+        // 조회 실패나 낮은 무결성, 자기 자신 PID는 false로 판정한다.
         assert!(!cache.is_pid_higher_with(300, t0, |_| None));
         assert!(!cache.is_pid_higher_with(100, t0, |_| Some(0x4000)));
-        assert!(!super::watchdog_suppress_for_higher_integrity(false));
     }
 
     #[test]
-    fn 재설치는_버튼_짝_보존() {
+    fn 버튼_업_대기_마스크_보존_헬퍼를_검증한다() {
         assert!(!super::should_defer_hook_transient_reset(0));
         assert!(super::should_defer_hook_transient_reset(0b01));
         assert!(super::should_defer_hook_transient_reset(0b10));

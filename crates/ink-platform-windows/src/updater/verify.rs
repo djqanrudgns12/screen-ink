@@ -107,9 +107,34 @@ pub fn verify_authenticode(path: &Path, allowed_thumbprints: &[&str]) -> Result<
     Ok(thumbprint)
 }
 
-fn resolve_tar_exe_path(system_root: Option<&std::ffi::OsStr>) -> std::path::PathBuf {
-    match system_root {
-        Some(root) if !root.is_empty() => std::path::PathBuf::from(root).join("System32").join("tar.exe"),
+fn system_directory_path() -> Option<std::path::PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+
+    let mut buf = vec![0u16; 260];
+    // SAFETY: OS 시스템 디렉터리 경로를 UTF-16 버퍼에 읽기만 한다.
+    let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if len == 0 {
+        return None;
+    }
+    let actual_len = if len >= buf.len() {
+        buf.resize(len, 0);
+        // SAFETY: OS가 요구한 길이 이상으로 재할당한 버퍼에 다시 읽는다.
+        let retry = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if retry == 0 || retry >= buf.len() {
+            return None;
+        }
+        retry
+    } else {
+        len
+    };
+    Some(std::path::PathBuf::from(OsString::from_wide(&buf[..actual_len])))
+}
+
+fn resolve_tar_exe_path(system_dir: Option<&Path>) -> std::path::PathBuf {
+    match system_dir {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.join("tar.exe"),
         _ => std::path::PathBuf::from(r"C:\Windows\System32\tar.exe"),
     }
 }
@@ -124,7 +149,7 @@ pub(crate) fn verify_portable_zip_authenticode(zip_path: &Path, allowed_thumbpri
         .prefix("verify-pe-")
         .tempdir_in(parent)
         .map_err(|e| format!("포터블 검증 임시 폴더 생성 실패: {e}"))?;
-    let tar_exe = resolve_tar_exe_path(std::env::var_os("SystemRoot").as_deref());
+    let tar_exe = resolve_tar_exe_path(system_directory_path().as_deref());
     let mut cmd = std::process::Command::new(tar_exe);
     cmd.creation_flags(CREATE_NO_WINDOW)
         .arg("-xf")
@@ -182,14 +207,16 @@ pub fn verify_downloaded_asset(
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_tar_exe_path;
-    use std::ffi::OsStr;
-    use std::path::PathBuf;
+    use super::{resolve_tar_exe_path, system_directory_path};
+    use std::path::{Path, PathBuf};
 
     #[test]
-    fn tar_경로는_systemroot를_따르고_비면_기본값을_쓴다() {
-        assert_eq!(resolve_tar_exe_path(Some(OsStr::new(r"D:\Windows"))), PathBuf::from(r"D:\Windows\System32\tar.exe"));
-        assert_eq!(resolve_tar_exe_path(Some(OsStr::new(""))), PathBuf::from(r"C:\Windows\System32\tar.exe"));
+    fn tar_경로는_시스템_디렉터리를_따르고_비면_기본값을_쓴다() {
+        assert_eq!(resolve_tar_exe_path(Some(Path::new(r"D:\Windows\System32"))), PathBuf::from(r"D:\Windows\System32\tar.exe"));
+        assert_eq!(resolve_tar_exe_path(Some(Path::new(""))), PathBuf::from(r"C:\Windows\System32\tar.exe"));
         assert_eq!(resolve_tar_exe_path(None), PathBuf::from(r"C:\Windows\System32\tar.exe"));
+        let resolved = resolve_tar_exe_path(system_directory_path().as_deref());
+        assert!(resolved.is_absolute());
+        assert_eq!(resolved.file_name().and_then(|n| n.to_str()), Some("tar.exe"));
     }
 }

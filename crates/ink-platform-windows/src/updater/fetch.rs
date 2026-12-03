@@ -42,25 +42,57 @@ pub enum FetchError {
         date: Option<String>,
     },
     HttpStatus(u16),
+    Timeout,
+    CaptivePortal,
     Transport(String),
     InvalidUrl(String),
+    SizeMismatch,
+    Storage(String),
     DisallowedHost,
     TooLarge,
     Cancelled,
 }
 
 impl FetchError {
+    pub fn kind_label(&self) -> &'static str {
+        match self {
+            FetchError::RateLimited { .. } => "rate_limited",
+            FetchError::HttpStatus(_) => "http_status",
+            FetchError::Timeout => "timeout",
+            FetchError::CaptivePortal => "captive_portal",
+            FetchError::Transport(_) => "transport",
+            FetchError::InvalidUrl(_) => "invalid_url",
+            FetchError::SizeMismatch => "size_mismatch",
+            FetchError::Storage(_) => "storage",
+            FetchError::DisallowedHost => "disallowed_host",
+            FetchError::TooLarge => "too_large",
+            FetchError::Cancelled => "cancelled",
+        }
+    }
+
     pub fn display_for(&self, lang: ink_domain::i18n::Lang) -> String {
         use ink_domain::i18n::{tr, trf};
         match self {
             FetchError::RateLimited { status, .. } => trf(lang, "update.fetch.rateLimited", &[("status", status)]),
             FetchError::HttpStatus(code) => trf(lang, "update.fetch.httpStatus", &[("code", code)]),
-            FetchError::Transport(msg) => trf(lang, "update.fetch.transport", &[("msg", msg)]),
-            FetchError::InvalidUrl(msg) => trf(lang, "update.fetch.invalidUrl", &[("msg", msg)]),
+            FetchError::Timeout => tr(lang, "update.fetch.timeout"),
+            FetchError::CaptivePortal => tr(lang, "update.fetch.captivePortal"),
+            FetchError::Transport(_) => tr(lang, "update.fetch.transport"),
+            FetchError::InvalidUrl(_) => tr(lang, "update.fetch.invalidUrl"),
+            FetchError::SizeMismatch => tr(lang, "update.fetch.sizeMismatch"),
+            FetchError::Storage(_) => tr(lang, "update.fetch.storage"),
             FetchError::DisallowedHost => tr(lang, "update.fetch.disallowedHost"),
             FetchError::TooLarge => tr(lang, "update.fetch.tooLarge"),
             FetchError::Cancelled => tr(lang, "update.fetch.cancelled"),
         }
+    }
+}
+
+fn classify_reqwest_error(err: reqwest::Error) -> FetchError {
+    if err.is_timeout() {
+        FetchError::Timeout
+    } else {
+        FetchError::Transport(err.to_string())
     }
 }
 
@@ -184,7 +216,7 @@ pub fn fetch_small_with_client(
             req = req.header(IF_NONE_MATCH, val);
         }
     }
-    let resp = req.send().map_err(|e| FetchError::Transport(e.to_string()))?;
+    let resp = req.send().map_err(classify_reqwest_error)?;
     let status = resp.status();
     let etag = resp
         .headers()
@@ -230,12 +262,18 @@ pub fn fetch_small_with_client(
     let final_url = resp.url().clone();
     let mut buf = Vec::new();
     let mut limited = resp.take((MAX_FEED_BYTES + 1) as u64);
-    limited.read_to_end(&mut buf).map_err(|e| FetchError::Transport(e.to_string()))?;
+    limited.read_to_end(&mut buf).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::TimedOut {
+            FetchError::Timeout
+        } else {
+            FetchError::Transport(e.to_string())
+        }
+    })?;
     if buf.len() > MAX_FEED_BYTES {
         return Err(FetchError::TooLarge);
     }
     if looks_like_captive_html(content_type.as_deref(), &buf) {
-        return Err(FetchError::Transport("captive portal html response".into()));
+        return Err(FetchError::CaptivePortal);
     }
     Ok(FetchSmallOutcome::Modified {
         body: buf,
@@ -305,7 +343,7 @@ fn download_stream_with_timeouts(
     let poll_interval = Duration::from_millis(150);
     let total_deadline = Instant::now() + total_timeout;
 
-    rt.block_on(async move {
+    let result = rt.block_on(async move {
         let mut resp = {
             let mut send_fut = std::pin::pin!(
                 client
@@ -318,10 +356,10 @@ fn download_stream_with_timeouts(
                     return Err(FetchError::Cancelled);
                 }
                 if Instant::now() >= total_deadline {
-                    return Err(FetchError::Transport("download timed out".into()));
+                    return Err(FetchError::Timeout);
                 }
                 match tokio::time::timeout(poll_interval, &mut send_fut).await {
-                    Ok(res) => break res.map_err(|e| FetchError::Transport(e.to_string()))?,
+                    Ok(res) => break res.map_err(classify_reqwest_error)?,
                     Err(_) => continue,
                 }
             }
@@ -360,11 +398,14 @@ fn download_stream_with_timeouts(
         }
 
         let total_hint = resp.content_length().unwrap_or(expected_size);
-        if total_hint > MAX_ASSET_BYTES || (expected_size > 0 && total_hint != expected_size) {
-            return Err(FetchError::InvalidUrl("content length mismatch".into()));
+        if total_hint > MAX_ASSET_BYTES {
+            return Err(FetchError::TooLarge);
+        }
+        if expected_size > 0 && total_hint != expected_size {
+            return Err(FetchError::SizeMismatch);
         }
 
-        let file = File::create(dest).map_err(|e| FetchError::Transport(format!("temp file create failed: {e}")))?;
+        let file = File::create(dest).map_err(|e| FetchError::Storage(format!("temp file create failed: {e}")))?;
         let mut writer = BufWriter::with_capacity(64 * 1024, file);
         let mut hasher = Sha256::new();
         let mut downloaded: u64 = 0;
@@ -378,7 +419,7 @@ fn download_stream_with_timeouts(
                 return Err(FetchError::Cancelled);
             }
             if Instant::now() >= total_deadline {
-                return Err(FetchError::Transport("download timed out".into()));
+                return Err(FetchError::Timeout);
             }
             let next_chunk = {
                 let mut chunk_fut = std::pin::pin!(resp.chunk());
@@ -387,7 +428,7 @@ fn download_stream_with_timeouts(
                         return Err(FetchError::Cancelled);
                     }
                     if Instant::now() >= total_deadline {
-                        return Err(FetchError::Transport("download timed out".into()));
+                        return Err(FetchError::Timeout);
                     }
                     match tokio::time::timeout(poll_interval, &mut chunk_fut).await {
                         Ok(res) => break res,
@@ -404,7 +445,7 @@ fn download_stream_with_timeouts(
                     if downloaded > MAX_ASSET_BYTES || (expected_size > 0 && downloaded > expected_size) {
                         return Err(FetchError::TooLarge);
                     }
-                    writer.write_all(&chunk).map_err(|e| FetchError::Transport(format!("temp file write failed: {e}")))?;
+                    writer.write_all(&chunk).map_err(|e| FetchError::Storage(format!("temp file write failed: {e}")))?;
                     hasher.update(&chunk);
 
                     let percent = downloaded.min(total).saturating_mul(100).checked_div(total).unwrap_or(0).min(99) as u8;
@@ -428,16 +469,16 @@ fn download_stream_with_timeouts(
                     }
                 }
                 Ok(None) => break,
-                Err(e) => return Err(FetchError::Transport(format!("read error: {e}"))),
+                Err(e) => return Err(classify_reqwest_error(e)),
             }
         }
 
-        writer.flush().map_err(|e| FetchError::Transport(format!("temp file flush failed: {e}")))?;
-        let inner = writer.into_inner().map_err(|e| FetchError::Transport(format!("temp file unwrap failed: {e}")))?;
-        inner.sync_all().map_err(|e| FetchError::Transport(format!("temp file sync failed: {e}")))?;
+        writer.flush().map_err(|e| FetchError::Storage(format!("temp file flush failed: {e}")))?;
+        let inner = writer.into_inner().map_err(|e| FetchError::Storage(format!("temp file unwrap failed: {e}")))?;
+        inner.sync_all().map_err(|e| FetchError::Storage(format!("temp file sync failed: {e}")))?;
 
         if expected_size > 0 && downloaded != expected_size {
-            return Err(FetchError::InvalidUrl(format!("downloaded size ({downloaded}) != expected ({expected_size})")));
+            return Err(FetchError::SizeMismatch);
         }
 
         let digest = hasher.finalize();
@@ -454,7 +495,10 @@ fn download_stream_with_timeouts(
             eta_seconds: None,
         });
         Ok((downloaded, hex))
-    })
+    });
+    // 취소/오류 후 미완료 비동기 DNS·소켓 태스크 종료 대기로 스레드가 멈추지 않도록 백그라운드 종료한다.
+    rt.shutdown_background();
+    result
 }
 
 #[cfg(test)]
@@ -556,7 +600,7 @@ mod tests {
     }
 
     #[test]
-    fn fetch_오류_영어_표시는_한글을_포함하지_않는다() {
+    fn fetch_오류_영어_및_한국어_표시는_언어가_섞이지_않고_원인별로_구분된다() {
         use ink_domain::i18n::Lang;
         let samples = [
             FetchError::RateLimited {
@@ -565,16 +609,35 @@ mod tests {
                 date: None,
             },
             FetchError::HttpStatus(503),
-            FetchError::Transport("timeout".into()),
+            FetchError::Timeout,
+            FetchError::CaptivePortal,
+            FetchError::Transport("client init failed: internal".into()),
             FetchError::InvalidUrl("bad url".into()),
+            FetchError::SizeMismatch,
+            FetchError::Storage("temp file create failed: disk full".into()),
             FetchError::DisallowedHost,
             FetchError::TooLarge,
             FetchError::Cancelled,
         ];
-        for err in samples {
+        for err in &samples {
             let en = err.display_for(Lang::En);
             assert!(!en.is_empty());
             assert!(!en.chars().any(|c| ('가'..='힣').contains(&c)), "hangul in en: {en}");
+
+            let ko = err.display_for(Lang::Ko);
+            assert!(!ko.is_empty());
+            assert!(!ko.contains("timed out"), "mixed en in ko: {ko}");
+            assert!(!ko.contains("temp file"), "mixed en in ko: {ko}");
+            assert!(!ko.contains("client init"), "mixed en in ko: {ko}");
+            assert!(!ko.contains("bad url"), "mixed en in ko: {ko}");
         }
+        let storage_ko = FetchError::Storage("disk full".into()).display_for(Lang::Ko);
+        let transport_ko = FetchError::Transport("conn reset".into()).display_for(Lang::Ko);
+        let timeout_ko = FetchError::Timeout.display_for(Lang::Ko);
+        let size_ko = FetchError::SizeMismatch.display_for(Lang::Ko);
+        assert!(!storage_ko.contains("연결"));
+        assert_ne!(storage_ko, transport_ko);
+        assert_ne!(timeout_ko, transport_ko);
+        assert_ne!(size_ko, transport_ko);
     }
 }
