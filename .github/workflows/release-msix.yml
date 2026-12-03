@@ -56,10 +56,14 @@ jobs:
 
       - name: 소스와 릴리스 버전 일치 검사
         shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
         run: |
           $versionArgs = @('--check-version')
           if ($env:GITHUB_EVENT_NAME -eq 'push') {
             $versionArgs += @('--tag', $env:GITHUB_REF_NAME)
+          } elseif ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:INPUT_TAG) {
+            $versionArgs += @('--tag', $env:INPUT_TAG)
           }
           node scripts/release-verify.mjs @versionArgs
 
@@ -76,11 +80,16 @@ jobs:
       - name: 프런트엔드 의존성 설치
         run: npm ci
       - name: 프런트엔드 시험·타입·i18n 검사
+        shell: pwsh
         run: |
           npm run i18n:check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --test infra/telemetry-worker/test/worker.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Windows 운영 프런트엔드 한 번 빌드 및 검사
         shell: pwsh

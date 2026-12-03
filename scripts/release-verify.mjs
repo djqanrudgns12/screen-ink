@@ -298,19 +298,11 @@ export function verifyLocalStage({
   pubkeys = null,
   allowLocalUrls = false,
   now = new Date(),
-  tauriConfPath = null,
 }) {
   const version = String(tag ?? '').trim().replace(/^[vV]/, '');
   if (!/^\d+\.\d+\.\d+$/.test(version)) {
     throw new Error(`버전 태그 형식이 올바르지 않습니다(vX.Y.Z 필요): ${tag}`);
   }
-  if (tauriConfPath && fs.existsSync(tauriConfPath)) {
-    const conf = JSON.parse(fs.readFileSync(tauriConfPath, 'utf8'));
-    if (conf.version !== version) {
-      throw new Error(`tauri.conf.json 버전(${conf.version})과 태그(${version})가 다릅니다.`);
-    }
-  }
-
   const files = fs.readdirSync(dir);
   for (const f of files) {
     if (FORBIDDEN_PUBLIC_ASSET_PATTERNS.some((re) => re.test(f))) {

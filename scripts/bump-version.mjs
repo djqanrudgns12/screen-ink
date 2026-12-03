@@ -6,12 +6,6 @@ import { fileURLToPath } from 'node:url';
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const TAURI_CONFIG = 'apps/screen-ink/src-tauri/tauri.conf.json';
-const NPM_WORKSPACES = ['apps/screen-ink', 'packages/ink-client', 'packages/ink-ui'];
-const CARGO_PACKAGES = new Set([
-  'screen-ink',
-  'ink-app', 'ink-domain', 'ink-platform-fake', 'ink-platform-macos', 'ink-platform-windows',
-  'ink-store', 'ink-vision', 'tauri-plugin-screen-ink',
-]);
 const JSON_VERSION = /^([ \t]*"version"[ \t]*:[ \t]*")([^"\r\n]*)(?=")/gm;
 const TOML_VERSION = /^([ \t]*version[ \t]*=[ \t]*")([^"\r\n]*)(?=")/gm;
 const FALLBACK = /((?:\?\?|\|\|)[ \t]*')(\d+\.\d+\.\d+)(?=')/g;
@@ -41,6 +35,41 @@ const SOURCE_VERSIONS = [
   ['packages/ink-ui/src/lib/screens/SettingsWindow.svelte', [['버전 기본값', FALLBACK, 1]]],
 ];
 
+function npmWorkspacePaths(root, packages) {
+  const { workspaces } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const manifestGlobs = workspaces.map((workspace) => path.posix.join(workspace, 'package.json'));
+  const directories = fs.globSync(manifestGlobs, { cwd: root })
+    .map((file) => path.dirname(file).split(path.sep).join('/'));
+  const lockedDirectories = Object.keys(packages)
+    .filter((directory) => workspaces.some((workspace) => path.posix.matchesGlob(directory, workspace)));
+  const paths = [...new Set([...directories, ...lockedDirectories])].sort();
+  if (!paths.length) throw new Error('npm 워크스페이스를 찾을 수 없습니다.');
+  return paths;
+}
+
+function cargoWorkspacePackages(root, manifest) {
+  const workspace = /^\[workspace\][ \t]*(?:#[^\r\n]*)?\r?\n([\s\S]*?)(?=^\[|(?![\s\S]))/m.exec(manifest)?.[1];
+  const members = /^[ \t]*members[ \t]*=[ \t]*\[((?:[\s,]|#[^\r\n]*\r?\n|"[^"\r\n]+"|'[^'\r\n]+')*)\]/m.exec(workspace ?? '')?.[1];
+  if (!members) throw new Error('Cargo.toml에 [workspace] members가 없습니다.');
+
+  const packages = new Set();
+  for (const [, basicPath, literalPath] of members.matchAll(/#[^\r\n]*|"([^"\r\n]+)"|'([^'\r\n]+)'/g)) {
+    const member = basicPath ?? literalPath;
+    if (!member) continue;
+    const files = fs.globSync(path.posix.join(member, 'Cargo.toml'), { cwd: root });
+    if (!files.length) throw new Error(`Cargo 워크스페이스 멤버 ${member}의 Cargo.toml이 없습니다.`);
+    for (const file of files) {
+      const text = fs.readFileSync(path.join(root, file), 'utf8');
+      const section = /^\[package\][ \t]*(?:#[^\r\n]*)?\r?\n([\s\S]*?)(?=^\[|(?![\s\S]))/m.exec(text)?.[1];
+      const name = /^[ \t]*name[ \t]*=[ \t]*["']([^"'\r\n]+)["']/m.exec(section ?? '')?.[1];
+      if (!name) throw new Error(`${file}에 [package] name이 없습니다.`);
+      packages.add(name);
+    }
+  }
+  if (!packages.size) throw new Error('Cargo 워크스페이스 멤버를 찾을 수 없습니다.');
+  return packages;
+}
+
 function collectVersions(root, next) {
   const versions = [];
   const changes = new Map();
@@ -69,6 +98,7 @@ function collectVersions(root, next) {
     const text = fs.readFileSync(path.join(root, file), 'utf8');
     const updated = transform(text);
     if (updated !== text) changes.set(file, updated);
+    return text;
   }
 
   function readJsonVersion(file) {
@@ -83,12 +113,13 @@ function collectVersions(root, next) {
   }
 
   readJsonVersion(TAURI_CONFIG);
-  for (const workspace of NPM_WORKSPACES) readJsonVersion(`${workspace}/package.json`);
   read('package-lock.json', (text) => {
     const { packages } = JSON.parse(text);
     let updated = text;
-    for (const workspace of NPM_WORKSPACES) {
-      const entry = new RegExp(`(^    "${workspace}"[ \\t]*:[ \\t]*\\{\\r?\\n)([\\s\\S]*?)(?=^    \\})`, 'm');
+    for (const workspace of npmWorkspacePaths(root, packages)) {
+      readJsonVersion(`${workspace}/package.json`);
+      const key = JSON.stringify(workspace).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const entry = new RegExp(`(^    ${key}[ \\t]*:[ \\t]*\\{\\r?\\n)([\\s\\S]*?)(?=^    \\})`, 'm');
       if (!entry.test(updated)) throw new Error(`package-lock.json에 ${workspace} 항목이 없습니다.`);
       updated = updated.replace(entry, (_match, header, body) => (
         header + replaceVersions(body, 'package-lock.json', workspace, JSON_VERSION)
@@ -100,7 +131,7 @@ function collectVersions(root, next) {
     return updated;
   });
 
-  read('Cargo.toml', (text) => {
+  const cargoManifest = read('Cargo.toml', (text) => {
     const workspace = /(^\[workspace\.package\][ \t]*\r?\n)([\s\S]*?)(?=^\[|(?![\s\S]))/m;
     if (!workspace.test(text)) throw new Error('Cargo.toml에 [workspace.package]가 없습니다.');
     return text.replace(workspace, (_match, header, body) => (
@@ -108,17 +139,18 @@ function collectVersions(root, next) {
     ));
   });
 
+  const cargoPackages = cargoWorkspacePackages(root, cargoManifest);
   read('Cargo.lock', (text) => {
     const found = new Set();
     const sections = text.split(/^(?=\[\[package\]\][ \t]*\r?$)/m);
     const updated = sections.map((section) => {
       const name = /^name = "([^"\r\n]+)"/m.exec(section)?.[1];
-      if (!CARGO_PACKAGES.has(name) || /^source[ \t]*=/m.test(section)) return section;
+      if (!cargoPackages.has(name) || /^source[ \t]*=/m.test(section)) return section;
       if (found.has(name)) throw new Error(`Cargo.lock에 ${name} 항목이 중복됐습니다.`);
       found.add(name);
       return replaceVersions(section, 'Cargo.lock', name, TOML_VERSION);
     });
-    for (const name of CARGO_PACKAGES) {
+    for (const name of cargoPackages) {
       if (!found.has(name)) throw new Error(`Cargo.lock에 ${name} 항목이 없습니다.`);
     }
     return updated.join('');
