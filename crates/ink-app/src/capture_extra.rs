@@ -143,6 +143,10 @@ enum ScrollDone {
         stitcher: ScrollStitcher,
         outcome: ScrollStepResult,
     },
+    WorkerPanicked {
+        gen: u64,
+        stitcher: Option<ScrollStitcher>,
+    },
 }
 
 pub(crate) struct ScrollWorker {
@@ -169,14 +173,21 @@ impl ScrollWorker {
             .name("shookshok-scroll-worker".into())
             .spawn(move || {
                 while let Ok(job) = job_rx.recv() {
+                    let mut panicked = false;
                     let done = match job {
                         ScrollJob::Prepare { gen, cancel } => {
-                            let result = if cancel.load(Ordering::Acquire) {
-                                Ok(())
+                            if cancel.load(Ordering::Acquire) {
+                                ScrollDone::Prepared { gen, result: Ok(()) }
                             } else {
-                                port.prepare_scroll_target()
-                            };
-                            ScrollDone::Prepared { gen, result }
+                                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| port.prepare_scroll_target())) {
+                                    Ok(result) => ScrollDone::Prepared { gen, result },
+                                    Err(_) => {
+                                        panicked = true;
+                                        log::error!("scroll worker panicked during prepare");
+                                        ScrollDone::WorkerPanicked { gen, stitcher: None }
+                                    }
+                                }
+                            }
                         }
                         ScrollJob::Step {
                             gen,
@@ -188,37 +199,76 @@ impl ScrollWorker {
                             cancel,
                             finish,
                         } => {
-                            let outcome = if cancel.load(Ordering::Acquire) {
-                                ScrollStepResult::Cancelled
+                            if cancel.load(Ordering::Acquire) {
+                                ScrollDone::Step { gen, stitcher, outcome: ScrollStepResult::Cancelled }
                             } else {
-                                match port.capture_region(&monitor, rect) {
-                                    Err(e) => ScrollStepResult::CaptureError(e),
-                                    Ok(pixels) => {
+                                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| port.capture_region(&monitor, rect))) {
+                                    Err(_) => {
+                                        panicked = true;
+                                        log::error!("scroll worker panicked during capture_region");
+                                        ScrollDone::WorkerPanicked { gen, stitcher: Some(stitcher) }
+                                    }
+                                    Ok(Err(e)) => ScrollDone::Step {
+                                        gen,
+                                        stitcher,
+                                        outcome: ScrollStepResult::CaptureError(e),
+                                    },
+                                    Ok(Ok(pixels)) => {
                                         if cancel.load(Ordering::Acquire) {
-                                            ScrollStepResult::Cancelled
+                                            ScrollDone::Step { gen, stitcher, outcome: ScrollStepResult::Cancelled }
                                         } else {
-                                            let frame_outcome = stitcher.push_frame(pixels, skipped);
-                                            let can_continue = matches!(
-                                                frame_outcome,
-                                                ScrollFrameOutcome::Initial { .. }
-                                                    | ScrollFrameOutcome::Stitched { .. }
-                                                    | ScrollFrameOutcome::Unchanged { .. }
-                                            );
-                                            let scroll_res = if can_continue
-                                                && steps < MAX_SCROLL_STEPS
-                                                && !cancel.load(Ordering::Acquire)
-                                                && !finish.load(Ordering::Acquire)
-                                            {
-                                                Some(port.scroll_down())
-                                            } else {
-                                                None
-                                            };
-                                            ScrollStepResult::Done { frame_outcome, scroll_res }
+                                            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                                let outcome = stitcher.push_frame(pixels, skipped);
+                                                (stitcher, outcome)
+                                            })) {
+                                                Err(_) => {
+                                                    panicked = true;
+                                                    log::error!("scroll worker panicked during push_frame");
+                                                    ScrollDone::WorkerPanicked { gen, stitcher: None }
+                                                }
+                                                Ok((stitcher, frame_outcome)) => {
+                                                    let can_continue = matches!(
+                                                        frame_outcome,
+                                                        ScrollFrameOutcome::Initial { .. }
+                                                            | ScrollFrameOutcome::Stitched { .. }
+                                                            | ScrollFrameOutcome::Unchanged { .. }
+                                                    );
+                                                    let need_scroll = can_continue
+                                                        && steps < MAX_SCROLL_STEPS
+                                                        && !cancel.load(Ordering::Acquire)
+                                                        && !finish.load(Ordering::Acquire);
+                                                    if need_scroll {
+                                                        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| port.scroll_down())) {
+                                                            Ok(res) => ScrollDone::Step {
+                                                                gen,
+                                                                stitcher,
+                                                                outcome: ScrollStepResult::Done {
+                                                                    frame_outcome,
+                                                                    scroll_res: Some(res),
+                                                                },
+                                                            },
+                                                            Err(_) => {
+                                                                panicked = true;
+                                                                log::error!("scroll worker panicked during scroll_down");
+                                                                ScrollDone::WorkerPanicked { gen, stitcher: Some(stitcher) }
+                                                            }
+                                                        }
+                                                    } else {
+                                                        ScrollDone::Step {
+                                                            gen,
+                                                            stitcher,
+                                                            outcome: ScrollStepResult::Done {
+                                                                frame_outcome,
+                                                                scroll_res: None,
+                                                            },
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
-                            };
-                            ScrollDone::Step { gen, stitcher, outcome }
+                            }
                         }
                     };
                     let _ = done_tx.send(done);
@@ -228,6 +278,9 @@ impl ScrollWorker {
                     }
                     if let Some(wake) = tick_wake.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                         let _ = wake.try_send(());
+                    }
+                    if panicked {
+                        break;
                     }
                 }
             })
@@ -590,17 +643,38 @@ impl InkService {
         ev
     }
 
+    fn recover_scroll_after_panic(&mut self, session: ScrollSession) {
+        let h = session.stitcher.as_ref().map_or(0, ScrollStitcher::height);
+        if h > session.rect.h as u32 {
+            self.deliver_scroll(session, true);
+        } else {
+            self.close_scroll(&session);
+            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
+        }
+    }
+
     fn poll_scroll_worker(&mut self, now: u64) {
         let mut drained = Vec::new();
+        let mut disconnected = false;
         if let Some(w) = self.rec.scroll_worker.as_mut() {
-            while let Ok(done) = w.done_rx.try_recv() {
-                drained.push(done);
+            loop {
+                match w.done_rx.try_recv() {
+                    Ok(done) => drained.push(done),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
             }
             let n = drained.len();
             if n > 0 {
                 w.pending = w.pending.saturating_sub(n);
                 w.consumed_count = w.consumed_count.saturating_add(n as u64);
             }
+        }
+        if disconnected {
+            self.rec.scroll_worker = None;
         }
         for done in drained {
             match done {
@@ -714,6 +788,25 @@ impl InkService {
                         }
                     }
                 }
+                ScrollDone::WorkerPanicked { gen, stitcher } => {
+                    self.rec.scroll_worker = None;
+                    let Some(mut session) = self.cap.scroll.take() else { continue };
+                    if session.gen != gen || session.cancel.load(Ordering::Acquire) {
+                        self.cap.scroll = Some(session);
+                        continue;
+                    }
+                    if let Some(st) = stitcher {
+                        session.stitcher = Some(st);
+                    }
+                    session.in_flight = false;
+                    self.recover_scroll_after_panic(session);
+                }
+            }
+        }
+        if disconnected && self.cap.scroll.as_ref().is_some_and(|s| s.in_flight) {
+            if let Some(mut session) = self.cap.scroll.take() {
+                session.in_flight = false;
+                self.recover_scroll_after_panic(session);
             }
         }
     }
