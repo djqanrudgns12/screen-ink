@@ -601,23 +601,25 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     let windows: Box<dyn WindowCatalog> = Box::new(crate::SafeWindowCatalog::new(
         surfaces::TauriWindowCatalog::new(app.clone(), raw_windows, self_layout),
     ));
+    let notifier = std::sync::Arc::new(TauriNotifier {
+        app: app.clone(),
+        tray_mode: Mutex::new(None),
+        tray_tooltip: Mutex::new(None),
+        last_lang: Mutex::new(None),
+        capture_island_rect: Mutex::new(None),
+        last_island_state: Mutex::new(None),
+        last_dark: Mutex::new(None),
+        mode_island_active: AtomicBool::new(false),
+        last_mode_variant: Mutex::new(None),
+        taskbar_light_cache: Mutex::new(None),
+        last_state_meta: Mutex::new(None),
+    });
+    app.manage(notifier.clone());
     let ports = Ports {
         hotkeys: Box::new(TauriHotkeys { app: app.clone() }),
         probe: probe(),
         store: Box::new(store_worker),
-        notifier: Box::new(TauriNotifier {
-            app: app.clone(),
-            tray_mode: Mutex::new(None),
-            tray_tooltip: Mutex::new(None),
-            last_lang: Mutex::new(None),
-            capture_island_rect: Mutex::new(None),
-            last_island_state: Mutex::new(None),
-            last_dark: Mutex::new(None),
-            mode_island_active: AtomicBool::new(false),
-            last_mode_variant: Mutex::new(None),
-            taskbar_light_cache: Mutex::new(None),
-            last_state_meta: Mutex::new(None),
-        }),
+        notifier: Box::new(crate::notifier::SharedNotifier(notifier)),
         screen,
         windows,
         monitors,

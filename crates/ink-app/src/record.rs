@@ -172,6 +172,14 @@ enum RecDone {
     },
 }
 
+/// 녹화 워커 완료 반영 중 서비스 잠금 밖에서 발행할 UI·트레이 알림 묶음.
+#[derive(Clone, Debug, Default)]
+pub struct DeferredRecordEffects {
+    pub emit_state: bool,
+    pub islands: Vec<IslandEvent>,
+    pub record_frame: Option<Option<PhysRect>>,
+}
+
 /// 진행 중인 녹화 워커 작업이 끝날 때까지 잠금 밖에서 기다리는 핸들.
 #[derive(Clone)]
 pub struct RecordWaiter {
@@ -937,7 +945,9 @@ impl InkService {
             return;
         }
         self.rec.in_flight_temps.insert(temp.clone());
-        self.commit_recording_started(
+        let mut effects = DeferredRecordEffects::default();
+        self.commit_recording_started_with(
+            &mut effects,
             gen,
             target,
             temp,
@@ -955,9 +965,16 @@ impl InkService {
             warn,
             window_rect,
         );
+        self.apply_record_effects(effects);
     }
 
     fn handle_start_error(&mut self, e: &str) {
+        let mut effects = DeferredRecordEffects::default();
+        self.handle_start_error_with(&mut effects, e);
+        self.apply_record_effects(effects);
+    }
+
+    fn handle_start_error_with(&mut self, effects: &mut DeferredRecordEffects, e: &str) {
         log::warn!("recording start failed: {e}");
         self.rec.phase = RecPhase::Idle;
         self.rec.app = None;
@@ -967,13 +984,14 @@ impl InkService {
         let err_code = if e.starts_with(REC_UNSUPPORTED) { "unsupported" } else { "start_failed" };
         self.track_error("record", err_code);
         let text = if e.starts_with(REC_UNSUPPORTED) { self.t("island.record.unsupported") } else { self.t("island.record.startError") };
-        self.island(IslandEvent::new(IslandKind::Problem, text));
-        self.emit_state();
+        effects.islands.push(IslandEvent::new(IslandKind::Problem, text));
+        effects.emit_state = true;
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn commit_recording_started(
+    fn commit_recording_started_with(
         &mut self,
+        effects: &mut DeferredRecordEffects,
         gen: u64,
         target: RecTarget,
         temp: PathBuf,
@@ -1039,22 +1057,22 @@ impl InkService {
             // 사용자 실행 취소 기록(history)을 건드리지 않고 내부 플래그만 저장한 뒤 state 1회로 묶어 알린다.
             self.set_internal_bool_setting("record.firstHintDone", true);
         }
-        self.emit_state();
+        effects.emit_state = true;
         if let Some(update) = window_rect {
-            self.on_tracked_window_rect(update);
+            self.apply_tracked_window_rect(update, Some(effects));
         }
 
         if first_hint {
             let mut ev = self.record_island(0);
             ev.text = self.t("island.record.firstHint");
-            self.island(ev);
+            effects.islands.push(ev);
             self.rec.quiet_until = now + FIRST_HINT_MS;
         } else {
-            self.island(self.record_island(0));
+            effects.islands.push(self.record_island(0));
         }
         if mic_wanted && !mic_supported && !self.rec.mic_notice_done {
             self.rec.mic_notice_done = true;
-            self.island(IslandEvent::new(IslandKind::Info, self.t("island.record.micPending")).detail(self.t("island.record.videoOnly")));
+            effects.islands.push(IslandEvent::new(IslandKind::Info, self.t("island.record.micPending")).detail(self.t("island.record.videoOnly")));
             self.rec.quiet_until = self.rec.quiet_until.max(now + NOTICE_MS);
         } else if mic_wanted && mic_supported && mic_access != MicAccess::Granted {
             let mut ev = IslandEvent::new(IslandKind::Info, self.t("island.record.micDenied")).detail(self.t("island.record.videoOnly"));
@@ -1065,14 +1083,14 @@ impl InkService {
             if self.platform == Platform::Win {
                 ev = ev.button(&self.t("island.perm.openScreenBtn"), crate::ACTION_PERM_MIC, None);
             }
-            self.island(ev);
+            effects.islands.push(ev);
             self.rec.quiet_until = self.rec.quiet_until.max(now + NOTICE_MS);
         } else if mic_wanted && mic_supported && mic_access == MicAccess::Granted && !actual_mic {
-            self.island(IslandEvent::new(IslandKind::Info, self.t("island.record.micUnavailable")).detail(self.t("island.record.videoOnly")));
+            effects.islands.push(IslandEvent::new(IslandKind::Info, self.t("island.record.micUnavailable")).detail(self.t("island.record.videoOnly")));
             self.rec.quiet_until = self.rec.quiet_until.max(now + NOTICE_MS);
         }
         if let Some(m) = warn {
-            self.island(IslandEvent::new(IslandKind::Info, self.tp("island.record.lowDisk", m)));
+            effects.islands.push(IslandEvent::new(IslandKind::Info, self.tp("island.record.lowDisk", m)));
             self.rec.quiet_until = self.rec.quiet_until.max(now + NOTICE_MS);
         }
     }
@@ -1197,12 +1215,15 @@ impl InkService {
         if let Some(t) = &temp {
             self.rec.in_flight_temps.remove(t);
         }
-        self.commit_recording_finalized(gen, temp, result, keep_result, 0, (0, 0, 0), why, false);
+        let mut effects = DeferredRecordEffects::default();
+        self.commit_recording_finalized_with(&mut effects, gen, temp, result, keep_result, 0, (0, 0, 0), why, false);
+        self.apply_record_effects(effects);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn commit_recording_finalized(
+    fn commit_recording_finalized_with(
         &mut self,
+        effects: &mut DeferredRecordEffects,
         gen: u64,
         temp: Option<PathBuf>,
         result: Result<RecStats, String>,
@@ -1217,7 +1238,7 @@ impl InkService {
         }
         if from_worker && self.rec.active_gen == gen && self.rec.phase == RecPhase::Finalizing {
             self.rec.phase = RecPhase::Idle;
-            self.emit_state();
+            effects.emit_state = true;
         }
         if used_n > 0 && self.cap.save_day == day {
             self.cap.save_seq = self.cap.save_seq.max(used_n);
@@ -1229,11 +1250,11 @@ impl InkService {
             Some(w) => format!("{w} · {tail}"),
             None => tail,
         };
-        let emit_stop = |svc: &mut Self, ev: IslandEvent| {
+        let push_stop = |svc: &mut Self, effects: &mut DeferredRecordEffects, ev: IslandEvent| {
             if defer_on_resume {
                 svc.rec.pending_resume_island = Some(ev.clone().duration_ms(RESUME_REASON_ISLAND_MS));
             }
-            svc.island(ev);
+            effects.islands.push(ev);
         };
         let (stats, kr) = match (result, keep_result) {
             (Ok(stats), Some(kr)) => (stats, kr),
@@ -1242,7 +1263,11 @@ impl InkService {
                     log::warn!("recording finalize failed: {e}");
                 }
                 self.track_error("record", "finalize_failed");
-                emit_stop(self, IslandEvent::new(IslandKind::Problem, self.t("island.record.finalizeError")).detail(with_why(self.t("island.record.retryNextLaunch"))));
+                push_stop(
+                    self,
+                    effects,
+                    IslandEvent::new(IslandKind::Problem, self.t("island.record.finalizeError")).detail(with_why(self.t("island.record.retryNextLaunch"))),
+                );
                 return;
             }
         };
@@ -1258,12 +1283,16 @@ impl InkService {
                 let mut ev = IslandEvent::new(IslandKind::Result, title).variant("result").button(&self.t("island.action.openFolder"), "folder.open", None);
                 ev.value = Some(format!("{} · {}", recording::clock_label(stats.elapsed_ms), recording::size_label(stats.bytes)));
                 ev.detail = Some(with_why(f.name));
-                emit_stop(self, ev);
+                push_stop(self, effects, ev);
             }
             Err(e) => {
                 log::warn!("recording move failed: {e}");
                 self.track_error("record", "move_failed");
-                emit_stop(self, IslandEvent::new(IslandKind::Problem, self.t("island.record.moveError")).detail(with_why(self.t("island.record.retryNextLaunch"))));
+                push_stop(
+                    self,
+                    effects,
+                    IslandEvent::new(IslandKind::Problem, self.t("island.record.moveError")).detail(with_why(self.t("island.record.retryNextLaunch"))),
+                );
             }
         }
     }
@@ -1302,28 +1331,38 @@ impl InkService {
     }
 
     fn reset_recording(&mut self) {
-        self.rec.phase = RecPhase::Idle;
-        self.reset_recording_common();
+        let mut effects = DeferredRecordEffects::default();
+        self.reset_recording_with(&mut effects, false);
+        self.apply_record_effects(effects);
     }
 
     fn reset_recording_keeping_finalizing(&mut self) {
-        self.reset_recording_common();
+        let mut effects = DeferredRecordEffects::default();
+        self.reset_recording_with(&mut effects, true);
+        self.apply_record_effects(effects);
     }
 
-    fn reset_recording_common(&mut self) {
+    fn reset_recording_with(&mut self, effects: &mut DeferredRecordEffects, keep_finalizing: bool) {
+        if !keep_finalizing {
+            self.rec.phase = RecPhase::Idle;
+        }
         self.rec.target = None;
         self.rec.tracked_rect = None;
         self.rec.monitor_bounds = None;
         self.rec.last_stats = RecStats::default();
         if matches!(self.mode, Mode::Recording { .. }) {
             self.mode = Mode::Idle;
-            self.island(IslandEvent::new(IslandKind::End, ""));
+            effects.islands.push(IslandEvent::new(IslandKind::End, ""));
         }
-        self.emit_state();
+        effects.emit_state = true;
     }
 
     /// 창 추적 녹화 중 대상 창의 화면 자리 변화(`Some(rect)` = 표시/이동, `None` = 최소화·다른 데스크톱/Space로 숨김).
     pub fn on_tracked_window_rect(&mut self, rect: Option<PhysRect>) {
+        self.apply_tracked_window_rect(rect, None);
+    }
+
+    fn apply_tracked_window_rect(&mut self, rect: Option<PhysRect>, effects: Option<&mut DeferredRecordEffects>) {
         if self.rec.phase != RecPhase::Recording || !matches!(self.rec.target, Some(RecTarget::Window { .. })) {
             return;
         }
@@ -1331,7 +1370,11 @@ impl InkService {
             return;
         }
         self.rec.tracked_rect = Some(rect);
-        self.ports.notifier.record_frame(rect);
+        if let Some(eff) = effects {
+            eff.record_frame = Some(rect);
+        } else {
+            self.ports.notifier.record_frame(rect);
+        }
     }
 
     /// 녹화 파일 이름 스냅숏(잠금 안에서 순번 힌트만 예약, 디스크 조회는 워커에서 수행).
@@ -1399,23 +1442,40 @@ impl InkService {
         }
     }
 
-    /// 비동기 녹화 워커에서 완료된 결과를 꺼내 서비스 상태에 반영한다.
-    pub fn poll_record_worker(&mut self) -> bool {
-        let mut drained = Vec::new();
-        if let Some(w) = &self.rec.worker {
-            while let Ok(done) = w.done_rx.try_recv() {
-                drained.push(done);
-            }
+    /// 비동기 녹화 워커에서 완료된 결과 1건을 꺼내 상태만 반영하고, 알림 묶음을 돌려준다.
+    /// 채널에 남은 완료 건이 있으면 다음 틱이 이어서 거두도록 티커를 깨운다.
+    pub fn poll_record_worker_effects(&mut self) -> Option<DeferredRecordEffects> {
+        let done = self.rec.worker.as_ref()?.done_rx.try_recv().ok()?;
+        self.rec.pending_jobs = self.rec.pending_jobs.saturating_sub(1);
+        self.rec.consumed_jobs = self.rec.consumed_jobs.saturating_add(1);
+        if self.has_ready_async_work() {
+            self.wake_ticker();
         }
-        if drained.is_empty() {
-            return false;
-        }
-        for done in drained {
-            self.rec.pending_jobs = self.rec.pending_jobs.saturating_sub(1);
-            self.rec.consumed_jobs = self.rec.consumed_jobs.saturating_add(1);
-            match done {
-                RecDone::Prepared => {}
-                RecDone::Started {
+        let mut effects = DeferredRecordEffects::default();
+        match done {
+            RecDone::Prepared => {}
+            RecDone::Started {
+                gen,
+                target,
+                temp,
+                layout_bounds,
+                w,
+                h,
+                fps,
+                rec_quality,
+                rec_max_res,
+                capture_cursor,
+                mic_wanted,
+                mic_supported,
+                mic_access,
+                actual_mic,
+                warn,
+                window_rect,
+            } => {
+                self.rec.cached_mic_supported = mic_supported;
+                self.rec.cached_mic_access = mic_access;
+                self.commit_recording_started_with(
+                    &mut effects,
                     gen,
                     target,
                     temp,
@@ -1432,96 +1492,97 @@ impl InkService {
                     actual_mic,
                     warn,
                     window_rect,
-                } => {
-                    self.rec.cached_mic_supported = mic_supported;
-                    self.rec.cached_mic_access = mic_access;
-                    self.commit_recording_started(
-                        gen,
-                        target,
-                        temp,
-                        layout_bounds,
-                        w,
-                        h,
-                        fps,
-                        rec_quality,
-                        rec_max_res,
-                        capture_cursor,
-                        mic_wanted,
-                        mic_supported,
-                        mic_access,
-                        actual_mic,
-                        warn,
-                        window_rect,
-                    );
-                }
-                RecDone::StartCancelled { gen, temp } => {
-                    self.rec.in_flight_temps.remove(&temp);
-                    if self.rec.active_gen == gen {
-                        let kind = self.rec.pending_start_cancel.take();
-                        self.rec.temp = None;
-                        self.rec.app = None;
-                        self.rec.start_cancel = None;
-                        self.reset_recording();
-                        match kind {
-                            Some(StartCancelKind::Discard) => {
-                                self.track(crate::ports::TelemetryEvent::activity("record_discarded", Some("record")));
-                                self.island(IslandEvent::new(IslandKind::Info, self.t("island.record.discarded")));
-                            }
-                            Some(StartCancelKind::Stop(Some(why))) => {
-                                let msg = self.t(why.key());
-                                let ev = IslandEvent::new(IslandKind::Info, msg);
-                                if matches!(why, StopReason::Lock | StopReason::Suspend) || self.rec.screen_locked {
-                                    self.rec.pending_resume_island = Some(ev.clone().duration_ms(RESUME_REASON_ISLAND_MS));
-                                }
-                                self.island(ev);
-                            }
-                            _ => {}
+                );
+            }
+            RecDone::StartCancelled { gen, temp } => {
+                self.rec.in_flight_temps.remove(&temp);
+                if self.rec.active_gen == gen {
+                    let kind = self.rec.pending_start_cancel.take();
+                    self.rec.temp = None;
+                    self.rec.app = None;
+                    self.rec.start_cancel = None;
+                    self.reset_recording_with(&mut effects, false);
+                    match kind {
+                        Some(StartCancelKind::Discard) => {
+                            self.track(crate::ports::TelemetryEvent::activity("record_discarded", Some("record")));
+                            effects.islands.push(IslandEvent::new(IslandKind::Info, self.t("island.record.discarded")));
                         }
+                        Some(StartCancelKind::Stop(Some(why))) => {
+                            let msg = self.t(why.key());
+                            let ev = IslandEvent::new(IslandKind::Info, msg);
+                            if matches!(why, StopReason::Lock | StopReason::Suspend) || self.rec.screen_locked {
+                                self.rec.pending_resume_island = Some(ev.clone().duration_ms(RESUME_REASON_ISLAND_MS));
+                            }
+                            effects.islands.push(ev);
+                        }
+                        _ => {}
                     }
-                }
-                RecDone::StartFailed { gen, temp, error } => {
-                    self.rec.in_flight_temps.remove(&temp);
-                    if self.rec.active_gen == gen {
-                        self.handle_start_error(&error);
-                    }
-                }
-                RecDone::Finalized {
-                    gen,
-                    temp,
-                    stop_result,
-                    keep_result,
-                    used_n,
-                    day,
-                    why,
-                } => {
-                    self.commit_recording_finalized(gen, temp, stop_result, keep_result, used_n, day, why, true);
-                }
-                RecDone::Aborted { gen, temp } => {
-                    if let Some(t) = temp {
-                        self.rec.in_flight_temps.remove(&t);
-                    }
-                    if self.rec.active_gen == gen && self.rec.phase == RecPhase::Finalizing {
-                        self.rec.phase = RecPhase::Idle;
-                        self.emit_state();
-                    }
-                    self.track(crate::ports::TelemetryEvent::activity("record_discarded", Some("record")));
-                    self.island(IslandEvent::new(IslandKind::Info, self.t("island.record.discarded")));
-                }
-                RecDone::Recovered {
-                    keep,
-                    done,
-                    failed,
-                    max_n,
-                    day,
-                } => {
-                    self.rec.recovering_leftovers = false;
-                    if max_n > 0 && self.cap.save_day == day {
-                        self.cap.save_seq = self.cap.save_seq.max(max_n);
-                    }
-                    self.commit_recover_leftovers(keep, done, failed);
                 }
             }
+            RecDone::StartFailed { gen, temp, error } => {
+                self.rec.in_flight_temps.remove(&temp);
+                if self.rec.active_gen == gen {
+                    self.handle_start_error_with(&mut effects, &error);
+                }
+            }
+            RecDone::Finalized {
+                gen,
+                temp,
+                stop_result,
+                keep_result,
+                used_n,
+                day,
+                why,
+            } => {
+                self.commit_recording_finalized_with(&mut effects, gen, temp, stop_result, keep_result, used_n, day, why, true);
+            }
+            RecDone::Aborted { gen, temp } => {
+                if let Some(t) = temp {
+                    self.rec.in_flight_temps.remove(&t);
+                }
+                if self.rec.active_gen == gen && self.rec.phase == RecPhase::Finalizing {
+                    self.rec.phase = RecPhase::Idle;
+                    effects.emit_state = true;
+                }
+                self.track(crate::ports::TelemetryEvent::activity("record_discarded", Some("record")));
+                effects.islands.push(IslandEvent::new(IslandKind::Info, self.t("island.record.discarded")));
+            }
+            RecDone::Recovered {
+                keep,
+                done,
+                failed,
+                max_n,
+                day,
+            } => {
+                self.rec.recovering_leftovers = false;
+                if max_n > 0 && self.cap.save_day == day {
+                    self.cap.save_seq = self.cap.save_seq.max(max_n);
+                }
+                self.commit_recover_leftovers_with(&mut effects, keep, done, failed);
+            }
         }
+        Some(effects)
+    }
+
+    /// `poll_record_worker_effects`가 모은 알림을 발행한다.
+    pub fn apply_record_effects(&self, effects: DeferredRecordEffects) {
+        if effects.emit_state {
+            self.emit_state();
+        }
+        if let Some(rect) = effects.record_frame {
+            self.ports.notifier.record_frame(rect);
+        }
+        for ev in effects.islands {
+            self.island(ev);
+        }
+    }
+
+    /// 비동기 녹화 워커에서 완료된 결과 1건을 꺼내 서비스 상태와 알림에 반영한다.
+    pub fn poll_record_worker(&mut self) -> bool {
+        let Some(effects) = self.poll_record_worker_effects() else {
+            return false;
+        };
+        self.apply_record_effects(effects);
         true
     }
 
@@ -1674,6 +1735,12 @@ impl InkService {
     }
 
     fn commit_recover_leftovers(&mut self, keep: bool, done: usize, failed: usize) {
+        let mut effects = DeferredRecordEffects::default();
+        self.commit_recover_leftovers_with(&mut effects, keep, done, failed);
+        self.apply_record_effects(effects);
+    }
+
+    fn commit_recover_leftovers_with(&mut self, effects: &mut DeferredRecordEffects, keep: bool, done: usize, failed: usize) {
         if done > 0 {
             self.track(
                 crate::ports::TelemetryEvent::activity("record_recovered", Some("record"))
@@ -1692,6 +1759,6 @@ impl InkService {
             }
             (false, _) => IslandEvent::new(IslandKind::Info, self.t("island.record.unfinishedDeleted")),
         };
-        self.island(ev);
+        effects.islands.push(ev);
     }
 }

@@ -17,6 +17,7 @@ pub mod ports;
 mod quick;
 mod recent;
 pub mod record;
+pub use record::DeferredRecordEffects;
 pub mod service;
 pub mod state;
 pub mod topmost;

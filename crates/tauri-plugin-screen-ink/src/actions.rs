@@ -30,7 +30,7 @@ use tauri::Emitter;
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
-/// 비동기 녹화 워커가 끝나면 메인 스레드에서 결과를 즉시 반영한다.
+/// 비동기 녹화 워커가 끝나면 메인 스레드에서 상태를 반영하고 알림은 잠금 밖에서 발행한다.
 fn spawn_record_poll<R: Runtime>(app: &AppHandle<R>, waiter: Option<ink_app::record::RecordWaiter>) {
     let Some(waiter) = waiter else { return };
     let h = app.clone();
@@ -38,8 +38,26 @@ fn spawn_record_poll<R: Runtime>(app: &AppHandle<R>, waiter: Option<ink_app::rec
         let _ = tauri::async_runtime::spawn_blocking(move || waiter.wait_timeout(Duration::from_secs(30))).await;
         let app_main = h.clone();
         let _ = h.run_on_main_thread(move || {
-            if let Some(ink) = app_main.try_state::<Ink>() {
-                ink.lock().poll_record_worker();
+            let (effects, snapshot) = {
+                let Some(ink) = app_main.try_state::<Ink>() else { return };
+                let mut s = ink.lock();
+                let effects = s.poll_record_worker_effects();
+                let snapshot = effects.as_ref().filter(|e| e.emit_state).map(|_| s.state());
+                (effects, snapshot)
+            };
+            if let Some(effects) = effects {
+                if let Some(notifier) = app_main.try_state::<std::sync::Arc<crate::notifier::TauriNotifier<R>>>() {
+                    use ink_app::Notifier;
+                    if let Some(ref st) = snapshot {
+                        notifier.state(st);
+                    }
+                    if let Some(rect) = effects.record_frame {
+                        notifier.record_frame(rect);
+                    }
+                    for ev in &effects.islands {
+                        notifier.island(ev);
+                    }
+                }
             }
         });
     });

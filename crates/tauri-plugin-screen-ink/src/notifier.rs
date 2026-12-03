@@ -683,6 +683,54 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
     }
 }
 
+/// `TauriNotifier`를 앱 상태와 서비스 포트가 함께 공유해 잠금 밖 알림 발행에 쓴다.
+pub(crate) struct SharedNotifier<R: Runtime>(pub std::sync::Arc<TauriNotifier<R>>);
+
+impl<R: Runtime> Notifier for SharedNotifier<R> {
+    fn state(&self, state: &InkState) {
+        self.0.state(state);
+    }
+    fn island(&self, event: &IslandEvent) {
+        self.0.island(event);
+    }
+    fn capture(&self, view: &ink_app::CaptureView) {
+        self.0.capture(view);
+    }
+    fn capture_gesture(&self, monitor_id: Option<u32>, gesture: &ink_app::state::CaptureGestureContext) {
+        self.0.capture_gesture(monitor_id, gesture);
+    }
+    fn capture_command(&self, session: u64, monitor_id: u32, command: &str) {
+        self.0.capture_command(session, monitor_id, command);
+    }
+    fn draw(&self, session: &ink_app::DrawSession) {
+        self.0.draw(session);
+    }
+    fn draw_command(&self, session: u64, command: &str) {
+        self.0.draw_command(session, command);
+    }
+    fn zoom(&self, state: Option<&ink_app::LiveZoomState>) {
+        self.0.zoom(state);
+    }
+    fn record_frame(&self, rect: Option<ink_domain::geometry::PhysRect>) {
+        self.0.record_frame(rect);
+    }
+    fn capture_toast(&self, event: Option<&ink_app::CaptureToastEvent>) {
+        self.0.capture_toast(event);
+    }
+    fn play_shutter_sound(&self) {
+        self.0.play_shutter_sound();
+    }
+    fn spawn_rect_render(
+        &self,
+        job: ink_app::capture::RectRenderJob,
+    ) -> Result<(), ink_app::capture::RectRenderJob> {
+        self.0.spawn_rect_render(job)
+    }
+    fn spawn_image_save(&self, ticket: ink_app::ImageSaveTicket) -> bool {
+        self.0.spawn_image_save(ticket)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
