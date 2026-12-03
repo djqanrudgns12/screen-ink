@@ -1323,9 +1323,12 @@ fn 사각형_확정은_4k_원본을_두_번_이내로_훑고_픽셀을_보존한
     let mut app = service(&world);
     let thumb_store = app.recent_thumb_store();
     app.on_hotkey("region");
+    // 계수는 현재 스레드에 한정된다. 렌더·축소를 워커로 옮기면 그 스레드의 계수를 전달해야 한다.
     capture_metrics::take_passes();
+    capture_metrics::take_crop_pixels();
     confirm_region(&mut app);
     let passes = capture_metrics::take_passes();
+    let (copied, alpha_filled) = capture_metrics::take_crop_pixels();
     let desk = world.desk.0.lock().unwrap();
     assert_eq!(desk.images, [(w, h)]);
     let mut expected = (*pixels).clone();
@@ -1343,7 +1346,10 @@ fn 사각형_확정은_4k_원본을_두_번_이내로_훑고_픽셀을_보존한
         format!("ink://localhost/recent/{}", recent[0].id)
     );
     assert!(thumb_store.bmp(recent[0].id).unwrap() == ink_domain::bmp::encode(tw, th, &tray));
-    assert!(passes <= 2, "4K 원본 순회 {passes}회");
+    assert_eq!(passes, 2, "원본 자르기와 미리보기 축소");
+    let area = (w * h) as usize;
+    assert_eq!(copied, area, "원본 화소마다 한 번 복사");
+    assert_eq!(alpha_filled, area, "출력 화소마다 한 번 알파 채우기");
 }
 
 /// 실제 확정과 같은 잠금 구간을 재고 클립보드 작업은 잠금을 놓은 뒤 실행한다.
@@ -1413,7 +1419,11 @@ fn 창을_다시_찍으면_대기_중인_지연_촬영을_취소한다() {
     app.start_quick("delay");
     let pending = app.delay_pending().unwrap();
     app.repeat_capture(None);
-    assert_eq!(app.delay_pending(), Some(pending), "창이 사라지면 지연 촬영을 유지");
+    assert_eq!(
+        app.delay_pending(),
+        Some(pending),
+        "창이 사라지면 지연 촬영을 유지"
+    );
     assert_eq!(world.screen.0.lock().unwrap().window_captures, [1, 1]);
 }
 
@@ -1426,7 +1436,11 @@ fn 스크롤을_다시_찍으면_지연_촬영을_취소하고_취소키를_다�
     let pending = app.delay_pending().unwrap();
     world.screen.0.lock().unwrap().layout.monitors[0].bounds.x += 1;
     app.repeat_capture(None);
-    assert_eq!(app.delay_pending(), Some(pending), "화면 배치가 달라지면 지연 촬영을 유지");
+    assert_eq!(
+        app.delay_pending(),
+        Some(pending),
+        "화면 배치가 달라지면 지연 촬영을 유지"
+    );
     world.screen.0.lock().unwrap().layout.monitors[0].bounds.x -= 1;
     app.repeat_capture(None);
     assert!(app.delay_pending().is_none());

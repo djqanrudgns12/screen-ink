@@ -181,12 +181,12 @@ impl InkService {
             RepeatTarget::QuickScreen => self.capture_quick_screen(),
             RepeatTarget::ActiveWindow { quick_policy } => self.capture_active_window_with(fallback_handle, quick_policy),
             RepeatTarget::Window { handle, pid, quick_policy } => {
-                self.cancel_delay_quiet();
                 self.end_zoom_settled();
                 self.end_capture();
                 self.end_draw_for_switch();
                 let layout = self.ports.monitors.layout();
                 if let Some(window) = self.current_windows(&layout).into_iter().find(|w| w.handle == handle && w.pid == pid) {
+                    self.cancel_delay_quiet();
                     self.shoot_window_with(window, false, quick_policy, CaptureToastSource::WindowPick);
                 } else {
                     self.island(IslandEvent::new(IslandKind::Info, self.t("island.window.none")));
@@ -204,7 +204,6 @@ impl InkService {
                 self.capture_shape_now(rect, current, quick_policy, source, polygon);
             }
             RepeatTarget::Scroll { rect, layout } => {
-                self.cancel_delay_quiet();
                 let current = self.ports.monitors.layout();
                 if layout != current.fingerprint() {
                     self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.displayChanged")));
@@ -317,6 +316,7 @@ impl InkService {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.scrollNoMovement")));
             return;
         }
+        self.cancel_delay_quiet();
         let step_hint = self.ports.monitors.scroll_step_px(&monitor);
         self.cap.scroll = Some(ScrollSession {
             rect,
@@ -516,7 +516,16 @@ impl InkService {
         let image = session.stitcher.into_image();
         self.cap.repeat = Some(RepeatTarget::Scroll { rect: session.rect, layout: session.layout });
         // 결과 높이는 영역보다 크다. rect는 배율·모니터 판정용(영역 위치)으로만 쓴다 — 판서로 넘기기는 없다.
-        self.deliver_rect(session.rect, (w, h, image, session.app), false, false, CaptureToastSource::Scroll, None, incomplete);
+        self.deliver_rect(
+            session.rect,
+            (w, h, image, session.app),
+            false,
+            false,
+            CaptureToastSource::Scroll,
+            None,
+            incomplete,
+            false,
+        );
     }
 }
 

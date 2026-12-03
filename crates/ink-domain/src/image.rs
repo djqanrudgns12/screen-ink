@@ -10,6 +10,8 @@ pub mod capture_metrics {
 
     thread_local! {
         static PASSES: Cell<usize> = const { Cell::new(0) };
+        static COPIED_PIXELS: Cell<usize> = const { Cell::new(0) };
+        static OPAQUE_PIXELS: Cell<usize> = const { Cell::new(0) };
     }
 
     pub(super) fn visit(bytes: usize) {
@@ -20,6 +22,21 @@ pub mod capture_metrics {
 
     pub fn take_passes() -> usize {
         PASSES.with(|passes| passes.replace(0))
+    }
+
+    pub(super) fn copied(pixels: usize) {
+        COPIED_PIXELS.with(|n| n.set(n.get() + pixels));
+    }
+
+    pub(super) fn filled_alpha(pixels: usize) {
+        OPAQUE_PIXELS.with(|n| n.set(n.get() + pixels));
+    }
+
+    pub fn take_crop_pixels() -> (usize, usize) {
+        (
+            COPIED_PIXELS.with(|n| n.replace(0)),
+            OPAQUE_PIXELS.with(|n| n.replace(0)),
+        )
     }
 }
 
@@ -40,7 +57,7 @@ pub fn crop(frames: &[FrameRef], r: PhysRect) -> (u32, u32, Vec<u8>) {
     };
     #[cfg(feature = "capture-metrics")]
     capture_metrics::visit(total_bytes);
-    let mut out = Vec::with_capacity(total_bytes);
+    let mut out = vec![0; total_bytes];
     if total_bytes == 0 {
         return (w as u32, h as u32, out);
     }
@@ -57,7 +74,7 @@ pub fn crop(frames: &[FrameRef], r: PhysRect) -> (u32, u32, Vec<u8>) {
     edges.sort_unstable();
     edges.dedup();
     let mut rows = Vec::with_capacity(parts.len());
-    for y in r.y..r.bottom() {
+    for (y, output) in (r.y..r.bottom()).zip(out.chunks_exact_mut(w * 4)) {
         rows.clear();
         for &(frame, part) in &parts {
             if y < part.y || y >= part.bottom() {
@@ -82,18 +99,24 @@ pub fn crop(frames: &[FrameRef], r: PhysRect) -> (u32, u32, Vec<u8>) {
         }
         for span in edges.windows(2) {
             let x = span[0];
-            let len = (span[1] - x) as usize;
+            let len = (span[1] - x) as usize * 4;
+            let offset = (x - r.x) as usize * 4;
+            let dst = &mut output[offset..offset + len];
             if let Some(&(part, row)) = rows
                 .iter()
                 .rev()
                 .find(|(part, _)| x >= part.x && x < part.right())
             {
                 let start = (x - part.x) as usize * 4;
-                let pixels = row[start..start + len * 4].chunks_exact(4);
-                out.extend(pixels.flat_map(|p| [p[0], p[1], p[2], 255]));
-            } else {
-                out.extend((0..len).flat_map(|_| [0, 0, 0, 255]));
+                dst.copy_from_slice(&row[start..start + len]);
+                #[cfg(feature = "capture-metrics")]
+                capture_metrics::copied(dst.len() / 4);
             }
+            for pixel in dst.chunks_exact_mut(4) {
+                pixel[3] = 255;
+            }
+            #[cfg(feature = "capture-metrics")]
+            capture_metrics::filled_alpha(dst.len() / 4);
         }
     }
     (w as u32, h as u32, out)
@@ -1269,6 +1292,46 @@ pub fn thumbnail(w: u32, h: u32, bgra: &[u8], max_w: u32, max_h: u32) -> (u32, u
         return (0, 0, Vec::new());
     };
     let mut out = vec![0u8; dst_bytes];
+    // 여러 행을 줄일 때에는 연속된 메모리에서 열 합을 먼저 구한다.
+    // 한 열이 u16에 들어가는 범위이며, 채널 평균은 마지막에 한 번만 나눈다.
+    let max_rows = h.div_ceil(th);
+    let max_area = u64::from(max_rows) * u64::from(w.div_ceil(tw));
+    if h / th >= 2 && max_rows <= u32::from(u16::MAX) / 255 && max_area <= u64::from(u32::MAX / 255)
+    {
+        let stride = w as usize * 4;
+        let columns: Vec<_> = (0..tw as usize)
+            .map(|x| {
+                (
+                    x * w as usize / tw as usize,
+                    (x + 1) * w as usize / tw as usize,
+                )
+            })
+            .collect();
+        let mut sums = vec![0u16; stride];
+        for (ty, dest) in out.chunks_exact_mut(tw as usize * 4).enumerate() {
+            let top = ty * h as usize / th as usize;
+            let bottom = (ty + 1) * h as usize / th as usize;
+            sums.fill(0);
+            for row in bgra[top * stride..bottom * stride].chunks_exact(stride) {
+                for (sum, &channel) in sums.iter_mut().zip(row) {
+                    *sum += u16::from(channel);
+                }
+            }
+            for (&(left, right), pixel) in columns.iter().zip(dest.chunks_exact_mut(4)) {
+                let mut total = [0u32; 4];
+                for column in sums[left * 4..right * 4].chunks_exact(4) {
+                    for (channel, &value) in total.iter_mut().zip(column) {
+                        *channel += u32::from(value);
+                    }
+                }
+                let count = ((bottom - top) * (right - left)) as u32;
+                for (channel, sum) in pixel.iter_mut().zip(total) {
+                    *channel = (sum / count) as u8;
+                }
+            }
+        }
+        return (tw, th, out);
+    }
     for ty in 0..th {
         let (y0, y1) = ((ty * h / th) as usize, (((ty + 1) * h / th).max(ty * h / th + 1)) as usize);
         let y_end = y1.min(h as usize);
@@ -1586,6 +1649,31 @@ mod tests {
     }
 
     #[test]
+    fn 행을_묶어_줄인_썸네일은_모든_채널의_상자_평균과_같다() {
+        for (w, h, max_w, max_h) in [(37, 23, 6, 4), (3, 514, 1, 2), (4, 516, 1, 2)] {
+            let src: Vec<u8> = (0..w * h * 4).map(|i| (255 - i % 13) as u8).collect();
+            let (tw, th, result) = thumbnail(w, h, &src, max_w, max_h);
+            for y in 0..th {
+                for x in 0..tw {
+                    let mut sum = [0u64; 4];
+                    let mut count = 0;
+                    for sy in y * h / th..(y + 1) * h / th {
+                        for sx in x * w / tw..(x + 1) * w / tw {
+                            let i = ((sy * w + sx) * 4) as usize;
+                            for c in 0..4 {
+                                sum[c] += u64::from(src[i + c]);
+                            }
+                            count += 1;
+                        }
+                    }
+                    let i = ((y * tw + x) * 4) as usize;
+                    assert_eq!(result[i..i + 4], sum.map(|v| (v / count) as u8));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn 썸네일은_비율을_지키고_평균색() {
         let img = solid(400, 100, 0, 0, 200);
         let (w, h, t) = thumbnail(400, 100, &img, 120, 48);
@@ -1745,6 +1833,8 @@ const BGRA_ALPHA_MASK_U64: u64 = 0xFF00_0000_FF00_0000;
 
 /// 알파를 모두 255로(창 그림의 반투명 배경을 지우고 귀만 깎기 전에 — 사용자 결정: 귀만 투명).
 pub fn make_opaque(bgra: &mut [u8]) {
+    #[cfg(feature = "capture-metrics")]
+    capture_metrics::filled_alpha(bgra.len() / 4);
     for px in bgra.chunks_exact_mut(4) {
         let v = u32::from_le_bytes([px[0], px[1], px[2], px[3]]) | 0xFF00_0000;
         px.copy_from_slice(&v.to_le_bytes());

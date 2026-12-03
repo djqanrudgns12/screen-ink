@@ -1969,6 +1969,7 @@ impl InkService {
             self.write_case(rect);
         }
         let Some((w, h, mut px, app)) = self.render_rect(rect) else { return };
+        let masked = polygon.is_some();
         if let Some(points) = polygon.as_ref() {
             image::mask_polygon(&mut px, rect, points);
             if px.chunks_exact(4).all(|p| p[3] == 0) {
@@ -1989,7 +1990,16 @@ impl InkService {
                 _ => RepeatTarget::Region { rect, layout: snap.layout.fingerprint(), source, quick_policy, polygon },
             });
         }
-        self.deliver_rect(rect, (w, h, px, app), save, quick_policy, source, save_opts, false);
+        self.deliver_rect(
+            rect,
+            (w, h, px, app),
+            save,
+            quick_policy,
+            source,
+            save_opts,
+            false,
+            masked,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2002,10 +2012,11 @@ impl InkService {
         source: CaptureToastSource,
         save_opts: Option<SaveImageOverride>,
         partial: bool,
+        masked: bool,
     ) {
         let (w, h, px, app) = rendered;
         // crop과 스크롤 프레임은 불투명하다. 자유형 마스크만 알파를 바꾼다.
-        let (uniform_rgb, has_alpha) = if source == CaptureToastSource::Freehand {
+        let (uniform_rgb, has_alpha) = if masked {
             let scan = image::scan_bgra(w, h, &px);
             (scan.uniform_rgb, scan.has_alpha)
         } else {
@@ -2379,10 +2390,9 @@ impl InkService {
         if !op.matches_response(ticket.epoch, ticket.seq) {
             return false;
         }
-        let expired = op.is_expired(self.clock_ms());
         self.cap.pin_read_inflight = None;
 
-        if expired || self.cap.pin_epoch != ticket.epoch {
+        if self.cap.pin_epoch != ticket.epoch {
             return false;
         }
         if matches!(self.mode, Mode::Capture { .. } | Mode::Draw { .. }) {
