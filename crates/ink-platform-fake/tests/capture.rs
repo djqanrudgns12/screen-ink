@@ -1272,3 +1272,90 @@ fn 다른_창의_호버와_늦은_놓기는_살아_있는_누름을_끝내지_�
     send(&mut app, 601, 0, 4, Some(11), down(100));
     assert_eq!(rx.try_iter().collect::<Vec<_>>(), [(1, 3, None), (0, 4, Some(3))], "버린 놓기의 다음 순번도 즉시 처리");
 }
+
+#[test]
+fn 사각형_확정은_4k_원본을_두_번_이내로_훑고_픽셀을_보존한다() {
+    use ink_domain::image::{capture_metrics, thumbnail};
+    use std::sync::Arc;
+
+    let world = FakeWorld::new();
+    let (w, h) = (3840, 2160);
+    let bounds = PhysRect::new(0, 0, w as i32, h as i32);
+    let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            pixels.extend_from_slice(&[x as u8, y as u8, (x ^ y) as u8, 0]);
+        }
+    }
+    let pixels = Arc::new(pixels);
+    {
+        let mut screen = world.screen.0.lock().unwrap();
+        screen.layout.monitors.truncate(1);
+        screen.layout.monitors[0].bounds = bounds;
+        screen.layout.monitors[0].work = bounds;
+        screen.frames = Some(vec![ink_app::Frame { monitor_id: 0, width: w, height: h, bgra: pixels.clone() }]);
+    }
+    let mut app = service(&world);
+    app.on_hotkey("region");
+    capture_metrics::take_passes();
+    app.capture_input(ink_app::CaptureInput::Key {
+        key: "Enter".into(), code: "Enter".into(), ctrl: false, shift: false, alt: false, meta: false,
+    });
+    let passes = capture_metrics::take_passes();
+    let desk = world.desk.0.lock().unwrap();
+    assert_eq!(desk.images, [(w, h)]);
+    let mut expected = (*pixels).clone();
+    for alpha in expected[3..].iter_mut().step_by(4) {
+        *alpha = 255;
+    }
+    assert!(desk.image_bgra[0] == expected);
+    let (pw, ph, preview) = thumbnail(w, h, &expected, 560, 360);
+    let (tw, th, tray) = thumbnail(pw, ph, &preview, 96, 96);
+    let recent = app.state().recent_captures;
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].thumb_url, format!("ink://localhost/recent/{}", recent[0].id));
+    assert!(app.recent_thumbnail(recent[0].id).unwrap() == ink_domain::bmp::encode(tw, th, &tray));
+    assert!(passes <= 2, "4K 원본 순회 {passes}회");
+}
+
+#[test]
+fn 창을_다시_찍으면_대기_중인_지연_촬영을_취소한다() {
+    let world = FakeWorld::new();
+    let mut app = service(&world);
+    app.start_capture(CaptureKind::Window);
+    app.capture_input(ink_app::CaptureInput::Down { x: 200, y: 200, button: 0 });
+    app.capture_input(ink_app::CaptureInput::Up { x: 200, y: 200, button: 0 });
+    app.start_quick("delay");
+    assert!(app.delay_pending().is_some());
+    app.repeat_capture(None);
+    assert!(app.delay_pending().is_none());
+    assert!(!world.is_registered("Escape") && !world.is_registered("Esc"));
+}
+
+#[test]
+fn 스크롤을_다시_찍으면_지연_촬영을_취소하고_취소키를_다시_잡는다() {
+    let (world, mut app, _) = scroll_world();
+    run_scroll(&world, &mut app, 10);
+    app.start_quick("delay");
+    assert!(app.delay_pending().is_some());
+    app.repeat_capture(None);
+    assert!(app.delay_pending().is_none());
+    assert!(world.is_registered("Escape") || world.is_registered("Esc"));
+    app.cancel_scroll_capture();
+    assert!(!world.is_registered("Escape") && !world.is_registered("Esc"));
+}
+
+#[test]
+fn 핀_읽기_응답이_없으면_5초_뒤_새_요청만_받는다() {
+    let world = FakeWorld::new();
+    let mut app = service(&world);
+    let start = Instant::now();
+    let HotkeyOutcome::PinFromClipboard(old) = app.request_clipboard_pin(start) else { panic!("첫 요청") };
+    assert_eq!(app.request_clipboard_pin(start + Duration::from_millis(4999)), HotkeyOutcome::Pin);
+    let HotkeyOutcome::PinFromClipboard(new) = app.request_clipboard_pin(start + Duration::from_secs(5)) else {
+        panic!("만료 뒤 새 요청");
+    };
+    let color = ink_domain::pin::parse_color("#123456").unwrap();
+    assert!(!app.commit_clipboard_pin(old, ink_app::ClipboardPinRead::Color(color.clone())));
+    assert!(app.commit_clipboard_pin(new, ink_app::ClipboardPinRead::Color(color)));
+}

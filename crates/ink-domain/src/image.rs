@@ -3,6 +3,26 @@
 
 use crate::geometry::{PhysPoint, PhysRect};
 
+/// 큰 원본을 순회하는 연산 수. 캡처 통합 시험에서만 활성화한다.
+#[cfg(feature = "capture-metrics")]
+pub mod capture_metrics {
+    use std::cell::Cell;
+
+    thread_local! {
+        static PASSES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn visit(bytes: usize) {
+        if bytes >= 4_000_000 {
+            PASSES.with(|passes| passes.set(passes.get() + 1));
+        }
+    }
+
+    pub fn take_passes() -> usize {
+        PASSES.with(|passes| passes.replace(0))
+    }
+}
+
 /// 모니터 한 장(가상 화면 물리 px 경계 + 픽셀).
 #[derive(Clone, Copy)]
 pub struct FrameRef<'a> {
@@ -18,6 +38,8 @@ pub fn crop(frames: &[FrameRef], r: PhysRect) -> (u32, u32, Vec<u8>) {
     let Some(total_bytes) = w.checked_mul(h).and_then(|px| px.checked_mul(4)) else {
         return (0, 0, Vec::new());
     };
+    #[cfg(feature = "capture-metrics")]
+    capture_metrics::visit(total_bytes);
     let mut out = vec![0u8; total_bytes];
     for px in out.chunks_exact_mut(4) {
         px[3] = 255;
@@ -1203,6 +1225,8 @@ pub fn alpha_from_two(black: &[u8], white: &[u8]) -> Vec<u8> {
 
 /// 상자 필터로 `max_w×max_h` 안에 들어가게 줄인다(키우지는 않음).
 pub fn thumbnail(w: u32, h: u32, bgra: &[u8], max_w: u32, max_h: u32) -> (u32, u32, Vec<u8>) {
+    #[cfg(feature = "capture-metrics")]
+    capture_metrics::visit(bgra.len());
     if w == 0 || h == 0 || max_w == 0 || max_h == 0 {
         return (0, 0, Vec::new());
     }
@@ -1266,6 +1290,8 @@ pub struct ImageScan {
 /// 단일 패스로 단색 여부와 투명 픽셀 존재 여부를 함께 판정한다.
 /// 비단색(`!is_uniform`)과 투명도 존재(`has_alpha`)가 모두 확정되는 즉시 조기 종료(`break`)한다.
 pub fn scan_bgra(w: u32, h: u32, bgra: &[u8]) -> ImageScan {
+    #[cfg(feature = "capture-metrics")]
+    capture_metrics::visit(bgra.len());
     let Some(total) = (w as usize).checked_mul(h as usize) else {
         return ImageScan { uniform_rgb: None, has_alpha: has_any_transparency(bgra) };
     };
@@ -1497,6 +1523,20 @@ mod tests {
         let (_, _, gap) = crop(&frames, PhysRect::new(6, 3, 4, 2));
         let i = (4 + 3) * 4; // 둘째 줄 넷째 칸 = (9,4), 두 모니터 밖
         assert_eq!(&gap[i..i + 4], &[0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn 겹친_모니터는_마지막_유효한_행을_쓰고_틈은_불투명하다() {
+        let back = solid(3, 2, 10, 20, 30);
+        // 앞쪽 프레임의 둘째 행은 전달되지 않았다.
+        let front = solid(2, 1, 40, 50, 60);
+        let frames = [
+            FrameRef { bounds: PhysRect::new(-2, 0, 3, 2), w: 3, h: 2, bgra: &back },
+            FrameRef { bounds: PhysRect::new(-1, 0, 2, 2), w: 2, h: 2, bgra: &front },
+        ];
+        let (_, _, pixels) = crop(&frames, PhysRect::new(-2, 0, 4, 2));
+        let (a, b, gap) = ([10, 20, 30, 255], [40, 50, 60, 255], [0, 0, 0, 255]);
+        assert_eq!(pixels, [a, b, b, gap, a, a, a, gap].concat());
     }
 
     #[test]
