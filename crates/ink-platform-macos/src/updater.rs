@@ -1489,4 +1489,19 @@ mod tests {
         assert!(!old_matched.exists() && !new_stub.exists());
         assert!(old_other.exists(), "현재 버전과 다른 목표 백업은 보존돼야 한다");
     }
+
+    #[test]
+    fn 비ascii_해시에서도_offer_id가_패닉하지_않는다() {
+        let feed = Feed {
+            version: "1.0.1".into(),
+            notes: FeedNotes::Empty,
+            release_date: None,
+            size_bytes: None,
+            release_url: None,
+            url: "https://github.com/djqanrudgns12/screen-ink/releases/download/v1.0.1/Shookshok.zip".into(),
+            sha256: "a가나다라마바사아자차카타".into(),
+        };
+        let id = feed.offer_id();
+        assert_eq!(id, "mac:0:1.0.1:mac-zip:a가나다라마바사아자차카");
+    }
 }

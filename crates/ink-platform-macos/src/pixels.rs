@@ -208,4 +208,12 @@ mod tests {
             assert_eq!(o, &[(i % 251) as u8, (i % 13) as u8, 0x7F, 255], "화소 {i}");
         }
     }
+
+    #[test]
+    fn 짧은_버퍼와_영_크기에서는_이미지를_만들지_않는다() {
+        assert!(image_from_bgra(10, 10, &[0u8; 16]).is_none());
+        assert!(image_from_bgra(0, 10, &[]).is_none());
+        assert!(image_from_bgra(10, 0, &[]).is_none());
+        assert!(image_from_bgra(u32::MAX, 1, &[]).is_none());
+    }
 }

@@ -2318,4 +2318,25 @@ mod alpha_tests {
         assert_eq!(non_int.len(), 200 * 100 * 4);
         assert_eq!(&non_int[0..4], &[40, 80, 120, 255]);
     }
+
+    #[test]
+    fn 자유형_마스크_커서_합성_썸네일은_비정상_크기와_짧은_버퍼에서_패닉하지_않는다() {
+        mask_polygon(&mut [], PhysRect::new(0, 0, 0, 10), &[]);
+        mask_polygon(&mut [], PhysRect::new(0, 0, 10, 0), &[]);
+
+        let mut short_dst = [0u8; 4];
+        let sprite = CursorSprite {
+            x: 0,
+            y: 0,
+            w: 2,
+            h: 2,
+            bgra: vec![255; 4],
+        };
+        composite_cursor(&mut short_dst, 10, 10, (0, 0), &sprite);
+
+        let wide = vec![0u8; 70_000 * 4];
+        let (tw, th, out) = thumbnail(70_000, 1, &wide, 70_000, 1);
+        assert_eq!((tw, th), (70_000, 1));
+        assert_eq!(out.len(), 70_000 * 4);
+    }
 }

@@ -350,4 +350,12 @@ mod tests {
         assert_eq!(detect_snipaste_highlight(&before, &before, W, H, Some((-1, 10))), None, "씨앗이 화면 밖");
         assert_eq!(detect_snipaste_highlight(&before[..8], &before, W, H, None), None, "크기가 안 맞음");
     }
+
+    #[test]
+    fn 영_크기와_극단_해상도는_패닉_없이_none을_반환한다() {
+        assert_eq!(detect_snipaste_highlight(&[], &[], 0, 10, None), None);
+        assert_eq!(detect_snipaste_highlight(&[], &[], 10, 0, None), None);
+        assert_eq!(detect_snipaste_highlight(&[], &[], u32::MAX, 2, None), None);
+        assert_eq!(detect_snipaste_highlight(&[], &[], 2, u32::MAX, None), None);
+    }
 }

@@ -804,4 +804,11 @@ mod tests {
         assert!(prepare_image(2, 0, &[], None).is_err());
         assert!(prepare_image(2, 2, &[0; 15], None).is_err());
     }
+
+    #[test]
+    fn 비연속_비트마스크에서도_오버플로_없이_채널을_추출한다() {
+        assert_eq!(extract_masked(0, 0x8000_0001), 0);
+        assert_eq!(extract_masked(0x8000_0001, 0x8000_0001), 255);
+        assert_eq!(extract_masked(0x8000_0000, 0x8000_0001), 170);
+    }
 }

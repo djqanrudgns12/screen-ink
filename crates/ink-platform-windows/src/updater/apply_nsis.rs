@@ -76,3 +76,22 @@ pub fn launch_nsis_update(staged_path: &Path, expected_sha256: &str) -> Result<(
         })?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 짧은_경로만_unc_접두어를_제거하고_긴_경로는_보존한다() {
+        let short = Path::new(r"\\?\C:\Users\demo\setup.exe");
+        assert_eq!(strip_unc_prefix(short), PathBuf::from(r"C:\Users\demo\setup.exe"));
+
+        let long_tail = "a".repeat(260);
+        let long_raw = format!(r"\\?\C:\{long_tail}\setup.exe");
+        let long_path = Path::new(&long_raw);
+        assert_eq!(strip_unc_prefix(long_path), long_path.to_path_buf());
+
+        let unc_share = Path::new(r"\\?\UNC\server\share\setup.exe");
+        assert_eq!(strip_unc_prefix(unc_share), unc_share.to_path_buf());
+    }
+}

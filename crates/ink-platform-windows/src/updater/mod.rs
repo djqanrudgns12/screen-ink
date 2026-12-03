@@ -475,6 +475,10 @@ mod tests {
         assert_eq!(feed::parse_utc_timestamp("1970-01-01T00:00:00Z"), Some(0));
         assert!(feed::parse_utc_timestamp("2027-06-15T00:00:00Z").unwrap() > feed::parse_utc_timestamp("2026-11-30T00:00:00Z").unwrap());
         assert_eq!(feed::parse_utc_timestamp("2026-13-01T00:00:00Z"), None);
+        assert_eq!(feed::parse_utc_timestamp("999999999999-01-01T00:00:00Z"), None);
+        assert_eq!(feed::parse_utc_timestamp("10000-01-01T00:00:00Z"), None);
+        assert_eq!(feed::parse_utc_timestamp("1969-12-31T23:59:59Z"), None);
+        assert!(feed::parse_utc_timestamp("9999-12-31T23:59:59Z").is_some());
 
         let (hi, ch) = feed::FeedNotes::Flat(vec!["!핵심".into(), "수정".into()]).split();
         assert_eq!(hi, vec!["핵심"]);

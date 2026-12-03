@@ -2050,4 +2050,47 @@ mod tests {
         s.handle(Input::Up(pt(1400, 600), Button::Left), &mut c);
         assert_eq!(s.rect(), Some(PhysRect::new(1200, 400, 200, 200)));
     }
+
+    #[test]
+    fn 가상_화면보다_큰_선택_영역을_방향키로_옮겨도_패닉하지_않는다() {
+        let mut c = ctx();
+        let big = PhysRect::new(0, 0, 4000, 2000);
+        let mut s = Selector::new(pt(100, 100), &c).with_confirmed(big);
+        for code in ["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp"] {
+            let eff = s.handle(
+                Input::Key(Key {
+                    key: code.into(),
+                    code: code.into(),
+                    ..Default::default()
+                }),
+                &mut c,
+            );
+            assert!(matches!(eff, Effect::Redraw));
+            assert_eq!(s.rect(), Some(PhysRect::new(0, 0, 4000, 2000)));
+        }
+    }
+
+    #[test]
+    fn 빈_인식_사슬과_극단_휠_값에서도_패닉하지_않는다() {
+        struct EmptyChainCtx;
+        impl Context for EmptyChainCtx {
+            fn chain_at(&mut self, _p: PhysPoint, _elements: bool) -> (Vec<Node>, Option<u64>) {
+                (Vec::new(), None)
+            }
+            fn edges(&mut self, _around: PhysPoint) -> Edges { Edges::default() }
+            fn monitor_at(&self, _p: PhysPoint) -> PhysRect { PhysRect::new(0, 0, 1920, 1080) }
+            fn virtual_bounds(&self) -> PhysRect { PhysRect::new(0, 0, 1920, 1080) }
+            fn scale_at(&self, _p: PhysPoint) -> f64 { 1.0 }
+            fn history(&self) -> Vec<PhysRect> { Vec::new() }
+        }
+        let mut c = EmptyChainCtx;
+        let mut s = Selector::new(pt(100, 100), &c);
+        assert_eq!(s.handle(Input::Wheel(i32::MIN), &mut c), Effect::None);
+        assert_eq!(s.handle(Input::Wheel(i32::MAX), &mut c), Effect::None);
+
+        let mut fc = ctx();
+        let mut s2 = Selector::new(pt(300, 300), &fc);
+        let _ = s2.handle(Input::Wheel(i32::MIN), &mut fc);
+        let _ = s2.handle(Input::Wheel(i32::MAX), &mut fc);
+    }
 }
