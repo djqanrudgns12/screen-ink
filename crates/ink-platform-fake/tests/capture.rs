@@ -333,6 +333,8 @@ fn custom_modes_clip_to_monitor_and_repeat_the_last_shape() {
     let last = || world.notifier.0.lock().unwrap().capture_toasts.iter().flatten().last().unwrap().clone();
     assert_eq!((last().source, last().width, last().height), (CaptureToastSource::Fixed, 31, 17));
 
+    assert_eq!(world.desk.0.lock().unwrap().alpha_preserved_copies, 0);
+
     app.start_capture(CaptureKind::Freehand);
     let session = world.overlay.0.lock().unwrap().showing.unwrap().0;
     app.capture_input(CaptureInput::FinishCustom {
@@ -340,6 +342,7 @@ fn custom_modes_clip_to_monitor_and_repeat_the_last_shape() {
         points: vec![PhysPoint { x: 100, y: 100 }, PhysPoint { x: 130, y: 100 }, PhysPoint { x: 100, y: 120 }],
     });
     let original = last();
+    assert_eq!(world.desk.0.lock().unwrap().alpha_preserved_copies, 1);
     assert_eq!((original.source, original.width, original.height), (CaptureToastSource::Freehand, 31, 21));
     assert!(app.set_shortcut("repeat", "Ctrl+Shift+F6").ok);
     assert_eq!(app.on_hotkey("repeat"), HotkeyOutcome::Captured);
@@ -1273,9 +1276,7 @@ fn 다른_창의_호버와_늦은_놓기는_살아_있는_누름을_끝내지_�
     assert_eq!(rx.try_iter().collect::<Vec<_>>(), [(1, 3, None), (0, 4, Some(3))], "버린 놓기의 다음 순번도 즉시 처리");
 }
 
-#[test]
-fn 사각형_확정은_4k_원본을_두_번_이내로_훑고_픽셀을_보존한다() {
-    use ink_domain::image::{capture_metrics, thumbnail};
+fn screen_4k() -> (FakeWorld, std::sync::Arc<Vec<u8>>) {
     use std::sync::Arc;
 
     let world = FakeWorld::new();
@@ -1300,10 +1301,10 @@ fn 사각형_확정은_4k_원본을_두_번_이내로_훑고_픽셀을_보존한
             bgra: pixels.clone(),
         }]);
     }
-    let mut app = service(&world);
-    let thumb_store = app.recent_thumb_store();
-    app.on_hotkey("region");
-    capture_metrics::take_passes();
+    (world, pixels)
+}
+
+fn confirm_region(app: &mut InkService) {
     app.capture_input(ink_app::CaptureInput::Key {
         key: "Enter".into(),
         code: "Enter".into(),
@@ -1312,6 +1313,18 @@ fn 사각형_확정은_4k_원본을_두_번_이내로_훑고_픽셀을_보존한
         alt: false,
         meta: false,
     });
+}
+
+#[test]
+fn 사각형_확정은_4k_원본을_두_번_이내로_훑고_픽셀을_보존한다() {
+    use ink_domain::image::{capture_metrics, thumbnail};
+    let (world, pixels) = screen_4k();
+    let (w, h) = (3840, 2160);
+    let mut app = service(&world);
+    let thumb_store = app.recent_thumb_store();
+    app.on_hotkey("region");
+    capture_metrics::take_passes();
+    confirm_region(&mut app);
     let passes = capture_metrics::take_passes();
     let desk = world.desk.0.lock().unwrap();
     assert_eq!(desk.images, [(w, h)]);
@@ -1331,6 +1344,32 @@ fn 사각형_확정은_4k_원본을_두_번_이내로_훑고_픽셀을_보존한
     );
     assert!(thumb_store.bmp(recent[0].id).unwrap() == ink_domain::bmp::encode(tw, th, &tray));
     assert!(passes <= 2, "4K 원본 순회 {passes}회");
+}
+
+/// 실제 확정과 같은 잠금 구간을 재고 클립보드 작업은 잠금을 놓은 뒤 실행한다.
+#[test]
+#[ignore = "릴리스 빌드에서 4K 확정 잠금 시간을 측정한다"]
+fn 사각형_확정의_4k_서비스_잠금은_6ms_이내다() {
+    use std::sync::{mpsc, Mutex};
+
+    let (world, _) = screen_4k();
+    let mut app = service(&world);
+    let (tx, rx) = mpsc::channel();
+    app.set_clipboard_writer(move |job| tx.send(job).map_err(|err| err.0));
+    let service = Mutex::new(app);
+    service.lock().unwrap().on_hotkey("region");
+
+    let mut guard = service.lock().unwrap();
+    let start = Instant::now();
+    confirm_region(&mut guard);
+    drop(guard);
+    let held = start.elapsed();
+
+    let (complete, result) = rx.try_recv().unwrap().execute(&mut world.desk.clone());
+    complete(&mut service.lock().unwrap(), result);
+    assert_eq!(world.desk.0.lock().unwrap().images, [(3840, 2160)]);
+    eprintln!("4K 사각형 확정 서비스 잠금 {held:?}");
+    assert!(held <= Duration::from_millis(6), "{held:?}");
 }
 
 #[test]
@@ -1369,6 +1408,13 @@ fn 창을_다시_찍으면_대기_중인_지연_촬영을_취소한다() {
     assert!(app.delay_pending().is_none());
     assert_eq!(world.screen.0.lock().unwrap().window_captures, [1, 1]);
     assert!(!world.is_registered("Escape") && !world.is_registered("Esc"));
+
+    world.screen.0.lock().unwrap().windows.clear();
+    app.start_quick("delay");
+    let pending = app.delay_pending().unwrap();
+    app.repeat_capture(None);
+    assert_eq!(app.delay_pending(), Some(pending), "창이 사라지면 지연 촬영을 유지");
+    assert_eq!(world.screen.0.lock().unwrap().window_captures, [1, 1]);
 }
 
 #[test]
@@ -1377,6 +1423,11 @@ fn 스크롤을_다시_찍으면_지연_촬영을_취소하고_취소키를_다�
     run_scroll(&world, &mut app, 10);
     app.start_quick("delay");
     assert!(app.delay_pending().is_some());
+    let pending = app.delay_pending().unwrap();
+    world.screen.0.lock().unwrap().layout.monitors[0].bounds.x += 1;
+    app.repeat_capture(None);
+    assert_eq!(app.delay_pending(), Some(pending), "화면 배치가 달라지면 지연 촬영을 유지");
+    world.screen.0.lock().unwrap().layout.monitors[0].bounds.x -= 1;
     app.repeat_capture(None);
     assert!(app.delay_pending().is_none());
     assert!(world.is_registered("Escape") || world.is_registered("Esc"));
@@ -1404,4 +1455,16 @@ fn 핀_읽기_응답이_없으면_5초_뒤_새_요청만_받는다() {
     let color = ink_domain::pin::parse_color("#123456").unwrap();
     assert!(!app.commit_clipboard_pin(old, ink_app::ClipboardPinRead::Color(color.clone())));
     assert!(app.commit_clipboard_pin(new, ink_app::ClipboardPinRead::Color(color)));
+}
+
+#[test]
+fn 재요청이_없으면_만료_뒤_도착한_핀_응답을_받는다() {
+    let world = FakeWorld::new();
+    let mut app = service(&world);
+    let HotkeyOutcome::PinFromClipboard(ticket) = app.request_clipboard_pin(Instant::now()) else {
+        panic!("첫 요청");
+    };
+    std::thread::sleep(Duration::from_secs(5));
+    let color = ink_domain::pin::parse_color("#123456").unwrap();
+    assert!(app.commit_clipboard_pin(ticket, ink_app::ClipboardPinRead::Color(color)));
 }
