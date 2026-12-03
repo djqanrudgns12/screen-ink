@@ -225,10 +225,6 @@ impl JsonFileStore {
         }
     }
 
-    /// 깨진 설정 파일을 읽은 실행에서는 다음 백업 교대를 한 주기 미룬다(곧 이어질 기본값 저장이 정상 백업을 덮지 않게).
-    fn hold_backup(&mut self) {
-        self.last_backup = Some(Instant::now());
-    }
 
     /// 백업에서 되살린다. 손상·소실된 원본 자리에 백업 내용을 다시 쓴다(읽기 전용이면 메모리만).
     fn recover_from_backup<F>(&mut self, reader: &mut F) -> Option<Loaded>
@@ -236,7 +232,7 @@ impl JsonFileStore {
         F: FnMut(&Path) -> Result<Option<Value>, ReadError>,
     {
         match reader(&self.backup_path()) {
-            Ok(Some(v)) => {
+            Ok(Some(v)) if !ink_domain::settings::settings_section_malformed(&v) => {
                 self.read_only |= newer_schema(&v);
                 self.file = v.clone();
                 if !self.read_only {
@@ -250,6 +246,25 @@ impl JsonFileStore {
                 })
             }
             _ => None,
+        }
+    }
+
+    /// 손상된 원본(JSON이 깨졌거나 설정 구역 모양이 깨짐)을 손상 사본으로 옮기고, 정상 백업이 있으면 거기서 되살린다.
+    /// 백업이 없거나 깨졌으면 처음 값으로 시작한다. 정상 백업은 덮지 않는다.
+    fn recover_corrupt<F>(&mut self, main: &Path, reader: &mut F) -> Loaded
+    where
+        F: FnMut(&Path) -> Result<Option<Value>, ReadError>,
+    {
+        let broken = self.unique_broken_path();
+        let kept = rename_with_retry(main, &broken).is_ok();
+        if let Some(recovered) = self.recover_from_backup(reader) {
+            return recovered;
+        }
+        Loaded {
+            file: None,
+            notice: Some(if kept { "store.notice.resetKeptBroken" } else { "store.notice.reset" }.into()),
+            outcome: LoadOutcome::CorruptNoBackup,
+            has_legacy_artifact: true,
         }
     }
 
@@ -300,15 +315,13 @@ impl JsonFileStore {
             }
             Ok(Some(v)) => {
                 self.read_only |= newer_schema(&v);
-                let malformed = !self.read_only && ink_domain::settings::settings_section_malformed(&v);
-                if malformed {
-                    // 설정 구역 모양이 깨져 서비스가 기본값으로 시작한다 — 다음 저장이 덮기 전에 원본 사본을 남기고,
-                    // 깨진 파일로 정상 백업을 덮지 않게 이번 백업 교대는 건너뛴다.
-                    self.keep_broken_copy(&main);
-                    self.hold_backup();
+                if !self.read_only && ink_domain::settings::settings_section_malformed(&v) {
+                    // 설정 구역 모양이 깨졌으면 JSON이 깨진 것과 같은 손상으로 본다 — 손상 사본을 남기고 정상 백업에서 되살린다.
+                    log::warn!("settings section malformed; treating as corrupt");
+                    return self.recover_corrupt(&main, &mut reader);
                 }
                 self.file = v.clone();
-                if !self.read_only && !malformed {
+                if !self.read_only {
                     self.rotate_backup();
                 }
                 Loaded { file: Some(v), notice: None, outcome: LoadOutcome::Loaded, has_legacy_artifact: true }
@@ -332,27 +345,8 @@ impl JsonFileStore {
             }
             Err(ReadError::Corrupt(err)) => {
                 log::warn!("settings corrupt: {err}");
-                let broken = self.unique_broken_path();
-                let kept = rename_with_retry(&main, &broken).is_ok();
-                if let Some(recovered) = self.recover_from_backup(&mut reader) {
-                    return recovered;
-                }
-                Loaded {
-                    file: None,
-                    notice: Some(if kept { "store.notice.resetKeptBroken" } else { "store.notice.reset" }.into()),
-                    outcome: LoadOutcome::CorruptNoBackup,
-                    has_legacy_artifact: true,
-                }
+                self.recover_corrupt(&main, &mut reader)
             }
-        }
-    }
-
-    /// 원본은 그대로 두고 `settings.json.broken-<시각>` 사본을 남긴다.
-    fn keep_broken_copy(&self, main: &Path) {
-        let broken = self.unique_broken_path();
-        match fs::read(main).map_err(|e| e.to_string()).and_then(|bytes| write_bytes_atomic(&broken, &bytes)) {
-            Ok(()) => log::warn!("settings section malformed; kept copy {}", broken.display()),
-            Err(e) => log::warn!("settings broken copy failed: {e}"),
         }
     }
 
@@ -381,14 +375,14 @@ impl JsonFileStore {
                     return None;
                 }
                 if let Some(v) = &found {
-                    self.file = v.clone();
                     if ink_domain::settings::settings_section_malformed(v) {
-                        // 시작 로드와 같이, 회복 뒤 다시 저장이 깨진 설정 구역을 덮기 전에 원본 사본을 남기고 백업은 그대로 둔다.
-                        self.keep_broken_copy(&self.path());
-                        self.hold_backup();
-                    } else {
-                        self.rotate_backup();
+                        // 시작 읽기와 같이 손상으로 본다 — 손상 사본을 남기고 정상 백업에서 되살린다(없으면 처음 값).
+                        log::warn!("settings recovered read has malformed section; treating as corrupt");
+                        let main = self.path();
+                        return Some(self.recover_corrupt(&main, &mut reader));
                     }
+                    self.file = v.clone();
+                    self.rotate_backup();
                 }
                 log::info!("settings io error recovered; store writable again");
                 let outcome = if found.is_some() { LoadOutcome::Loaded } else { LoadOutcome::NotFound };
@@ -840,7 +834,9 @@ mod tests {
         fs::write(d.join(FILE_NAME), original).unwrap();
         let mut s = JsonFileStore::new(&d, false);
         let loaded = s.load();
-        assert!(loaded.file.is_some());
+        // 설정 구역이 깨진 파일은 JSON 손상과 같이 다룬다 — 백업이 없으면 처음 값으로 시작한다.
+        assert_eq!(loaded.outcome, LoadOutcome::CorruptNoBackup);
+        assert!(loaded.file.is_none());
         let copies: Vec<PathBuf> = fs::read_dir(&d)
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -848,7 +844,7 @@ mod tests {
             .collect();
         assert_eq!(copies.len(), 1, "깨진 설정 사본 하나");
         assert_eq!(fs::read(&copies[0]).unwrap(), original);
-        assert_eq!(fs::read(s.path()).unwrap(), original, "원본은 그대로(이름 바꾸기 아님)");
+        assert!(!s.path().exists(), "손상 원본은 사본 자리로 옮긴다(JSON 손상과 같은 처리)");
 
         // 정상 파일은 사본을 만들지 않는다
         let d2 = temp_dir("wellformed-values");
@@ -967,7 +963,9 @@ mod tests {
         let _ = s.load_with_reader(|_| Err(io_err()));
         assert!(s.recovering());
         let back = s.retry_load().expect("회복");
-        assert!(back.file.is_some());
+        // 백업이 없으면 처음 값으로(시작 읽기와 같은 손상 처리)
+        assert_eq!(back.outcome, LoadOutcome::CorruptNoBackup);
+        assert!(back.file.is_none());
         let copies: Vec<PathBuf> = fs::read_dir(&d)
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -1047,7 +1045,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "깨진 설정 구역 복구 보정 전 — 다음 커밋에서 켠다"]
     fn 깨진_설정_구역은_정상_백업에서_되살린다_시작_읽기() {
         let d = temp_dir("malformed-recovers-bak-start");
         let (main, good_bak, broken) = seed_good_backup_then_break_main(&d);
@@ -1076,7 +1073,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "깨진 설정 구역 복구 보정 전 — 다음 커밋에서 켠다"]
     fn 깨진_설정_구역은_정상_백업에서_되살린다_회복_읽기() {
         let d = temp_dir("malformed-recovers-bak-retry");
         let (main, good_bak, broken) = seed_good_backup_then_break_main(&d);
