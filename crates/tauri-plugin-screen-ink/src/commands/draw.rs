@@ -259,7 +259,7 @@ async fn finish_export<R: Runtime>(app: AppHandle<R>, ticket: ink_app::DrawExpor
                 PreparedExportOutput::Save { thumb, save_target, saved } => {
                     let mut ticket = ticket;
                     if let Some(resolved) = save_target {
-                        ticket.save_target = Some(resolved);
+                        ticket.save_target = Some(*resolved);
                     }
                     on_main_thread(&app_ready, move |h| h.state::<Ink>().lock().complete_draw_export_save(&ticket, thumb, saved)).await
                 }

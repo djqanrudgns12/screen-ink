@@ -88,7 +88,6 @@ struct Shared {
     elapsed_ticks: AtomicU64,
     bytes: AtomicU64,
     frames: AtomicU64,
-    bytes: AtomicU64,
     width: AtomicU32,
     height: AtomicU32,
     failure: Mutex<Option<String>>,

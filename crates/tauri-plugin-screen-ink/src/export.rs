@@ -97,7 +97,8 @@ pub(crate) enum PreparedExportOutput {
     },
     Save {
         thumb: (u32, u32, Vec<u8>),
-        save_target: Option<ink_app::DrawSaveTarget>,
+        // 큰 저장 대상은 상자에 담아 Windows에서 열거형 변형 크기 차이를 줄인다.
+        save_target: Option<Box<ink_app::DrawSaveTarget>>,
         saved: Result<ink_app::SavedFile, String>,
     },
 }
@@ -122,7 +123,7 @@ pub(crate) fn run_export_blocking(
                 (Some(target), Some(pic_dir)) => adapters::save_draw_export_blocking(pic_dir, target, prep.meta.w, prep.meta.h, &prep.bgra),
                 _ => Err("missing save target".into()),
             };
-            Ok(PreparedExportOutput::Save { thumb, save_target, saved })
+            Ok(PreparedExportOutput::Save { thumb, save_target: save_target.map(Box::new), saved })
         }
     }
 }
