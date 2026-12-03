@@ -15,12 +15,18 @@ use ink_domain::zoom::ViewportF;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
 use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSBackingStoreType, NSColor, NSPanel, NSView, NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask};
+use objc2_app_kit::{
+    NSBackingStoreType, NSColor, NSPanel, NSView, NSWindowAnimationBehavior,
+    NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask,
+};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_foundation::{NSArray, NSError, NSObjectProtocol, NSPoint, NSRect, NSSize};
 use objc2_quartz_core::{CALayer, CATransaction};
-use objc2_screen_capture_kit::{SCContentFilter, SCRunningApplication, SCStream, SCStreamConfiguration, SCStreamOutput, SCStreamOutputType};
+use objc2_screen_capture_kit::{
+    SCContentFilter, SCRunningApplication, SCStream, SCStreamConfiguration, SCStreamOutput,
+    SCStreamOutputType,
+};
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -63,7 +69,11 @@ extern "C" {
 /// 정수 반올림 없이 실수 원점을 그대로 넘겨 톱니 떨림 0을 유지한다.
 pub fn contents_rect_f(monitor: PhysRect, vp: ViewportF) -> RectF {
     let (mw, mh) = (monitor.w.max(1) as f64, monitor.h.max(1) as f64);
-    let k = if vp.scale.is_finite() && vp.scale >= 1.0 { 1.0 / vp.scale } else { 1.0 };
+    let k = if vp.scale.is_finite() && vp.scale >= 1.0 {
+        1.0 / vp.scale
+    } else {
+        1.0
+    };
     let x = (vp.ox / mw).clamp(0.0, (1.0 - k).max(0.0));
     let top = (vp.oy / mh).clamp(0.0, (1.0 - k).max(0.0));
     RectF::new(x, (1.0 - top - k).max(0.0), k, k)
@@ -82,7 +92,13 @@ pub fn contents_rect(monitor: PhysRect, source: PhysRect, scale: f64) -> RectF {
 }
 
 fn cg(r: RectF) -> CGRect {
-    CGRect { origin: CGPoint { x: r.x, y: r.y }, size: CGSize { width: r.w, height: r.h } }
+    CGRect {
+        origin: CGPoint { x: r.x, y: r.y },
+        size: CGSize {
+            width: r.w,
+            height: r.h,
+        },
+    }
 }
 
 /// 스레드 사이로 넘기는 껍데기(SCK 객체·CVPixelBuffer 포인터). 넘긴 뒤에는 받는 쪽만 쓴다.
@@ -150,7 +166,12 @@ impl Panel {
             let bgra = if base.is_null() || size > isize::MAX as usize {
                 None
             } else {
-                copy_rows(std::slice::from_raw_parts(base, size), w, h, CVPixelBufferGetBytesPerRow(pb))
+                copy_rows(
+                    std::slice::from_raw_parts(base, size),
+                    w,
+                    h,
+                    CVPixelBufferGetBytesPerRow(pb),
+                )
             };
             CVPixelBufferUnlockBaseAddress(pb, READ_ONLY);
             let Some(bgra) = bgra else {
@@ -161,11 +182,7 @@ impl Panel {
             let target_h = u32::try_from(screen.phys.h).ok()?;
             let bgra = if w != target_w as usize || h != target_h as usize {
                 let Some(norm) = ink_domain::zoom_filter::normalize_bgra_frame(
-                    &bgra,
-                    w as u32,
-                    h as u32,
-                    target_w,
-                    target_h,
+                    &bgra, w as u32, h as u32, target_w, target_h,
                 ) else {
                     log::debug!(
                         "mac zoom original_frame miss: reason=normalize_failed got={}x{} expected={}x{}",
@@ -176,7 +193,13 @@ impl Panel {
                     );
                     return None;
                 };
-                log::info!("mac zoom original_frame normalized: {}x{} -> {}x{}", w, h, target_w, target_h);
+                log::info!(
+                    "mac zoom original_frame normalized: {}x{} -> {}x{}",
+                    w,
+                    h,
+                    target_w,
+                    target_h
+                );
                 norm
             } else {
                 bgra
@@ -211,8 +234,11 @@ impl Panel {
             }
             // SAFETY: IOSurfaceRef는 IOSurface 객체와 무료 다리 — 층이 contents로 따로 쥔다(retain).
             unsafe {
-                let surface = pb.map(|p| CVPixelBufferGetIOSurface(p)).filter(|s| !s.is_null());
-                self.image.setContents(surface.map(|s| &*(s as *const AnyObject)));
+                let surface = pb
+                    .map(|p| CVPixelBufferGetIOSurface(p))
+                    .filter(|s| !s.is_null());
+                self.image
+                    .setContents(surface.map(|s| &*(s as *const AnyObject)));
             }
             if let Some(m) = &self.metal {
                 m.layer().setHidden(true);
@@ -221,7 +247,13 @@ impl Panel {
         });
     }
 
-    fn configure_layers(&mut self, placed: &Placed, monitor: PhysRect, vp: ViewportF, crisp_text: bool) {
+    fn configure_layers(
+        &mut self,
+        placed: &Placed,
+        monitor: PhysRect,
+        vp: ViewportF,
+        crisp_text: bool,
+    ) {
         self.last_vp = Some((vp, monitor));
         self.crisp_text = crisp_text;
         self.metal_dirty = true;
@@ -241,7 +273,13 @@ impl Panel {
                 self.image.setContentsRect(cg(r));
             }
             if let Some(m) = self.metal.as_mut() {
-                m.configure(placed.pt.w, placed.pt.h, placed.scale, monitor.w.max(1) as u32, monitor.h.max(1) as u32);
+                m.configure(
+                    placed.pt.w,
+                    placed.pt.h,
+                    placed.scale,
+                    monitor.w.max(1) as u32,
+                    monitor.h.max(1) as u32,
+                );
                 self.image.setHidden(true);
                 m.layer().setHidden(false);
             } else {
@@ -262,7 +300,11 @@ impl Panel {
         if let (Some(pb), Some((vp, mon))) = (self.current, self.last_vp) {
             if let Some(m) = self.metal.as_ref() {
                 let key = (pb as usize, vp.ox, vp.oy, vp.scale, self.crisp_text);
-                if !sync_first && !self.metal_dirty && self.last_rendered == Some(key) && !m.layer().isHidden() {
+                if !sync_first
+                    && !self.metal_dirty
+                    && self.last_rendered == Some(key)
+                    && !m.layer().isHidden()
+                {
                     return;
                 }
                 let use_sync = sync_first || m.layer().isHidden();
@@ -326,7 +368,8 @@ impl Panel {
                         m.layer().setHidden(false);
                     });
                     self.metal_dirty = false;
-                    self.last_rendered = Some((p as usize, vp.ox, vp.oy, vp.scale, self.crisp_text));
+                    self.last_rendered =
+                        Some((p as usize, vp.ox, vp.oy, vp.scale, self.crisp_text));
                     true
                 } else {
                     // 다음 서비스 틱에서 직전 최신 프레임 재제출을 보장한다(프레임 누락 방지).
@@ -350,7 +393,11 @@ impl Panel {
 /// 행 끝 여백을 건너뛰고 알파를 불투명으로 맞춘다. 줄 순서와 원본 색은 유지한다.
 fn copy_rows(src: &[u8], w: usize, h: usize, stride: usize) -> Option<Vec<u8>> {
     let bytes = w.checked_mul(4)?;
-    if bytes == 0 || h == 0 || stride < bytes || src.len() < stride.checked_mul(h - 1)?.checked_add(bytes)? {
+    if bytes == 0
+        || h == 0
+        || stride < bytes
+        || src.len() < stride.checked_mul(h - 1)?.checked_add(bytes)?
+    {
         return None;
     }
     let mut out = Vec::with_capacity(bytes.checked_mul(h)?);
@@ -390,7 +437,13 @@ fn quiet(f: impl FnOnce()) {
 fn make_panel(mtm: MainThreadMarker) -> Panel {
     let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1.0, 1.0));
     let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
-    let window = NSPanel::initWithContentRect_styleMask_backing_defer(NSPanel::alloc(mtm), rect, style, NSBackingStoreType::Buffered, false);
+    let window = NSPanel::initWithContentRect_styleMask_backing_defer(
+        NSPanel::alloc(mtm),
+        rect,
+        style,
+        NSBackingStoreType::Buffered,
+        false,
+    );
     // SAFETY: 우리가 Retained로 쥐고 있으니 닫아도 놓이지 않게.
     unsafe { window.setReleasedWhenClosed(false) };
     window.setOpaque(true);
@@ -399,10 +452,16 @@ fn make_panel(mtm: MainThreadMarker) -> Panel {
     window.setIgnoresMouseEvents(true);
     window.setHidesOnDeactivate(false);
     window.setLevel(mag_level());
-    window.setCollectionBehavior(NSWindowCollectionBehavior(SpacePolicy::AllSpaces.behavior_bits()));
+    window.setCollectionBehavior(NSWindowCollectionBehavior(
+        SpacePolicy::AllSpaces.behavior_bits(),
+    ));
     // 확인용(SCREEN_INK_ZOOM_SHARE=1) 또는 `zoom.shareCompat == true`일 때 ReadOnly로 원격 화면 공유 허용
     let capturable = target_panel_capturable();
-    window.setSharingType(if capturable { NSWindowSharingType::ReadOnly } else { NSWindowSharingType::None });
+    window.setSharingType(if capturable {
+        NSWindowSharingType::ReadOnly
+    } else {
+        NSWindowSharingType::None
+    });
     window.setAnimationBehavior(NSWindowAnimationBehavior::None);
     // SAFETY: 창 색 공간을 SCK(sRGB)와 맞춘다(정지 패널과 같은 까닭 — 넘길 때 CPU 색 변환을 피한다).
     unsafe {
@@ -444,7 +503,11 @@ impl Panel {
     fn apply_sharing(&self) {
         let next = target_panel_capturable();
         if self.capturable.get() != next {
-            self.window.setSharingType(if next { NSWindowSharingType::ReadOnly } else { NSWindowSharingType::None });
+            self.window.setSharingType(if next {
+                NSWindowSharingType::ReadOnly
+            } else {
+                NSWindowSharingType::None
+            });
             self.capturable.set(next);
         }
     }
@@ -498,7 +561,11 @@ impl Sink {
             return;
         }
         // 단일 슬롯 최신 교체: 아직 메인 스레드가 못 가져간 지난 프레임은 바로 해제해 대기열 적체를 막는다.
-        let prev = self.latest.lock().unwrap_or_else(|e| e.into_inner()).replace(pb);
+        let prev = self
+            .latest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(pb);
         if let Some(old) = prev {
             // SAFETY: 덮어쓴 미처리 프레임 retain 해제.
             unsafe { CFRelease(old.0) };
@@ -552,7 +619,12 @@ define_class!(
 
     unsafe impl SCStreamOutput for ZoomOutput {
         #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
-        fn stream_did_output(&self, _stream: &SCStream, buf: &CMSampleBuffer, kind: SCStreamOutputType) {
+        fn stream_did_output(
+            &self,
+            _stream: &SCStream,
+            buf: &CMSampleBuffer,
+            kind: SCStreamOutputType,
+        ) {
             if kind == SCStreamOutputType::Screen {
                 self.ivars().on_frame(buf);
             }
@@ -568,7 +640,10 @@ impl ZoomOutput {
     }
 }
 
-fn wait_done(f: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>), wait: Duration) -> Result<(), String> {
+fn wait_done(
+    f: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>),
+    wait: Duration,
+) -> Result<(), String> {
     let (tx, rx) = mpsc::channel::<Result<(), String>>();
     let block = RcBlock::new(move |err: *mut NSError| {
         // SAFETY: SCK가 넘긴 오류 포인터는 이 호출 동안 유효하다.
@@ -606,12 +681,20 @@ pub struct MacMagnifier {
 /// 가로챈 사건 → 서비스 입력.
 pub fn to_input(ev: crate::wheel::TapEvent) -> ink_app::ZoomInput {
     match ev {
-        crate::wheel::TapEvent::Notches { dy, session, cursor } => ink_app::ZoomInput::Wheel {
+        crate::wheel::TapEvent::Notches {
+            dy,
+            session,
+            cursor,
+        } => ink_app::ZoomInput::Wheel {
             dy,
             session: Some(session),
             cursor: Some(cursor),
         },
-        crate::wheel::TapEvent::Scroll { notches, session, cursor } => ink_app::ZoomInput::Scroll {
+        crate::wheel::TapEvent::Scroll {
+            notches,
+            session,
+            cursor,
+        } => ink_app::ZoomInput::Scroll {
             notches,
             session: Some(session),
             cursor: Some(cursor),
@@ -624,8 +707,14 @@ pub fn to_input(ev: crate::wheel::TapEvent) -> ink_app::ZoomInput {
             session: Some(session),
             cursor: Some(cursor),
         },
-        crate::wheel::TapEvent::Escape { session } => ink_app::ZoomInput::Exit { session: Some(session) },
-        crate::wheel::TapEvent::TransitionTimedOut { session } => ink_app::ZoomInput::TransitionTimedOut { session: Some(session) },
+        crate::wheel::TapEvent::Escape { session } => ink_app::ZoomInput::Exit {
+            session: Some(session),
+        },
+        crate::wheel::TapEvent::TransitionTimedOut { session } => {
+            ink_app::ZoomInput::TransitionTimedOut {
+                session: Some(session),
+            }
+        }
     }
 }
 
@@ -656,7 +745,9 @@ impl MacMagnifier {
         let me = crate::capture::shareable_me()
             .or_else(crate::capture::shareable_me)
             .ok_or_else(|| "zoom: cannot exclude self application from capture".to_string())?;
-        let hz = crate::display::refresh_hz(display_id).clamp(60.0, 120.0).round() as i32;
+        let hz = crate::display::refresh_hz(display_id)
+            .clamp(60.0, 120.0)
+            .round() as i32;
         let output = ZoomOutput::new(Sink {
             excludes_self: true,
             gen: self.gen.clone(),
@@ -669,8 +760,14 @@ impl MacMagnifier {
         });
         // SAFETY: 필터·설정·스트림은 만든 뒤 SCK에 넘긴다. 표본 큐는 직렬.
         let stream = unsafe {
-            let apps: Retained<NSArray<SCRunningApplication>> = NSArray::from_retained_slice(std::slice::from_ref(&me));
-            let filter = SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(SCContentFilter::alloc(), &display, &apps, &NSArray::new());
+            let apps: Retained<NSArray<SCRunningApplication>> =
+                NSArray::from_retained_slice(std::slice::from_ref(&me));
+            let filter = SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
+                SCContentFilter::alloc(),
+                &display,
+                &apps,
+                &NSArray::new(),
+            );
             let config = SCStreamConfiguration::new();
             config.setCaptureResolution(objc2_screen_capture_kit::SCCaptureResolutionType::Best);
             config.setWidth(monitor.w.max(2) as usize);
@@ -681,15 +778,28 @@ impl MacMagnifier {
             config.setPixelFormat(u32::from_be_bytes(*b"BGRA"));
             config.setColorSpaceName(objc2_core_graphics::kCGColorSpaceSRGB);
             config.setQueueDepth(5);
-            let stream = SCStream::initWithFilter_configuration_delegate(SCStream::alloc(), &filter, &config, None);
+            let stream = SCStream::initWithFilter_configuration_delegate(
+                SCStream::alloc(),
+                &filter,
+                &config,
+                None,
+            );
             let queue = dispatch2::DispatchQueue::new("kr.shookshok.zoom", None);
             stream
-                .addStreamOutput_type_sampleHandlerQueue_error(ProtocolObject::from_ref(&*output), SCStreamOutputType::Screen, Some(&queue))
+                .addStreamOutput_type_sampleHandlerQueue_error(
+                    ProtocolObject::from_ref(&*output),
+                    SCStreamOutputType::Screen,
+                    Some(&queue),
+                )
                 .map_err(|e| format!("stream output: {}", e.code()))?;
             stream
         };
         // SAFETY: 살아 있는 스트림.
-        wait_done(|b| unsafe { stream.startCaptureWithCompletionHandler(Some(b)) }, START_WAIT).map_err(|e| format!("zoom stream did not start: {e}"))?;
+        wait_done(
+            |b| unsafe { stream.startCaptureWithCompletionHandler(Some(b)) },
+            START_WAIT,
+        )
+        .map_err(|e| format!("zoom stream did not start: {e}"))?;
         Ok((stream, output))
     }
 }
@@ -742,7 +852,14 @@ impl ink_app::Magnifier for MacMagnifier {
         let paused = Arc::new(AtomicBool::new(false));
         let skip_next_frame = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
-        let (stream, output) = self.open_stream(monitor, placed.display, mine, paused.clone(), skip_next_frame.clone(), tx)?;
+        let (stream, output) = self.open_stream(
+            monitor,
+            placed.display,
+            mine,
+            paused.clone(),
+            skip_next_frame.clone(),
+            tx,
+        )?;
         let Ok(first) = rx.recv_timeout(FIRST_FRAME_WAIT) else {
             self.gen.fetch_add(1, Ordering::SeqCst);
             // SAFETY: 살아 있는 스트림을 멈춘다(실패 길).
@@ -796,12 +913,22 @@ impl ink_app::Magnifier for MacMagnifier {
             t.elapsed().as_secs_f64() * 1000.0,
             if wheel.is_some() { "on" } else { "off" }
         );
-        self.live = Some(Live { stream: Hold(stream), output: Hold(output), monitor, placed, paused, skip_next_frame, wheel });
+        self.live = Some(Live {
+            stream: Hold(stream),
+            output: Hold(output),
+            monitor,
+            placed,
+            paused,
+            skip_next_frame,
+            wheel,
+        });
         Ok(())
     }
 
     fn update(&mut self, source: PhysRect, scale: f64) -> Result<(), String> {
-        let Some(live) = self.live.as_ref() else { return Err("zoom not running".into()) };
+        let Some(live) = self.live.as_ref() else {
+            return Err("zoom not running".into());
+        };
         let frame = MagnifierFrame {
             session: self.session.load(Ordering::SeqCst),
             monitor_id: 0,
@@ -818,7 +945,9 @@ impl ink_app::Magnifier for MacMagnifier {
     }
 
     fn update_frame(&mut self, frame: MagnifierFrame) -> Result<(), String> {
-        let Some(live) = self.live.as_mut() else { return Err("zoom not running".into()) };
+        let Some(live) = self.live.as_mut() else {
+            return Err("zoom not running".into());
+        };
         self.session.store(frame.session, Ordering::SeqCst);
         self.locked.store(frame.locked, Ordering::SeqCst);
         self.crisp_text = frame.crisp_text;
@@ -897,7 +1026,11 @@ impl ink_app::Magnifier for MacMagnifier {
         });
     }
 
-    fn resume_frame(&mut self, frame: MagnifierFrame, _overlay_hint: Option<isize>) -> Result<(), String> {
+    fn resume_frame(
+        &mut self,
+        frame: MagnifierFrame,
+        _overlay_hint: Option<isize>,
+    ) -> Result<(), String> {
         let Some(live) = self.live.as_mut() else {
             return Err("zoom not running".into());
         };
@@ -947,7 +1080,9 @@ impl ink_app::Magnifier for MacMagnifier {
     }
 
     fn supports_click_draw(&self) -> bool {
-        self.live.as_ref().map_or(true, |l| l.wheel.as_ref().is_some_and(|w| w.is_enabled()))
+        self.live
+            .as_ref()
+            .map_or(true, |l| l.wheel.as_ref().is_some_and(|w| w.is_enabled()))
     }
 
     fn stop(&mut self) {
@@ -985,7 +1120,10 @@ mod tests {
     #[test]
     fn 판서_원본은_행_여백을_빼고_색을_보존하며_알파를_불투명하게_한다() {
         let rows = [1, 2, 3, 0, 4, 5, 6, 7, 99, 99, 8, 9, 10, 11, 12, 13, 14, 15];
-        assert_eq!(copy_rows(&rows, 2, 2, 10).unwrap(), [1, 2, 3, 255, 4, 5, 6, 255, 8, 9, 10, 255, 12, 13, 14, 255]);
+        assert_eq!(
+            copy_rows(&rows, 2, 2, 10).unwrap(),
+            [1, 2, 3, 255, 4, 5, 6, 255, 8, 9, 10, 255, 12, 13, 14, 255]
+        );
         assert!(copy_rows(&rows[..17], 2, 2, 10).is_none());
         assert!(copy_rows(&rows, 2, 2, 7).is_none());
     }
@@ -994,15 +1132,27 @@ mod tests {
     fn 원본_사각형은_아래에서_잰_정규화_사각형() {
         let mon = PhysRect::new(0, 0, 3840, 2160);
         // 2배: 가운데 1920×1080
-        assert_eq!(contents_rect(mon, PhysRect::new(960, 540, 1920, 1080), 2.0), RectF::new(0.25, 0.25, 0.5, 0.5));
+        assert_eq!(
+            contents_rect(mon, PhysRect::new(960, 540, 1920, 1080), 2.0),
+            RectF::new(0.25, 0.25, 0.5, 0.5)
+        );
         // 왼쪽 위 1/4 = 층 좌표로는 위쪽(y 0.5부터)
-        assert_eq!(contents_rect(mon, PhysRect::new(0, 0, 1920, 1080), 2.0), RectF::new(0.0, 0.5, 0.5, 0.5));
+        assert_eq!(
+            contents_rect(mon, PhysRect::new(0, 0, 1920, 1080), 2.0),
+            RectF::new(0.0, 0.5, 0.5, 0.5)
+        );
         // 오른쪽 모니터(3840,0 1920×1080)의 오른쪽 아래 1/4
         let right = PhysRect::new(3840, 0, 1920, 1080);
-        assert_eq!(contents_rect(right, PhysRect::new(3840 + 960, 540, 960, 540), 2.0), RectF::new(0.5, 0.0, 0.5, 0.5));
+        assert_eq!(
+            contents_rect(right, PhysRect::new(3840 + 960, 540, 960, 540), 2.0),
+            RectF::new(0.5, 0.0, 0.5, 0.5)
+        );
         // 나누어떨어지지 않는 배율: 크기는 올린 원본이 아니라 1/배율(가로·세로 같은 배율)
         let r = contents_rect(mon, PhysRect::new(0, 0, 1763, 992), 2.18);
-        assert!((r.w - 1.0 / 2.18).abs() < 1e-12 && (r.h - 1.0 / 2.18).abs() < 1e-12, "{r:?}");
+        assert!(
+            (r.w - 1.0 / 2.18).abs() < 1e-12 && (r.h - 1.0 / 2.18).abs() < 1e-12,
+            "{r:?}"
+        );
         // 1×: 그림 전체
         assert_eq!(contents_rect(mon, mon, 1.0), RectF::new(0.0, 0.0, 1.0, 1.0));
     }
@@ -1028,5 +1178,30 @@ mod tests {
         };
         assert!(placed_same_display(&a, &b));
         assert!(!placed_same_display(&a, &c));
+    }
+
+    #[test]
+    fn 채널에_남은_프레임_버퍼도_드롭시_해제된다() {
+        use std::sync::atomic::AtomicUsize;
+
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        fn fake_release(_ptr: CFTypeRef) {
+            DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+
+        DROPS.store(0, Ordering::SeqCst);
+        let dummy = 1usize as CFTypeRef;
+        let (tx, rx) = mpsc::channel::<Hold<CFTypeRef>>();
+        let pb = Hold(dummy);
+        tx.send(pb).unwrap();
+        // 수신하지 않고 채널을 버릴 때도 픽셀 버퍼가 자동 해제되어야 한다(Hold는 Drop이 없어 실패).
+        drop(tx);
+        drop(rx);
+        let _ = fake_release as fn(CFTypeRef);
+        assert_eq!(
+            DROPS.load(Ordering::SeqCst),
+            1,
+            "미수신 프레임 버퍼는 채널 드롭 시 1회 해제되어야 한다"
+        );
     }
 }
