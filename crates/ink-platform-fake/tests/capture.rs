@@ -1816,3 +1816,108 @@ fn 스크롤_워커_단계_완료는_티커를_깨워_기한_없이_반영된다
     assert!(w.screen.0.lock().unwrap().scrolls >= 1, "거둔 단계가 휠 한 칸까지 마쳤어야 한다");
     s.cancel_scroll_capture();
 }
+
+#[test]
+fn 스크롤_워커_준비중_패닉시_세션이_고착되지_않고_문제_섬을_띄운다() {
+    let (w, mut s, original) = scroll_world();
+    w.screen.0.lock().unwrap().panic_on_scroll_prepare = true;
+    w.install_scroll_worker(&mut s);
+    start_scroll_only(&w, &mut s);
+
+    let mut now = s.clock_ms() + 500;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        s.tick_at(now);
+        if w.islands().iter().any(|e| e.kind == IslandKind::Problem) {
+            break;
+        }
+        now += 400;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    let last = w.last_island().expect("문제 섬이 발행되어야 한다");
+    assert_eq!(last.kind, IslandKind::Problem);
+    assert_eq!(s.mode(), Mode::Idle);
+    assert!(!s.has_pending_scroll_work(), "패닉 후 워커 대기 상태가 남아서는 안 된다");
+    assert!(!esc_registered(&w), "전역 Esc 훅이 해제되어야 한다");
+    assert_eq!(w.screen.0.lock().unwrap().cursor, original);
+    assert!(s.next_tick_delay().is_none(), "고착 없이 유휴로 돌아와야 한다");
+}
+
+#[test]
+fn 스크롤_워커_단계중_패닉시_세션이_고착되지_않고_정리된다() {
+    use ink_app::CaptureToastSource;
+
+    // 1) 첫 단계에서 패닉 → 이어 붙인 프레임이 없으므로 문제 섬 + 세션 정리
+    {
+        let (w, mut s, original) = scroll_world();
+        w.screen.0.lock().unwrap().panic_on_scroll_step = true;
+        w.install_scroll_worker(&mut s);
+        start_scroll_only(&w, &mut s);
+
+        let mut now = s.clock_ms() + 500;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            s.tick_at(now);
+            if w.islands().iter().any(|e| e.kind == IslandKind::Problem) {
+                break;
+            }
+            now += 400;
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        assert_eq!(w.last_island().map(|e| e.kind), Some(IslandKind::Problem));
+        assert_eq!(s.mode(), Mode::Idle);
+        assert!(!s.has_pending_scroll_work());
+        assert!(!esc_registered(&w));
+        assert_eq!(w.screen.0.lock().unwrap().cursor, original);
+    }
+
+    // 2) 2단계(높이 증가분 존재) 이후 3번째 단계에서 패닉 → 부분 수집 결과를 전달하고 세션 정리
+    {
+        let (w, mut s, original) = scroll_world();
+        w.install_scroll_worker(&mut s);
+        start_scroll_only(&w, &mut s);
+
+        let mut now = s.clock_ms() + 500;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            s.tick_at(now);
+            if w.screen.0.lock().unwrap().scrolls >= 2 && !s.has_pending_scroll_work() {
+                break;
+            }
+            now += 400;
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(w.screen.0.lock().unwrap().scrolls, 2);
+
+        w.screen.0.lock().unwrap().panic_on_scroll_step = true;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            now += 400;
+            s.tick_at(now);
+            if w.notifier.0.lock().unwrap().capture_toasts.iter().flatten().next().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        let toast = w
+            .notifier
+            .0
+            .lock()
+            .unwrap()
+            .capture_toasts
+            .iter()
+            .flatten()
+            .last()
+            .expect("패닉 전까지 이어 붙인 부분 결과가 전달되어야 한다")
+            .clone();
+        assert_eq!(toast.source, CaptureToastSource::Scroll);
+        assert!(toast.height > 392);
+        assert_eq!(s.mode(), Mode::Idle);
+        assert!(!s.has_pending_scroll_work());
+        assert!(!esc_registered(&w));
+        assert_eq!(w.screen.0.lock().unwrap().cursor, original);
+    }
+}

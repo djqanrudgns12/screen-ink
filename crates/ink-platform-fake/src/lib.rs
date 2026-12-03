@@ -103,6 +103,9 @@ pub struct Screen {
     pub scroll_target_error: Option<String>,
     /// 스크롤 캡처: `scroll_down`이 돌려줄 오류(없으면 성공)
     pub scroll_down_error: Option<String>,
+    /// 스크롤 워커 패닉 주입(준비/단계)
+    pub panic_on_scroll_prepare: bool,
+    pub panic_on_scroll_step: bool,
     /// 스크롤 캡처: 앞으로 이만큼은 `scroll_down`이 "건너뜀"(보조 키 누름)을 돌려준다
     pub scroll_skips: u32,
     /// 스크롤 캡처: 실제로 보낸 휠 단계 수
@@ -154,6 +157,8 @@ impl Default for Screen {
             scrolled_frames: VecDeque::new(),
             scroll_target_error: None,
             scroll_down_error: None,
+            panic_on_scroll_prepare: false,
+            panic_on_scroll_step: false,
             scroll_skips: 0,
             scrolls: 0,
             scroll_step_px: None,
@@ -292,10 +297,16 @@ impl MonitorProbe for FakeScreen {
 
 impl ink_app::service::ScrollStepPort for FakeScreen {
     fn prepare_scroll_target(&mut self) -> Result<(), String> {
+        if self.0.lock().unwrap().panic_on_scroll_prepare {
+            panic!("injected scroll prepare panic");
+        }
         MonitorProbe::prepare_scroll_target(self)
     }
 
     fn capture_region(&mut self, monitor: &Monitor, rect: PhysRect) -> Result<Vec<u8>, String> {
+        if self.0.lock().unwrap().panic_on_scroll_step {
+            panic!("injected scroll step panic");
+        }
         ScreenSource::capture_region(self, monitor, rect)
     }
 
