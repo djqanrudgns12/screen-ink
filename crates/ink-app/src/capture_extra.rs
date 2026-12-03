@@ -258,7 +258,7 @@ impl InkService {
             return;
         };
         let monitor = if snap.kind == CaptureKind::Fixed { snap.layout.nearest(start) } else { snap.layout.monitor_at(start) };
-        let Some(mon) = monitor else {
+        let Some(mon) = monitor.filter(|m| !m.bounds.is_empty()) else {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.displayChanged")));
             return;
         };
@@ -273,7 +273,14 @@ impl InkService {
             }
             CaptureKind::Freehand => {
                 let bounds = snap.layout.virtual_bounds();
-                let points: Vec<_> = points.into_iter().take(4096).map(|p| clamp_point(bounds, p)).collect();
+                let Some(points) = points
+                    .into_iter()
+                    .take(4096)
+                    .map(|p| clamp_point(bounds, p))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return;
+                };
                 let rect = points.iter().fold(PhysRect::default(), |r, &p| r.union(&PhysRect::new(p.x, p.y, 1, 1)));
                 if points.len() >= 3 && rect.w > 2 && rect.h > 2 && rect.area() <= MAX_CAPTURE_PIXELS {
                     // 마스크 결과가 전부 투명하면(선만 그은 경우) `finish_rect`가 같은 안내를 띄우고 고르기를 이어 간다
@@ -283,7 +290,12 @@ impl InkService {
                 }
             }
             CaptureKind::Scroll if points.len() == 2 => {
-                let rect = PhysRect::spanning(clamp_point(bounds, start), clamp_point(bounds, points[1]));
+                let (Some(a), Some(b)) =
+                    (clamp_point(bounds, start), clamp_point(bounds, points[1]))
+                else {
+                    return;
+                };
+                let rect = PhysRect::spanning(a, b);
                 let min_w = (MIN_SCROLL_W_PT * scale).round() as i32;
                 let min_h = (MIN_SCROLL_H_PT * scale).round() as i32;
                 if rect.w >= min_w && rect.h >= min_h && rect.area() <= MAX_SCROLL_PIXELS {
@@ -528,6 +540,31 @@ impl InkService {
     }
 }
 
-fn clamp_point(bounds: PhysRect, point: PhysPoint) -> PhysPoint {
-    PhysPoint { x: point.x.clamp(bounds.x, bounds.right() - 1), y: point.y.clamp(bounds.y, bounds.bottom() - 1) }
+fn clamp_point(bounds: PhysRect, point: PhysPoint) -> Option<PhysPoint> {
+    if bounds.is_empty() {
+        return None;
+    }
+    let right = bounds.x.checked_add(bounds.w)? - 1;
+    let bottom = bounds.y.checked_add(bounds.h)? - 1;
+    Some(PhysPoint {
+        x: point.x.clamp(bounds.x, right),
+        y: point.y.clamp(bounds.y, bottom),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 빈_캡처_경계에서_좌표를_제한해도_패닉하지_않는다() {
+        let point = PhysPoint { x: 12, y: 34 };
+        for bounds in [
+            PhysRect::new(10, 20, 0, 10),
+            PhysRect::new(10, 20, 10, -1),
+            PhysRect::new(i32::MIN, i32::MIN, 0, 0),
+        ] {
+            assert_eq!(clamp_point(bounds, point), None, "{bounds:?}");
+        }
+    }
 }
