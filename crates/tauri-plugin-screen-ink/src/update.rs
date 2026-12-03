@@ -56,8 +56,9 @@ pub(crate) fn is_window_open() -> bool {
     UPDATE_WINDOW_OPEN.load(Ordering::Acquire)
 }
 
+// 업데이트 순수 스케줄러는 앱 계층(`ink_app::update`)이 가진다. 기존 경로(`update::scheduler`)는 그대로 쓴다.
 #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
-pub mod scheduler;
+pub use ink_app::update as scheduler;
 #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
 pub mod state_file;
 
