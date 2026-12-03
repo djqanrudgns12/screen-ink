@@ -1605,6 +1605,42 @@ fn is_device_lost(e: &windows::core::Error) -> bool {
     e.code() == DXGI_ERROR_DEVICE_REMOVED || e.code() == DXGI_ERROR_DEVICE_RESET
 }
 
+/// 시간 초과 뒤에도 같은 작업자의 숨김 응답을 다시 기다릴 수 있다.
+#[derive(Default)]
+enum GpuHide {
+    #[default]
+    Done,
+    Waiting { hwnd: isize, reply: mpsc::Receiver<()> },
+    Composing,
+}
+
+impl GpuHide {
+    fn confirm(&mut self, budget: Duration) -> Result<(), String> {
+        if let Self::Waiting { hwnd, reply } = self {
+            match reply.recv_timeout(budget) {
+                Ok(()) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected)
+                    if unsafe { !windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(HWND(*hwnd as *mut c_void)).as_bool() } => {}
+                Err(e) => return Err(format!("GPU hide unconfirmed: {e}")),
+            }
+            *self = Self::Composing;
+        }
+        if matches!(self, Self::Composing) {
+            unsafe { DwmFlush() }.map_err(|e| e.to_string())?;
+            *self = Self::Done;
+        }
+        Ok(())
+    }
+
+    fn stopping(hwnd: isize, reply: mpsc::Receiver<()>) -> Self {
+        let mut hide = Self::Waiting { hwnd, reply };
+        if hide.confirm(Duration::from_millis(50)).is_err() && matches!(hide, Self::Waiting { .. }) && hwnd != 0 {
+            let _ = unsafe { ShowWindowAsync(HWND(hwnd as *mut c_void), SW_HIDE) };
+        }
+        hide
+    }
+}
+
 struct GpuWorkerLive {
     shared: Arc<SharedState>,
     hwnd: isize,
@@ -1694,10 +1730,10 @@ impl GpuWorkerLive {
         }
     }
 
-    fn hide_paused(&self) {
+    fn request_hide(&self) -> GpuHide {
         let (tx, rx) = mpsc::channel();
         self.shared.push_cmd(Cmd::HidePaused { reply: tx });
-        let _ = rx.recv_timeout(Duration::from_millis(200));
+        GpuHide::Waiting { hwnd: self.hwnd, reply: rx }
     }
 
     fn resume_visual(&self, vp: ViewportF, crisp_text: bool, overlay_hwnd: isize) -> Result<(), String> {
@@ -1718,16 +1754,10 @@ impl GpuWorkerLive {
         rx.recv_timeout(CMD_WAIT).map_err(|_| format!("{} finish resume timed out", self.label))?
     }
 
-    fn stop(mut self) {
+    fn stop(mut self) -> GpuHide {
         self.shared.stop.store(true, Ordering::SeqCst);
         self.shared.push_cmd(Cmd::Stop);
-        if self.hide_rx.recv_timeout(Duration::from_millis(50)).is_err() && self.hwnd != 0 {
-            // SAFETY: 비동기 숨김은 일꾼 메시지 큐에 의존하지 않아 UI 스레드를 막지 않는다.
-            unsafe {
-                let _ = ShowWindowAsync(HWND(self.hwnd as *mut c_void), SW_HIDE);
-            }
-        }
-        let _ = unsafe { DwmFlush() };
+        let hide = GpuHide::stopping(self.hwnd, self.hide_rx);
         if let Some(j) = self.join.take() {
             if self.done_rx.recv_timeout(Duration::from_millis(50)).is_ok() {
                 let _ = j.join();
@@ -1737,6 +1767,7 @@ impl GpuWorkerLive {
                 });
             }
         }
+        hide
     }
 }
 
@@ -1807,6 +1838,7 @@ struct WgcActiveHandle {
 
 /// WGC + D3D11 Shader v3 돋보기(동일 어댑터 Warm `GpuPresenter` 재사용, 세션 종료 시 WGC 캡처 즉시 해제).
 pub struct WgcMagnifier {
+    hide: GpuHide,
     host: Option<WgcWarmHost>,
     live: Option<WgcActiveHandle>,
 }
@@ -1819,7 +1851,7 @@ impl Default for WgcMagnifier {
 
 impl WgcMagnifier {
     pub fn new() -> Self {
-        Self { host: None, live: None }
+        Self { host: None, live: None, hide: GpuHide::Done }
     }
 
     pub fn is_active(&self) -> bool {
@@ -1859,6 +1891,7 @@ impl WgcMagnifier {
 
     pub fn start_with(&mut self, monitor: PhysRect, vp: ViewportF, crisp_text: bool) -> Result<(), String> {
         self.stop();
+        self.hide.confirm(Duration::from_millis(200))?;
         if monitor.is_empty() {
             return Err("empty monitor".into());
         }
@@ -1978,10 +2011,10 @@ impl WgcMagnifier {
     }
 
     pub fn hide_paused(&mut self) {
-        if let Some(l) = self.live.as_ref() {
+        if let Some(live) = &self.live {
             let (tx, rx) = mpsc::channel();
-            l.shared.push_cmd(Cmd::HidePaused { reply: tx });
-            let _ = rx.recv_timeout(Duration::from_millis(200));
+            live.shared.push_cmd(Cmd::HidePaused { reply: tx });
+            self.hide = GpuHide::Waiting { hwnd: live.hwnd, reply: rx };
         }
     }
 
@@ -2009,13 +2042,7 @@ impl WgcMagnifier {
         if let Some(live) = self.live.take() {
             live.shared.stop.store(true, Ordering::SeqCst);
             live.shared.push_cmd(Cmd::Stop);
-            if live.hide_rx.recv_timeout(Duration::from_millis(50)).is_err() && live.hwnd != 0 {
-                // SAFETY: 비동기 숨김은 일꾼 메시지 큐에 의존하지 않아 UI 스레드를 막지 않는다.
-                unsafe {
-                    let _ = ShowWindowAsync(HWND(live.hwnd as *mut c_void), SW_HIDE);
-                }
-            }
-            let _ = unsafe { DwmFlush() };
+            self.hide = GpuHide::stopping(live.hwnd, live.hide_rx);
             if live.done_rx.recv_timeout(Duration::from_millis(200)).is_err() {
                 if let Some(h) = self.host.take() {
                     h.shutdown();
@@ -2033,6 +2060,7 @@ impl Drop for WgcMagnifier {
 
 /// DXGI OutputDuplication + D3D11 Shader v3 돋보기(WGC borderless 거부 환경 폴백).
 pub struct DxgiMagnifier {
+    hide: GpuHide,
     live: Option<GpuWorkerLive>,
 }
 
@@ -2044,7 +2072,7 @@ impl Default for DxgiMagnifier {
 
 impl DxgiMagnifier {
     pub fn new() -> Self {
-        Self { live: None }
+        Self { live: None, hide: GpuHide::Done }
     }
 
     pub fn is_lost(&self) -> bool {
@@ -2053,6 +2081,7 @@ impl DxgiMagnifier {
 
     pub fn start_with(&mut self, monitor: PhysRect, vp: ViewportF, crisp_text: bool) -> Result<(), String> {
         self.stop();
+        self.hide.confirm(Duration::from_millis(200))?;
         if monitor.is_empty() {
             return Err("empty monitor".into());
         }
@@ -2090,8 +2119,8 @@ impl DxgiMagnifier {
     }
 
     pub fn hide_paused(&mut self) {
-        if let Some(l) = self.live.as_ref() {
-            l.hide_paused();
+        if let Some(live) = &self.live {
+            self.hide = live.request_hide();
         }
     }
 
@@ -2105,7 +2134,7 @@ impl DxgiMagnifier {
 
     pub fn stop(&mut self) {
         if let Some(live) = self.live.take() {
-            live.stop();
+            self.hide = live.stop();
         }
     }
 }
@@ -2812,8 +2841,6 @@ pub struct WinZoomMagnifier {
     hook: Option<MouseHook>,
     session: Arc<AtomicU64>,
     active: WinZoomBackend,
-    last_stopped: WinZoomBackend,
-    gpu_needs_settle: bool,
     hook_recreate_tried: bool,
     monitor_id: u32,
     last_monitor: PhysRect,
@@ -2832,8 +2859,6 @@ impl WinZoomMagnifier {
             hook: None,
             session: Arc::new(AtomicU64::new(0)),
             active: WinZoomBackend::None,
-            last_stopped: WinZoomBackend::None,
-            gpu_needs_settle: false,
             hook_recreate_tried: false,
             monitor_id: 0,
             last_monitor: PhysRect::new(0, 0, 0, 0),
@@ -2968,10 +2993,8 @@ impl Magnifier for WinZoomMagnifier {
             match self.wgc.start_with(monitor, frame.viewport, frame.crisp_text) {
                 Ok(()) => {
                     self.active = WinZoomBackend::Wgc;
-                    self.last_stopped = WinZoomBackend::None;
-                    self.gpu_needs_settle = false;
                     self.hook_recreate_tried = false;
-                    self.hook = spawn_mouse_hook(monitor, self.session.clone(), self.on_hook.clone());
+                    self.hook = spawn_mouse_hook(monitor, self.session.clone(), self.on_hook.clone(), 0);
                     log::info!("live zoom started with WGC Shader v3 backend (crisp={})", frame.crisp_text);
                     return Ok(());
                 }
@@ -2983,10 +3006,8 @@ impl Magnifier for WinZoomMagnifier {
             match self.dxgi.start_with(monitor, frame.viewport, frame.crisp_text) {
                 Ok(()) => {
                     self.active = WinZoomBackend::Dxgi;
-                    self.last_stopped = WinZoomBackend::None;
-                    self.gpu_needs_settle = false;
                     self.hook_recreate_tried = false;
-                    self.hook = spawn_mouse_hook(monitor, self.session.clone(), self.on_hook.clone());
+                    self.hook = spawn_mouse_hook(monitor, self.session.clone(), self.on_hook.clone(), 0);
                     log::info!("live zoom started with DXGI Desktop Duplication Shader v3 backend (crisp={})", frame.crisp_text);
                     return Ok(());
                 }
@@ -2996,10 +3017,9 @@ impl Magnifier for WinZoomMagnifier {
             self.wgc.release_warm();
         }
         self.start_win_fallback(monitor, frame)?;
-        self.last_stopped = WinZoomBackend::None;
-        self.gpu_needs_settle = false;
+
         self.hook_recreate_tried = false;
-        self.hook = spawn_mouse_hook(monitor, self.session.clone(), self.on_hook.clone());
+        self.hook = spawn_mouse_hook(monitor, self.session.clone(), self.on_hook.clone(), 0);
         Ok(())
     }
 
@@ -3020,11 +3040,11 @@ impl Magnifier for WinZoomMagnifier {
     fn update_frame(&mut self, frame: MagnifierFrame) -> Result<(), String> {
         self.session.store(frame.session, Ordering::SeqCst);
         let tick_cursor = ink_app::live_zoom::current_tick_cursor();
-        if self.hook.as_ref().is_some_and(|h| !h.alive()) {
+        if let Some(pending) = self.hook.as_ref().filter(|h| !h.alive()).map(MouseHook::pending_buttons) {
             self.stop_hook();
             if !self.hook_recreate_tried {
                 self.hook_recreate_tried = true;
-                self.hook = spawn_mouse_hook(self.last_monitor, self.session.clone(), self.on_hook.clone());
+                self.hook = spawn_mouse_hook(self.last_monitor, self.session.clone(), self.on_hook.clone(), pending);
             }
         }
         if let Some(h) = self.hook.as_mut() {
@@ -3072,25 +3092,18 @@ impl Magnifier for WinZoomMagnifier {
             WinZoomBackend::None => {}
         }
         self.active = WinZoomBackend::None;
-        self.last_stopped = prev;
-        self.gpu_needs_settle = false;
         self.zorder_dirty = false;
     }
 
     fn wait_hidden(&mut self) {
-        match self.active {
-            WinZoomBackend::Win => self.win.wait_hidden(),
-            WinZoomBackend::Wgc | WinZoomBackend::Dxgi => {
-                if std::mem::take(&mut self.gpu_needs_settle) {
-                    let _ = unsafe { DwmFlush() };
-                }
-            }
-            WinZoomBackend::None => {
-                if matches!(std::mem::replace(&mut self.last_stopped, WinZoomBackend::None), WinZoomBackend::Win) {
-                    self.win.wait_hidden();
-                }
-            }
-        }
+        let _ = self.confirm_hidden();
+    }
+
+    fn confirm_hidden(&mut self) -> Result<(), String> {
+        self.win.confirm_hidden()?;
+        self.wgc.hide.confirm(Duration::from_millis(200))?;
+        self.dxgi.hide.confirm(Duration::from_millis(200))?;
+        Ok(())
     }
 
     fn original_frame(&self) -> Option<Frame> {
@@ -3138,10 +3151,8 @@ impl Magnifier for WinZoomMagnifier {
                 match self.win.freeze(true) {
                     Ok(true) => {
                         // SAFETY: WDA_EXCLUDEFROMCAPTURE 전환 후 DWM 1프레임 합성을 기다려 클린 캡처를 확보한다.
-                        unsafe {
-                            let _ = DwmFlush();
-                        }
-                        let cap = crate::screen::capture_monitor(self.last_monitor);
+                        let cap = unsafe { DwmFlush() }.map_err(|e| e.to_string())
+                            .and_then(|()| crate::screen::capture_monitor(self.last_monitor));
                         // 캡처 성공·실패와 무관하게 즉시 WDA_NONE으로 되돌려 원격에 동결 확대 화면이 유지되게 한다.
                         self.win.set_exclude_affinity(false);
                         match cap {
@@ -3161,7 +3172,7 @@ impl Magnifier for WinZoomMagnifier {
                         }
                     }
                     Ok(false) => (None, Ok(PauseOutcome::HiddenWarm)),
-                    Err(_) => (None, self.win.pause()),
+                    Err(error) => (None, Err(error)),
                 }
             }
             WinZoomBackend::None => (None, Err("magnifier not active".into())),
@@ -3170,14 +3181,8 @@ impl Magnifier for WinZoomMagnifier {
 
     fn hide_paused(&mut self) {
         match self.active {
-            WinZoomBackend::Wgc => {
-                self.wgc.hide_paused();
-                self.gpu_needs_settle = true;
-            }
-            WinZoomBackend::Dxgi => {
-                self.dxgi.hide_paused();
-                self.gpu_needs_settle = true;
-            }
+            WinZoomBackend::Wgc => self.wgc.hide_paused(),
+            WinZoomBackend::Dxgi => self.dxgi.hide_paused(),
             WinZoomBackend::Win => self.win.hide_paused_backdrop(),
             WinZoomBackend::None => {}
         }
@@ -3598,21 +3603,32 @@ mod tests {
 
     #[test]
     fn 종료가_훅_작업자의_반환을_기다리지_않는다() {
-        let (release, worker) = mpsc::channel::<()>();
-        let mut zoom = WinZoomMagnifier::new(|_| {});
-        zoom.active = WinZoomBackend::Win;
-        zoom.hook = Some(MouseHook::with_worker(std::thread::spawn(move || {
-            let _ = worker.recv_timeout(Duration::from_secs(2));
-        })));
-        let start = Instant::now();
-        zoom.stop();
-        let elapsed = start.elapsed();
-        assert!(release.send(()).is_ok(), "종료 호출이 작업자보다 먼저 반환해야 한다: {elapsed:?}");
+        let mut durations = Vec::new();
+        for _ in 0..5 {
+            let (release, worker) = mpsc::channel::<()>();
+            let mut zoom = WinZoomMagnifier::new(|_| {});
+            zoom.active = WinZoomBackend::Win;
+            let check_hide = zoom.win.simulate_showing();
+            zoom.hook = Some(MouseHook::with_worker(std::thread::spawn(move || {
+                let _ = worker.recv_timeout(Duration::from_secs(2));
+            })));
+            let start = Instant::now();
+            zoom.stop();
+            durations.push(start.elapsed());
+            check_hide();
+            assert!(release.send(()).is_ok(), "종료 호출이 작업자보다 먼저 반환해야 한다");
+        }
+        durations.sort_unstable();
+        assert!(durations[2] <= Duration::from_millis(2), "{durations:?}");
     }
 
     #[test]
     fn fallback_실패시_훅과_활성_백엔드_정리() {
         let mut z = WinZoomMagnifier::new(|_| {});
+        // 빈 모니터 범위이므로 실제 포인터 입력을 받지 않는다.
+        z.hook = spawn_mouse_hook(PhysRect::new(0, 0, 0, 0), z.session.clone(), z.on_hook.clone(), 0);
+        let retired = z.hook.as_ref().unwrap().retired_flag();
+        assert!(z.hook.as_ref().unwrap().alive());
         z.active = WinZoomBackend::Dxgi;
         z.last_monitor = PhysRect::new(0, 0, 0, 0);
         z.zorder_dirty = true;
@@ -3621,7 +3637,11 @@ mod tests {
                 session: 1,
                 monitor_id: 0,
                 source: PhysRect::new(0, 0, 100, 100),
-                viewport: ViewportF { ox: 0.0, oy: 0.0, scale: 1.0 },
+                viewport: ViewportF {
+                    ox: 0.0,
+                    oy: 0.0,
+                    scale: 1.0,
+                },
                 locked: false,
                 crisp_text: true,
             },
@@ -3630,6 +3650,11 @@ mod tests {
         assert!(res.is_err());
         assert_eq!(z.active, WinZoomBackend::None);
         assert!(z.hook.is_none());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !retired.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(retired.load(Ordering::Acquire), "설치된 훅의 작업자가 언훅한 뒤 종료해야 한다");
         assert!(!z.zorder_dirty);
     }
 }

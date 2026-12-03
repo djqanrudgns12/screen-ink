@@ -543,6 +543,10 @@ mod win {
             self.inner.wait_hidden();
         }
 
+        fn confirm_hidden(&mut self) -> Result<(), String> {
+            self.inner.confirm_hidden()
+        }
+
         fn original_frame(&self) -> Option<Frame> {
             self.inner.original_frame()
         }
@@ -835,6 +839,10 @@ mod mac {
 
         fn wait_hidden(&mut self) {
             self.inner.wait_hidden();
+        }
+
+        fn confirm_hidden(&mut self) -> Result<(), String> {
+            self.inner.confirm_hidden()
         }
 
         fn original_frame(&self) -> Option<Frame> {

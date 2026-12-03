@@ -1010,7 +1010,7 @@ impl InkService {
                     }
                     self.zoom.magnifier.hide_paused();
                 }
-                self.zoom.magnifier.wait_hidden();
+                self.zoom.hide_pending = true;
                 *hide_ms += ms(t.elapsed());
             }
         }
@@ -1026,6 +1026,16 @@ impl InkService {
         } else if let Some(f) = reuse {
             Some(f)
         } else {
+            if !self.confirm_zoom_hidden() {
+                if zoom_linked {
+                    self.end_suspended_zoom(false);
+                    self.mode = self.rest_mode();
+                    self.island(IslandEvent::new(IslandKind::End, ""));
+                    self.emit_state();
+                }
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
+                return;
+            }
             match self.ports.screen.capture(&MonitorLayout::new(vec![mon.clone()])) {
                 Ok(frames) => match frames.into_iter().find(|f| f.monitor_id == mon.id) {
                     Some(f) => Some(f),

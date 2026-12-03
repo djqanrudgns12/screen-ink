@@ -476,7 +476,9 @@ fn 훅이_사라지면_다음_틱에_판서_안내를_한번_갱신한다() {
     s.tick_zoom_with(DT);
     s.tick_zoom_with(DT);
     assert_eq!(w.islands().len(), count + 1);
-    assert_ne!(w.last_island().unwrap().detail, before);
+    let detail = w.last_island().unwrap().detail.unwrap();
+    assert_ne!(Some(&detail), before.as_ref());
+    assert!(detail.contains("판서") && !detail.contains("휠") && !detail.contains("좌클릭"));
 }
 
 #[test]
@@ -500,16 +502,23 @@ fn 숨김_응답이_없으면_트레이_캡처를_취소하고_다음_요청에�
 fn 이미_숨김을_요청한_판서_배경도_캡처_전에_확인한다() {
     let w = world();
     w.magnifier.0.lock().unwrap().original_frame = Some(ink_app::Frame {
-        monitor_id: 0, width: 1920, height: 1080, bgra: std::sync::Arc::new(vec![0; 1920 * 1080 * 4])
+        monitor_id: 0,
+        width: 1920,
+        height: 1080,
+        bgra: std::sync::Arc::new(vec![0; 1920 * 1080 * 4]),
     });
     let mut s = service(&w);
     s.on_hotkey("zoom");
     s.on_hotkey("draw");
-    let Mode::Draw { session, .. } = s.mode() else { panic!("판서 진입 실패") };
+    let Mode::Draw { session, .. } = s.mode() else {
+        panic!("판서 진입 실패")
+    };
     s.draw_ready(session, None);
     w.timeline.clear();
     s.capture_quick_screen();
     let events = w.timeline.events();
-    assert!(events.iter().position(|&e| e == "magnifier.wait_hidden")
+    assert!(events
+        .iter()
+        .position(|&e| e == "magnifier.wait_hidden")
         .is_some_and(|wait| events.iter().position(|&e| e == "screen.capture").is_some_and(|cap| wait < cap)));
 }

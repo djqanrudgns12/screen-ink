@@ -352,11 +352,23 @@ fn is_own_excluded_window(hwnd: isize, my_pid: u32) -> bool {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static ENUM_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 호출 중 콜백과 그 데이터가 유효해야 한다.
+pub(crate) unsafe fn enum_top_windows(callback: windows_sys::Win32::UI::WindowsAndMessaging::WNDENUMPROC, data: LPARAM) {
+    #[cfg(test)]
+    ENUM_CALLS.set(ENUM_CALLS.get() + 1);
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::EnumWindows(callback, data) };
+}
+
 /// 현재 프로세스의 모든 최상위 창 중 `GetWindowDisplayAffinity != WDA_NONE`인 창(캡처 제외 창)을 OS 열거로 수집한다.
 #[cfg(test)]
 pub(crate) fn enum_own_capture_excluded_hwnds_via_os() -> Vec<isize> {
     use windows_sys::Win32::Foundation::BOOL;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowDisplayAffinity, GetWindowThreadProcessId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowDisplayAffinity, GetWindowThreadProcessId};
     struct Ctx {
         pid: u32,
         out: Vec<isize>,
@@ -379,7 +391,7 @@ pub(crate) fn enum_own_capture_excluded_hwnds_via_os() -> Vec<isize> {
     let mut ctx = Ctx { pid: std::process::id(), out: Vec::new() };
     // SAFETY: 콜백 완료까지 `ctx`는 스택에 고정된다.
     unsafe {
-        let _ = EnumWindows(Some(collect), (&mut ctx as *mut Ctx) as LPARAM);
+        enum_top_windows(Some(collect), (&mut ctx as *mut Ctx) as LPARAM);
     }
     ctx.out
 }
@@ -787,7 +799,11 @@ mod tests {
     fn 커서_프로브와_캡처제외_창수집은_안전하게_동작한다() {
         let probe = super::cursor_probe();
         assert!(matches!(probe.kind, "Hidden" | "Arrow" | "IBeam" | "Hand" | "AppStarting" | "Wait" | "Other" | "Err"));
+        let before = super::ENUM_CALLS.get();
         let _excluded = super::own_capture_excluded_hwnds();
+        assert_eq!(super::ENUM_CALLS.get(), before);
+        super::enum_own_capture_excluded_hwnds_via_os();
+        assert_eq!(super::ENUM_CALLS.get(), before + 1);
     }
 
     #[test]

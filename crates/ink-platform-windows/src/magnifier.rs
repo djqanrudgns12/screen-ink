@@ -13,7 +13,7 @@
 //! - 서비스가 3초 넘게 갱신하지 않으면(멈춤·교착) 스스로 숨기고 커서를 되돌린다 → 다음 `update`가 `Err`.
 //! - **`stop`은 숨긴 창이 화면 합성에서 빠질 때까지(`DwmFlush`, 한 프레임) 기다린 뒤 돌아온다** — 곧바로 GDI로
 //!   정지 캡처를 하는 5.3(Alt+1 판서 이어받기)·확대 중 캡처 키에서 확대 화면이 찍히지 않게. 그래서
-//!   `Magnifier::wait_hidden`은 기본(할 일 없음) 그대로 둔다(HUD 묶음 `zoom_hud::HudMagnifier`도 그대로 맞다).
+//!   정지 화면을 찍을 때 작업 스레드의 숨김·합성 응답을 확인한다.
 
 use ink_domain::geometry::{PhysPoint, PhysRect};
 use std::sync::atomic::{AtomicBool as StdAtomicBool, AtomicU64 as StdAtomicU64, Ordering as StdOrdering};
@@ -35,7 +35,7 @@ use std::thread::JoinHandle;
 #[cfg(windows)]
 use windows_sys::core::{w, PCWSTR};
 #[cfg(windows)]
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_FAILED, WPARAM};
 #[cfg(windows)]
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 #[cfg(windows)]
@@ -217,6 +217,7 @@ impl FramePacer {
     }
 }
 
+#[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FrameWaitAction {
     Dispatch,
@@ -225,11 +226,14 @@ enum FrameWaitAction {
     Wait,
 }
 
+#[cfg(any(windows, test))]
 fn frame_wait_action(remaining: Duration, control: bool, message: bool) -> FrameWaitAction {
-    if control || message {
+    if control {
         FrameWaitAction::Control
     } else if remaining.is_zero() {
         FrameWaitAction::Frame
+    } else if message {
+        FrameWaitAction::Dispatch
     } else {
         FrameWaitAction::Wait
     }
@@ -272,7 +276,6 @@ pub struct HideSettleState {
     active_showing: bool,
     paused_visible: bool,
     needs_settle: bool,
-    last_stop: StopKind,
 }
 
 impl Default for HideSettleState {
@@ -287,7 +290,6 @@ impl HideSettleState {
             active_showing: false,
             paused_visible: false,
             needs_settle: false,
-            last_stop: StopKind::None,
         }
     }
 
@@ -295,15 +297,13 @@ impl HideSettleState {
         self.active_showing = true;
         self.paused_visible = false;
         self.needs_settle = false;
-        self.last_stop = StopKind::None;
     }
 
     pub fn on_stop_async(&mut self, kind: StopKind) {
         let was_visible = self.active_showing || self.paused_visible;
         self.active_showing = false;
         self.paused_visible = false;
-        self.needs_settle = was_visible && kind == StopKind::Win;
-        self.last_stop = kind;
+        self.needs_settle |= was_visible && kind == StopKind::Win;
     }
 
     pub fn on_pause_settled(&mut self) {
@@ -330,13 +330,14 @@ impl HideSettleState {
         self.paused_visible = true;
     }
 
-    pub fn take_needs_settle(&mut self) -> bool {
-        std::mem::take(&mut self.needs_settle)
+    pub fn confirm(&mut self, settle: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        if self.needs_settle {
+            settle()?;
+            self.needs_settle = false;
+        }
+        Ok(())
     }
 
-    pub fn stop_requires_main_flush_on_stop(&self) -> bool {
-        false
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -347,7 +348,7 @@ pub enum CmdLinkError {
 }
 
 pub struct CmdLinkState {
-    stalled: StdAtomicBool,
+    timed_out_seq: StdAtomicU64,
     sent_seq: StdAtomicU64,
     done_seq: StdAtomicU64,
 }
@@ -361,27 +362,22 @@ impl Default for CmdLinkState {
 impl CmdLinkState {
     pub const fn new() -> Self {
         Self {
-            stalled: StdAtomicBool::new(false),
+            timed_out_seq: StdAtomicU64::new(0),
             sent_seq: StdAtomicU64::new(0),
             done_seq: StdAtomicU64::new(0),
         }
     }
 
     pub fn is_stalled(&self) -> bool {
-        self.stalled.load(StdOrdering::Acquire)
+        self.timed_out_seq.load(StdOrdering::Acquire) > self.done_seq()
     }
 
     pub fn next_seq(&self) -> u64 {
         self.sent_seq.fetch_add(1, StdOrdering::AcqRel) + 1
     }
 
-    pub fn mark_stalled(&self) {
-        self.stalled.store(true, StdOrdering::Release);
-    }
-
     pub fn mark_done(&self, seq: u64) {
         self.done_seq.fetch_max(seq, StdOrdering::AcqRel);
-        self.stalled.store(false, StdOrdering::Release);
     }
 
     pub fn done_seq(&self) -> u64 {
@@ -403,22 +399,33 @@ impl CmdLinkState {
         match rx.recv_timeout(timeout) {
             Ok(v) => Ok(v),
             Err(std_mpsc::RecvTimeoutError::Timeout) => {
-                self.mark_stalled();
+                self.timed_out_seq.fetch_max(seq, StdOrdering::AcqRel);
                 Err(CmdLinkError::Timeout)
             }
             Err(std_mpsc::RecvTimeoutError::Disconnected) => Err(CmdLinkError::Disconnected),
         }
     }
 
+    #[cfg(any(windows, test))]
     fn call_visual<T>(
-        &self, timeout: Duration,
-        send: impl FnOnce(u64, u64, std_mpsc::Sender<T>) -> bool,
-        _hide: impl FnOnce(),
+        &self,
+        timeout: Duration,
+        send: impl FnOnce(u64, std_mpsc::Sender<T>) -> bool,
+        hide: impl FnOnce(),
     ) -> Result<T, CmdLinkError> {
-        self.call_sync(timeout, |seq, tx| send(seq, seq, tx))
+        let result = self.call_sync(timeout, send);
+        if matches!(result, Err(CmdLinkError::Timeout)) {
+            // 이미 적용 중인 명령도 같은 FIFO에서 다음 세션의 표시보다 먼저 되돌린다.
+            hide();
+        }
+        result
     }
 
-    fn apply_visual<T>(&self, _generation: u64, action: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    #[cfg(any(windows, test))]
+    fn apply_visual<T>(&self, generation: u64, action: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        if generation <= self.timed_out_seq.load(StdOrdering::Acquire) {
+            return Err("expired magnifier command".into());
+        }
         action()
     }
 
@@ -558,7 +565,8 @@ impl RefreshCache {
 }
 
 pub struct ExcludedWindowRegistry {
-    hwnds: StdMutex<Vec<isize>>,
+    hwnds: StdMutex<Vec<(isize, u64)>>,
+    generation: StdAtomicU64,
 }
 
 impl Default for ExcludedWindowRegistry {
@@ -571,6 +579,7 @@ impl ExcludedWindowRegistry {
     pub const fn new() -> Self {
         Self {
             hwnds: StdMutex::new(Vec::new()),
+            generation: StdAtomicU64::new(0),
         }
     }
 
@@ -579,12 +588,9 @@ impl ExcludedWindowRegistry {
             return;
         }
         let mut g = self.hwnds.lock().unwrap_or_else(|e| e.into_inner());
+        g.retain(|&(h, _)| h != hwnd);
         if excluded {
-            if !g.contains(&hwnd) {
-                g.push(hwnd);
-            }
-        } else {
-            g.retain(|&h| h != hwnd);
+            g.push((hwnd, self.generation.fetch_add(1, StdOrdering::Relaxed)));
         }
     }
 
@@ -596,26 +602,18 @@ impl ExcludedWindowRegistry {
         self.len() == 0
     }
 
-    pub fn snapshot_verified<F>(&self, is_valid_excluded: F) -> Vec<isize>
+    pub fn snapshot_verified<F>(&self, mut is_valid_excluded: F) -> Vec<isize>
     where
         F: FnMut(isize) -> bool,
-    {
-        self.snapshot_verified_with_probe(is_valid_excluded, || {})
-    }
-
-    pub fn snapshot_verified_with_probe<F, E>(&self, mut is_valid_excluded: F, _on_external_enum: E) -> Vec<isize>
-    where
-        F: FnMut(isize) -> bool,
-        E: FnMut(),
     {
         let candidates = self.hwnds.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut valid = Vec::with_capacity(candidates.len());
         let mut stale = Vec::new();
-        for h in candidates {
+        for (h, generation) in candidates {
             if is_valid_excluded(h) {
                 valid.push(h);
             } else {
-                stale.push(h);
+                stale.push((h, generation));
             }
         }
         if !stale.is_empty() {
@@ -801,10 +799,8 @@ impl MouseHookMachine {
         self.transition_since_ms = None;
     }
 
-    /// 훅 재설치/복구 시 과도한 버튼·전환 상태를 초기화한다(macOS `TapMachine::reset_transient` 대칭).
+    /// 재설치 시 휠·전환 상태만 초기화하고 이미 삼킨 버튼의 짝은 보존한다.
     pub fn reset_transient(&mut self) {
-        self.swallow_left_up = false;
-        self.swallow_right_up = false;
         self.right_debounce_until_ms = 0;
         self.acc = 0;
         self.cancel_transition();
@@ -1043,11 +1039,11 @@ enum Cmd {
     Hide {
         seq: u64,
         settle: bool,
-        reply: Option<mpsc::Sender<()>>,
+        reply: Option<mpsc::Sender<bool>>,
     },
     Settle {
         seq: u64,
-        reply: mpsc::Sender<()>,
+        reply: mpsc::Sender<bool>,
     },
     Freeze {
         seq: u64,
@@ -1079,6 +1075,24 @@ struct Shared {
 }
 
 impl Shared {
+    fn new() -> Self {
+        Self {
+            latest: Mutex::new(Latest {
+                source: PhysRect::new(0, 0, 1, 1),
+                scale: 1.0,
+                heartbeat: Instant::now(),
+            }),
+            cmds: Mutex::new(VecDeque::new()),
+            link: CmdLinkState::new(),
+            last_period_ns: AtomicU64::new(DEFAULT_REFRESH_PERIOD.as_nanos() as u64),
+            lost: AtomicBool::new(false),
+            dead: AtomicBool::new(false),
+            cancel: AtomicBool::new(false),
+            thread_id: AtomicU32::new(0),
+            hwnd: AtomicIsize::new(0),
+        }
+    }
+
     fn latest(&self) -> Latest {
         *self.latest.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -1191,6 +1205,15 @@ impl MouseHook {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn retired_flag(&self) -> Arc<AtomicBool> {
+        self.dead.clone()
+    }
+
+    pub(crate) fn pending_buttons(&self) -> u8 {
+        self.pending_ups.load(Ordering::Acquire)
+    }
+
     pub(crate) fn alive(&self) -> bool {
         hook_alive(self.aborted.load(Ordering::Acquire), self.dead.load(Ordering::Acquire))
     }
@@ -1249,13 +1272,12 @@ impl MouseHook {
                 // SAFETY: 스레드 메시지 대기열에 종료 신호를 보낸다.
                 unsafe { PostThreadMessageW(tid, WM_QUIT, 0, 0) };
             }
-            let _ = j.join();
+            // 작업자가 메시지 루프를 나가며 언훅하고, 분리된 스레드 자원은 종료 시 회수된다.
+            drop(j);
             return;
         }
         // 버튼을 누른 채 확대를 종료한 경우: 새 입력/휠은 통과시키고 짝 mouse-up만 마저 삼킨 뒤 훅을 내린다(DZ-04: 100ms 상한).
         let (aborted, pending_ups) = (self.aborted.clone(), self.pending_ups.clone());
-        let join_slot = Arc::new(Mutex::new(Some(j)));
-        let join_bg = join_slot.clone();
         match std::thread::Builder::new().name("ink-hook-drain".into()).spawn(move || {
             let deadline = Instant::now() + Duration::from_millis(DRAIN_WAIT_MS);
             while pending_ups.load(Ordering::SeqCst) != 0 && Instant::now() < deadline {
@@ -1265,21 +1287,16 @@ impl MouseHook {
             if tid != 0 {
                 unsafe { PostThreadMessageW(tid, WM_QUIT, 0, 0) };
             }
-            if let Some(handle) = join_bg.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                let _ = handle.join();
-            }
+            let _ = j.join();
         }) {
             Ok(_) => {}
             Err(e) => {
-                // 드레인 스레드 생성 실패 시에도 훅이 남지 않도록 즉시 동기 언훅한다(B-16).
-                log::warn!("mouse hook drain spawn failed ({e}) — unhooking synchronously");
+                // 회수 스레드 생성에 실패해도 작업자에게 종료를 알린다.
+                log::warn!("mouse hook drain spawn failed ({e})");
                 self.aborted.store(true, Ordering::SeqCst);
                 if tid != 0 {
                     // SAFETY: 위와 같음.
                     unsafe { PostThreadMessageW(tid, WM_QUIT, 0, 0) };
-                }
-                if let Some(handle) = join_slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                    let _ = handle.join();
                 }
             }
         }
@@ -1355,26 +1372,43 @@ impl WinMagnifier {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn simulate_showing(&mut self) -> impl FnOnce() {
+        let shared = Arc::new(Shared::new());
+        // HWND가 NULL인 PostMessageW는 시험 스레드 자신의 큐로 보낸다.
+        self.host = Some(Host {
+            shared: shared.clone(),
+            hwnd: Some(0),
+            init: None,
+            spawned_at: Instant::now(),
+            join: None,
+        });
+        self.showing = true;
+        self.settle.on_shown();
+        move || {
+            assert!(matches!(
+                shared.take_cmd(),
+                Some(Cmd::Hide {
+                    settle: false,
+                    reply: None,
+                    ..
+                })
+            ));
+            assert!(shared.take_cmd().is_none());
+            let mut msg: MSG = unsafe { std::mem::zeroed() };
+            assert_ne!(
+                unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), WM_WAKE, WM_WAKE, PM_REMOVE) },
+                0
+            );
+        }
+    }
+
     /// 돋보기 스레드와 숨긴 창을 지금 만든다(기다리지 않음). 첫 Alt+2가 0.9 s 늦지 않게 앱 시작 때 부른다.
     pub fn prewarm(&mut self) {
         if self.host.as_ref().is_some_and(|h| !h.shared.dead.load(Ordering::SeqCst)) {
             return;
         }
-        let shared = Arc::new(Shared {
-            latest: Mutex::new(Latest {
-                source: PhysRect::new(0, 0, 1, 1),
-                scale: 1.0,
-                heartbeat: Instant::now(),
-            }),
-            cmds: Mutex::new(VecDeque::new()),
-            link: CmdLinkState::new(),
-            last_period_ns: AtomicU64::new(DEFAULT_REFRESH_PERIOD.as_nanos() as u64),
-            lost: AtomicBool::new(false),
-            dead: AtomicBool::new(false),
-            cancel: AtomicBool::new(false),
-            thread_id: AtomicU32::new(0),
-            hwnd: AtomicIsize::new(0),
-        });
+        let shared = Arc::new(Shared::new());
         let (init_tx, init_rx) = mpsc::channel();
         let s = shared.clone();
         let spawned_at = Instant::now();
@@ -1452,7 +1486,7 @@ impl WinMagnifier {
         let budget = frame_cmd_budget(shared.last_period());
         match shared
             .link
-            .call_sync(budget, |seq, tx| Self::send(&shared, hwnd, Cmd::Freeze { seq, exclude, reply: tx }))
+            .call_visual(budget, |seq, tx| Self::send(&shared, hwnd, Cmd::Freeze { seq, exclude, reply: tx }), || Self::queue_hide(&shared, hwnd))
         {
             Ok(Ok(kept_visible)) => {
                 self.showing = false;
@@ -1465,14 +1499,8 @@ impl WinMagnifier {
                 }
                 Ok(kept_visible)
             }
-            Ok(Err(e)) => {
-                self.showing = false;
-                Err(e)
-            }
-            Err(CmdLinkError::Disconnected) => {
-                self.showing = false;
-                Err("magnifier thread gone".into())
-            }
+            Ok(Err(e)) => Err(e),
+            Err(CmdLinkError::Disconnected) => Err("magnifier thread gone".into()),
             Err(CmdLinkError::Stalled | CmdLinkError::Timeout) => Err("magnifier freeze timed out".into()),
         }
     }
@@ -1495,24 +1523,24 @@ impl WinMagnifier {
         if !std::mem::take(&mut self.paused_visible) {
             return;
         }
-        let Some((shared, hwnd)) = self.host.as_ref().and_then(|h| h.hwnd.map(|w| (h.shared.clone(), w))) else {
-            self.settle.on_pause_settled();
-            return;
-        };
-        if shared
-            .link
-            .send_async(|seq| Self::send(&shared, hwnd, Cmd::Hide { seq, settle: false, reply: None }))
-        {
-            self.settle.on_hide_paused_async();
-        } else {
-            self.settle.on_pause_settled();
+        self.settle.on_hide_paused_async();
+        if let Some((shared, hwnd)) = self.host.as_ref().and_then(|h| h.hwnd.map(|w| (h.shared.clone(), w))) {
+            Self::queue_hide(&shared, hwnd);
         }
     }
 
+    fn queue_hide(shared: &Shared, hwnd: isize) {
+        shared.link.send_async(|seq| Self::send(shared, hwnd, Cmd::Hide { seq, settle: false, reply: None }));
+    }
+
     fn send(shared: &Shared, hwnd: isize, cmd: Cmd) -> bool {
-        shared.cmds.lock().unwrap_or_else(|e| e.into_inner()).push_back(cmd);
-        // SAFETY: 창 핸들 하나에 메시지만 넣는다(없어졌으면 실패할 뿐).
-        unsafe { PostMessageW(hwnd as HWND, WM_WAKE, 0, 0) != 0 }
+        let mut queue = shared.cmds.lock().unwrap_or_else(|e| e.into_inner());
+        queue.push_back(cmd);
+        if unsafe { PostMessageW(hwnd as HWND, WM_WAKE, 0, 0) } == 0 {
+            queue.pop_back();
+            return false;
+        }
+        true
     }
 
     fn stop_hook(&mut self) {
@@ -1559,7 +1587,7 @@ impl ink_app::Magnifier for WinMagnifier {
         let exclude = self.exclude.clone();
         match shared
             .link
-            .call_sync(SHOW_TIMEOUT, |seq, tx| Self::send(&shared, hwnd, Cmd::Show { seq, monitor, exclude, reply: tx }))
+            .call_visual(SHOW_TIMEOUT, |seq, tx| Self::send(&shared, hwnd, Cmd::Show { seq, monitor, exclude, reply: tx }), || Self::queue_hide(&shared, hwnd))
         {
             Ok(Ok(meta)) => {
                 self.filter_applied = meta.filter_applied;
@@ -1569,12 +1597,13 @@ impl ink_app::Magnifier for WinMagnifier {
                 return Err(e);
             }
             Err(CmdLinkError::Disconnected) => {
-                self.host = None;
+                self.settle.needs_settle = true;
                 self.filter_applied = false;
                 return Err("magnifier thread gone".into());
             }
             Err(CmdLinkError::Stalled | CmdLinkError::Timeout) => {
                 self.filter_applied = false;
+                self.settle.needs_settle = true;
                 return Err("magnifier show timed out".into());
             }
         }
@@ -1585,7 +1614,7 @@ impl ink_app::Magnifier for WinMagnifier {
         self.settle.on_shown();
         self.hook_recreate_tried = false;
         if let Some(cb) = &self.on_hook {
-            self.hook = spawn_mouse_hook(monitor, self.session.clone(), cb.clone());
+            self.hook = spawn_mouse_hook(monitor, self.session.clone(), cb.clone(), 0);
             if self.hook.is_none() {
                 log::warn!("mouse hook unavailable — wheel zoom off, keys still work");
             }
@@ -1612,12 +1641,12 @@ impl ink_app::Magnifier for WinMagnifier {
         self.session.store(frame.session, Ordering::SeqCst);
         let tick_cursor = ink_app::live_zoom::current_tick_cursor();
         host.shared.set_latest(frame.source, frame.viewport.scale);
-        if self.hook.as_ref().is_some_and(|h| !h.alive()) {
+        if let Some(pending) = self.hook.as_ref().filter(|h| !h.alive()).map(MouseHook::pending_buttons) {
             self.stop_hook();
             if !self.hook_recreate_tried {
                 self.hook_recreate_tried = true;
                 if let (Some(mon), Some(cb)) = (self.last_monitor, &self.on_hook) {
-                    self.hook = spawn_mouse_hook(mon, self.session.clone(), cb.clone());
+                    self.hook = spawn_mouse_hook(mon, self.session.clone(), cb.clone(), pending);
                 }
             }
         }
@@ -1645,11 +1674,9 @@ impl ink_app::Magnifier for WinMagnifier {
                 match shared.link.call_sync(budget, |seq, tx| {
                     Self::send(&shared, hwnd, Cmd::Hide { seq, settle: true, reply: Some(tx) })
                 }) {
-                    Ok(()) => self.settle.on_pause_settled(),
+                    Ok(true) => self.settle.on_pause_settled(),
+                    Ok(false) => return Err("magnifier composition failed".into()),
                     Err(CmdLinkError::Disconnected) => {
-                        self.showing = false;
-                        self.paused_visible = false;
-                        self.settle.on_pause_settled();
                         return Err("magnifier thread gone".into());
                     }
                     Err(CmdLinkError::Stalled | CmdLinkError::Timeout) => {
@@ -1657,7 +1684,7 @@ impl ink_app::Magnifier for WinMagnifier {
                     }
                 }
             } else {
-                self.settle.on_pause_settled();
+                return Err("magnifier host missing".into());
             }
             self.showing = false;
             self.paused_visible = false;
@@ -1716,7 +1743,7 @@ impl ink_app::Magnifier for WinMagnifier {
         let exclude = self.exclude.clone();
         match shared
             .link
-            .call_sync(SHOW_TIMEOUT, |seq, tx| Self::send(&shared, hwnd, Cmd::Show { seq, monitor, exclude, reply: tx }))
+            .call_visual(SHOW_TIMEOUT, |seq, tx| Self::send(&shared, hwnd, Cmd::Show { seq, monitor, exclude, reply: tx }), || Self::queue_hide(&shared, hwnd))
         {
             Ok(Ok(meta)) => {
                 self.filter_applied = meta.filter_applied;
@@ -1729,7 +1756,10 @@ impl ink_app::Magnifier for WinMagnifier {
             }
             Ok(Err(e)) => Err(e),
             Err(CmdLinkError::Disconnected) => Err("magnifier thread gone".into()),
-            Err(CmdLinkError::Stalled | CmdLinkError::Timeout) => Err("magnifier finish_resume timed out".into()),
+            Err(CmdLinkError::Stalled | CmdLinkError::Timeout) => {
+                self.settle.needs_settle = true;
+                Err("magnifier finish_resume timed out".into())
+            }
         }
     }
 
@@ -1747,33 +1777,35 @@ impl ink_app::Magnifier for WinMagnifier {
         if !was_showing && !was_paused_visible {
             return;
         }
-        let Some((shared, hwnd)) = self.host.as_ref().and_then(|h| h.hwnd.map(|w| (h.shared.clone(), w))) else {
-            self.settle.on_pause_settled();
-            return;
-        };
-        if shared
-            .link
-            .send_async(|seq| Self::send(&shared, hwnd, Cmd::Hide { seq, settle: false, reply: None }))
-        {
-            self.settle.on_stop_async(StopKind::Win);
-        } else {
-            self.settle.on_pause_settled();
+        self.settle.on_stop_async(StopKind::Win);
+        if let Some((shared, hwnd)) = self.host.as_ref().and_then(|h| h.hwnd.map(|w| (h.shared.clone(), w))) {
+            Self::queue_hide(&shared, hwnd);
         }
     }
 
     fn wait_hidden(&mut self) {
-        if !self.settle.take_needs_settle() {
-            return;
-        }
-        let Some((shared, hwnd)) = self.host.as_ref().and_then(|h| h.hwnd.map(|w| (h.shared.clone(), w))) else { return };
-        let budget = frame_cmd_budget(shared.last_period());
-        if shared
-            .link
-            .call_sync(budget, |seq, tx| Self::send(&shared, hwnd, Cmd::Settle { seq, reply: tx }))
-            .is_err()
-        {
-            log::debug!("magnifier wait_hidden skipped or timed out");
-        }
+        let _ = self.confirm_hidden();
+    }
+
+    fn confirm_hidden(&mut self) -> Result<(), String> {
+        self.settle.confirm(|| {
+            if let Some(host) = self.host.as_ref().filter(|h| !h.shared.dead.load(Ordering::Acquire)) {
+                let hwnd = host.hwnd.ok_or("magnifier host not ready")?;
+                let shared = &host.shared;
+                let composed = shared
+                    .link
+                    .call_sync(frame_cmd_budget(shared.last_period()), |seq, tx| {
+                        Self::send(shared, hwnd, Cmd::Settle { seq, reply: tx })
+                    })
+                    .map_err(|e| format!("magnifier hide unconfirmed: {e:?}"))?;
+                if !composed {
+                    return Err("magnifier composition failed".into());
+                }
+            } else if unsafe { DwmFlush() } < 0 {
+                return Err("magnifier composition failed".into());
+            }
+            Ok(())
+        })
     }
 }
 
@@ -1884,7 +1916,7 @@ impl Drop for HookDeadGuard {
 }
 
 /// 마우스 훅만 도는 스레드(메시지를 곧바로 돌려 마우스가 늦지 않게). 훅을 못 걸면 `None`.
-pub(crate) fn spawn_mouse_hook(monitor: PhysRect, session: Arc<AtomicU64>, cb: HookFn) -> Option<MouseHook> {
+pub(crate) fn spawn_mouse_hook(monitor: PhysRect, session: Arc<AtomicU64>, cb: HookFn, pending_buttons: u8) -> Option<MouseHook> {
     let (tx, rx) = mpsc::channel::<Option<u32>>();
     let aborted = Arc::new(AtomicBool::new(false));
     let aborted_bg = aborted.clone();
@@ -1892,7 +1924,7 @@ pub(crate) fn spawn_mouse_hook(monitor: PhysRect, session: Arc<AtomicU64>, cb: H
     let dead_bg = dead.clone();
     let draining = Arc::new(AtomicBool::new(false));
     let draining_bg = draining.clone();
-    let pending_ups = Arc::new(AtomicU8::new(0));
+    let pending_ups = Arc::new(AtomicU8::new(pending_buttons));
     let pending_bg = pending_ups.clone();
     let mode = Arc::new(AtomicU8::new(HookMode::Active as u8));
     let mode_bg = mode.clone();
@@ -1925,7 +1957,11 @@ pub(crate) fn spawn_mouse_hook(monitor: PhysRect, session: Arc<AtomicU64>, cb: H
                 }
                 HOOK.with(|h| {
                     *h.borrow_mut() = Some(HookCtx {
-                        machine: MouseHookMachine::new(monitor),
+                        machine: MouseHookMachine {
+                            swallow_left_up: pending_buttons & 1 != 0,
+                            swallow_right_up: pending_buttons & 2 != 0,
+                            ..MouseHookMachine::new(monitor)
+                        },
                         session,
                         draining: draining_bg,
                         pending_ups: pending_bg.clone(),
@@ -2077,42 +2113,33 @@ impl WaitablePacerTimer {
         Self(h)
     }
 
-    fn wait(&self, dur: Duration) {
+    fn wait(&self, dur: Duration) -> Option<MSG> {
         if dur.is_zero() {
-            return;
-        }
-        if self.0.is_null() {
-            std::thread::sleep(dur);
-            return;
-        }
-        let due_100ns = -((dur.as_nanos() / 100).clamp(1, i64::MAX as u128) as i64);
-        // SAFETY: 소유한 타이머 핸들에 상대 대기 시간을 설정한다.
-        if unsafe { SetWaitableTimer(self.0, &due_100ns, 0, None, std::ptr::null(), 0) } == 0 {
-            std::thread::sleep(dur);
-            return;
+            return None;
         }
         let deadline = Instant::now() + dur;
-        let mut empty_wakes = 0u32;
+        let due = -((dur.as_nanos() / 100).clamp(1, i64::MAX as u128) as i64);
+        let armed = !self.0.is_null() && unsafe { SetWaitableTimer(self.0, &due, 0, None, std::ptr::null(), 0) } != 0;
         loop {
-            let rem = deadline.saturating_duration_since(Instant::now());
-            if rem.is_zero() {
-                return;
-            }
-            let rem_ms = (rem.as_millis().min(u32::MAX as u128 - 1) as u32).max(1);
-            let flags = if empty_wakes >= 2 { 0 } else { MWMO_INPUTAVAILABLE };
-            // SAFETY: 타이머 핸들과 스레드 메시지 큐를 함께 대기하며 메시지 도착 시 즉시 반환한다.
-            let r = unsafe { MsgWaitForMultipleObjectsEx(1, &self.0, rem_ms, QS_ALLINPUT, flags) };
-            if r == WAIT_OBJECT_0 || r == WAIT_TIMEOUT || r == WAIT_FAILED {
-                return;
-            }
-            if r == WAIT_OBJECT_0 + 1 {
-                // SAFETY: 현재 스레드 메시지 큐 존재 여부만 확인한다.
-                let mut msg: MSG = unsafe { std::mem::zeroed() };
-                let available = unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE) } != 0;
-                if frame_wait_action(rem, matches!(msg.message, WM_WAKE | WM_QUIT | WM_EXIT), available) == FrameWaitAction::Control {
-                    return;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let mut msg: MSG = unsafe { std::mem::zeroed() };
+            let queued = !remaining.is_zero() && unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0;
+            let control = queued && matches!(msg.message, WM_WAKE | WM_EXIT | WM_QUIT);
+            match frame_wait_action(remaining, control, queued) {
+                FrameWaitAction::Control => return Some(msg),
+                FrameWaitAction::Frame => return None,
+                FrameWaitAction::Dispatch => unsafe {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                },
+                FrameWaitAction::Wait => {
+                    let ms = remaining.as_nanos().div_ceil(1_000_000).min(u32::MAX as u128 - 1) as u32;
+                    let result = unsafe { MsgWaitForMultipleObjectsEx(u32::from(armed), &self.0, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+                    if result == WAIT_FAILED {
+                        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                        return None;
+                    }
                 }
-                empty_wakes = empty_wakes.saturating_add(1);
             }
         }
     }
@@ -2336,22 +2363,24 @@ fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
             let took = t.elapsed();
             let prev_mode = s.pacer.mode();
             let now = Instant::now();
-            match s.pacer.after_source(took, now) {
-                FrameWait::None => {}
+            let rest = match s.pacer.after_source(took, now) {
+                FrameWait::None => Duration::ZERO,
                 FrameWait::DwmFlush => {
                     let t_flush = Instant::now();
                     let dwm_ok = DwmFlush() >= 0;
                     let flush_took = t_flush.elapsed();
-                    let rest = s.pacer.after_dwm(took, flush_took, dwm_ok, Instant::now());
-                    pacer_timer.wait(rest);
+                    s.pacer.after_dwm(took, flush_took, dwm_ok, Instant::now())
                 }
-                FrameWait::Sleep(rest) => {
-                    pacer_timer.wait(rest);
-                }
-            }
+                FrameWait::Sleep(rest) => rest,
+            };
             let next_mode = s.pacer.mode();
             if next_mode != prev_mode {
                 log::info!("magnifier pacer mode: {:?} -> {:?}", prev_mode, next_mode);
+            }
+            if let Some(msg) = pacer_timer.wait(rest) {
+                if msg.message == WM_QUIT || !handle(shared, host, mag, &msg, &mut showing) {
+                    break 'run;
+                }
             }
         }
 
@@ -2370,10 +2399,11 @@ unsafe fn handle(shared: &Shared, host: HWND, mag: HWND, msg: &MSG, showing: &mu
                 match cmd {
                     // SAFETY: 이 스레드가 만든 창.
                     Cmd::Show { seq, monitor, exclude, reply } => {
-                        let r = unsafe { show(shared, host, mag, monitor, &exclude, showing) };
+                        let r = shared.link.apply_visual(seq, || unsafe { show(shared, host, mag, monitor, &exclude, showing) });
                         let ok = r.is_ok();
-                        let _ = reply.send(r);
-                        if ok {
+                        if reply.send(r).is_err() {
+                            unsafe { hide(host, showing) };
+                        } else if ok {
                             let period = crate::wgc_magnifier::cached_refresh_period(monitor).period;
                             shared
                                 .last_period_ns
@@ -2386,28 +2416,23 @@ unsafe fn handle(shared: &Shared, host: HWND, mag: HWND, msg: &MSG, showing: &mu
                     }
                     Cmd::Hide { seq, settle, reply } => {
                         // SAFETY: 위와 같음.
-                        unsafe {
-                            hide(host, showing);
-                            if settle {
-                                let _ = DwmFlush();
-                            }
-                        }
+                        unsafe { hide(host, showing) };
+                        let composed = !settle || unsafe { DwmFlush() } >= 0;
                         if let Some(tx) = reply {
-                            let _ = tx.send(());
+                            let _ = tx.send(composed);
                         }
                         shared.link.mark_done(seq);
                     }
                     Cmd::Settle { seq, reply } => {
-                        // SAFETY: 인자 없는 DWM 합성 대기.
-                        unsafe {
-                            let _ = DwmFlush();
-                        }
-                        let _ = reply.send(());
+                        unsafe { hide(host, showing) };
+                        let _ = reply.send(unsafe { DwmFlush() } >= 0);
                         shared.link.mark_done(seq);
                     }
                     Cmd::Freeze { seq, exclude, reply } => {
-                        let r = unsafe { freeze_host(host, showing, exclude) };
-                        let _ = reply.send(r);
+                        let r = shared.link.apply_visual(seq, || unsafe { freeze_host(host, showing, exclude) });
+                        if reply.send(r).is_err() {
+                            unsafe { hide(host, showing) };
+                        }
                         shared.link.mark_done(seq);
                     }
                     Cmd::SetExcludeAffinity { seq, exclude, reply } => {
@@ -2448,7 +2473,9 @@ unsafe fn freeze_host(host: HWND, showing: &mut Option<Showing>, exclude: bool) 
         } else {
             // Win10 2004 미만 등에서 WDA_MONITOR(검정 창) 폴백 위험 시 안전하게 숨기고 DWM 합성을 기다린다.
             hide(host, showing);
-            let _ = DwmFlush();
+            if DwmFlush() < 0 {
+                return Err("magnifier composition failed".into());
+            }
             Ok(false)
         }
     }
@@ -2902,31 +2929,26 @@ mod tests {
     }
 
     #[test]
-    fn esc_종료는_메인_합성_대기_0회() {
-        let mut st = HideSettleState::new();
-        st.on_shown();
-        st.on_stop_async(StopKind::Win);
-        assert!(!st.stop_requires_main_flush_on_stop(), "Esc 종료는 메인 스레드에서 합성 대기를 하지 않는다");
-    }
-
-    #[test]
     fn 확대_중_캡처는_합성_대기_1회() {
         let mut st = HideSettleState::new();
         st.on_shown();
         st.on_stop_async(StopKind::Win);
-        assert!(!st.stop_requires_main_flush_on_stop());
-        assert!(st.take_needs_settle(), "캡처 직전 wait_hidden은 1회 합성 대기");
-        assert!(!st.take_needs_settle(), "두 번 대기하지 않는다");
+        let mut calls = 0;
+        assert!(st.confirm(|| Err("timeout".into())).is_err());
+        for _ in 0..2 {
+            st.confirm(|| {
+                calls += 1;
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert_eq!(calls, 1);
 
-        // GPU 백엔드 stop()은 내부에서 이미 합성 대기를 끝냈으므로 추가 대기 0회
         let mut gpu = HideSettleState::new();
         gpu.on_shown();
         gpu.on_stop_async(StopKind::Gpu);
-        assert!(!gpu.take_needs_settle());
-
-        // 미표시 상태에서는 wait_hidden 0회
-        let mut idle = HideSettleState::new();
-        assert!(!idle.take_needs_settle());
+        gpu.confirm(|| panic!("GPU 종료 뒤 중복 대기")).unwrap();
+        HideSettleState::new().confirm(|| panic!("유휴 중 대기")).unwrap();
     }
 
     #[test]
@@ -2935,32 +2957,39 @@ mod tests {
         let mut p = HideSettleState::new();
         p.on_shown();
         p.on_pause_settled();
-        assert!(!p.take_needs_settle(), "pause 뒤 wait_hidden 중복 대기 금지");
+        p.confirm(|| panic!("중복 대기")).unwrap();
 
         // freeze 실패 폴백도 스레드에서 숨김 + 합성을 끝냈으므로 0회
         let mut f = HideSettleState::new();
         f.on_shown();
         f.on_freeze_fallback_settled();
-        assert!(!f.take_needs_settle());
+        f.confirm(|| panic!("중복 대기")).unwrap();
 
         // hide_paused() 비동기 전송 뒤 wait_hidden은 딱 1회만 대기
         let mut hp = HideSettleState::new();
         hp.on_shown();
         hp.mark_paused_visible();
         hp.on_hide_paused_async();
-        assert!(hp.take_needs_settle());
-        assert!(!hp.take_needs_settle());
+        let mut waited = false;
+        hp.confirm(|| {
+            waited = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(waited);
+        hp.confirm(|| panic!("중복 대기")).unwrap();
     }
 
     #[test]
     fn cmd_link_늦으면_첫_호출만_예산_대기_다음은_즉시_실패() {
         let link = std::sync::Arc::new(CmdLinkState::new());
         let (work_tx, work_rx) = std_mpsc::channel::<(u64, std_mpsc::Sender<u32>)>();
+        let (release, blocked) = std_mpsc::channel();
         let link_bg = link.clone();
         let handle = std::thread::spawn(move || {
             while let Ok((seq, reply)) = work_rx.recv() {
                 if seq == 1 {
-                    std::thread::sleep(Duration::from_millis(120));
+                    blocked.recv().unwrap();
                 }
                 let _ = reply.send(seq as u32);
                 link_bg.mark_done(seq);
@@ -2971,10 +3000,9 @@ mod tests {
         assert_eq!(r1, Err(CmdLinkError::Timeout));
         assert!(link.is_stalled());
 
-        let t2 = Instant::now();
-        let r2 = link.call_sync(Duration::from_millis(200), |seq, tx| work_tx.send((seq, tx)).is_ok());
+        let r2 = link.call_sync::<u32, _>(Duration::from_millis(200), |_, _| panic!("막힌 동안 송신됨"));
         assert_eq!(r2, Err(CmdLinkError::Stalled));
-        assert!(t2.elapsed() < Duration::from_millis(5), "막힌 상태에서는 기다리지 않고 즉시 실패");
+        release.send(()).unwrap();
 
         // 1차 명령이 끝나면 차단이 풀린다
         let deadline = Instant::now() + Duration::from_millis(500);
@@ -3094,7 +3122,7 @@ mod tests {
     }
 
     #[test]
-    fn 제외_창_등록부는_외부_프로세스_창을_열거하지_않는다() {
+    fn 제외_창_등록부는_무효한_항목을_제거한다() {
         let reg = ExcludedWindowRegistry::new();
         reg.record(101, true);
         reg.record(102, true);
@@ -3102,10 +3130,8 @@ mod tests {
         reg.record(102, false);
         assert_eq!(reg.len(), 2);
 
-        let mut external_enum_calls = 0usize;
-        let active = reg.snapshot_verified_with_probe(|h| h == 101, || external_enum_calls += 1);
+        let active = reg.snapshot_verified(|h| h == 101);
         assert_eq!(active, vec![101]);
-        assert_eq!(external_enum_calls, 0, "진입 경로에서 외부 프로세스 창 열거 0회");
         assert_eq!(reg.len(), 1, "파괴된 창은 검증 중 등록부에서 정리되어야 한다");
     }
     #[test]
@@ -3113,7 +3139,13 @@ mod tests {
         let link = CmdLinkState::new();
         let earlier = link.next_seq();
         let mut held = None;
-        assert_eq!(link.call_sync(Duration::ZERO, |_, tx| { held = Some(tx); true }), Err::<(), _>(CmdLinkError::Timeout));
+        assert_eq!(
+            link.call_sync(Duration::ZERO, |_, tx| {
+                held = Some(tx);
+                true
+            }),
+            Err::<(), _>(CmdLinkError::Timeout)
+        );
         link.mark_done(earlier);
         assert!(link.is_stalled());
     }
@@ -3122,18 +3154,31 @@ mod tests {
     fn 완료가_시간초과_기록보다_앞서도_연결은_복구된다() {
         let link = CmdLinkState::new();
         let mut held = None;
-        assert_eq!(link.call_sync(Duration::ZERO, |seq, tx| {
-            link.mark_done(seq);
-            held = Some(tx);
-            true
-        }), Err::<(), _>(CmdLinkError::Timeout));
+        assert_eq!(
+            link.call_sync(Duration::ZERO, |seq, tx| {
+                link.mark_done(seq);
+                held = Some(tx);
+                true
+            }),
+            Err::<(), _>(CmdLinkError::Timeout)
+        );
         assert!(!link.is_stalled());
     }
 
     #[test]
     fn 재설치_뒤에도_삼킨_버튼의_짝을_처리한다() {
         let mut machine = MouseHookMachine::new(PhysRect::new(0, 0, 100, 100));
-        assert!(machine.step(MouseHookInput::RightDown { cursor: PhysPoint { x: 1, y: 1 } }, 1, false).0);
+        assert!(
+            machine
+                .step(
+                    MouseHookInput::RightDown {
+                        cursor: PhysPoint { x: 1, y: 1 }
+                    },
+                    1,
+                    false
+                )
+                .0
+        );
         machine.reset_transient();
         assert!(machine.step(MouseHookInput::RightUp, 1, false).0);
         assert!(!machine.step(MouseHookInput::RightUp, 1, false).0);
@@ -3143,11 +3188,13 @@ mod tests {
     fn 검사_도중_재등록된_창은_다음_조회에_남는다() {
         let reg = ExcludedWindowRegistry::new();
         reg.record(101, true);
-        assert!(reg.snapshot_verified(|h| {
-            reg.record(h, false);
-            reg.record(h, true);
-            false
-        }).is_empty());
+        assert!(reg
+            .snapshot_verified(|h| {
+                reg.record(h, false);
+                reg.record(h, true);
+                false
+            })
+            .is_empty());
         assert_eq!(reg.snapshot_verified(|_| true), vec![101]);
     }
 
@@ -3165,14 +3212,21 @@ mod tests {
         let link = CmdLinkState::new();
         let mut queued = None;
         let mut hide_queued = false;
-        let res = link.call_visual(Duration::ZERO, |_, generation, reply| {
-            queued = Some((generation, reply));
-            true
-        }, || hide_queued = true);
+        let res = link.call_visual(
+            Duration::ZERO,
+            |generation, reply| {
+                queued = Some((generation, reply));
+                true
+            },
+            || hide_queued = true,
+        );
         assert_eq!(res, Err::<(), _>(CmdLinkError::Timeout));
         let (generation, _reply) = queued.unwrap();
         let mut applied = false;
-        let result = link.apply_visual(generation, || { applied = true; Ok(()) });
+        let result = link.apply_visual(generation, || {
+            applied = true;
+            Ok(())
+        });
         assert!(result.is_err() && !applied);
         assert!(hide_queued);
     }
