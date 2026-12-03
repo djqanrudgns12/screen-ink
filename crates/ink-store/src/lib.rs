@@ -366,6 +366,10 @@ impl JsonFileStore {
                     return None;
                 }
                 if let Some(v) = &found {
+                    if ink_domain::settings::settings_section_malformed(v) {
+                        // 시작 로드와 같이, 회복 뒤 다시 저장이 깨진 설정 구역을 덮기 전에 원본 사본을 남긴다.
+                        self.keep_broken_copy(&self.path());
+                    }
                     self.file = v.clone();
                     self.rotate_backup();
                 }
@@ -932,6 +936,26 @@ mod tests {
         assert_eq!(loaded.outcome, LoadOutcome::IoError);
         assert_eq!(main_reads, 1 + READ_IO_BACKOFF_MS.len(), "원본 읽기는 처음 한 번 + 물러서기 칸 수만큼");
         assert!(took <= Duration::from_millis(600), "잠김 시작 대기 {took:?}");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn 회복_다시_읽기도_설정_구역이_깨졌으면_덮기_전에_사본을_남긴다() {
+        let d = temp_dir("recover-malformed");
+        let original = br#"{"schemaVersion":3,"sections":{"settings":{"revision":3,"data":{"values":[1,2,3],"shortcuts":{"region":"F1"}}}}}"#;
+        fs::write(d.join(FILE_NAME), original).unwrap();
+        let mut s = JsonFileStore::new(&d, false);
+        let _ = s.load_with_reader(|_| Err(io_err()));
+        assert!(s.recovering());
+        let back = s.retry_load().expect("회복");
+        assert!(back.file.is_some());
+        let copies: Vec<PathBuf> = fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("settings.json.broken-"))
+            .collect();
+        assert_eq!(copies.len(), 1, "회복 뒤 다시 저장이 덮기 전에 깨진 원본 사본 하나");
+        assert_eq!(fs::read(&copies[0]).unwrap(), original);
         let _ = fs::remove_dir_all(&d);
     }
 }
