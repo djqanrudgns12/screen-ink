@@ -690,7 +690,7 @@ struct ThumbStoreInner {
 }
 
 /// 결과 섬 썸네일(`ink://thumb/<id>`) 및 최근 캡처 썸네일(`ink://recent/<id>`) 독립 저장소.
-/// `Ink::lock()` 밖에서 썸네일 축소·BMP 인코딩을 지연 수행해 전역 잠금 보유를 없앤다(`B-05`).
+/// `Ink::lock()` 밖에서 썸네일 축소·BMP 인코딩을 지연 수행해 전역 잠금 보유를 없앤다.
 #[derive(Default, Clone)]
 pub struct ThumbStore(Arc<Mutex<ThumbStoreInner>>);
 
@@ -1217,7 +1217,7 @@ mod tests {
     }
 
     #[test]
-    fn b05_recent_썸네일은_독립_저장소에서_지연_인코딩_캐시되고_만료_시_해제된다() {
+    fn recent_썸네일은_독립_저장소에서_지연_인코딩_캐시되고_만료_시_해제된다() {
         let store = ThumbStore::default();
         let bgra = Arc::new(vec![120u8; 200 * 100 * 4]);
         store.put_recent(1, 200, 100, Arc::clone(&bgra));

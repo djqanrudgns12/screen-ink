@@ -162,7 +162,7 @@ pub struct JsonFileStore {
     external_legacy_artifact: bool,
     file: Value,
     last_backup: Option<Instant>,
-    /// 시작 읽기가 I/O 오류여서 백업(또는 빈 값)으로 읽기 전용 시작 — 원본을 다시 읽으면 회복한다(`M3`).
+    /// 시작 읽기가 I/O 오류여서 백업(또는 빈 값)으로 읽기 전용 시작 — 원본을 다시 읽으면 회복한다.
     io_fallback: bool,
 }
 
@@ -316,7 +316,7 @@ impl JsonFileStore {
             Err(ReadError::Io(err)) => {
                 // 일시/권한 I/O 오류는 파일 손상이 아니므로 .broken-* 이동·기본값 초기화를 하지 않는다.
                 // 이번 실행은 읽기 전용으로 두고 백업 값으로 시작한다(처음 값으로 OS 설정을 덮지 않게).
-                // 워커가 원본을 다시 읽어 보다가 성공하면 쓰기 가능으로 돌아온다(M3).
+                // 워커가 원본을 다시 읽어 보다가 성공하면 쓰기 가능으로 돌아온다.
                 log::warn!("settings io error (keeping original file, read-only fallback): {err}");
                 self.read_only = true;
                 self.io_fallback = true;
@@ -791,7 +791,7 @@ mod tests {
     }
 
     #[test]
-    fn m3_수백_ms_이어지는_일시_io_오류도_재시도로_정상_로드한다() {
+    fn 수백_ms_이어지는_일시_io_오류도_재시도로_정상_로드한다() {
         let d = temp_dir("io-err-long");
         let original = br#"{"schemaVersion":3,"sections":{"settings":{"revision":1,"data":{"values":{"draw.width":11}}}}}"#;
         fs::write(d.join(FILE_NAME), original).unwrap();
@@ -811,7 +811,7 @@ mod tests {
     }
 
     #[test]
-    fn m3_io_오류로_읽기_전용_시작한_뒤_원본이_읽히면_쓰기_가능으로_회복한다() {
+    fn io_오류로_읽기_전용_시작한_뒤_원본이_읽히면_쓰기_가능으로_회복한다() {
         let d = temp_dir("io-recover");
         let original = br#"{"schemaVersion":3,"sections":{"settings":{"revision":1,"data":{"values":{"draw.width":12}}}}}"#;
         fs::write(d.join(FILE_NAME), original).unwrap();
@@ -834,7 +834,7 @@ mod tests {
     }
 
     #[test]
-    fn m5_설정_구역_모양이_깨졌으면_덮기_전에_broken_사본을_남긴다() {
+    fn 설정_구역_모양이_깨졌으면_덮기_전에_broken_사본을_남긴다() {
         let d = temp_dir("malformed-values");
         let original = br#"{"schemaVersion":3,"sections":{"settings":{"revision":3,"data":{"values":[1,2,3],"shortcuts":{"region":"F1"}}}}}"#;
         fs::write(d.join(FILE_NAME), original).unwrap();

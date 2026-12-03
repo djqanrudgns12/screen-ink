@@ -159,7 +159,7 @@ pub fn date_folder_name(ctx: &NameContext) -> String {
 
 /// 폴더 경로 길이 + 구분자 + `" (9999)."` + 확장자 + 종료 NUL까지 **UTF-16 코드 유닛** 기준으로
 /// `MAX_PATH_CHARS`(260) 안에, 동시에 단일 파일명 **UTF-8 바이트** 길이를 `MAX_FILE_NAME_BYTES`(240) 안에 맞도록
-/// 줄기 **앞부분**을 줄이고 절단 후 예약어(`CON`·`NUL` 등)를 다시 정화한다. 공간이 0이면 `None` 반환(`B-14`, `C2-27`).
+/// 줄기 **앞부분**을 줄이고 절단 후 예약어(`CON`·`NUL` 등)를 다시 정화한다. 공간이 0이면 `None` 반환.
 pub fn fit_path_checked(dir: &str, stem: &str, ext: &str) -> Option<String> {
     let dir_u16 = dir.encode_utf16().count();
     let ext_u16 = ext.encode_utf16().count();

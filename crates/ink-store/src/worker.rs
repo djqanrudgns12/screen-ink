@@ -1,4 +1,4 @@
-//! 단일 직렬 저장 워커(`B-04` · `V1-NEW-02`).
+//! 단일 직렬 저장 워커.
 //!
 //! `JsonFileStore`(또는 테스트용 `SettingsStore`)를 전용 스레드 하나로 옮겨
 //! `Ink::lock()` 안에서 디스크 쓰기/`sync_all`/`rename`이 절대 실행되지 않게 한다.
@@ -27,7 +27,7 @@ const FLUSH_WAIT: Duration = Duration::from_millis(500);
 
 enum Task {
     Load(mpsc::SyncSender<Loaded>),
-    /// 섹션 하나의 최신 스냅숏. 아직 시작하지 않은 같은 섹션 쓰기는 하나로 합쳐지고(`M4`) 완료 콜백은 모두 모인다.
+    /// 섹션 하나의 최신 스냅숏. 아직 시작하지 않은 같은 섹션 쓰기는 하나로 합쳐지고 완료 콜백은 모두 모인다.
     Save {
         section: String,
         data: Value,
@@ -50,11 +50,12 @@ struct Dirty {
 struct QueueInner {
     tasks: VecDeque<Task>,
     shutting_down: bool,
-    /// 쓰기에 실패해 아직 디스크에 없는 섹션별 최신 스냅숏(`H4`·`H5`). 같은 섹션의 더 새 쓰기가 오면 지운다.
+    /// 쓰기에 실패해 아직 디스크에 없는 섹션별 최신 스냅숏. 같은 섹션의 더 새 쓰기가 성공하거나,
+    /// 실패하면 다시 쓰는 더 새 쓰기가 오면 그 쓰기가 대신한다.
     dirty: BTreeMap<String, Dirty>,
     retry_at: Option<Instant>,
     retry_step: usize,
-    /// 시작 읽기가 I/O 오류였던 저장소를 다시 읽어 볼 시각(`M3`)
+    /// 시작 읽기가 I/O 오류였던 저장소를 다시 읽어 볼 시각
     recover_at: Option<Instant>,
     /// 다시 읽기에 성공해 서비스가 가져가기를 기다리는 파일
     recovered: Option<Loaded>,
@@ -546,7 +547,7 @@ impl SettingsStore for StoreWorker {
     }
 
     /// 워커 줄에 넣고 바로 돌아온다(`Ok` = 접수). 디스크 쓰기가 실패하면 워커가 그 섹션을 밀린 것으로 남겨
-    /// 물러서며 다시 쓰고, 다음 쓰기·flush·종료 때도 한 번 더 시도한다(`H5`).
+    /// 물러서며 다시 쓰고, 다음 쓰기·flush·종료 때도 한 번 더 시도한다.
     fn save_section(&mut self, name: &str, data: &Value) -> Result<(), StoreError> {
         self.enqueue_save(name, data.clone(), SaveRequest::default())
     }
@@ -763,7 +764,7 @@ mod tests {
     }
 
     #[test]
-    fn m4_시작하지_않은_같은_섹션_ack_쓰기는_최신_스냅숏_한_번으로_합쳐진다() {
+    fn 시작하지_않은_같은_섹션_ack_쓰기는_최신_스냅숏_한_번으로_합쳐진다() {
         let probe = Probe::default();
         let (mut worker, handle) = StoreWorker::new(ScriptedStore::boxed(&probe, Duration::ZERO, None));
         probe.pause(true);
@@ -785,7 +786,7 @@ mod tests {
     }
 
     #[test]
-    fn h4_h5_실패한_쓰기는_밀린_섹션으로_남아_flush에서_다시_쓴다() {
+    fn 실패한_쓰기는_밀린_섹션으로_남아_flush에서_다시_쓴다() {
         let probe = Probe::default();
         let (mut worker, handle) = StoreWorker::new(ScriptedStore::boxed(&probe, Duration::ZERO, None));
         *probe.fail_next.lock().unwrap() = 1;

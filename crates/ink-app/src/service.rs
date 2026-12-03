@@ -233,7 +233,7 @@ pub enum ResetShortcutGroupStep {
     Pending(PendingResetShortcutGroup),
 }
 
-/// 디스크 쓰기 성공이 확인된 설정 스냅숏(개정별) — 쓰기 실패 롤백의 기준(H3).
+/// 디스크 쓰기 성공이 확인된 설정 스냅숏(개정별) — 쓰기 실패 롤백의 기준.
 /// 요청 `r`이 실패하면 `r`보다 앞서 예약돼 성공한 마지막 스냅숏의 값으로 되돌린다. 뒤의 쓰기는 `r`의 (실패한) 값을
 /// 함께 실었을 수 있어 기준이 될 수 없다. 저장 워커 스레드의 완료 콜백이 쓰기 순서대로 기록하므로 `finish_*` 순서와 무관하다.
 #[derive(Default)]
@@ -476,7 +476,7 @@ fn batch_shortcut_keys(done: &[Undo]) -> Vec<String> {
         .collect()
 }
 
-/// 설정 창 배치 저장 추적 — 디스크 쓰기가 성공(ack)한 뒤에만 `persisted`를 갱신한다(H5).
+/// 설정 창 배치 저장 추적 — 디스크 쓰기가 성공(ack)한 뒤에만 `persisted`를 갱신한다.
 #[derive(Default)]
 pub(crate) struct WindowPersist {
     persisted: Option<SettingsWindowLayout>,
@@ -592,12 +592,12 @@ pub struct InkService {
     pub(crate) failures: BTreeMap<String, Failure>,
     /// 실패한 줄마다 보여 준 첫 추천 — 다른 줄과 겹치지 않게
     pub(crate) offered: BTreeMap<String, String>,
-    /// 되돌리기 기록(개정, 항목) — 저장을 기다리는 변경도 시작 단계에서 넣어 Ctrl+Z 순서를 지킨다(M1).
+    /// 되돌리기 기록(개정, 항목) — 저장을 기다리는 변경도 시작 단계에서 넣어 Ctrl+Z 순서를 지킨다.
     pub(crate) history: Vec<(u64, Undo)>,
     /// 저장 실패로 빼야 했지만 이미 되돌리기로 꺼내져 있던 기록의 개정(되돌리기가 실패해도 다시 넣지 않는다)
     pub(crate) dropped_history: BTreeSet<u64>,
     pub(crate) readonly: bool,
-    /// 시작 읽기 I/O 오류로 읽기 전용 — 저장소가 다시 읽기에 성공하면 설정을 다시 싣는다(M3)
+    /// 시작 읽기 I/O 오류로 읽기 전용 — 저장소가 다시 읽기에 성공하면 설정을 다시 싣는다
     pub(crate) store_recovering: bool,
     pub(crate) notices: Vec<StartupNotice>,
     pub(crate) topmost: crate::topmost::TopmostState,
@@ -993,7 +993,7 @@ impl InkService {
             }
         };
         let store_recovering = ports.store.recovering();
-        // 읽기 I/O 오류로 읽기 전용이면 저장소 알림(`store.notice.readIoError`)이 따로 있다 — "권한 없음"으로 알리지 않는다(M3).
+        // 읽기 I/O 오류로 읽기 전용이면 저장소 알림(`store.notice.readIoError`)이 따로 있다 — "권한 없음"으로 알리지 않는다.
         if ports.store.location().read_only
             && loaded.outcome != LoadOutcome::IoError
             && !store_recovering
@@ -2017,7 +2017,7 @@ impl InkService {
                 self.settings_revision += 1;
                 let rev = self.settings_revision;
                 self.setting_key_rev.insert(shortcut_key(id), rev);
-                // 되돌리기 기록은 저장을 기다리기 전에 넣는다 — 대기 중 Ctrl+Z도 방금 변경을 되돌린다(M1).
+                // 되돌리기 기록은 저장을 기다리기 전에 넣는다 — 대기 중 Ctrl+Z도 방금 변경을 되돌린다.
                 self.push_history(rev, Undo::Shortcut { id: id.to_string(), prev: prev.clone() });
                 let pending = PendingSetShortcut {
                     id: id.to_string(),
@@ -2045,7 +2045,7 @@ impl InkService {
         let _inflight = self.inflight_guard(&[pending.rev]);
         let lang = self.lang();
         if let Err(err) = write_res {
-            // 그 사이 같은 칸을 다시 바꿨으면(개정이 다르면) 되돌리지 않는다. 되돌릴 값은 마지막으로 디스크에 성공한 키(H1).
+            // 그 사이 같은 칸을 다시 바꿨으면(개정이 다르면) 되돌리지 않는다. 되돌릴 값은 마지막으로 디스크에 성공한 키.
             self.drop_history(pending.rev);
             let prev = Value::String(pending.prev.clone());
             let key = shortcut_key(&pending.id);
@@ -3058,7 +3058,7 @@ impl InkService {
         let rev = self.settings_revision;
         self.setting_key_rev.insert(path.to_string(), rev);
         if !path.starts_with("onboarding.") {
-            // 저장을 기다리기 전에 넣는다 — 대기 중 Ctrl+Z가 이전 변경을 되돌리지 않게(M1).
+            // 저장을 기다리기 전에 넣는다 — 대기 중 Ctrl+Z가 이전 변경을 되돌리지 않게.
             self.push_history(rev, Undo::Setting { path: path.to_string(), prev: prev.clone() });
         }
         let pending = PendingSettingUpdate {
@@ -3082,7 +3082,7 @@ impl InkService {
                 self.drop_history(pending.rev);
             }
             // 같은 키를 그 뒤에 또 바꿨으면 되돌리지 않는다. 되돌릴 값은 직전 메모리 값이 아니라
-            // 마지막으로 디스크에 성공한 값이다 — 연속 실패가 한 번도 저장되지 않은 값을 남기지 않게(H3).
+            // 마지막으로 디스크에 성공한 값이다 — 연속 실패가 한 번도 저장되지 않은 값을 남기지 않게.
             let prev = pending.prev.clone();
             let restored = self.restore_failed_keys(std::slice::from_ref(&pending.path), pending.rev, &|_| Some(prev.clone()));
             self.after_bulk_restore(&restored);
@@ -3199,7 +3199,7 @@ impl InkService {
                 }
             }
             Err(err) => {
-                // 되돌리기가 바꾼 키 가운데 그 뒤로 아무도 안 바꾼 것만 마지막 디스크 값으로(H2). 기록은 제자리로.
+                // 되돌리기가 바꾼 키 가운데 그 뒤로 아무도 안 바꾼 것만 마지막 디스크 값으로. 기록은 제자리로.
                 let prev = &pending.prev_snapshot;
                 let restored = self.restore_failed_keys(&pending.changed, pending.rev, &|k| settings_key_value(prev, k));
                 self.after_bulk_restore(&restored);
@@ -3376,7 +3376,7 @@ impl InkService {
         let lang = self.lang();
         if let Err(err) = write_res {
             // 통째로 덮지 않는다 — 가져오기가 바꾼 키 가운데 그 뒤로 아무도 안 바꾼 것만 마지막 디스크 값으로.
-            // 내부 업데이트 키는 처음부터 보존했으므로 건드리지 않는다(H2).
+            // 내부 업데이트 키는 처음부터 보존했으므로 건드리지 않는다.
             self.drop_history(pending.rev);
             let prev = &pending.prev_settings;
             let restored = self.restore_failed_keys(&pending.changed, pending.rev, &|k| settings_key_value(prev, k));
@@ -3470,7 +3470,7 @@ impl InkService {
         let rev = self.settings_revision;
         let changed = changed_keys(&prev_settings, &self.settings);
         self.mark_changed_keys(&changed, rev);
-        // 초기화는 되돌리기 기록을 비운다 — 대기 중 Ctrl+Z가 초기화 이전 기록을 꺼내지 않게 지금 치워 두고 실패하면 되살린다(M1).
+        // 초기화는 되돌리기 기록을 비운다 — 대기 중 Ctrl+Z가 초기화 이전 기록을 꺼내지 않게 지금 치워 두고 실패하면 되살린다.
         let stashed_history = std::mem::take(&mut self.history);
         let pending = PendingResetAll {
             prev_settings,
@@ -3489,7 +3489,7 @@ impl InkService {
     pub fn finish_reset_all(&mut self, pending: PendingResetAll, write_res: Result<(), StoreError>) -> InkState {
         let _inflight = self.inflight_guard(&[pending.rev]);
         if write_res.is_err() {
-            // 그 사이 다른 키 변경·내부 업데이트 키를 지우지 않게 초기화가 바꾼 키만 마지막 디스크 값으로(H2).
+            // 그 사이 다른 키 변경·내부 업데이트 키를 지우지 않게 초기화가 바꾼 키만 마지막 디스크 값으로.
             let prev = &pending.prev_settings;
             let restored = self.restore_failed_keys(&pending.changed, pending.rev, &|k| settings_key_value(prev, k));
             self.after_bulk_restore(&restored);
@@ -3580,7 +3580,7 @@ impl InkService {
     }
 
     /// 지금 메모리 설정을 저장한다. 저장 워커면 접수만 하고 돌아온다 — 디스크 쓰기가 실패하면 워커가 그 섹션을
-    /// 밀린 것으로 남겨 다시 쓴다(H5). 동기 저장소면 바로 쓰고 성공 시 디스크 기준값을 갱신한다.
+    /// 밀린 것으로 남겨 다시 쓴다. 동기 저장소면 바로 쓰고 성공 시 디스크 기준값을 갱신한다.
     pub(crate) fn persist_settings_now(&mut self) -> Result<(), crate::ports::StoreError> {
         if self.ports.store.is_async_worker() {
             self.enqueue_settings_save(None);
@@ -3593,7 +3593,7 @@ impl InkService {
     }
 
     /// 설정 구역 쓰기를 예약한다(개정 = 지금 `settings_revision`). 쓰기가 성공하면 저장 워커 스레드에서 바로
-    /// 그 스냅숏을 "마지막으로 디스크에 성공한 값"으로 남겨 실패 롤백 기준으로 쓴다(H3).
+    /// 그 스냅숏을 "마지막으로 디스크에 성공한 값"으로 남겨 실패 롤백 기준으로 쓴다.
     pub(crate) fn enqueue_settings_save(&mut self, ack: Option<StoreAck>) {
         let rev = self.settings_revision;
         if ack.is_some() {
@@ -3612,7 +3612,7 @@ impl InkService {
     }
 
     /// 쓰기 실패를 처리한 뒤 조건 없이 지금 메모리 스냅숏을 다시 저장한다(비대기).
-    /// 롤백한 값과 그 사이 다른 변경·내부 기록이 함께 디스크로 가 메모리와 디스크가 다시 같아진다(H1·H2·H4).
+    /// 롤백한 값과 그 사이 다른 변경·내부 기록이 함께 디스크로 가 메모리와 디스크가 다시 같아진다.
     pub(crate) fn resave_settings(&mut self) {
         if self.readonly {
             return;
@@ -3736,7 +3736,7 @@ impl InkService {
     }
 
     /// 저장에 실패한 요청의 되돌리기 기록을 뺀다. 이미 되돌리기로 꺼내져 있으면 그 되돌리기가 실패해도
-    /// 다시 넣지 않게 표시해 둔다(M1).
+    /// 다시 넣지 않게 표시해 둔다.
     fn drop_history(&mut self, rev: u64) {
         if let Some(pos) = self.history.iter().position(|(r, _)| *r == rev) {
             let (_, dropped) = self.history.remove(pos);
@@ -3751,7 +3751,7 @@ impl InkService {
         }
     }
 
-    /// 시작 읽기 I/O 오류로 읽기 전용이던 저장소가 원본을 다시 읽었으면 설정을 다시 싣고 쓰기 가능으로 돌아간다(M3).
+    /// 시작 읽기 I/O 오류로 읽기 전용이던 저장소가 원본을 다시 읽었으면 설정을 다시 싣고 쓰기 가능으로 돌아간다.
     /// 주기 틱·설정 창 열기 때 부른다. 읽기 전용 동안 메모리에서만 바꾼 사용자 설정은 디스크 값으로 대신한다.
     pub fn poll_store_recovery(&mut self) {
         if !self.store_recovering {

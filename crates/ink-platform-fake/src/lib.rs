@@ -278,7 +278,7 @@ pub struct OverlayLog {
     pub keep_warm_log: Vec<bool>,
     /// 모니터별 가상 창 핸들
     pub overlay_handles: BTreeMap<u32, isize>,
-    /// B-05 최근 캡처 썸네일 저장소 등록 현황(`id -> (w, h)`)
+    /// 최근 캡처 썸네일 저장소 등록 현황(`id -> (w, h)`)
     pub recent_thumbnails: BTreeMap<u64, (u32, u32)>,
 }
 

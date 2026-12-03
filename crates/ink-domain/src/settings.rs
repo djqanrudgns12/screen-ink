@@ -594,7 +594,7 @@ impl Settings {
         Self::from_data_for(data, p, Lang::Ko)
     }
 
-    /// 시작 로드용 — 저장된 사용자 키는 지금 규칙과 겹쳐도 값을 보존한다(등록 때 충돌로 표시, M5).
+    /// 시작 로드용 — 저장된 사용자 키는 지금 규칙과 겹쳐도 값을 보존한다(등록 때 충돌로 표시).
     pub fn from_data_for(data: &Value, p: Platform, lang: Lang) -> (Settings, Vec<String>) {
         Self::from_data_inner(data, p, lang, false)
     }
@@ -773,7 +773,7 @@ impl Settings {
 }
 
 /// 저장 파일의 `settings` 구역 모양이 깨졌는지(`data`·`values`·`shortcuts`가 객체가 아님).
-/// 시작 로드는 이런 구역을 기본값으로 대신하므로, 저장소가 다음 저장이 덮기 전에 원본 사본을 남길 때 쓴다(M5).
+/// 시작 로드는 이런 구역을 기본값으로 대신하므로, 저장소가 다음 저장이 덮기 전에 원본 사본을 남길 때 쓴다.
 pub fn settings_section_malformed(file: &Value) -> bool {
     let Some(section) = file.pointer("/sections/settings") else {
         return false;
@@ -1465,7 +1465,7 @@ mod tests {
     }
 
     #[test]
-    fn c2_28_버전0_오버플로_비객체_중복단축키_가져오기_검증() {
+    fn 버전0_오버플로_비객체_중복단축키_가져오기_검증() {
         // 1) schemaVersion: 0 및 2^32 (as u32 절삭 시 0으로 우회되던 버그) 거부
         assert_eq!(
             migrate(&json!({ "schemaVersion": 0, "settings": { "values": {} } })),
@@ -1518,7 +1518,7 @@ mod tests {
         assert_ne!(s_dup.shortcut("window"), "F1");
         assert_ne!(s_dup.shortcut("fixed"), "A");
 
-        // 4) 시작 로드(`from_data`)는 겹친 예전 사용자 키를 기본값으로 바꾸지 않고 보존한다(M5)
+        // 4) 시작 로드(`from_data`)는 겹친 예전 사용자 키를 기본값으로 바꾸지 않고 보존한다
         let (s_keep, _) = Settings::from_data(
             &json!({ "values": {}, "shortcuts": { "region": "F1", "window": "F1", "freehand": 123 } }),
             Platform::Win,

@@ -543,7 +543,7 @@ pub struct StoreLocation {
     pub read_only: bool,
 }
 
-/// 시작 읽기가 I/O 오류여서 이번 실행을 읽기 전용으로 시작했다는 저장소 알림 키(권한 없음 알림과 구분, M3).
+/// 시작 읽기가 I/O 오류여서 이번 실행을 읽기 전용으로 시작했다는 저장소 알림 키(권한 없음 알림과 구분).
 pub const STORE_NOTICE_READ_IO: &str = "store.notice.readIoError";
 
 impl Loaded {
@@ -602,7 +602,7 @@ pub trait SettingsStore: Send {
     }
     /// 대기 중인 모든 비동기 쓰기를 완료하고 워커를 정리한다.
     fn flush_and_join(&mut self) {}
-    /// 시작 읽기가 일시 I/O 오류여서 읽기 전용으로 시작했고, 아직 다시 읽기에 성공하지 못했는지(`M3`).
+    /// 시작 읽기가 일시 I/O 오류여서 읽기 전용으로 시작했고, 아직 다시 읽기에 성공하지 못했는지.
     fn recovering(&self) -> bool {
         false
     }

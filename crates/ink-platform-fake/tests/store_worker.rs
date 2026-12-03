@@ -24,7 +24,7 @@ fn temp_dir(name: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let d = std::env::temp_dir().join(format!("screen-ink-g2-{name}-{}-{nanos}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("screen-ink-store-worker-{name}-{}-{nanos}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();
     d
@@ -136,7 +136,7 @@ fn ink_lock_hold_time_under_io_stress() {
             f();
         }
         let elapsed = start.elapsed();
-        eprintln!("perf-g2 lock hold [{label}]: {:.3} ms (budget {budget_ms} ms)", elapsed.as_secs_f64() * 1000.0);
+        eprintln!("lock hold [{label}]: {:.3} ms (budget {budget_ms} ms)", elapsed.as_secs_f64() * 1000.0);
         assert!(
             elapsed <= Duration::from_millis(budget_ms),
             "{label} 잠금 보유 시간이 {budget_ms}ms 예산을 초과함: {:?}",
@@ -206,12 +206,12 @@ fn ink_lock_hold_time_under_io_stress() {
         let _ = svc.clear_ranges();
     });
 
-    eprintln!("perf-g2 max lock hold under 200ms store stress: {:.3} ms", max_hold.as_secs_f64() * 1000.0);
+    eprintln!("max lock hold under 200ms store stress: {:.3} ms", max_hold.as_secs_f64() * 1000.0);
     handle.flush_and_join();
 }
 
 #[test]
-fn e2e_15_future_schema_and_invalid_import_preserve_original_file() {
+fn future_schema_and_invalid_import_preserve_original_file() {
     let dir = temp_dir("e2e15");
     let settings_path = dir.join(ink_store::FILE_NAME);
     let original = br#"{"schemaVersion":4,"sections":{"settings":{"revision":2,"data":{"values":{"draw.width":7}}}}}"#;
@@ -289,7 +289,7 @@ fn transient_io_error_never_resets_settings() {
 }
 
 #[test]
-fn c2_28_shortcut_confirmed_free_and_rollback() {
+fn shortcut_confirmed_free_and_rollback() {
     let w = FakeWorld::new();
     w.running(&["snipaste.exe"]);
     let mut svc = InkService::new(w.ports(), Platform::Win, "0.1.0-test");
@@ -320,7 +320,7 @@ fn lock_enforcement_debug_assert_panics_under_ink_lock() {
 }
 
 #[test]
-fn b05_recent_thumbnail_lifecycle() {
+fn recent_thumbnail_lifecycle() {
     let w = FakeWorld::new();
     let fhd = PhysRect::new(0, 0, 1920, 1080);
     {

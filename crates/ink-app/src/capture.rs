@@ -4314,8 +4314,7 @@ impl InkService {
             .map(|p| Duration::from_millis(p.op.deadline_ms.saturating_sub(self.clock_ms())));
         let discarded = self.cap.discarded.as_ref().map(|d| CAPTURE_UNDO_TTL.saturating_sub(d.at.elapsed()));
         let recent = (!self.cap.recent.views(0).is_empty()).then_some(Duration::from_secs(60));
-        // 읽기 I/O 오류로 읽기 전용인 동안 저장소가 원본을 다시 읽었는지 가끔 본다(M3)
-        // 회복을 기다리는 동안은 주기 틱을 돌리지 않는다 — 저장소가 다시 읽으면 틱을 깨운다.
+        // 잠긴 설정 파일의 회복을 기다리는 동안은 주기 틱을 돌리지 않는다 — 저장소가 다시 읽으면 틱을 깨운다.
         let store_recovery = (self.store_recovering && self.ports.store.has_recovered()).then_some(Duration::ZERO);
         [annotation, discarded, recent, store_recovery].into_iter().flatten().min()
     }

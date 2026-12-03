@@ -129,7 +129,7 @@ test('savePdf는 JSON 숫자 배열 대신 Raw Uint8Array 본문과 인코딩된
   assert.equal(calls[0].options?.headers?.['x-ink-name'], encodeURIComponent('단축키 안내.pdf'));
 });
 
-test('B-04: updateSetting 연타 시 역전된 이전 revision 응답은 최신 UI 상태를 덮지 않는다', async () => {
+test('updateSetting 연타 시 역전된 이전 revision 응답은 최신 UI 상태를 덮지 않는다', async () => {
   /** @type {Array<(res: any) => void>} */
   const resolvers = [];
   const client = createTauriClient({
@@ -170,7 +170,7 @@ test('B-04: updateSetting 연타 시 역전된 이전 revision 응답은 최신 
   assert.equal(resC.state.settingsRevision, 12);
 });
 
-test('B-04: subscribe state 이벤트로 최신 revision을 본 뒤 도착한 구 revision updateSetting 응답도 stale로 표시한다', async () => {
+test('subscribe state 이벤트로 최신 revision을 본 뒤 도착한 구 revision updateSetting 응답도 stale로 표시한다', async () => {
   /** @type {Record<string, (e: { payload: any }) => void>} */
   const listeners = {};
   let resolveReq;
