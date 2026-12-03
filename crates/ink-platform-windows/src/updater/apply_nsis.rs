@@ -5,6 +5,10 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+pub fn sha256_file_io(path: &Path) -> io::Result<String> {
+    hash_file(path)
+}
+
 pub fn sha256_file(path: &Path) -> Result<String, String> {
     hash_file(path).map_err(|e| format!("설치 파일 읽기 실패: {e}"))
 }
@@ -29,13 +33,16 @@ fn hash_file(path: &Path) -> io::Result<String> {
     Ok(hex)
 }
 
+const MAX_STRIPPED_WIN_PATH: usize = 248;
+
 fn strip_unc_prefix(path: &Path) -> PathBuf {
     let raw = path.to_string_lossy();
     if let Some(stripped) = raw.strip_prefix(r"\\?\") {
-        PathBuf::from(stripped)
-    } else {
-        path.to_path_buf()
+        if !stripped.starts_with(r"UNC\") && stripped.encode_utf16().count() < MAX_STRIPPED_WIN_PATH {
+            return PathBuf::from(stripped);
+        }
     }
+    path.to_path_buf()
 }
 
 #[derive(Debug)]

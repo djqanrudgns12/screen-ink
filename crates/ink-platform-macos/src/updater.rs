@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// GitHub 릴리스의 최신 판 목록(공개 저장소 — 로그인 없이 받는다). `releases/latest`는 초안·미리보기 판을 뺀다.
 pub const FEED_URL: &str = "https://github.com/djqanrudgns12/screen-ink/releases/latest/download/latest-mac.json";
 pub const MAX_FEED_BYTES: usize = 256 * 1024;
+pub const MAX_ASSET_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const ALLOWED_HTTPS_HOSTS: &[&str] = &[
     "github.com",
@@ -80,7 +81,7 @@ pub struct Feed {
 
 impl Feed {
     pub fn offer_id(&self) -> String {
-        let short = &self.sha256[..self.sha256.len().min(12)];
+        let short: String = self.sha256.chars().take(12).collect();
         let ver = self.version.trim().trim_start_matches(['v', 'V']);
         format!("mac:0:{ver}:mac-zip:{short}")
     }
@@ -905,8 +906,21 @@ fn download_with_progress(
         }
         let hdr_path = next_temp_path("shookshok-mac-dl-hdr", ".txt");
         let _hdr_guard = TempPathGuard(hdr_path.clone());
+        let max_size_arg = MAX_ASSET_BYTES.to_string();
         let mut child = Command::new("/usr/bin/curl")
-            .args(["--disable", "-sS", "--connect-timeout", "10", "--max-time", "600", "--proto", proto, "-D"])
+            .args([
+                "--disable",
+                "-sS",
+                "--connect-timeout",
+                "10",
+                "--max-time",
+                "600",
+                "--max-filesize",
+                &max_size_arg,
+                "--proto",
+                proto,
+                "-D",
+            ])
             .arg(&hdr_path)
             .arg("-o")
             .arg(zip)
@@ -950,6 +964,10 @@ fn download_with_progress(
                         return Err(format!("download failed ({})", headers.status.unwrap_or(0)));
                     }
                     let final_bytes = fs::metadata(zip).map(|m| m.len()).unwrap_or(total);
+                    if final_bytes > MAX_ASSET_BYTES {
+                        let _ = fs::remove_file(zip);
+                        return Err("download too large".into());
+                    }
                     let final_total = if total > 0 { total } else { final_bytes };
                     on_progress(DownloadProgress {
                         percent: 100,
@@ -962,6 +980,12 @@ fn download_with_progress(
                 }
                 None => {
                     let downloaded = fs::metadata(zip).map(|m| m.len()).unwrap_or(0);
+                    if downloaded > MAX_ASSET_BYTES {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        let _ = fs::remove_file(zip);
+                        return Err("download too large".into());
+                    }
                     let percent = downloaded.min(total).saturating_mul(100).checked_div(total).unwrap_or(0).min(99) as u8;
                     let elapsed_ms = start.elapsed().as_millis() as u64;
                     let speed = if elapsed_ms >= 250 {
@@ -1151,15 +1175,7 @@ pub fn install(staged: &Staged, current_app: &Path) -> Result<(), String> {
         let _ = fs::remove_dir_all(&new_stage);
         return Err(format!("new signature: {e}"));
     }
-    if let Err(e) = fs::rename(current_app, &old_backup) {
-        let _ = fs::remove_dir_all(&new_stage);
-        return Err(format!("move old: {e}"));
-    }
-    if let Err(e) = fs::rename(&new_stage, current_app) {
-        let _ = fs::rename(&old_backup, current_app);
-        let _ = fs::remove_dir_all(&new_stage);
-        return Err(format!("activate new: {e}"));
-    }
+    swap_bundle_with_backup(current_app, &new_stage, &old_backup)?;
     let script = format!("sleep 1 && /usr/bin/open {app}", app = shell_quote(current_app));
     if let Err(e) = Command::new("/bin/sh").args(["-c", &script]).spawn() {
         let _ = fs::remove_dir_all(current_app);
@@ -1167,6 +1183,20 @@ pub fn install(staged: &Staged, current_app: &Path) -> Result<(), String> {
         return Err(format!("launch relaunch: {e}"));
     }
     log::info!("event=apply_prepared platform=mac outcome=ok");
+    Ok(())
+}
+
+fn swap_bundle_with_backup(current_app: &Path, new_stage: &Path, old_backup: &Path) -> Result<(), String> {
+    let _ = fs::remove_dir_all(old_backup);
+    if let Err(e) = fs::rename(current_app, old_backup) {
+        let _ = fs::remove_dir_all(new_stage);
+        return Err(format!("move old: {e}"));
+    }
+    if let Err(e) = fs::rename(new_stage, current_app) {
+        let _ = fs::rename(old_backup, current_app);
+        let _ = fs::remove_dir_all(new_stage);
+        return Err(format!("activate new: {e}"));
+    }
     Ok(())
 }
 
@@ -1503,5 +1533,27 @@ mod tests {
         };
         let id = feed.offer_id();
         assert_eq!(id, "mac:0:1.0.1:mac-zip:a가나다라마바사아자차카");
+    }
+
+    #[test]
+    fn 기존_백업_폴더가_있어도_새_번들_교체가_성공한다() {
+        let root = std::env::temp_dir().join(format!("shookshok-mac-swap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let cur = root.join("Shookshok.app");
+        let new_stage = root.join(".Shookshok.app.new-1");
+        let old_backup = root.join(".Shookshok.app.old-to-1_0_1-1");
+        fs::create_dir_all(&cur).unwrap();
+        fs::create_dir_all(&new_stage).unwrap();
+        fs::create_dir_all(&old_backup).unwrap();
+        fs::write(cur.join("marker.txt"), b"old").unwrap();
+        fs::write(new_stage.join("marker.txt"), b"new").unwrap();
+        fs::write(old_backup.join("stale.txt"), b"stale").unwrap();
+
+        swap_bundle_with_backup(&cur, &new_stage, &old_backup).unwrap();
+        assert_eq!(fs::read(cur.join("marker.txt")).unwrap(), b"new");
+        assert_eq!(fs::read(old_backup.join("marker.txt")).unwrap(), b"old");
+        assert!(!old_backup.join("stale.txt").exists());
+        assert!(!new_stage.exists());
+        let _ = fs::remove_dir_all(&root);
     }
 }

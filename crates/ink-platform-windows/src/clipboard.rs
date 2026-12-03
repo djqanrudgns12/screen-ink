@@ -54,15 +54,34 @@ fn extract_masked(px: u32, mask: u32) -> u8 {
         return 0;
     }
     let shift = mask.trailing_zeros();
-    let bits = (mask >> shift).count_ones();
-    let v = (px & mask) >> shift;
+    let shifted = mask >> shift;
+    let bits = shifted.count_ones();
+    if bits == 0 {
+        return 0;
+    }
+    let v = if shifted == u32::MAX || (shifted + 1).is_power_of_two() {
+        (px & mask) >> shift
+    } else {
+        // 비연속 비트마스크는 설정된 비트만 순서대로 모아 오버플로를 막는다.
+        let mut m = shifted;
+        let mut src = px >> shift;
+        let mut out = 0u32;
+        let mut out_bit = 0u32;
+        while m != 0 {
+            if (m & 1) != 0 {
+                out |= (src & 1) << out_bit;
+                out_bit += 1;
+            }
+            m >>= 1;
+            src >>= 1;
+        }
+        out
+    };
     if bits >= 8 {
         (v >> (bits - 8)) as u8
-    } else if bits == 0 {
-        0
     } else {
-        let max_v = (1u32 << bits) - 1;
-        ((v * 255 + max_v / 2) / max_v) as u8
+        let max_v = u64::from((1u32 << bits) - 1);
+        ((u64::from(v) * 255 + max_v / 2) / max_v) as u8
     }
 }
 

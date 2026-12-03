@@ -107,7 +107,14 @@ pub fn verify_authenticode(path: &Path, allowed_thumbprints: &[&str]) -> Result<
     Ok(thumbprint)
 }
 
-/// 포터블 ZIP은 컨테이너 자체가 WinVerifyTrust를 지원하지 않으므로, 임시 폴더에 내부 `Shookshok.exe`만 추출해 검증한다(B-24).
+fn resolve_tar_exe_path(system_root: Option<&std::ffi::OsStr>) -> std::path::PathBuf {
+    match system_root {
+        Some(root) if !root.is_empty() => std::path::PathBuf::from(root).join("System32").join("tar.exe"),
+        _ => std::path::PathBuf::from(r"C:\Windows\System32\tar.exe"),
+    }
+}
+
+/// 포터블 ZIP은 컨테이너 자체가 WinVerifyTrust를 지원하지 않으므로, 임시 폴더에 내부 `Shookshok.exe`만 추출해 검증한다.
 pub(crate) fn verify_portable_zip_authenticode(zip_path: &Path, allowed_thumbprints: &[&str]) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -117,7 +124,8 @@ pub(crate) fn verify_portable_zip_authenticode(zip_path: &Path, allowed_thumbpri
         .prefix("verify-pe-")
         .tempdir_in(parent)
         .map_err(|e| format!("포터블 검증 임시 폴더 생성 실패: {e}"))?;
-    let mut cmd = std::process::Command::new(r"C:\Windows\System32\tar.exe");
+    let tar_exe = resolve_tar_exe_path(std::env::var_os("SystemRoot").as_deref());
+    let mut cmd = std::process::Command::new(tar_exe);
     cmd.creation_flags(CREATE_NO_WINDOW)
         .arg("-xf")
         .arg(zip_path)
@@ -170,4 +178,18 @@ pub fn verify_downloaded_asset(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_tar_exe_path;
+    use std::ffi::OsStr;
+    use std::path::PathBuf;
+
+    #[test]
+    fn tar_경로는_systemroot를_따르고_비면_기본값을_쓴다() {
+        assert_eq!(resolve_tar_exe_path(Some(OsStr::new(r"D:\Windows"))), PathBuf::from(r"D:\Windows\System32\tar.exe"));
+        assert_eq!(resolve_tar_exe_path(Some(OsStr::new(""))), PathBuf::from(r"C:\Windows\System32\tar.exe"));
+        assert_eq!(resolve_tar_exe_path(None), PathBuf::from(r"C:\Windows\System32\tar.exe"));
+    }
 }

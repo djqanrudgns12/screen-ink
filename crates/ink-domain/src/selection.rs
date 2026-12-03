@@ -1145,7 +1145,12 @@ impl Selector {
             }
         }
         let State::Hover { chain, level, .. } = &mut self.state else { return Effect::None };
-        let next = (*level as i32 - dy).clamp(0, chain.len() as i32 - 1) as usize;
+        if chain.is_empty() {
+            return Effect::None;
+        }
+        let max_idx = (chain.len() - 1).min(i32::MAX as usize) as i32;
+        let cur = (*level).min(max_idx as usize) as i32;
+        let next = cur.saturating_sub(dy).clamp(0, max_idx) as usize;
         if next == *level {
             return Effect::None;
         }
@@ -1244,25 +1249,27 @@ impl Selector {
                 // 그쪽 변을 늘림
                 let (mut l, mut t, mut rr, mut b) = (r.x, r.y, r.right(), r.bottom());
                 match (dx, dy) {
-                    (-1, _) => l -= 1,
-                    (1, _) => rr += 1,
-                    (_, -1) => t -= 1,
-                    _ => b += 1,
+                    (-1, _) => l = l.saturating_sub(1),
+                    (1, _) => rr = rr.saturating_add(1),
+                    (_, -1) => t = t.saturating_sub(1),
+                    _ => b = b.saturating_add(1),
                 }
                 PhysRect::from_edges(l.max(v.x), t.max(v.y), rr.min(v.right()), b.min(v.bottom()))
             } else if k.shift {
                 // 그쪽 변을 줄임(최소 1×1)
                 let (mut l, mut t, mut rr, mut b) = (r.x, r.y, r.right(), r.bottom());
                 match (dx, dy) {
-                    (-1, _) => rr = (rr - 1).max(l + 1),
-                    (1, _) => l = (l + 1).min(rr - 1),
-                    (_, -1) => b = (b - 1).max(t + 1),
-                    _ => t = (t + 1).min(b - 1),
+                    (-1, _) => rr = rr.saturating_sub(1).max(l.saturating_add(1)),
+                    (1, _) => l = l.saturating_add(1).min(rr.saturating_sub(1)),
+                    (_, -1) => b = b.saturating_sub(1).max(t.saturating_add(1)),
+                    _ => t = t.saturating_add(1).min(b.saturating_sub(1)),
                 }
                 PhysRect::from_edges(l, t, rr, b)
             } else {
-                let x = (r.x + dx).clamp(v.x, v.right() - r.w);
-                let y = (r.y + dy).clamp(v.y, v.bottom() - r.h);
+                let max_x = v.right().saturating_sub(r.w).max(v.x);
+                let max_y = v.bottom().saturating_sub(r.h).max(v.y);
+                let x = r.x.saturating_add(dx).clamp(v.x, max_x);
+                let y = r.y.saturating_add(dy).clamp(v.y, max_y);
                 PhysRect::new(x, y, r.w, r.h)
             };
             return self.confirm(next, None);
@@ -1277,7 +1284,10 @@ impl Selector {
                 _ => None,
             };
             if let Some((dx, dy)) = d {
-                let p = PhysPoint { x: self.cursor.x + dx, y: self.cursor.y + dy };
+                let p = PhysPoint {
+                    x: self.cursor.x.saturating_add(dx),
+                    y: self.cursor.y.saturating_add(dy),
+                };
                 self.on_move_with_mods(p, None, None, ctx);
                 return Effect::SetCursor(p);
             }

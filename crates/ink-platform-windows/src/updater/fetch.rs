@@ -49,17 +49,24 @@ pub enum FetchError {
     Cancelled,
 }
 
+impl FetchError {
+    pub fn display_for(&self, lang: ink_domain::i18n::Lang) -> String {
+        use ink_domain::i18n::{tr, trf};
+        match self {
+            FetchError::RateLimited { status, .. } => trf(lang, "update.fetch.rateLimited", &[("status", status)]),
+            FetchError::HttpStatus(code) => trf(lang, "update.fetch.httpStatus", &[("code", code)]),
+            FetchError::Transport(msg) => trf(lang, "update.fetch.transport", &[("msg", msg)]),
+            FetchError::InvalidUrl(msg) => trf(lang, "update.fetch.invalidUrl", &[("msg", msg)]),
+            FetchError::DisallowedHost => tr(lang, "update.fetch.disallowedHost"),
+            FetchError::TooLarge => tr(lang, "update.fetch.tooLarge"),
+            FetchError::Cancelled => tr(lang, "update.fetch.cancelled"),
+        }
+    }
+}
+
 impl fmt::Display for FetchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            FetchError::RateLimited { status, .. } => write!(f, "서버 혼잡 응답 (HTTP {status})"),
-            FetchError::HttpStatus(code) => write!(f, "업데이트 목록 응답 오류 (HTTP {code})"),
-            FetchError::Transport(msg) => write!(f, "업데이트 확인 연결 실패: {msg}"),
-            FetchError::InvalidUrl(msg) => write!(f, "잘못된 업데이트 주소: {msg}"),
-            FetchError::DisallowedHost => write!(f, "허용되지 않은 업데이트 호스트예요"),
-            FetchError::TooLarge => write!(f, "업데이트 응답이 허용 크기(256 KB)를 넘었어요"),
-            FetchError::Cancelled => write!(f, "업데이트 확인·내려받기가 취소됐어요"),
-        }
+        f.write_str(&self.display_for(ink_domain::i18n::Lang::Ko))
     }
 }
 
@@ -101,15 +108,13 @@ pub fn extract_github_release_tag(url: &Url) -> Option<String> {
     None
 }
 
-/// 논리 확인 1회 동안 `.json`과 `.minisig`가 공유할 `reqwest::blocking::Client`를 만든다.
-/// OS 최신 프록시 설정 반영을 위해 논리 확인마다 새로 생성한다.
-pub fn build_client(allow_local: bool, timeout: Duration, tag_slot: Option<Arc<Mutex<Option<String>>>>) -> Result<Client, FetchError> {
-    let policy = Policy::custom(move |attempt| {
+fn redirect_policy(allow_local: bool, tag_slot: Option<Arc<Mutex<Option<String>>>>) -> Policy {
+    Policy::custom(move |attempt| {
         if attempt.previous().len() >= 5 {
-            return attempt.error("리디렉션 횟수가 너무 많아요");
+            return attempt.error("too many redirects");
         }
         if !is_allowed_url(attempt.url(), allow_local) {
-            return attempt.error("허용되지 않은 업데이트 다운로드 호스트로의 이동을 차단했어요");
+            return attempt.error("disallowed redirect host");
         }
         if let Some(slot) = &tag_slot {
             if let Some(tag) = extract_github_release_tag(attempt.url()) {
@@ -119,15 +124,31 @@ pub fn build_client(allow_local: bool, timeout: Duration, tag_slot: Option<Arc<M
             }
         }
         attempt.follow()
-    });
+    })
+}
+
+/// 논리 확인 1회 동안 `.json`과 `.minisig`가 공유할 `reqwest::blocking::Client`를 만든다.
+/// OS 최신 프록시 설정 반영을 위해 논리 확인마다 새로 생성한다.
+pub fn build_client(allow_local: bool, timeout: Duration, tag_slot: Option<Arc<Mutex<Option<String>>>>) -> Result<Client, FetchError> {
     Client::builder()
         .connect_timeout(Duration::from_secs(8))
         .timeout(timeout)
         .tcp_keepalive(Some(Duration::from_secs(15)))
-        .redirect(policy)
+        .redirect(redirect_policy(allow_local, tag_slot))
         .user_agent("Shookshok-Updater")
         .build()
-        .map_err(|e| FetchError::Transport(format!("초기화 실패: {e}")))
+        .map_err(|e| FetchError::Transport(format!("client init failed: {e}")))
+}
+
+fn build_async_client(allow_local: bool, read_timeout: Duration) -> Result<reqwest::Client, FetchError> {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(8).min(read_timeout.max(Duration::from_millis(200))))
+        .read_timeout(read_timeout)
+        .tcp_keepalive(Some(Duration::from_secs(15)))
+        .redirect(redirect_policy(allow_local, None))
+        .user_agent("Shookshok-Updater")
+        .build()
+        .map_err(|e| FetchError::Transport(format!("client init failed: {e}")))
 }
 
 fn looks_like_captive_html(content_type: Option<&str>, body: &[u8]) -> bool {
@@ -236,7 +257,7 @@ pub fn fetch_small(url_str: &str, allow_local: bool) -> Result<Vec<u8>, FetchErr
 }
 
 /// 대용량 설치본/포터블 ZIP을 임시 파일로 스트리밍 수신하면서 SHA-256·크기 상한·취소를 처리한다.
-/// HTTP 수신은 전용 리더 스레드가 담당하고, 호출 스레드는 150ms 주기로 취소 토큰을 확인해 대기 중에도 즉시 중단한다.
+/// 비동기 HTTP 응답 Future를 150ms 주기로 폴링해 취소 시 즉시 소켓을 닫고 스레드 누수 없이 종료한다.
 pub fn download_stream(
     url_str: &str,
     dest: &Path,
@@ -245,15 +266,29 @@ pub fn download_stream(
     enabled: &dyn Fn() -> bool,
     on_progress: &mut dyn FnMut(DownloadProgress),
 ) -> Result<(u64, String), FetchError> {
-    use std::sync::mpsc::{self, RecvTimeoutError};
+    download_stream_with_timeouts(
+        url_str,
+        dest,
+        expected_size,
+        allow_local,
+        enabled,
+        on_progress,
+        Duration::from_secs(30),
+        Duration::from_secs(600),
+    )
+}
 
-    enum StreamMsg {
-        Header { total_hint: u64 },
-        Chunk(Vec<u8>),
-        Eof,
-        Err(FetchError),
-    }
-
+#[allow(clippy::too_many_arguments)]
+fn download_stream_with_timeouts(
+    url_str: &str,
+    dest: &Path,
+    expected_size: u64,
+    allow_local: bool,
+    enabled: &dyn Fn() -> bool,
+    on_progress: &mut dyn FnMut(DownloadProgress),
+    chunk_read_timeout: Duration,
+    total_timeout: Duration,
+) -> Result<(u64, String), FetchError> {
     if !enabled() {
         return Err(FetchError::Cancelled);
     }
@@ -261,202 +296,285 @@ pub fn download_stream(
     if !is_allowed_url(&parsed, allow_local) {
         return Err(FetchError::DisallowedHost);
     }
-    let client = build_client(allow_local, Duration::from_secs(600), None)?;
-    let (tx, rx) = mpsc::sync_channel::<StreamMsg>(4);
-    let cancelled_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let cancel_reader = cancelled_flag.clone();
+    let client = build_async_client(allow_local, chunk_read_timeout)?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| FetchError::Transport(format!("runtime init failed: {e}")))?;
 
-    if std::thread::Builder::new()
-        .name("ink-win-dl-stream".into())
-        .spawn(move || {
-            let mut resp = match client
-                .get(parsed)
-                .header(CACHE_CONTROL, HeaderValue::from_static("no-cache"))
-                .send()
-            {
-                Ok(r) => r,
-                Err(e) => {
-                    let _ = tx.send(StreamMsg::Err(FetchError::Transport(e.to_string())));
-                    return;
-                }
-            };
-            if cancel_reader.load(std::sync::atomic::Ordering::Acquire) {
-                return;
-            }
-            let status = resp.status();
-            let retry_after = resp
-                .headers()
-                .get(RETRY_AFTER)
-                .and_then(|v| v.to_str().ok())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            let date = resp
-                .headers()
-                .get(DATE)
-                .and_then(|v| v.to_str().ok())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            if matches!(
-                status,
-                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE | StatusCode::BAD_GATEWAY | StatusCode::GATEWAY_TIMEOUT
-            ) || (status.is_server_error() && retry_after.is_some())
-            {
-                let _ = tx.send(StreamMsg::Err(FetchError::RateLimited {
-                    status: status.as_u16(),
-                    retry_after,
-                    date,
-                }));
-                return;
-            }
-            if !status.is_success() {
-                let _ = tx.send(StreamMsg::Err(FetchError::HttpStatus(status.as_u16())));
-                return;
-            }
-            let total_hint = resp.content_length().unwrap_or(expected_size);
-            if total_hint > MAX_ASSET_BYTES || (expected_size > 0 && total_hint != expected_size) {
-                let _ = tx.send(StreamMsg::Err(FetchError::InvalidUrl(
-                    "서버가 안내한 파일 크기가 피드 정보와 달라요".into(),
-                )));
-                return;
-            }
-            if tx.send(StreamMsg::Header { total_hint }).is_err() {
-                return;
-            }
-            let mut buf = [0u8; 32 * 1024];
+    let poll_interval = Duration::from_millis(150);
+    let total_deadline = Instant::now() + total_timeout;
+
+    rt.block_on(async move {
+        let mut resp = {
+            let mut send_fut = std::pin::pin!(
+                client
+                    .get(parsed)
+                    .header(CACHE_CONTROL, HeaderValue::from_static("no-cache"))
+                    .send()
+            );
             loop {
-                if cancel_reader.load(std::sync::atomic::Ordering::Acquire) {
-                    return;
-                }
-                match resp.read(&mut buf) {
-                    Ok(0) => {
-                        let _ = tx.send(StreamMsg::Eof);
-                        return;
-                    }
-                    Ok(n) => {
-                        if cancel_reader.load(std::sync::atomic::Ordering::Acquire) {
-                            return;
-                        }
-                        if tx.send(StreamMsg::Chunk(buf[..n].to_vec())).is_err() {
-                            return;
-                        }
-                    }
-                    Err(e) => {
-                        let _ = tx.send(StreamMsg::Err(FetchError::Transport(format!("수신 오류: {e}"))));
-                        return;
-                    }
-                }
-            }
-        })
-        .is_err()
-    {
-        return Err(FetchError::Transport("다운로드 스레드를 시작하지 못했어요".into()));
-    }
-
-    let total_hint = loop {
-        if !enabled() {
-            cancelled_flag.store(true, std::sync::atomic::Ordering::Release);
-            drop(rx);
-            return Err(FetchError::Cancelled);
-        }
-        match rx.recv_timeout(Duration::from_millis(150)) {
-            Ok(StreamMsg::Header { total_hint }) => break total_hint,
-            Ok(StreamMsg::Err(e)) => return Err(e),
-            Ok(StreamMsg::Eof) => break expected_size,
-            Ok(StreamMsg::Chunk(_)) => {
-                return Err(FetchError::Transport("응답 헤더 전에 본문이 도착했어요".into()));
-            }
-            Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err(FetchError::Transport("수신 연결이 예기치 않게 끊겼어요".into()));
-            }
-        }
-    };
-
-    let file = File::create(dest).map_err(|e| FetchError::Transport(format!("임시 파일 생성 실패: {e}")))?;
-    let mut writer = BufWriter::with_capacity(64 * 1024, file);
-    let mut hasher = Sha256::new();
-    let mut downloaded: u64 = 0;
-    let total = if expected_size > 0 { expected_size } else { total_hint };
-    let start = Instant::now();
-    let mut last_percent: Option<u8> = None;
-    let mut last_emit = Instant::now();
-
-    loop {
-        if !enabled() {
-            cancelled_flag.store(true, std::sync::atomic::Ordering::Release);
-            drop(rx);
-            return Err(FetchError::Cancelled);
-        }
-        match rx.recv_timeout(Duration::from_millis(150)) {
-            Ok(StreamMsg::Chunk(chunk)) => {
                 if !enabled() {
-                    cancelled_flag.store(true, std::sync::atomic::Ordering::Release);
-                    drop(rx);
                     return Err(FetchError::Cancelled);
                 }
-                downloaded = downloaded.saturating_add(chunk.len() as u64);
-                if downloaded > MAX_ASSET_BYTES || (expected_size > 0 && downloaded > expected_size) {
-                    cancelled_flag.store(true, std::sync::atomic::Ordering::Release);
-                    drop(rx);
-                    return Err(FetchError::TooLarge);
+                if Instant::now() >= total_deadline {
+                    return Err(FetchError::Transport("download timed out".into()));
                 }
-                writer.write_all(&chunk).map_err(|e| FetchError::Transport(format!("임시 파일 쓰기 실패: {e}")))?;
-                hasher.update(&chunk);
+                match tokio::time::timeout(poll_interval, &mut send_fut).await {
+                    Ok(res) => break res.map_err(|e| FetchError::Transport(e.to_string()))?,
+                    Err(_) => continue,
+                }
+            }
+        };
 
-                let percent = downloaded.min(total).saturating_mul(100).checked_div(total).unwrap_or(0).min(99) as u8;
-                let elapsed_ms = start.elapsed().as_millis() as u64;
-                let speed = if elapsed_ms >= 250 {
-                    downloaded.saturating_mul(1000).checked_div(elapsed_ms).unwrap_or(0)
-                } else {
-                    0
-                };
-                let eta_seconds = total.saturating_sub(downloaded).checked_div(speed).filter(|_| total > downloaded);
-                if last_percent != Some(percent) || last_emit.elapsed() >= Duration::from_millis(200) {
-                    last_percent = Some(percent);
-                    last_emit = Instant::now();
-                    on_progress(DownloadProgress {
-                        percent,
-                        downloaded_bytes: downloaded,
-                        total_bytes: total,
-                        speed_bytes_per_sec: speed,
-                        eta_seconds,
-                    });
+        if !enabled() {
+            return Err(FetchError::Cancelled);
+        }
+
+        let status = resp.status();
+        let retry_after = resp
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let date = resp
+            .headers()
+            .get(DATE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if matches!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE | StatusCode::BAD_GATEWAY | StatusCode::GATEWAY_TIMEOUT
+        ) || (status.is_server_error() && retry_after.is_some())
+        {
+            return Err(FetchError::RateLimited {
+                status: status.as_u16(),
+                retry_after,
+                date,
+            });
+        }
+        if !status.is_success() {
+            return Err(FetchError::HttpStatus(status.as_u16()));
+        }
+
+        let total_hint = resp.content_length().unwrap_or(expected_size);
+        if total_hint > MAX_ASSET_BYTES || (expected_size > 0 && total_hint != expected_size) {
+            return Err(FetchError::InvalidUrl("content length mismatch".into()));
+        }
+
+        let file = File::create(dest).map_err(|e| FetchError::Transport(format!("temp file create failed: {e}")))?;
+        let mut writer = BufWriter::with_capacity(64 * 1024, file);
+        let mut hasher = Sha256::new();
+        let mut downloaded: u64 = 0;
+        let total = if expected_size > 0 { expected_size } else { total_hint };
+        let start = Instant::now();
+        let mut last_percent: Option<u8> = None;
+        let mut last_emit = Instant::now();
+
+        loop {
+            if !enabled() {
+                return Err(FetchError::Cancelled);
+            }
+            if Instant::now() >= total_deadline {
+                return Err(FetchError::Transport("download timed out".into()));
+            }
+            let next_chunk = {
+                let mut chunk_fut = std::pin::pin!(resp.chunk());
+                loop {
+                    if !enabled() {
+                        return Err(FetchError::Cancelled);
+                    }
+                    if Instant::now() >= total_deadline {
+                        return Err(FetchError::Transport("download timed out".into()));
+                    }
+                    match tokio::time::timeout(poll_interval, &mut chunk_fut).await {
+                        Ok(res) => break res,
+                        Err(_) => continue,
+                    }
                 }
-            }
-            Ok(StreamMsg::Eof) => break,
-            Ok(StreamMsg::Err(e)) => {
-                cancelled_flag.store(true, std::sync::atomic::Ordering::Release);
-                return Err(e);
-            }
-            Ok(StreamMsg::Header { .. }) => {}
-            Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => {
-                cancelled_flag.store(true, std::sync::atomic::Ordering::Release);
-                return Err(FetchError::Transport("다운로드 스레드가 중단됐어요".into()));
+            };
+            match next_chunk {
+                Ok(Some(chunk)) => {
+                    if !enabled() {
+                        return Err(FetchError::Cancelled);
+                    }
+                    downloaded = downloaded.saturating_add(chunk.len() as u64);
+                    if downloaded > MAX_ASSET_BYTES || (expected_size > 0 && downloaded > expected_size) {
+                        return Err(FetchError::TooLarge);
+                    }
+                    writer.write_all(&chunk).map_err(|e| FetchError::Transport(format!("temp file write failed: {e}")))?;
+                    hasher.update(&chunk);
+
+                    let percent = downloaded.min(total).saturating_mul(100).checked_div(total).unwrap_or(0).min(99) as u8;
+                    let elapsed_ms = start.elapsed().as_millis() as u64;
+                    let speed = if elapsed_ms >= 250 {
+                        downloaded.saturating_mul(1000).checked_div(elapsed_ms).unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    let eta_seconds = total.saturating_sub(downloaded).checked_div(speed).filter(|_| total > downloaded);
+                    if last_percent != Some(percent) || last_emit.elapsed() >= Duration::from_millis(200) {
+                        last_percent = Some(percent);
+                        last_emit = Instant::now();
+                        on_progress(DownloadProgress {
+                            percent,
+                            downloaded_bytes: downloaded,
+                            total_bytes: total,
+                            speed_bytes_per_sec: speed,
+                            eta_seconds,
+                        });
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => return Err(FetchError::Transport(format!("read error: {e}"))),
             }
         }
+
+        writer.flush().map_err(|e| FetchError::Transport(format!("temp file flush failed: {e}")))?;
+        let inner = writer.into_inner().map_err(|e| FetchError::Transport(format!("temp file unwrap failed: {e}")))?;
+        inner.sync_all().map_err(|e| FetchError::Transport(format!("temp file sync failed: {e}")))?;
+
+        if expected_size > 0 && downloaded != expected_size {
+            return Err(FetchError::InvalidUrl(format!("downloaded size ({downloaded}) != expected ({expected_size})")));
+        }
+
+        let digest = hasher.finalize();
+        let mut hex = String::with_capacity(64);
+        for b in digest {
+            use std::fmt::Write;
+            let _ = write!(hex, "{b:02x}");
+        }
+        on_progress(DownloadProgress {
+            percent: 100,
+            downloaded_bytes: downloaded,
+            total_bytes: downloaded,
+            speed_bytes_per_sec: 0,
+            eta_seconds: None,
+        });
+        Ok((downloaded, hex))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn 블랙홀_서버에서_다운로드_취소시_지연_없이_종료한다() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hold_open = Arc::new(AtomicBool::new(true));
+        let hold_srv = hold_open.clone();
+        let srv = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                while hold_srv.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        });
+
+        let enabled = Arc::new(AtomicBool::new(true));
+        let en_bg = enabled.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let canceller = std::thread::spawn(move || {
+            let _ = done_rx.recv_timeout(Duration::from_millis(200));
+            en_bg.store(false, Ordering::Release);
+        });
+
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let started = Instant::now();
+        let res = download_stream_with_timeouts(
+            &format!("http://127.0.0.1:{port}/setup.exe"),
+            tmp.path(),
+            1024,
+            true,
+            &|| enabled.load(Ordering::Acquire),
+            &mut |_| {},
+            Duration::from_secs(30),
+            Duration::from_secs(30),
+        );
+        let elapsed = started.elapsed();
+        hold_open.store(false, Ordering::Release);
+        let _ = done_tx.send(());
+        let _ = canceller.join();
+        let _ = srv.join();
+        assert_eq!(res, Err(FetchError::Cancelled));
+        assert!(elapsed < Duration::from_secs(2), "cancel took too long: {elapsed:?}");
     }
 
-    writer.flush().map_err(|e| FetchError::Transport(format!("임시 파일 마무리 실패: {e}")))?;
-    let inner = writer.into_inner().map_err(|e| FetchError::Transport(format!("임시 파일 플러시 실패: {e}")))?;
-    inner.sync_all().map_err(|e| FetchError::Transport(format!("임시 파일 디스크 동기화 실패: {e}")))?;
+    #[test]
+    fn 본문_중단_블랙홀_서버에서_다운로드_취소시_즉시_종료한다() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hold_open = Arc::new(AtomicBool::new(true));
+        let hold_srv = hold_open.clone();
+        let srv = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\npartial");
+                let _ = stream.flush();
+                while hold_srv.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        });
 
-    if expected_size > 0 && downloaded != expected_size {
-        return Err(FetchError::InvalidUrl(format!("내려받은 크기({downloaded})가 기대값({expected_size})과 달라요")));
+        let enabled = Arc::new(AtomicBool::new(true));
+        let en_bg = enabled.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let canceller = std::thread::spawn(move || {
+            let _ = done_rx.recv_timeout(Duration::from_millis(200));
+            en_bg.store(false, Ordering::Release);
+        });
+
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let started = Instant::now();
+        let res = download_stream_with_timeouts(
+            &format!("http://127.0.0.1:{port}/setup.exe"),
+            tmp.path(),
+            4096,
+            true,
+            &|| enabled.load(Ordering::Acquire),
+            &mut |_| {},
+            Duration::from_secs(30),
+            Duration::from_secs(30),
+        );
+        let elapsed = started.elapsed();
+        hold_open.store(false, Ordering::Release);
+        let _ = done_tx.send(());
+        let _ = canceller.join();
+        let _ = srv.join();
+        assert_eq!(res, Err(FetchError::Cancelled));
+        assert!(elapsed < Duration::from_secs(2), "body cancel took too long: {elapsed:?}");
     }
 
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write;
-        let _ = write!(hex, "{b:02x}");
+    #[test]
+    fn fetch_오류_영어_표시는_한글을_포함하지_않는다() {
+        use ink_domain::i18n::Lang;
+        let samples = [
+            FetchError::RateLimited {
+                status: 429,
+                retry_after: None,
+                date: None,
+            },
+            FetchError::HttpStatus(503),
+            FetchError::Transport("timeout".into()),
+            FetchError::InvalidUrl("bad url".into()),
+            FetchError::DisallowedHost,
+            FetchError::TooLarge,
+            FetchError::Cancelled,
+        ];
+        for err in samples {
+            let en = err.display_for(Lang::En);
+            assert!(!en.is_empty());
+            assert!(!en.chars().any(|c| ('가'..='힣').contains(&c)), "hangul in en: {en}");
+        }
     }
-    on_progress(DownloadProgress {
-        percent: 100,
-        downloaded_bytes: downloaded,
-        total_bytes: downloaded,
-        speed_bytes_per_sec: 0,
-        eta_seconds: None,
-    });
-    Ok((downloaded, hex))
 }

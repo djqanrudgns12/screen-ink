@@ -124,8 +124,14 @@ pub fn crop(frames: &[FrameRef], r: PhysRect) -> (u32, u32, Vec<u8>) {
 
 /// 자유형 경로를 홀짝 채우기 규칙으로 닫아 바깥 픽셀을 투명하게 만든다.
 pub fn mask_polygon(pixels: &mut [u8], rect: PhysRect, points: &[PhysPoint]) {
+    if rect.w <= 0 || rect.h <= 0 || points.len() < 3 {
+        return;
+    }
+    let Some(row_bytes) = (rect.w as usize).checked_mul(4) else {
+        return;
+    };
     let mut crossings = Vec::with_capacity(points.len());
-    for (row, output) in pixels.chunks_exact_mut(rect.w as usize * 4).enumerate() {
+    for (row, output) in pixels.chunks_exact_mut(row_bytes).take(rect.h as usize).enumerate() {
         let y = rect.y as f64 + row as f64 + 0.5;
         crossings.clear();
         for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
@@ -137,8 +143,8 @@ pub fn mask_polygon(pixels: &mut [u8], rect: PhysRect, points: &[PhysPoint]) {
         crossings.sort_unstable_by(f64::total_cmp);
         let mut kept = 0;
         for pair in crossings.chunks_exact(2) {
-            let left = (pair[0] - 0.5).ceil().clamp(0., rect.w as f64) as usize * 4;
-            let right = (pair[1] - 0.5).ceil().clamp(0., rect.w as f64) as usize * 4;
+            let left = ((pair[0] - 0.5).ceil().clamp(0., rect.w as f64) as usize * 4).clamp(kept, output.len());
+            let right = ((pair[1] - 0.5).ceil().clamp(0., rect.w as f64) as usize * 4).clamp(left, output.len());
             output[kept..left].fill(0);
             kept = right;
         }
@@ -1231,22 +1237,34 @@ pub struct CursorSprite {
 
 /// 잘라 낸 이미지(`origin` = 그 범위의 왼쪽 위)에 커서를 알파 합성한다. 범위 밖 부분은 버린다.
 pub fn composite_cursor(dst: &mut [u8], dw: u32, dh: u32, origin: (i32, i32), c: &CursorSprite) {
-    for cy in 0..c.h as i32 {
-        let y = c.y + cy - origin.1;
-        if y < 0 || y >= dh as i32 {
+    if dw == 0 || dh == 0 || c.w == 0 || c.h == 0 {
+        return;
+    }
+    let Some(dst_need) = (dw as usize).checked_mul(dh as usize).and_then(|px| px.checked_mul(4)) else {
+        return;
+    };
+    let Some(src_need) = (c.w as usize).checked_mul(c.h as usize).and_then(|px| px.checked_mul(4)) else {
+        return;
+    };
+    if dst.len() < dst_need || c.bgra.len() < src_need {
+        return;
+    }
+    for cy in 0..c.h as i64 {
+        let y = i64::from(c.y) + cy - i64::from(origin.1);
+        if y < 0 || y >= i64::from(dh) {
             continue;
         }
-        for cx in 0..c.w as i32 {
-            let x = c.x + cx - origin.0;
-            if x < 0 || x >= dw as i32 {
+        for cx in 0..c.w as i64 {
+            let x = i64::from(c.x) + cx - i64::from(origin.0);
+            if x < 0 || x >= i64::from(dw) {
                 continue;
             }
-            let s = ((cy as u32 * c.w + cx as u32) * 4) as usize;
+            let s = (cy as usize * c.w as usize + cx as usize) * 4;
             let a = c.bgra[s + 3] as u32;
             if a == 0 {
                 continue;
             }
-            let d = ((y as u32 * dw + x as u32) * 4) as usize;
+            let d = (y as usize * dw as usize + x as usize) * 4;
             for k in 0..3 {
                 dst[d + k] = ((c.bgra[s + k] as u32 * a + dst[d + k] as u32 * (255 - a)) / 255) as u8;
             }
@@ -1333,10 +1351,12 @@ pub fn thumbnail(w: u32, h: u32, bgra: &[u8], max_w: u32, max_h: u32) -> (u32, u
         return (tw, th, out);
     }
     for ty in 0..th {
-        let (y0, y1) = ((ty * h / th) as usize, (((ty + 1) * h / th).max(ty * h / th + 1)) as usize);
+        let y0 = (u64::from(ty) * u64::from(h) / u64::from(th)) as usize;
+        let y1 = ((u64::from(ty) + 1) * u64::from(h) / u64::from(th)).max(y0 as u64 + 1) as usize;
         let y_end = y1.min(h as usize);
         for tx in 0..tw {
-            let (x0, x1) = ((tx * w / tw) as usize, (((tx + 1) * w / tw).max(tx * w / tw + 1)) as usize);
+            let x0 = (u64::from(tx) * u64::from(w) / u64::from(tw)) as usize;
+            let x1 = ((u64::from(tx) + 1) * u64::from(w) / u64::from(tw)).max(x0 as u64 + 1) as usize;
             let x_end = x1.min(w as usize);
             let mut acc = [0u32; 4];
             let mut n = 0u32;
