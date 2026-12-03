@@ -416,7 +416,7 @@ impl ImageSaveTicket {
 
 /// 자동 저장 이름의 일련번호를 잠금 밖에서 정하기 위한 사양. 메인은 오늘 다음 번호(`start_n`)만 예약하고,
 /// 같은 이름 파일이 이미 있으면 저장 워커가 `start_n`부터 최대 1,000번 건너뛴다. 고른 번호는 완료 때 오늘 순번에 반영한다.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SaveSeqSpec {
     pub template: String,
     pub base: naming::NameContext,
@@ -433,7 +433,7 @@ impl SaveSeqSpec {
         (naming::render(&self.template, &ctx).unwrap_or_else(|_| "Shookshok".into()), n)
     }
 
-    fn day(&self) -> (u16, u8, u8) {
+    pub(crate) fn day(&self) -> (u16, u8, u8) {
         (self.base.year, self.base.month, self.base.day)
     }
 }
@@ -3657,9 +3657,9 @@ impl InkService {
         let mut t = self.ports.clock.local();
         let template = self.settings.str("output.template").to_string();
         let opts = self.current_save_opts(&last, ov.as_ref());
-        let date_dir = self.current_date_dir();
         t.app = last.app.clone();
-        t.n = self.peek_save_seq(&template, &t, &last.target_folder, date_dir.as_deref(), opts.format.ext());
+        let spec = self.peek_save_seq_spec(&template, &t, opts.format.ext());
+        t.n = spec.start_n;
         let stem = naming::render(&template, &t).unwrap_or_else(|_| "Shookshok".into());
         let suggested = format!("{stem}.{}", opts.format.ext());
         let folder = last.target_folder.clone();
@@ -3688,7 +3688,7 @@ impl InkService {
             copied: last.copied,
             is_toast_trigger: true,
             expected_toast_id,
-            seq: None,
+            seq: Some(spec),
         };
         self.track(
             crate::ports::TelemetryEvent::activity("capture_toast_action", Some("capture_toast"))
@@ -3760,11 +3760,23 @@ impl InkService {
         first_free_seq(template, base, ext, start_n, |name| self.ports.files.file_exists(folder, date_dir, name))
     }
 
-    /// 상태를 바꾸지 않고 다음 저장 순번을 계산한다(미리보기·다른 이름으로 저장 제안용).
+    /// 상태를 바꾸지 않고 다음 저장 순번을 계산한다(미리보기용).
     pub(crate) fn peek_save_seq(&self, template: &str, base: &naming::NameContext, folder: &str, date_dir: Option<&str>, ext: &str) -> u32 {
         let day = (base.year, base.month, base.day);
         let start_n = if self.cap.save_day == day { self.cap.save_seq + 1 } else { 1 };
         self.next_available_seq(template, base, folder, date_dir, ext, start_n)
+    }
+
+    /// 잠금 밖에서 같은 이름 파일을 건너뛸 수 있도록 오늘 다음 순번 사양만 만든다(읽기 전용).
+    pub(crate) fn peek_save_seq_spec(&self, template: &str, base: &naming::NameContext, ext: &str) -> SaveSeqSpec {
+        let day = (base.year, base.month, base.day);
+        let start_n = if self.cap.save_day == day { self.cap.save_seq + 1 } else { 1 };
+        SaveSeqSpec {
+            template: template.to_string(),
+            base: base.clone(),
+            start_n: start_n.max(1),
+            ext: ext.to_string(),
+        }
     }
 
     /// 다음 저장 순번을 할당하고 `save_seq`를 갱신한다.
@@ -3801,36 +3813,9 @@ impl InkService {
             stem,
             opts: self.save_opts_for_scale(1.0, false, false, false),
             date_dir,
+            seq: None,
         };
         (target, spec)
-    }
-
-    /// 지정 폴더용 저장 파일 이름(설정 템플릿·오늘 순번)과 폴더를 정한다(확장자 지정).
-    pub(crate) fn next_save_target_in_with_ext(&mut self, folder: &str, app: Option<String>, ext: &str) -> crate::draw::DrawSaveTarget {
-        let mut t = self.ports.clock.local();
-        t.app = app;
-        let template = self.settings.str("output.template").to_string();
-        let date_dir = self.current_date_dir();
-        t.n = self.allocate_save_seq(&template, &t, folder, date_dir.as_deref(), ext);
-        let stem = naming::render(&template, &t).unwrap_or_else(|_| "Shookshok".into());
-        crate::draw::DrawSaveTarget {
-            folder: folder.to_string(),
-            stem,
-            opts: self.save_opts_for_scale(1.0, false, false, false),
-            date_dir,
-        }
-    }
-
-    /// 지정 폴더용 저장 파일 이름(설정 템플릿·오늘 순번)과 폴더를 정한다.
-    pub(crate) fn next_save_target_in(&mut self, folder: &str, app: Option<String>) -> crate::draw::DrawSaveTarget {
-        let opts = self.save_opts_for_scale(1.0, false, false, false);
-        self.next_save_target_in_with_ext(folder, app, opts.format.ext())
-    }
-
-    /// 저장 파일 이름(설정 템플릿·오늘 순번)과 대상 폴더를 정한다.
-    pub(crate) fn next_save_target(&mut self, app: Option<String>) -> crate::draw::DrawSaveTarget {
-        let folder = self.settings.str("output.folder").to_string();
-        self.next_save_target_in(&folder, app)
     }
 
     /// 저장 결과를 결과/문제 섬 알림으로 바꾼다(판서 내보내기용).

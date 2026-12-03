@@ -1589,7 +1589,7 @@ fn 판서_저장_예약과_다른위치_제안은_잠금_안에서_file_exists�
     );
 
     // 2) 판서 내보내기 저장 예약(reserve_draw_export + begin_draw_export)
-    svc.lock().unwrap().on_hotkey("draw");
+    svc.lock().unwrap().start_draw(ink_domain::mode::DrawKind::Draw);
     let ticket = measure_lock(&svc, &mut max_hold, "reserve_draw_export", |s| {
         s.reserve_draw_export(ExportAction::Save, 1920, 1080, None).unwrap()
     });

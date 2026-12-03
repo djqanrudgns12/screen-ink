@@ -286,6 +286,19 @@ pub struct DrawSaveTarget {
     pub stem: String,
     pub opts: ink_domain::output::SaveImageOpts,
     pub date_dir: Option<String>,
+    /// 잠금 밖(저장 작업자)에서 같은 이름 파일을 건너뛰어 `stem`을 정하기 위한 일련번호 사양.
+    pub seq: Option<crate::capture::SaveSeqSpec>,
+}
+
+impl DrawSaveTarget {
+    /// `seq`가 있으면 `exists(파일 이름)`가 거짓인 첫 번호로 `stem`을 다시 정하고 고른 번호를 `seq.start_n`에 남긴다.
+    pub fn resolve_seq(&mut self, exists: impl Fn(&str) -> bool) {
+        if let Some(spec) = self.seq.as_mut() {
+            let (stem, n) = spec.resolve(exists);
+            spec.start_n = n;
+            self.stem = stem;
+        }
+    }
 }
 
 /// 판서 내보내기 예약표 — 1차 검증과 순번(`seq`)·저장 대상만 담는다.
@@ -1460,10 +1473,13 @@ impl InkService {
     }
 
     fn make_draw_save_target(&mut self) -> DrawSaveTarget {
-        let mut t = self.next_save_target(None);
+        let folder = self.settings.str("output.folder").to_string();
         let scale = self.draw.session.as_ref().map(|d| d.monitor.scale).unwrap_or(1.0);
-        t.opts = self.save_opts_for_scale(scale, scale > 0.0, false, false);
+        let opts = self.save_opts_for_scale(scale, scale > 0.0, false, false);
+        let (mut t, spec) = self.reserve_save_target_with_ext(&folder, None, opts.format.ext());
+        t.opts = opts;
         t.date_dir = self.current_date_dir();
+        t.seq = Some(spec);
         t
     }
 
@@ -1511,6 +1527,11 @@ impl InkService {
     pub fn complete_draw_export_save(&mut self, ticket: &DrawExportTicket, thumb: (u32, u32, Vec<u8>), result: Result<SavedFile, String>) -> DrawExported {
         if let Err(e) = self.draw_export_valid(ticket) {
             return DrawExported::fail(e);
+        }
+        if let Some(spec) = ticket.save_target.as_ref().and_then(|t| t.seq.as_ref()) {
+            if self.cap.save_day == spec.day() {
+                self.cap.save_seq = self.cap.save_seq.max(spec.start_n);
+            }
         }
         let thumb_url = self.ports.overlay.thumbnail(thumb.0, thumb.1, thumb.2);
         let mut ev = self.save_result_island(result);
@@ -1560,19 +1581,27 @@ impl InkService {
                 self.complete_draw_export_copy(ticket, thumb, res)
             }
             ExportAction::Save => {
-                let Some(target) = ticket.save_target.as_ref() else {
-                    return DrawExported::fail("save failed");
+                let mut resolved_ticket = ticket.clone();
+                let res = match resolved_ticket.save_target.as_mut() {
+                    Some(target) => {
+                        if target.seq.is_some() {
+                            let (folder, date_dir) = (target.folder.clone(), target.date_dir.clone());
+                            let files = &self.ports.files;
+                            target.resolve_seq(|name| files.file_exists(&folder, date_dir.as_deref(), name));
+                        }
+                        self.ports.files.save_image(
+                            &target.folder,
+                            &target.stem,
+                            prepared.meta.w,
+                            prepared.meta.h,
+                            &prepared.bgra,
+                            &target.opts,
+                            target.date_dir.as_deref(),
+                        )
+                    }
+                    None => Err("missing save target".into()),
                 };
-                let res = self.ports.files.save_image(
-                    &target.folder,
-                    &target.stem,
-                    prepared.meta.w,
-                    prepared.meta.h,
-                    &prepared.bgra,
-                    &target.opts,
-                    target.date_dir.as_deref(),
-                );
-                self.complete_draw_export_save(ticket, thumb, res)
+                self.complete_draw_export_save(&resolved_ticket, thumb, res)
             }
         }
     }
