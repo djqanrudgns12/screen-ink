@@ -1266,6 +1266,10 @@ impl MouseHook {
         self.draining.store(true, Ordering::SeqCst);
         let tid = self.thread_id;
         let Some(j) = self.join.take() else { return };
+        if self.dead.load(Ordering::Acquire) {
+            // 재설치 실패로 끝난 스레드의 ID는 새 훅이 재사용할 수 있다.
+            return;
+        }
         if self.pending_ups.load(Ordering::SeqCst) == 0 {
             self.aborted.store(true, Ordering::SeqCst);
             if tid != 0 {
@@ -1277,14 +1281,14 @@ impl MouseHook {
             return;
         }
         // 버튼을 누른 채 확대를 종료한 경우: 새 입력/휠은 통과시키고 짝 mouse-up만 마저 삼킨 뒤 훅을 내린다(DZ-04: 100ms 상한).
-        let (aborted, pending_ups) = (self.aborted.clone(), self.pending_ups.clone());
+        let (aborted, pending_ups, dead) = (self.aborted.clone(), self.pending_ups.clone(), self.dead.clone());
         match std::thread::Builder::new().name("ink-hook-drain".into()).spawn(move || {
             let deadline = Instant::now() + Duration::from_millis(DRAIN_WAIT_MS);
-            while pending_ups.load(Ordering::SeqCst) != 0 && Instant::now() < deadline {
+            while !dead.load(Ordering::Acquire) && pending_ups.load(Ordering::SeqCst) != 0 && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(5));
             }
             aborted.store(true, Ordering::SeqCst);
-            if tid != 0 {
+            if tid != 0 && !dead.load(Ordering::Acquire) {
                 unsafe { PostThreadMessageW(tid, WM_QUIT, 0, 0) };
             }
             let _ = j.join();
@@ -1376,6 +1380,8 @@ impl WinMagnifier {
     pub(crate) fn simulate_showing(&mut self) -> impl FnOnce() {
         let shared = Arc::new(Shared::new());
         // HWND가 NULL인 PostMessageW는 시험 스레드 자신의 큐로 보낸다.
+        let mut msg: MSG = unsafe { std::mem::zeroed() };
+        unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE) };
         self.host = Some(Host {
             shared: shared.clone(),
             hwnd: Some(0),
@@ -1783,11 +1789,7 @@ impl ink_app::Magnifier for WinMagnifier {
         }
     }
 
-    fn wait_hidden(&mut self) {
-        let _ = self.confirm_hidden();
-    }
-
-    fn confirm_hidden(&mut self) -> Result<(), String> {
+    fn wait_hidden(&mut self) -> Result<(), String> {
         self.settle.confirm(|| {
             if let Some(host) = self.host.as_ref().filter(|h| !h.shared.dead.load(Ordering::Acquire)) {
                 let hwnd = host.hwnd.ok_or("magnifier host not ready")?;

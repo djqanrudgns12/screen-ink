@@ -1011,6 +1011,7 @@ impl InkService {
                     self.zoom.magnifier.hide_paused();
                 }
                 self.zoom.hide_pending = true;
+                self.confirm_zoom_hidden();
                 *hide_ms += ms(t.elapsed());
             }
         }
@@ -1026,15 +1027,8 @@ impl InkService {
         } else if let Some(f) = reuse {
             Some(f)
         } else {
-            if !self.confirm_zoom_hidden() {
-                if zoom_linked {
-                    self.end_suspended_zoom(false);
-                    self.mode = self.rest_mode();
-                    self.island(IslandEvent::new(IslandKind::End, ""));
-                    self.emit_state();
-                }
-                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
-                return;
+            if !matches!(source, DrawSource::Zoom { .. }) {
+                self.confirm_zoom_hidden();
             }
             match self.ports.screen.capture(&MonitorLayout::new(vec![mon.clone()])) {
                 Ok(frames) => match frames.into_iter().find(|f| f.monitor_id == mon.id) {

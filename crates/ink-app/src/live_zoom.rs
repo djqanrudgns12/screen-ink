@@ -702,7 +702,7 @@ impl InkService {
         if !self.zoom.hide_pending {
             return true;
         }
-        match self.zoom.magnifier.confirm_hidden() {
+        match self.zoom.magnifier.wait_hidden() {
             Ok(()) => {
                 if let Some(screen) = self.zoom.screen_before_timeout.take() {
                     self.ports.screen = screen;

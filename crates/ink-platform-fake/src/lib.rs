@@ -937,18 +937,9 @@ impl ink_app::Magnifier for TracedMagnifier {
         self.0.stop();
     }
 
-    fn wait_hidden(&mut self) {
+    fn wait_hidden(&mut self) -> Result<(), String> {
         self.1.push("magnifier.wait_hidden");
-        self.0.wait_hidden();
-    }
-
-    fn confirm_hidden(&mut self) -> Result<(), String> {
-        if self.0.0.lock().unwrap().hide_unconfirmed {
-            self.1.push("magnifier.hide_unconfirmed");
-            return Err("hide acknowledgement pending".into());
-        }
-        self.wait_hidden();
-        Ok(())
+        self.0.wait_hidden()
     }
 
     fn original_frame(&self) -> Option<Frame> {
@@ -1390,12 +1381,16 @@ impl ink_app::Magnifier for FakeMagnifier {
         m.last_frame = None;
     }
 
-    fn wait_hidden(&mut self) {
+    fn wait_hidden(&mut self) -> Result<(), String> {
         let mut m = self.0.lock().unwrap();
         m.waits += 1;
+        if m.hide_unconfirmed {
+            return Err("hide acknowledgement pending".into());
+        }
         if m.running.is_none() {
             m.on_screen = false;
         }
+        Ok(())
     }
 
     fn original_frame(&self) -> Option<Frame> {

@@ -539,12 +539,8 @@ mod win {
             self.last_monitor = None;
         }
 
-        fn wait_hidden(&mut self) {
-            self.inner.wait_hidden();
-        }
-
-        fn confirm_hidden(&mut self) -> Result<(), String> {
-            self.inner.confirm_hidden()
+        fn wait_hidden(&mut self) -> Result<(), String> {
+            self.inner.wait_hidden()
         }
 
         fn original_frame(&self) -> Option<Frame> {
@@ -837,12 +833,8 @@ mod mac {
             self.last_monitor = None;
         }
 
-        fn wait_hidden(&mut self) {
-            self.inner.wait_hidden();
-        }
-
-        fn confirm_hidden(&mut self) -> Result<(), String> {
-            self.inner.confirm_hidden()
+        fn wait_hidden(&mut self) -> Result<(), String> {
+            self.inner.wait_hidden()
         }
 
         fn original_frame(&self) -> Option<Frame> {

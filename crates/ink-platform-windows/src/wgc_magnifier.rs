@@ -3095,12 +3095,8 @@ impl Magnifier for WinZoomMagnifier {
         self.zorder_dirty = false;
     }
 
-    fn wait_hidden(&mut self) {
-        let _ = self.confirm_hidden();
-    }
-
-    fn confirm_hidden(&mut self) -> Result<(), String> {
-        self.win.confirm_hidden()?;
+    fn wait_hidden(&mut self) -> Result<(), String> {
+        self.win.wait_hidden()?;
         self.wgc.hide.confirm(Duration::from_millis(200))?;
         self.dxgi.hide.confirm(Duration::from_millis(200))?;
         Ok(())
