@@ -1098,7 +1098,6 @@ fn 회복한_파일이_없어도_읽기_전용_중_범위기록과_창_배치를
 }
 
 #[test]
-#[ignore = "회복 합치기 보정 전 — 다음 커밋에서 켠다"]
 fn 회복_때_잠긴_동안_되돌린_변경도_사용자_마지막_값으로_지킨다() {
     let w = FakeWorld::new();
     let win0 = SettingsWindowLayout { width: 700.0, height: 500.0, offset_x: 1.0, offset_y: 2.0, maximized: false, monitor: None };
@@ -1146,7 +1145,6 @@ fn 회복_때_잠긴_동안_되돌린_변경도_사용자_마지막_값으로_�
 }
 
 #[test]
-#[ignore = "회복 합치기 보정 전 — 다음 커밋에서 켠다"]
 fn 회복으로_바뀐_언어는_떠_있는_섬에도_반영한다() {
     let w = FakeWorld::new();
     let bak = settings_file(json!({ "onboarding.state": "completed", "onboarding.done": true, "general.lang": "ko" }), json!({}));
@@ -1164,7 +1162,6 @@ fn 회복으로_바뀐_언어는_떠_있는_섬에도_반영한다() {
 }
 
 #[test]
-#[ignore = "회복 합치기 보정 전 — 다음 커밋에서 켠다"]
 fn 회복_읽기의_손상_복구_안내를_버리지_않는다() {
     use ink_domain::i18n::{tr, Lang};
     let w = FakeWorld::new();

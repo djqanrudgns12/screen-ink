@@ -119,6 +119,12 @@ impl InkService {
 
     /// 1단계(잠금 안): 내부 업데이트 기록을 메모리에 반영하고 `StoreWorker`에 직렬 저장을 예약한다.
     pub fn begin_update_record_with_ack(&mut self, record: UpdateRecord, ack: StoreAck) -> Result<UpdateRecordStep, String> {
+        if self.readonly {
+            // 저장할 수 없으니 메모리에도 올리지 않는다 — 실패 되돌림이 '이번 실행에서 손댄 키'로 남지 않게.
+            let lang = self.lang();
+            drop(ack);
+            return Err(StoreError::Io("read-only".into()).message(lang));
+        }
         let changes = self.stage_update_record(record)?;
         if changes.is_empty() {
             return Ok(UpdateRecordStep::Done);

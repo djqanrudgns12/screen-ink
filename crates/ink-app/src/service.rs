@@ -335,22 +335,27 @@ impl RowsInput {
 
 /// 잠긴 채 시작한 순간의 메모리 값(백업 또는 처음 값).
 pub(crate) struct RecoveryBase {
-    settings: Settings,
     ranges: ink_domain::history::History,
-    window: Option<SettingsWindowLayout>,
 }
 
-/// 이번 실행에서 바뀐 키(시작 값과 다른 값)만 디스크 설정 위에 얹는다. 시작 마법사 키는 디스크 기준이라 얹지 않는다.
-fn overlay_session_changes(disk: &mut Settings, mem: &Settings, base: &Settings) {
-    for (key, val) in &mem.values {
-        if key.starts_with("onboarding.") || base.values.get(key) == Some(val) {
+/// 이번 실행에서 손댄 키(값 경로·`shortcuts.<id>`)의 메모리 값을 디스크 설정 위에 얹는다. 값이 시작 값으로
+/// 돌아왔어도(바꿨다가 되돌림) 사용자의 마지막 선택이므로 얹는다. 시작 마법사 키는 디스크 기준이라 얹지 않는다.
+fn overlay_session_changes<'a>(disk: &mut Settings, mem: &Settings, touched: impl Iterator<Item = &'a String>) {
+    for key in touched {
+        if key.starts_with("onboarding.") {
             continue;
         }
-        disk.values.insert(key.clone(), val.clone());
-    }
-    for (id, combo) in &mem.shortcuts {
-        if base.shortcuts.get(id) != Some(combo) {
-            disk.shortcuts.insert(id.clone(), combo.clone());
+        match key.strip_prefix("shortcuts.") {
+            Some(id) => {
+                if let Some(combo) = mem.shortcuts.get(id) {
+                    disk.shortcuts.insert(id.to_string(), combo.clone());
+                }
+            }
+            None => {
+                if let Some(val) = mem.values.get(key) {
+                    disk.values.insert(key.clone(), val.clone());
+                }
+            }
         }
     }
 }
@@ -644,6 +649,8 @@ pub struct InkService {
     io_fallback_start: bool,
     /// 잠긴 채(읽기 전용으로) 시작했을 때의 설정·범위 기록·창 배치 — 회복 때 이번 실행에서 바뀐 것만 디스크 위에 얹는다.
     recovery_base: Option<RecoveryBase>,
+    /// 이번 실행에서 설정 창 배치 저장을 요청했는지(회복 때 디스크 값보다 이번 실행의 배치를 지킨다)
+    window_saved_in_session: bool,
     /// 단축키 표를 실제로 만든 횟수(상태 방송 비용 확인용)
     rows_built: std::sync::atomic::AtomicU64,
     /// 마지막으로 만든 단축키 표와 그 입력
@@ -1011,11 +1018,7 @@ impl InkService {
         } else {
             Arc::new(Mutex::new(DurableSettings::initial(1, settings.clone())))
         };
-        let recovery_base = store_recovering.then(|| RecoveryBase {
-            settings: settings.clone(),
-            ranges: ranges.clone(),
-            window: window_layout.settings.clone(),
-        });
+        let recovery_base = store_recovering.then(|| RecoveryBase { ranges: ranges.clone() });
         let startup_wizard = decision.trigger;
         let mut svc = InkService {
             ports,
@@ -1067,6 +1070,7 @@ impl InkService {
             wizard_session_active: false,
             io_fallback_start: loaded.outcome == LoadOutcome::IoError,
             recovery_base,
+            window_saved_in_session: false,
             rows_built: std::sync::atomic::AtomicU64::new(0),
             rows_cache: Mutex::new(None),
             runtime_resync: false,
@@ -1119,6 +1123,7 @@ impl InkService {
     /// 저장됨 기억(`persisted`)은 디스크 쓰기 성공(ack) 뒤에만 갱신한다 — 쓰기가 실패하면 같은 배치도 다음 호출에서 다시 쓴다.
     /// 저장 워커에서는 `Saved` = 쓰기 접수(실패해도 워커가 물러서며 다시 쓴다).
     pub fn save_settings_window_layout(&mut self, layout: SettingsWindowLayout) -> WindowLayoutSave {
+        self.window_saved_in_session = true;
         if self.readonly {
             if self.window_layout.settings.as_ref() == Some(&layout) {
                 return WindowLayoutSave::Unchanged;
@@ -3776,6 +3781,7 @@ impl InkService {
                 && !matches!(n, StartupNotice::KeyOrText(k) if k == crate::ports::STORE_NOTICE_READ_IO)
         });
         let base = self.recovery_base.take();
+        let before = self.settings.clone();
         let mut save_window = None;
         let file = loaded.file.as_ref();
         if let Some(file) = file {
@@ -3793,10 +3799,9 @@ impl InkService {
                     settings::migrate_share_compat_default_v2(&data, &mut next, self.platform, file_lang);
                     // 다시 저장이 실패하면 시작 때 대체 값이 아니라 지금 디스크 값으로 되돌린다.
                     *lock_durable(&self.durable) = DurableSettings::initial(self.settings_revision, next.clone());
-                    // 읽기 전용인 동안 사용자가 바꾼 설정·단축키는 지킨다(바꾸지 않은 키는 디스크 값).
-                    if let Some(base) = base.as_ref() {
-                        overlay_session_changes(&mut next, &self.settings, &base.settings);
-                    }
+                    // 읽기 전용인 동안 사용자가 손댄 설정·단축키는 지킨다(손대지 않은 키는 디스크 값). 읽기 전용 중에는
+                    // 저장이 일어나지 않아 롤백도 없으므로 손댄 키 기록에는 사용자 명령만 남는다.
+                    overlay_session_changes(&mut next, &self.settings, self.setting_key_rev.keys());
                     self.settings = next;
                     self.settings_persisted = file.pointer("/sections/settings").is_some();
                 }
@@ -3816,7 +3821,7 @@ impl InkService {
         let save_history = ranges != disk_ranges;
         self.cap.ranges = ranges;
         let disk_window = window_layout::parse_window_section(file);
-        let window_changed = base.as_ref().is_some_and(|b| b.window != self.window_layout.settings);
+        let window_changed = std::mem::take(&mut self.window_saved_in_session);
         *self.window_persist.lock().unwrap_or_else(|e| e.into_inner()) = WindowPersist {
             persisted: disk_window.settings.clone(),
             ..WindowPersist::default()
@@ -3834,6 +3839,9 @@ impl InkService {
         let kenv = self.keyboard_env.clone();
         self.sync_keyboard_from_env(kenv);
         self.reregister_all();
+        // 백업·처음 값과 디스크 값이 다른 키의 메모리 효과(떠 있는 섬의 언어 등)를 지금 값으로 맞춘다.
+        let changed = changed_keys(&before, &self.settings);
+        self.after_bulk_restore(&changed);
         // 설정 구역을 먼저 다시 쓰고(디스크 = 메모리), 합친 범위 기록·이번 실행 창 배치를 뒤따라 쓴다.
         self.resave_settings();
         if save_history {
@@ -3844,7 +3852,16 @@ impl InkService {
         if let Some(layout) = save_window {
             let _ = self.save_settings_window_layout(layout);
         }
-        self.island(IslandEvent::new(IslandKind::Result, self.t("island.settings.storeRecovered")));
+        match loaded.notice {
+            // 다시 읽은 원본이 손상이라 백업에서 되살렸거나 처음 값으로 시작했으면 그 안내를 알림 목록과 섬에 싣는다.
+            Some(notice) => {
+                let notice = StartupNotice::KeyOrText(notice);
+                let text = notice.render(self.lang());
+                self.notices.push(notice);
+                self.island(IslandEvent::new(IslandKind::Problem, text));
+            }
+            None => self.island(IslandEvent::new(IslandKind::Result, self.t("island.settings.storeRecovered"))),
+        }
         self.emit_state();
     }
 
