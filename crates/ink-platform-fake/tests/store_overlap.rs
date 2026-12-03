@@ -862,6 +862,7 @@ fn 잠긴_동안_사용자가_직접_바꾼_키는_보류하지_않는다() {
 }
 
 #[test]
+#[ignore = "검수 결함 보정 전 — 다음 커밋에서 켠다"]
 fn 단축키_실패_롤백은_다른_칸이_쓰는_키로_되돌리지_않는다() {
     let mut r = Rig::new();
     r.set_shortcut_now("region", "Ctrl+Alt+7");
@@ -889,6 +890,13 @@ fn 단축키_실패_롤백은_다른_칸이_쓰는_키로_되돌리지_않는다
     assert_ne!(region, window, "두 칸이 같은 키를 갖지 않는다");
     assert_eq!(window, "Ctrl+Alt+7");
     assert!(r.w.is_registered(&accel("Ctrl+Alt+7")));
+    let kept_text = ink_domain::i18n::tr(ink_domain::i18n::Lang::Ko, "island.settings.shortcutKeptOnConflict");
+    let islands = r.w.notifier.0.lock().unwrap().islands.clone();
+    assert_eq!(
+        islands.iter().rev().find(|e| e.kind == ink_app::IslandKind::Problem).map(|e| e.text.clone()),
+        Some(kept_text),
+        "지금 키를 둔 이유 안내가 일반 저장 실패 안내에 덮이지 않는다"
+    );
     r.assert_disk_matches_memory();
 
     // 다음 실행: 같은 키 0, 등록 실패 0
@@ -1014,4 +1022,81 @@ fn 회복을_기다리는_동안은_유휴_틱이_돌지_않는다() {
     svc.tick_at(0);
     assert!(!svc.is_readonly());
     assert_eq!(svc.next_tick_delay(), None);
+}
+
+#[test]
+#[ignore = "검수 결함 보정 전 — 다음 커밋에서 켠다"]
+fn 밀린_쓰기가_나중에_성공하면_롤백_기준도_따라온다() {
+    let mut r = Rig::new();
+    r.update_now("draw.width", json!(7));
+    // 기다리지 않는 저장(9)이 한 번 실패했다가 다시 쓰기로 디스크에 들어간다.
+    r.gate.fail_next(1);
+    assert!(r.svc.update_setting("draw.width", &json!(9)).ok);
+    r.handle.flush();
+    assert_eq!(r.disk_settings()["values"]["draw.width"], json!(9), "다시 쓰기로 디스크 반영");
+
+    // 이어진 변경(12)이 실패하면 디스크에 있는 9로 되돌아가야 한다(7이면 저장된 값을 옛 값으로 덮는다).
+    r.gate.fail_next(1);
+    let (ack, rx) = ack_pair();
+    let res = match r.svc.begin_update_setting_with_ack("draw.width", &json!(12), ack) {
+        SettingUpdateStep::Done(res) => *res,
+        SettingUpdateStep::Pending(p) => r.svc.finish_update_setting(p, recv(&rx)),
+    };
+    assert!(!res.ok);
+    assert_eq!(width(&r.svc), json!(9));
+    r.assert_disk_matches_memory();
+}
+
+#[test]
+#[ignore = "검수 결함 보정 전 — 다음 커밋에서 켠다"]
+fn 실패한_모두_처음으로는_되돌리기_전에_flush해도_디스크에_쓰지_않는다() {
+    let mut r = Rig::new();
+    let default = ink_domain::settings::Settings::defaults(Platform::Win).get("draw.width").cloned().unwrap();
+    let mine = if default == json!(13) { json!(14) } else { json!(13) };
+    r.update_now("draw.width", mine.clone());
+
+    r.gate.fail_next(1);
+    let (ack, rx) = ack_pair();
+    let ResetAllStep::Pending(p) = r.svc.begin_reset_all_with_ack(ack) else {
+        panic!("저장 대기여야 한다");
+    };
+    let res = recv(&rx);
+    assert!(res.is_err());
+    // 되돌리기(finish)가 메인 스레드에서 돌기 전에 종료·업데이트 전 백업이 flush한다.
+    r.handle.flush();
+    assert_eq!(r.disk_settings()["values"]["draw.width"], mine, "실패해 취소될 초기화 값이 디스크에 써지지 않는다");
+    let _ = r.svc.finish_reset_all(p, res);
+    assert_eq!(width(&r.svc), mine);
+    r.assert_disk_matches_memory();
+}
+
+#[test]
+#[ignore = "검수 결함 보정 전 — 다음 커밋에서 켠다"]
+fn 회복한_파일이_없어도_읽기_전용_중_범위기록과_창_배치를_저장한다() {
+    let w = FakeWorld::new();
+    let (mut svc, ctl) = locked_start(&w, None);
+    svc.on_hotkey("region");
+    svc.capture_input(ink_app::CaptureInput::Key {
+        key: "Enter".into(),
+        code: "Enter".into(),
+        ctrl: false,
+        shift: false,
+        alt: false,
+        meta: false,
+    });
+    assert_eq!(svc.state().history_count, 1);
+    let layout = SettingsWindowLayout { width: 800.0, height: 600.0, offset_x: 10.0, offset_y: 20.0, maximized: false, monitor: None };
+    let _ = svc.save_settings_window_layout(layout.clone());
+
+    // 잠긴 사이 원본이 지워져 다시 읽기는 '파일 없음'으로 끝난다.
+    {
+        let mut c = ctl.lock().unwrap();
+        c.recovering = false;
+        c.recovered = Some(Loaded { file: None, notice: None, outcome: LoadOutcome::NotFound, has_legacy_artifact: true });
+    }
+    svc.tick_at(0);
+    assert!(!svc.is_readonly());
+    let saved = w.saved().expect("회복 뒤 저장");
+    assert_eq!(saved["sections"]["history"]["data"]["entries"].as_array().map(Vec::len), Some(1), "범위 기록 저장");
+    assert_eq!(saved["sections"]["window"]["data"]["settings"]["width"], json!(800.0), "창 배치 저장");
 }

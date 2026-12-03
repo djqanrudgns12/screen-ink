@@ -553,3 +553,35 @@ fn 잠김_시작의_메인_대기는_0_6초_이내다() {
     fs::set_permissions(&path, restore).unwrap();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+#[ignore = "검수 결함 보정 전 — 다음 커밋에서 켠다"]
+fn 처음_설정_쓰기가_실패해도_종료_때_범위기록을_잃지_않는다() {
+    let dir = temp_dir("first-write-fails-history");
+    let saves = Arc::new(AtomicUsize::new(0));
+    let inner = FailingJsonStore { inner: JsonFileStore::new(&dir, false), saves: Arc::clone(&saves), fail_on_save: 1 };
+    let (worker, handle) = StoreWorker::new(Box::new(inner));
+    let w = FakeWorld::new();
+    {
+        let mut s = w.screen.0.lock().unwrap();
+        let fhd = PhysRect::new(0, 0, 1920, 1080);
+        s.layout = MonitorLayout::new(vec![Monitor { id: 0, bounds: fhd, work: PhysRect::new(0, 0, 1920, 1040), scale: 1.0, primary: true }]);
+        s.frames = Some(vec![Frame { monitor_id: 0, width: 1920, height: 1080, bgra: Arc::new(vec![90u8; 1920 * 1080 * 4]) }]);
+        s.cursor = PhysPoint { x: 200, y: 200 };
+    }
+    let mut svc = InkService::new(w.ports_with_store(Box::new(worker)), Platform::Win, "0.1.0-test");
+    svc.start();
+    // 새 사용자의 첫 캡처: 설정 구역 쓰기(첫 쓰기)가 일시 실패하고 범위 기록이 뒤따른다.
+    svc.on_hotkey("region");
+    svc.capture_input(CaptureInput::Key { key: "Enter".into(), code: "Enter".into(), ctrl: false, shift: false, alt: false, meta: false });
+    assert_eq!(svc.state().history_count, 1);
+    handle.flush_and_join();
+    drop(svc);
+
+    let (reloaded, reloaded_handle) = StoreWorker::open_json(&dir, false);
+    let w2 = FakeWorld::new();
+    let svc2 = InkService::new(w2.ports_with_store(Box::new(reloaded)), Platform::Win, "0.1.0-test");
+    assert_eq!(svc2.state().history_count, 1, "종료 때 설정 구역부터 써서 범위 기록도 남는다");
+    reloaded_handle.flush_and_join();
+    let _ = fs::remove_dir_all(&dir);
+}

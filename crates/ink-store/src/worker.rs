@@ -565,6 +565,36 @@ mod tests {
         fail_match: Option<i64>,
     }
 
+    /// 설정 구역이 써지기 전에는 다른 구역을 거절하는 저장소(파일 저장소의 규칙과 같다). 첫 설정 쓰기는 실패한다.
+    struct SettingsFirstStore {
+        probe: Probe,
+        settings_written: bool,
+        fail_first_settings: bool,
+    }
+
+    impl SettingsStore for SettingsFirstStore {
+        fn load(&mut self) -> Loaded {
+            Loaded::default()
+        }
+
+        fn save_section(&mut self, name: &str, data: &Value) -> Result<(), StoreError> {
+            if name == "settings" {
+                if std::mem::take(&mut self.fail_first_settings) {
+                    return Err(StoreError::Io("injected failure".into()));
+                }
+                self.settings_written = true;
+            } else if !self.settings_written {
+                return Err(StoreError::Io("settings section not written yet".into()));
+            }
+            self.probe.log.lock().unwrap().push((name.to_string(), data.clone()));
+            Ok(())
+        }
+
+        fn location(&self) -> StoreLocation {
+            StoreLocation { path: "mem".into(), portable: false, read_only: false }
+        }
+    }
+
     impl ScriptedStore {
         fn boxed(probe: &Probe, delay: Duration, fail_match: Option<i64>) -> Box<Self> {
             Box::new(Self { probe: probe.clone(), delay, fail_match })
@@ -770,5 +800,31 @@ mod tests {
         worker.save_section_async("settings", json!({ "values": { "v": 2 } }), Some(ack2));
         assert!(rx2.recv_timeout(Duration::from_secs(1)).unwrap().is_err(), "죽은 워커는 새 쓰기를 바로 실패로 알린다");
         handle.flush_and_join();
+    }
+
+    #[test]
+    #[ignore = "검수 결함 보정 전 — 다음 커밋에서 켠다"]
+    fn 밀린_구역은_설정_구역부터_다시_쓴다() {
+        let probe = Probe::default();
+        let (mut worker, handle) = StoreWorker::new(Box::new(SettingsFirstStore {
+            probe: probe.clone(),
+            settings_written: false,
+            fail_first_settings: true,
+        }));
+        worker.save_section_async("settings", json!({ "values": { "v": 1 } }), None);
+        worker.save_section_async("history", json!({ "entries": [1] }), None);
+        // 종료 전 마지막 시도는 한 번뿐이다 — 설정 구역을 먼저 써야 범위 기록도 써진다.
+        handle.flush_and_join();
+        assert_eq!(probe.written("settings"), vec![json!({ "values": { "v": 1 } })]);
+        assert_eq!(probe.written("history"), vec![json!({ "entries": [1] })], "범위 기록을 잃지 않는다");
+    }
+
+    #[test]
+    #[ignore = "검수 결함 보정 전 — 다음 커밋에서 켠다"]
+    fn 닫힌_워커에_쓰면_오류를_돌려준다() {
+        let probe = Probe::default();
+        let (mut worker, handle) = StoreWorker::new(ScriptedStore::boxed(&probe, Duration::ZERO, None));
+        handle.flush_and_join();
+        assert!(worker.save_section("settings", &json!({})).is_err(), "버려지는 쓰기를 성공으로 알리지 않는다");
     }
 }

@@ -958,4 +958,52 @@ mod tests {
         assert_eq!(fs::read(&copies[0]).unwrap(), original);
         let _ = fs::remove_dir_all(&d);
     }
+
+    #[test]
+    #[ignore = "검수 결함 보정 전 — 다음 커밋에서 켠다"]
+    fn 깨진_설정_구역을_읽어도_정상_백업을_덮지_않는다() {
+        let d = temp_dir("malformed-keeps-bak");
+        let mut seed = JsonFileStore::new(&d, false);
+        seed.save_section("settings", &json!({ "values": { "draw.width": 9 }, "shortcuts": {} })).unwrap();
+        let good_bak = fs::read(seed.backup_path()).unwrap();
+        // 설정 구역 모양만 깨진(값이 배열) 큰 파일 — 백업 크기의 절반을 넘는다.
+        let filler: Vec<u32> = (0..400).collect();
+        let broken = json!({ "schemaVersion": 3, "sections": { "settings": { "revision": 2, "data": { "values": filler, "shortcuts": {} } } } });
+        fs::write(seed.path(), serde_json::to_vec_pretty(&broken).unwrap()).unwrap();
+
+        let mut s = JsonFileStore::new(&d, false);
+        let _ = s.load();
+        assert_eq!(fs::read(s.backup_path()).unwrap(), good_bak, "시작 읽기: 깨진 파일로 정상 백업을 덮지 않는다");
+
+        // 잠겼다가 다시 읽을 때도 마찬가지
+        let mut s2 = JsonFileStore::new(&d, false);
+        let _ = s2.load_with_reader(|_| Err(io_err()));
+        let _ = s2.retry_load().expect("회복");
+        assert_eq!(fs::read(s2.backup_path()).unwrap(), good_bak, "회복 읽기: 깨진 파일로 정상 백업을 덮지 않는다");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    #[ignore = "검수 결함 보정 전 — 다음 커밋에서 켠다"]
+    fn 손상_사본_이름은_이미_있는_파일을_피한다() {
+        let d = temp_dir("broken-name-unique");
+        let s = JsonFileStore::new(&d, false);
+        for _ in 0..3 {
+            let ts = now_stamp();
+            // 같은 초에 다른 실행이 남긴 사본들(앞 번호부터 차 있음)
+            fs::write(d.join(format!("{FILE_NAME}.broken-{ts}")), b"x").unwrap();
+            let next = TMP_FILE_SEQ.load(Ordering::Relaxed);
+            for n in next..next + 8 {
+                fs::write(d.join(format!("{FILE_NAME}.broken-{ts}-{n}")), b"x").unwrap();
+            }
+            let p = s.unique_broken_path();
+            if now_stamp() != ts {
+                continue; // 초가 바뀌었으면 다시
+            }
+            assert!(!p.exists(), "이미 있는 사본을 덮지 않는다: {}", p.display());
+            let _ = fs::remove_dir_all(&d);
+            return;
+        }
+        panic!("초 경계에서 세 번 연속 바뀜");
+    }
 }
