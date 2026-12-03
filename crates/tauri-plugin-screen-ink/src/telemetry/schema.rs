@@ -1,6 +1,5 @@
 use serde::Serialize;
 use serde_json::{Map, Value};
-use std::env;
 
 pub const DEFAULT_TELEMETRY_ENDPOINT: &str = "https://telemetry.ssamuniverse.com/v1/batch";
 pub const TELEMETRY_MARKER_EVENT: &str = "tool_active_minute";
@@ -44,7 +43,7 @@ pub struct TelemetryPreviewSnapshot {
 
 pub fn resolve_endpoint() -> String {
     #[cfg(any(test, debug_assertions))]
-    if let Ok(raw) = env::var("SCREEN_INK_TELEMETRY_ENDPOINT") {
+    if let Ok(raw) = std::env::var("SCREEN_INK_TELEMETRY_ENDPOINT") {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
             return trimmed.to_string();

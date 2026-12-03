@@ -4,7 +4,7 @@
 //!
 //! 좌표는 모두 가상 화면 물리 px. 돋보기는 모니터 기준 실수 원점 `viewport.(ox, oy)`에서 `monitor / scale`을 비춘다.
 
-use crate::geometry::{LogicalPoint, PhysPoint, PhysRect};
+use crate::geometry::{PhysPoint, PhysRect};
 use crate::i18n::{trf, Lang};
 use crate::mode::Mode;
 use serde::{Deserialize, Serialize};
@@ -481,23 +481,6 @@ pub fn screen_of(view: &LiveZoomView, p: PhysPoint) -> (f64, f64) {
     )
 }
 
-/// 확대 화면 위 커서(그 모니터 HUD 창 안 CSS px) — 44 px 주황 후광 자리. 커서가 원본 밖이면 `None`.
-pub fn cursor_css(view: &LiveZoomView, cursor: PhysPoint, monitor_scale: f64) -> Option<LogicalPoint> {
-    let m = view.monitor_bounds;
-    let vp = view.viewport;
-    let (wf, hf) = source_size_for(m, vp.scale);
-    let lx = cursor.x as f64 - (m.x as f64 + vp.ox);
-    let ly = cursor.y as f64 - (m.y as f64 + vp.oy);
-    if lx < -EPS || ly < -EPS || lx >= wf + EPS || ly >= hf + EPS {
-        return None;
-    }
-    let ms = if monitor_scale > 0.0 { monitor_scale } else { 1.0 };
-    Some(LogicalPoint {
-        x: (lx + 0.5) * vp.scale / ms,
-        y: (ly + 0.5) * vp.scale / ms,
-    })
-}
-
 /// 위치 지도(MiniMap) 사각형 = 연속 원본 / 모니터.
 pub fn viewport(view: &LiveZoomView) -> NormRect {
     let m = view.monitor_bounds;
@@ -886,14 +869,10 @@ mod tests {
     }
 
     #[test]
-    fn 후광_자리와_위치_지도() {
+    fn 위치_지도() {
         let m = PhysRect::new(1920, 0, 2880, 1800);
         let v = LiveZoomView::new(1, m, 2.0, p(1920 + 1440, 900));
         assert_eq!(v.source, PhysRect::new(1920 + 720, 450, 1440, 900));
-        let c = cursor_css(&v, p(1920 + 1440, 900), 1.5).unwrap();
-        // 화면 물리 = (720 + 0.5) × 2 = 1441 → CSS 960.67
-        assert!((c.x - 1441.0 / 1.5).abs() < 1e-9 && (c.y - 901.0 / 1.5).abs() < 1e-9, "{c:?}");
-        assert_eq!(cursor_css(&v, p(1920, 0), 1.5), None, "원본 밖이면 후광 없음");
         let n = viewport(&v);
         assert_eq!(n, NormRect { x: 0.25, y: 0.25, w: 0.5, h: 0.5 });
     }

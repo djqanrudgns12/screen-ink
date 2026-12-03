@@ -213,10 +213,11 @@
   );
   let importWarnings = $derived(importPreview?.warnings ?? []);
 
+  /** 저장이 받아들여졌는지를 돌려준다(나눔 단추가 실패 때 원래 선택으로 되돌리는 데 쓴다). */
   function setSetting(path, value) {
-    if (readonly) return;
+    if (readonly) return Promise.resolve(false);
     actionError = '';
-    void safeCall(client, `general.updateSetting:${path}`, () => client.updateSetting(path, value), {
+    return safeCall(client, `general.updateSetting:${path}`, () => client.updateSetting(path, value), {
       fallbackMessage: t('error.store.saveFailed'),
       onError: (_err, msg) => {
         actionError = msg;
@@ -224,7 +225,9 @@
     }).then((r) => {
       if (r.ok && r.value && r.value.ok === false) {
         actionError = r.value.error || t('error.store.saveFailed');
+        return false;
       }
+      return r.ok;
     });
   }
 
