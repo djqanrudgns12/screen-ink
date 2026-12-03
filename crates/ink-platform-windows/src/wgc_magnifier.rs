@@ -3549,4 +3549,27 @@ mod tests {
         let p_hi = refresh_period_from_rational(360, 1).expect("clamped 240 Hz");
         assert_eq!(p_hi, Duration::from_nanos(4_166_667));
     }
+
+    #[test]
+    fn fallback_실패시_훅과_활성_백엔드_정리() {
+        let mut z = WinZoomMagnifier::new(|_| {});
+        z.active = WinZoomBackend::Dxgi;
+        z.last_monitor = PhysRect::new(0, 0, 0, 0);
+        z.zorder_dirty = true;
+        let res = z.fallback_from_gpu(
+            MagnifierFrame {
+                session: 1,
+                monitor_id: 0,
+                source: PhysRect::new(0, 0, 100, 100),
+                viewport: ViewportF { ox: 0.0, oy: 0.0, scale: 1.0 },
+                locked: false,
+                crisp_text: true,
+            },
+            "test-fail",
+        );
+        assert!(res.is_err());
+        assert_eq!(z.active, WinZoomBackend::None);
+        assert!(z.hook.is_none());
+        assert!(!z.zorder_dirty);
+    }
 }

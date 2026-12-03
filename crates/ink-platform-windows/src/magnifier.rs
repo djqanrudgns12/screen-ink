@@ -16,7 +16,8 @@
 //!   `Magnifier::wait_hidden`은 기본(할 일 없음) 그대로 둔다(HUD 묶음 `zoom_hud::HudMagnifier`도 그대로 맞다).
 
 use ink_domain::geometry::{PhysPoint, PhysRect};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool as StdAtomicBool, AtomicU64 as StdAtomicU64, Ordering as StdOrdering};
+use std::sync::{mpsc as std_mpsc, OnceLock};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
@@ -106,6 +107,314 @@ pub fn remaining_frame_sleep(loop_took: Duration, flush_took: Duration, frame: D
         return Duration::ZERO;
     }
     frame.saturating_sub(loop_took)
+}
+
+pub const PACER_NO_BLOCK: Duration = Duration::from_millis(2);
+pub const PACER_FAST_STREAK_LIMIT: u32 = 3;
+pub const PACER_DWM_PROBE_INTERVAL: Duration = Duration::from_secs(2);
+pub const REMOTE_MIN_PERIOD: Duration = Duration::from_nanos(33_333_333);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PacerMode {
+    Source,
+    Dwm,
+    Timer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameWait {
+    None,
+    DwmFlush,
+    Sleep(Duration),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PacerModeCounts {
+    pub source: u64,
+    pub dwm: u64,
+    pub timer: u64,
+}
+
+pub struct FramePacer {
+    remote: bool,
+    mode: PacerMode,
+    period: Duration,
+    counts: PacerModeCounts,
+}
+
+impl FramePacer {
+    pub fn new(refresh_period: Duration, remote_session: bool) -> Self {
+        Self {
+            remote: remote_session,
+            mode: PacerMode::Dwm,
+            period: refresh_period,
+            counts: PacerModeCounts::default(),
+        }
+    }
+
+    pub fn set_period(&mut self, refresh_period: Duration) {
+        self.period = refresh_period;
+    }
+
+    pub fn mode(&self) -> PacerMode {
+        self.mode
+    }
+
+    pub fn period(&self) -> Duration {
+        self.period
+    }
+
+    pub fn counts(&self) -> PacerModeCounts {
+        self.counts
+    }
+
+    pub fn after_source(&mut self, src_took: Duration, _now: Instant) -> FrameWait {
+        let _ = self.remote;
+        if src_took >= PACER_NO_BLOCK {
+            self.counts.source += 1;
+            self.mode = PacerMode::Source;
+            return FrameWait::None;
+        }
+        FrameWait::DwmFlush
+    }
+
+    pub fn after_dwm(&mut self, src_took: Duration, flush_took: Duration, dwm_ok: bool, _now: Instant) -> Duration {
+        self.counts.dwm += 1;
+        remaining_frame_sleep(src_took + flush_took, flush_took, self.period, dwm_ok)
+    }
+}
+
+pub trait FrameWaiter {
+    fn now(&self) -> Instant;
+    fn dwm_flush(&mut self) -> (bool, Duration);
+    fn sleep(&mut self, dur: Duration);
+}
+
+pub fn run_paced_frame<W: FrameWaiter>(pacer: &mut FramePacer, waiter: &mut W, src_took: Duration) {
+    let wait = pacer.after_source(src_took, waiter.now());
+    match wait {
+        FrameWait::None => {}
+        FrameWait::DwmFlush => {
+            let (ok, flush_took) = waiter.dwm_flush();
+            let rest = pacer.after_dwm(src_took, flush_took, ok, waiter.now());
+            if !rest.is_zero() {
+                waiter.sleep(rest);
+            }
+        }
+        FrameWait::Sleep(d) => {
+            if !d.is_zero() {
+                waiter.sleep(d);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopKind {
+    None,
+    Win,
+    Gpu,
+}
+
+#[derive(Clone, Debug)]
+pub struct HideSettleState {
+    active_showing: bool,
+    paused_visible: bool,
+    needs_settle: bool,
+    last_stop: StopKind,
+}
+
+impl Default for HideSettleState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HideSettleState {
+    pub fn new() -> Self {
+        Self {
+            active_showing: false,
+            paused_visible: false,
+            needs_settle: false,
+            last_stop: StopKind::None,
+        }
+    }
+
+    pub fn on_shown(&mut self) {
+        self.active_showing = true;
+        self.paused_visible = false;
+        self.needs_settle = false;
+        self.last_stop = StopKind::None;
+    }
+
+    pub fn on_stop_async(&mut self, kind: StopKind) {
+        let was_visible = self.active_showing || self.paused_visible;
+        self.active_showing = false;
+        self.paused_visible = false;
+        self.needs_settle = was_visible;
+        self.last_stop = kind;
+    }
+
+    pub fn on_pause_settled(&mut self) {
+        self.active_showing = false;
+        self.paused_visible = false;
+        self.needs_settle = true;
+    }
+
+    pub fn on_freeze_fallback_settled(&mut self) {
+        self.active_showing = false;
+        self.paused_visible = false;
+        self.needs_settle = true;
+    }
+
+    pub fn on_hide_paused_async(&mut self) {
+        if self.paused_visible {
+            self.paused_visible = false;
+            self.needs_settle = true;
+        }
+    }
+
+    pub fn mark_paused_visible(&mut self) {
+        self.active_showing = false;
+        self.paused_visible = true;
+    }
+
+    pub fn take_needs_settle(&mut self) -> bool {
+        std::mem::take(&mut self.needs_settle)
+    }
+
+    pub fn stop_requires_main_flush_on_stop(&self) -> bool {
+        true
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CmdLinkError {
+    Stalled,
+    Timeout,
+    Disconnected,
+}
+
+pub struct CmdLinkState {
+    stalled: StdAtomicBool,
+    sent_seq: StdAtomicU64,
+    done_seq: StdAtomicU64,
+}
+
+impl Default for CmdLinkState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CmdLinkState {
+    pub const fn new() -> Self {
+        Self {
+            stalled: StdAtomicBool::new(false),
+            sent_seq: StdAtomicU64::new(0),
+            done_seq: StdAtomicU64::new(0),
+        }
+    }
+
+    pub fn is_stalled(&self) -> bool {
+        self.stalled.load(StdOrdering::Acquire)
+    }
+
+    pub fn next_seq(&self) -> u64 {
+        self.sent_seq.fetch_add(1, StdOrdering::AcqRel) + 1
+    }
+
+    pub fn mark_stalled(&self) {
+        self.stalled.store(true, StdOrdering::Release);
+    }
+
+    pub fn mark_done(&self, seq: u64) {
+        let _ = seq;
+    }
+
+    pub fn done_seq(&self) -> u64 {
+        self.done_seq.load(StdOrdering::Acquire)
+    }
+
+    pub fn call_sync<T, F>(&self, timeout: Duration, send_fn: F) -> Result<T, CmdLinkError>
+    where
+        F: FnOnce(u64, std_mpsc::Sender<T>) -> bool,
+    {
+        let seq = self.next_seq();
+        let (tx, rx) = std_mpsc::channel();
+        if !send_fn(seq, tx) {
+            return Err(CmdLinkError::Disconnected);
+        }
+        match rx.recv_timeout(timeout) {
+            Ok(v) => Ok(v),
+            Err(std_mpsc::RecvTimeoutError::Timeout) => Err(CmdLinkError::Timeout),
+            Err(std_mpsc::RecvTimeoutError::Disconnected) => Err(CmdLinkError::Disconnected),
+        }
+    }
+
+    pub fn send_async<F>(&self, send_fn: F) -> bool
+    where
+        F: FnOnce(u64) -> bool,
+    {
+        let seq = self.next_seq();
+        send_fn(seq)
+    }
+}
+
+pub const SHOW_TIMEOUT: Duration = Duration::from_millis(300);
+
+pub fn frame_cmd_budget(period: Duration) -> Duration {
+    period.saturating_mul(3).max(Duration::from_millis(50)).min(Duration::from_millis(300))
+}
+
+pub fn hook_alive(aborted: bool, _dead: bool) -> bool {
+    !aborted
+}
+
+pub fn try_reinstall_hook<F: FnMut() -> bool>(_dead: &StdAtomicBool, mut reinstall: F) -> bool {
+    reinstall()
+}
+
+pub const REFRESH_MIN_HZ: u32 = 24;
+pub const REFRESH_MAX_HZ: u32 = 240;
+pub const DEFAULT_REFRESH_PERIOD: Duration = Duration::from_nanos(16_666_667);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefreshSource {
+    QueryDisplayConfig { num: u32, den: u32 },
+    DevMode { hz: u32 },
+    Default,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RefreshTiming {
+    pub period: Duration,
+    pub source: RefreshSource,
+}
+
+pub fn clamp_refresh_hz(hz: u32) -> u32 {
+    hz.clamp(REFRESH_MIN_HZ, REFRESH_MAX_HZ)
+}
+
+pub fn refresh_period_from_hz(hz: u32) -> Duration {
+    let clamped = clamp_refresh_hz(hz);
+    Duration::from_nanos((1_000_000_000u64 / u64::from(clamped)).max(1))
+}
+
+pub fn refresh_period_from_rational(num: u32, den: u32) -> Option<Duration> {
+    if num == 0 || den == 0 {
+        return None;
+    }
+    let hz = (f64::from(num) / f64::from(den)).clamp(50.0, 240.0);
+    if !hz.is_finite() || hz <= 0.0 {
+        return None;
+    }
+    let ns = (1_000_000_000.0 / hz).round().max(1.0) as u64;
+    Some(Duration::from_nanos(ns))
+}
+
+pub fn swapchain_wait_budget_ms(_period: Duration) -> u32 {
+    32
 }
 
 /// 휠 누적: 고해상도 휠·터치패드는 120보다 작은 값을 여러 번 보낸다. 방향이 바뀌면 누적을 버린다.
@@ -1993,5 +2302,237 @@ mod tests {
         // 쿨다운 이후 다시 1500ms 무응답 시 재발동
         assert!(!wd.observe(PhysPoint { x: 190, y: 100 }, 13_600, 6015));
         assert!(wd.observe(PhysPoint { x: 200, y: 100 }, 15_100, 6015));
+    }
+
+    struct MockWaiter {
+        now: Instant,
+        src_took: Duration,
+        dwm_ok: bool,
+        dwm_took: Duration,
+        dwm_calls: usize,
+        sleep_calls: usize,
+        slept_total: Duration,
+    }
+
+    impl MockWaiter {
+        fn new(now: Instant, src_took: Duration, dwm_ok: bool, dwm_took: Duration) -> Self {
+            Self {
+                now,
+                src_took,
+                dwm_ok,
+                dwm_took,
+                dwm_calls: 0,
+                sleep_calls: 0,
+                slept_total: Duration::ZERO,
+            }
+        }
+    }
+
+    impl FrameWaiter for MockWaiter {
+        fn now(&self) -> Instant {
+            self.now
+        }
+
+        fn dwm_flush(&mut self) -> (bool, Duration) {
+            self.dwm_calls += 1;
+            self.now += self.dwm_took;
+            (self.dwm_ok, self.dwm_took)
+        }
+
+        fn sleep(&mut self, dur: Duration) {
+            self.sleep_calls += 1;
+            self.slept_total += dur;
+            self.now += dur;
+        }
+    }
+
+    #[test]
+    fn frame_pacer_원격_세션은_33ms_타이머로_시작() {
+        let mut pacer = FramePacer::new(Duration::from_nanos(16_666_667), true);
+        assert_eq!(pacer.mode(), PacerMode::Timer);
+        assert!(pacer.period() >= REMOTE_MIN_PERIOD);
+        let t0 = Instant::now();
+        assert_eq!(pacer.after_source(Duration::from_millis(1), t0), FrameWait::Sleep(pacer.period() - Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn frame_pacer_타이머_모드는_2초마다_dwm_재시험() {
+        let t0 = Instant::now();
+        let mut now = t0;
+        let period = Duration::from_nanos(16_666_667);
+        let mut pacer = FramePacer::new(period, false);
+
+        // 3프레임 연속 즉시 반환 → Timer 모드로 전환
+        for _ in 0..PACER_FAST_STREAK_LIMIT {
+            assert_eq!(pacer.after_source(Duration::from_micros(200), now), FrameWait::DwmFlush);
+            let rest = pacer.after_dwm(Duration::from_micros(200), Duration::from_micros(50), true, now);
+            assert!(rest > Duration::ZERO);
+            now += period;
+        }
+        assert_eq!(pacer.mode(), PacerMode::Timer);
+
+        // 2초 미만 동안에는 DwmFlush 재시험 없이 Sleep만 반환
+        for _ in 0..10 {
+            let wait = pacer.after_source(Duration::from_micros(200), now);
+            assert!(matches!(wait, FrameWait::Sleep(_)), "expected Sleep before probe, got {wait:?}");
+            now += Duration::from_millis(16);
+        }
+
+        // 2초 경과 시 DwmFlush 1회 재시험 → 정상 대기 복귀 시 Dwm 모드 복귀
+        now = t0 + Duration::from_secs(3);
+        assert_eq!(pacer.after_source(Duration::from_micros(200), now), FrameWait::DwmFlush);
+        let rest = pacer.after_dwm(Duration::from_micros(200), Duration::from_millis(15), true, now);
+        assert_eq!(rest, Duration::ZERO);
+        assert_eq!(pacer.mode(), PacerMode::Dwm);
+    }
+
+    #[test]
+    fn frame_pacer_1초_모의_루프_반복_주사율_플러스_2_이하() {
+        let start = Instant::now();
+        let period = Duration::from_nanos(16_666_667);
+        let mut pacer = FramePacer::new(period, false);
+        let mut waiter = MockWaiter::new(start, Duration::from_micros(150), true, Duration::from_micros(20));
+        let mut iters = 0usize;
+        let src_took = waiter.src_took;
+        while waiter.now.duration_since(start) < Duration::from_secs(1) {
+            waiter.now += src_took;
+            run_paced_frame(&mut pacer, &mut waiter, src_took);
+            iters += 1;
+            assert!(iters < 200, "runaway spin loop detected");
+        }
+        assert!(iters <= 62, "60 Hz 1초 반복 횟수는 62 이하: {iters}");
+        assert!(waiter.dwm_calls <= 5, "Timer 전환 뒤 불필요한 DwmFlush 최소화: {}", waiter.dwm_calls);
+
+        // 원격 세션(60 Hz 입력) → 최소 33.33 ms 타이머로 ≤ 32회
+        let mut remote_pacer = FramePacer::new(period, true);
+        let mut remote_waiter = MockWaiter::new(start, Duration::from_micros(150), true, Duration::from_micros(20));
+        let remote_src = remote_waiter.src_took;
+        let mut remote_iters = 0usize;
+        while remote_waiter.now.duration_since(start) < Duration::from_secs(1) {
+            remote_waiter.now += remote_src;
+            run_paced_frame(&mut remote_pacer, &mut remote_waiter, remote_src);
+            remote_iters += 1;
+        }
+        assert!(remote_iters <= 32, "원격 세션 1초 반복은 32 이하: {remote_iters}");
+        assert_eq!(remote_waiter.dwm_calls, 0);
+
+        // MagSetWindowSource가 16 ms 막힐 때 추가 대기 0
+        let mut blocked_waiter = MockWaiter::new(start, Duration::from_millis(16), true, Duration::ZERO);
+        let blocked_src = blocked_waiter.src_took;
+        run_paced_frame(&mut pacer, &mut blocked_waiter, blocked_src);
+        assert_eq!(blocked_waiter.dwm_calls, 0);
+        assert_eq!(blocked_waiter.sleep_calls, 0);
+    }
+
+    #[test]
+    fn esc_종료는_메인_합성_대기_0회() {
+        let mut st = HideSettleState::new();
+        st.on_shown();
+        st.on_stop_async(StopKind::Win);
+        assert!(!st.stop_requires_main_flush_on_stop(), "Esc 종료는 메인 스레드에서 합성 대기를 하지 않는다");
+    }
+
+    #[test]
+    fn 확대_중_캡처는_합성_대기_1회() {
+        let mut st = HideSettleState::new();
+        st.on_shown();
+        st.on_stop_async(StopKind::Win);
+        assert!(!st.stop_requires_main_flush_on_stop());
+        assert!(st.take_needs_settle(), "캡처 직전 wait_hidden은 1회 합성 대기");
+        assert!(!st.take_needs_settle(), "두 번 대기하지 않는다");
+
+        // GPU 백엔드 stop()은 내부에서 이미 합성 대기를 끝냈으므로 추가 대기 0회
+        let mut gpu = HideSettleState::new();
+        gpu.on_shown();
+        gpu.on_stop_async(StopKind::Gpu);
+        assert!(!gpu.take_needs_settle());
+
+        // 미표시 상태에서는 wait_hidden 0회
+        let mut idle = HideSettleState::new();
+        assert!(!idle.take_needs_settle());
+    }
+
+    #[test]
+    fn pause_및_hide_paused_뒤_wait_hidden_중복_없음() {
+        // pause()가 동기 숨김 + 합성을 끝냈으면 wait_hidden은 0회
+        let mut p = HideSettleState::new();
+        p.on_shown();
+        p.on_pause_settled();
+        assert!(!p.take_needs_settle(), "pause 뒤 wait_hidden 중복 대기 금지");
+
+        // freeze 실패 폴백도 스레드에서 숨김 + 합성을 끝냈으므로 0회
+        let mut f = HideSettleState::new();
+        f.on_shown();
+        f.on_freeze_fallback_settled();
+        assert!(!f.take_needs_settle());
+
+        // hide_paused() 비동기 전송 뒤 wait_hidden은 딱 1회만 대기
+        let mut hp = HideSettleState::new();
+        hp.on_shown();
+        hp.mark_paused_visible();
+        hp.on_hide_paused_async();
+        assert!(hp.take_needs_settle());
+        assert!(!hp.take_needs_settle());
+    }
+
+    #[test]
+    fn cmd_link_늦으면_첫_호출만_예산_대기_다음은_즉시_실패() {
+        let link = std::sync::Arc::new(CmdLinkState::new());
+        let (work_tx, work_rx) = std_mpsc::channel::<(u64, std_mpsc::Sender<u32>)>();
+        let link_bg = link.clone();
+        let handle = std::thread::spawn(move || {
+            while let Ok((seq, reply)) = work_rx.recv() {
+                if seq == 1 {
+                    std::thread::sleep(Duration::from_millis(120));
+                }
+                let _ = reply.send(seq as u32);
+                link_bg.mark_done(seq);
+            }
+        });
+
+        let r1 = link.call_sync(Duration::from_millis(25), |seq, tx| work_tx.send((seq, tx)).is_ok());
+        assert_eq!(r1, Err(CmdLinkError::Timeout));
+        assert!(link.is_stalled());
+
+        let t2 = Instant::now();
+        let r2 = link.call_sync(Duration::from_millis(200), |seq, tx| work_tx.send((seq, tx)).is_ok());
+        assert_eq!(r2, Err(CmdLinkError::Stalled));
+        assert!(t2.elapsed() < Duration::from_millis(5), "막힌 상태에서는 기다리지 않고 즉시 실패");
+
+        // 1차 명령이 끝나면 차단이 풀린다
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while link.is_stalled() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!link.is_stalled());
+
+        let r3 = link.call_sync(Duration::from_millis(100), |seq, tx| work_tx.send((seq, tx)).is_ok());
+        assert_eq!(r3, Ok(2));
+
+        drop(work_tx);
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn 재설치_실패면_훅_생존_거짓() {
+        let dead = StdAtomicBool::new(false);
+        assert!(hook_alive(false, dead.load(StdOrdering::Acquire)));
+        let ok = try_reinstall_hook(&dead, || false);
+        assert!(!ok);
+        assert!(!hook_alive(false, dead.load(StdOrdering::Acquire)));
+    }
+
+    #[test]
+    fn 분수_주사율_30hz와_24hz_및_스왑체인_대기_예산() {
+        let p30 = refresh_period_from_rational(30, 1).expect("30 Hz");
+        assert!((p30.as_nanos() as i64 - 33_333_333).abs() <= 2);
+        let p24 = refresh_period_from_rational(24, 1).expect("24 Hz");
+        assert!((p24.as_nanos() as i64 - 41_666_667).abs() <= 2);
+        let p_low = refresh_period_from_rational(10, 1).expect("clamped 24 Hz");
+        assert_eq!(p_low, Duration::from_nanos(41_666_667));
+        assert_eq!(refresh_period_from_hz(30), Duration::from_nanos(33_333_333));
+
+        assert!(swapchain_wait_budget_ms(p30) > 33, "30 Hz 스왑체인 대기는 33 ms 초과여야 한다");
+        assert_eq!(swapchain_wait_budget_ms(Duration::from_nanos(16_666_667)), 34);
     }
 }
