@@ -172,7 +172,27 @@ pub struct Ink(pub(crate) Mutex<InkService>);
 #[cfg(feature = "perf-trace")]
 pub(crate) type InkGuard<'a> = perf::lock::TrackedGuard<'a, InkService>;
 #[cfg(not(feature = "perf-trace"))]
-pub(crate) type InkGuard<'a> = MutexGuard<'a, InkService>;
+pub(crate) struct LockGuard<'a, T> {
+    // 필드 선언 순서로 MutexGuard가 먼저 해제된 뒤 InkLockScope가 해제된다.
+    guard: MutexGuard<'a, T>,
+    _scope: ink_app::lock_guard::InkLockScope,
+}
+#[cfg(not(feature = "perf-trace"))]
+impl<T> std::ops::Deref for LockGuard<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+#[cfg(not(feature = "perf-trace"))]
+impl<T> std::ops::DerefMut for LockGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.guard
+    }
+}
+#[cfg(not(feature = "perf-trace"))]
+pub(crate) type InkGuard<'a> = LockGuard<'a, InkService>;
 
 impl Ink {
     #[cfg(feature = "perf-trace")]
@@ -185,7 +205,9 @@ impl Ink {
 
     #[cfg(not(feature = "perf-trace"))]
     pub(crate) fn lock(&self) -> InkGuard<'_> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let scope = ink_app::lock_guard::InkLockScope::enter();
+        LockGuard { guard, _scope: scope }
     }
 }
 
@@ -523,7 +545,7 @@ mod tests {
             "island.onboarding.legacyNudgeDetail",
             "island.onboarding.autostartDeferred",
             "island.onboarding.autostartDeferredDetail",
-            "store.notice.ioLocked",
+            "store.notice.readIoError",
         ];
         for key in keys {
             let ko = tr_for(Lang::Ko, key);

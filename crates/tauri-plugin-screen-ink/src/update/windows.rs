@@ -104,7 +104,7 @@ fn write_inflight<R: Runtime>(app: &AppHandle<R>, journal: Option<&InflightJourn
         .map(|j| j.to_compact_json_capped(2000))
         .transpose()?
         .unwrap_or_default();
-    app.state::<Ink>().lock().save_update_record(UpdateRecord::Inflight(compact))
+    super::save_update_record_off_lock(app, UpdateRecord::Inflight(compact))
 }
 
 /// 앱 시작 시 직전 업데이트 적용 결과(`update.inflight`)와 Store↔NSIS 이중 설치 흔적을 한 번 점검하고
@@ -154,7 +154,7 @@ pub(super) fn startup_housekeeping<R: Runtime>(app: &AppHandle<R>) -> Option<Str
             let mut service = state_ref.lock();
             if !service.settings().bool("update.coexistenceNotified") {
                 service.island(IslandEvent::new(IslandKind::Info, msg));
-                let _ = service.save_update_record(UpdateRecord::CoexistenceNotified);
+                service.enqueue_update_record_detached(UpdateRecord::CoexistenceNotified);
             }
         });
     }

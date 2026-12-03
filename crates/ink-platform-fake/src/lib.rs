@@ -278,6 +278,8 @@ pub struct OverlayLog {
     pub keep_warm_log: Vec<bool>,
     /// 모니터별 가상 창 핸들
     pub overlay_handles: BTreeMap<u32, isize>,
+    /// B-05 최근 캡처 썸네일 저장소 등록 현황(`id -> (w, h)`)
+    pub recent_thumbnails: BTreeMap<u64, (u32, u32)>,
 }
 
 #[derive(Clone, Default)]
@@ -311,6 +313,18 @@ impl OverlayHost for FakeOverlay {
 
     fn thumbnail(&mut self, w: u32, h: u32, _bgra: Vec<u8>) -> Option<String> {
         Some(format!("fake://thumb/{w}x{h}"))
+    }
+
+    fn put_recent_thumbnail(&mut self, id: u64, w: u32, h: u32, _bgra: std::sync::Arc<Vec<u8>>) {
+        self.0.lock().unwrap().recent_thumbnails.insert(id, (w, h));
+    }
+
+    fn retain_recent_thumbnails(&mut self, ids: &[u64]) {
+        self.0
+            .lock()
+            .unwrap()
+            .recent_thumbnails
+            .retain(|id, _| ids.contains(id));
     }
 
     fn request_commit(&mut self, request: &ink_app::capture::CommitRequest) -> bool {
@@ -362,6 +376,9 @@ pub struct Disk {
     pub load_outcome: Option<ink_app::LoadOutcome>,
     pub load_notice: Option<String>,
     pub has_legacy_artifact: bool,
+    pub write_delay: std::time::Duration,
+    pub fail_on_write_index: Option<usize>,
+    pub write_attempts: usize,
 }
 
 #[derive(Clone, Default)]
@@ -386,8 +403,14 @@ impl SettingsStore for MemoryStore {
     }
 
     fn save_section(&mut self, name: &str, data: &Value) -> Result<(), StoreError> {
+        let delay = self.0.lock().unwrap().write_delay;
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
         let mut d = self.0.lock().unwrap();
-        if d.fail_writes || d.read_only {
+        d.write_attempts += 1;
+        let attempt = d.write_attempts;
+        if d.fail_writes || d.read_only || d.fail_on_write_index == Some(attempt) {
             return Err(StoreError::Io("disk full".into()));
         }
         let mut file = d.file.clone().unwrap_or_else(|| serde_json::json!({ "schemaVersion": 3, "sections": {} }));
@@ -868,6 +891,14 @@ impl OverlayHost for TracedOverlay {
         self.0.thumbnail(w, h, bgra)
     }
 
+    fn put_recent_thumbnail(&mut self, id: u64, w: u32, h: u32, bgra: std::sync::Arc<Vec<u8>>) {
+        self.0.put_recent_thumbnail(id, w, h, bgra);
+    }
+
+    fn retain_recent_thumbnails(&mut self, ids: &[u64]) {
+        self.0.retain_recent_thumbnails(ids);
+    }
+
     fn show_draw(&mut self, session: &DrawSession, frame: Option<Frame>) -> Result<Option<String>, String> {
         self.1.push("overlay.show_draw");
         self.0.show_draw(session, frame)
@@ -1018,10 +1049,14 @@ impl FakeWorld {
     }
 
     pub fn ports(&self) -> Ports {
+        self.ports_with_store(Box::new(self.store.clone()))
+    }
+
+    pub fn ports_with_store(&self, store: Box<dyn SettingsStore>) -> Ports {
         Ports {
             hotkeys: Box::new(self.hotkeys.clone()),
             probe: Box::new(self.probe.clone()),
-            store: Box::new(self.store.clone()),
+            store,
             notifier: Box::new(self.notifier.clone()),
             screen: Box::new(TracedScreen(self.screen.clone(), self.timeline.clone())),
             windows: Box::new(self.screen.clone()),

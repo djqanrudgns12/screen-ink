@@ -15,4 +15,4 @@ serde_json.workspace = true
 png = "0.18"
 
 [dev-dependencies]
-ink-store = { path = "../ink-store" }
+ink-store.workspace = true

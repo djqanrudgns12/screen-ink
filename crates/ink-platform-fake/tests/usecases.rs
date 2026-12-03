@@ -814,7 +814,7 @@ fn 시작_마법사는_14개_생명주기_시나리오와_불변식을_지킨다
         let mut d = w_io.store.0.lock().unwrap();
         d.file = None;
         d.load_outcome = Some(LoadOutcome::IoError);
-        d.load_notice = Some("store.notice.ioLocked".into());
+        d.load_notice = Some(ink_app::STORE_NOTICE_READ_IO.into());
     }
     let s_io = service(&w_io);
     assert_eq!(s_io.startup_wizard_trigger(), StartupWizardTrigger::Silent);

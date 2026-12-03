@@ -2235,8 +2235,7 @@ impl InkService {
         let layout = snap.layout.fingerprint();
         let max = self.settings.get("capture.historyMax").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
         self.cap.ranges.push(HistoryEntry { rect, layout, mode: mode_name.into(), at: self.ports.clock.unix() }, max);
-        if !self.readonly {
-            self.ensure_settings_persisted();
+        if self.ensure_settings_persisted() {
             if let Ok(v) = serde_json::to_value(&self.cap.ranges) {
                 let _ = self.ports.store.save_section("history", &v);
             }
@@ -3647,10 +3646,12 @@ impl InkService {
             return 0;
         }
         let n = self.cap.ranges.entries.len();
-        self.ensure_settings_persisted();
+        let persist = self.ensure_settings_persisted();
         self.cap.ranges.entries.clear();
-        if let Ok(v) = serde_json::to_value(&self.cap.ranges) {
-            let _ = self.ports.store.save_section("history", &v);
+        if persist {
+            if let Ok(v) = serde_json::to_value(&self.cap.ranges) {
+                let _ = self.ports.store.save_section("history", &v);
+            }
         }
         if n > 0 {
             self.track(
@@ -4313,7 +4314,9 @@ impl InkService {
             .map(|p| Duration::from_millis(p.op.deadline_ms.saturating_sub(self.clock_ms())));
         let discarded = self.cap.discarded.as_ref().map(|d| CAPTURE_UNDO_TTL.saturating_sub(d.at.elapsed()));
         let recent = (!self.cap.recent.views(0).is_empty()).then_some(Duration::from_secs(60));
-        [annotation, discarded, recent].into_iter().flatten().min()
+        // 읽기 I/O 오류로 읽기 전용인 동안 저장소가 원본을 다시 읽었는지 가끔 본다(M3)
+        let store_recovery = self.store_recovering.then_some(Duration::from_secs(2));
+        [annotation, discarded, recent, store_recovery].into_iter().flatten().min()
     }
 
     pub(crate) fn tick_annot_commit(&mut self, now: u64) {

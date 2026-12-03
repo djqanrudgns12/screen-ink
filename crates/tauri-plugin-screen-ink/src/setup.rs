@@ -578,6 +578,12 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
         store_to_nsis,
         policy_disabled,
     };
+    // 모든 설정 쓰기는 저장 워커 한 줄로 직렬화한다(잠금 안에서 디스크를 건드리지 않게). 옛 폴더 흔적 표시를 넘겨
+    // 본 파일이 없어도 이전 사용자를 처음 설치로 보지 않게 한다.
+    let (store_worker, store_handle) = ink_store::StoreWorker::new(Box::new(
+        ink_store::JsonFileStore::new(dir, portable).with_external_legacy_artifact(legacy_dir_existed),
+    ));
+    app.manage(store_handle);
     let (screen, raw_windows, monitors) = screen_ports();
     let self_layout = surfaces::SelfLayoutStore::default();
     app.manage(self_layout.clone());
@@ -587,11 +593,7 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     let ports = Ports {
         hotkeys: Box::new(TauriHotkeys { app: app.clone() }),
         probe: probe(),
-        store: Box::new(
-            // 비동기 병합 저장(`with_async_flush`)은 쓰기 실패를 성공으로 바꾸고 마법사 기록·업데이트 사전 백업이
-            // 디스크보다 먼저 확정되는 문제가 있어 켜지 않는다. 저장 지연은 단일 저장 워커(R1)에서 결과 통지와 함께 푼다.
-            ink_store::JsonFileStore::new(dir, portable).with_external_legacy_artifact(legacy_dir_existed),
-        ),
+        store: Box::new(store_worker),
         notifier: Box::new(TauriNotifier {
             app: app.clone(),
             tray_mode: Mutex::new(None),
