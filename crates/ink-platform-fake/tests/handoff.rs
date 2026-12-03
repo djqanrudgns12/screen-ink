@@ -439,3 +439,164 @@ fn 트레이에서_이전_캡처를_고르면_재촬영_없이_판서로_열고_
         assert!(svc.recent_thumbnail(id).is_none());
     }
 }
+
+#[test]
+fn 종료_직후_빠른_캡처는_숨김을_먼저_확인한다() {
+    let w = world();
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    s.on_hotkey("z-exit");
+    assert_eq!(s.mode(), Mode::Idle);
+    w.timeline.clear();
+    s.capture_quick_screen();
+    let events = w.timeline.events();
+    assert_eq!(events.get(..2), Some(&["magnifier.wait_hidden", "screen.capture"][..]));
+}
+
+#[test]
+fn 동결과_일시정지가_실패하면_판서를_찍지_않는다() {
+    let w = world();
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    w.magnifier.0.lock().unwrap().running = None;
+    w.timeline.clear();
+    s.on_hotkey("draw");
+    assert!(!w.timeline.events().contains(&"screen.capture"));
+    assert_eq!(s.mode(), Mode::Idle);
+}
+
+#[test]
+fn 훅이_사라지면_다음_틱에_판서_안내를_한번_갱신한다() {
+    let w = world();
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    let count = w.islands().len();
+    let before = w.last_island().unwrap().detail;
+    w.magnifier.0.lock().unwrap().click_draw_supported = Some(false);
+    s.tick_zoom_with(DT);
+    s.tick_zoom_with(DT);
+    assert_eq!(w.islands().len(), count + 1);
+    let detail = w.last_island().unwrap().detail.unwrap();
+    assert_ne!(Some(&detail), before.as_ref());
+    assert!(detail.contains("판서") && !detail.contains("휠") && !detail.contains("좌클릭"));
+}
+
+#[test]
+fn 숨김_응답이_없으면_트레이_캡처를_취소하고_다음_요청에서_재시도한다() {
+    let w = world();
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    s.on_hotkey("z-exit");
+    w.magnifier.0.lock().unwrap().hide_unconfirmed = true;
+    w.timeline.clear();
+    s.start_capture(ink_domain::snapshot::CaptureKind::Region);
+    assert_eq!(w.last_island().unwrap().text, "화면을 가져오지 못했어요");
+    assert_eq!(s.mode(), Mode::Idle);
+    w.magnifier.0.lock().unwrap().hide_unconfirmed = false;
+    w.timeline.clear();
+    s.start_capture(ink_domain::snapshot::CaptureKind::Region);
+    assert_eq!(w.timeline.events(), ["magnifier.wait_hidden", "screen.capture", "overlay.show"]);
+}
+
+#[test]
+fn 숨김_실패_뒤_캡처_단축키는_오류를_알린다() {
+    for slot in ["region", "window"] {
+        for already_stopped in [false, true] {
+            let w = world();
+            let mut s = service(&w);
+            s.on_hotkey("zoom");
+            if already_stopped {
+                s.end_zoom();
+            }
+            w.magnifier.0.lock().unwrap().hide_unconfirmed = true;
+            s.on_hotkey(slot);
+            assert_eq!(s.mode(), Mode::Idle);
+            let island = w.last_island().unwrap();
+            assert_eq!(
+                (island.kind, island.text.as_str()),
+                (IslandKind::Problem, "화면을 가져오지 못했어요")
+            );
+        }
+    }
+}
+
+#[test]
+fn 숨김_실패_뒤_녹화_중지_단축키가_작동한다() {
+    for already_stopped in [true, false] {
+        let w = world();
+        let mut s = service(&w);
+        w.install_recorder(&mut s);
+        s.on_hotkey("record");
+        s.capture_input(CaptureInput::Down {
+            x: 400,
+            y: 300,
+            button: 0,
+        });
+        s.capture_input(CaptureInput::Up {
+            x: 400,
+            y: 300,
+            button: 0,
+        });
+        assert!(s.recording_active());
+        s.on_hotkey("zoom");
+        if already_stopped {
+            s.end_zoom();
+        }
+        w.magnifier.0.lock().unwrap().hide_unconfirmed = true;
+        assert_eq!(s.on_hotkey("record"), HotkeyOutcome::Captured);
+        assert!(!s.recording_active());
+        assert_eq!(w.recorder.0.lock().unwrap().stopped, 1);
+    }
+}
+
+#[test]
+fn 숨김_실패_뒤_확대를_다시_열고_다음_캡처를_복구한다() {
+    let w = world();
+    let mut s = service(&w);
+    s.start_zoom();
+    s.end_zoom();
+    w.magnifier.0.lock().unwrap().hide_unconfirmed = true;
+    s.on_hotkey("region");
+    w.timeline.clear();
+    s.on_hotkey("zoom");
+    assert!(matches!(s.mode(), Mode::LiveZoom { .. }));
+    assert!(!w.timeline.events().contains(&"magnifier.wait_hidden"));
+    w.magnifier.0.lock().unwrap().hide_unconfirmed = false;
+    s.on_hotkey("region");
+    assert!(matches!(s.mode(), Mode::Capture { .. }));
+}
+
+#[test]
+fn 숨김_실패_뒤_활성_창_캡처는_화면_오류를_알린다() {
+    let w = world();
+    let mut s = service(&w);
+    s.start_zoom();
+    w.magnifier.0.lock().unwrap().hide_unconfirmed = true;
+    s.capture_active_window_with(Some(1), true);
+    assert_eq!(w.last_island().unwrap().text, "화면을 가져오지 못했어요");
+}
+
+#[test]
+fn 이미_숨김을_요청한_판서_배경도_캡처_전에_확인한다() {
+    let w = world();
+    w.magnifier.0.lock().unwrap().original_frame = Some(ink_app::Frame {
+        monitor_id: 0,
+        width: 1920,
+        height: 1080,
+        bgra: std::sync::Arc::new(vec![0; 1920 * 1080 * 4]),
+    });
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    s.on_hotkey("draw");
+    let Mode::Draw { session, .. } = s.mode() else {
+        panic!("판서 진입 실패")
+    };
+    s.draw_ready(session, None);
+    w.timeline.clear();
+    s.capture_quick_screen();
+    let events = w.timeline.events();
+    assert!(events
+        .iter()
+        .position(|&e| e == "magnifier.wait_hidden")
+        .is_some_and(|wait| events.iter().position(|&e| e == "screen.capture").is_some_and(|cap| wait < cap)));
+}

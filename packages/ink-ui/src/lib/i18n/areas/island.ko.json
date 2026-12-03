@@ -186,6 +186,7 @@
   "island.zoom.detailFollowing": "휠 배율 · 좌클릭 판서 · Esc 종료",
   "island.zoom.detailLocked": "화면 고정됨 · 휠 배율 · 우클릭 이동",
   "island.zoom.detailNoTap": "휠 배율 · {drawKey} 판서 · Esc 종료",
+  "island.zoom.detailNoTap~win": "{drawKey} 판서 · Esc 종료",
   "island.zoom.displayChanged": "화면이 바뀌어 확대를 끝냈어요",
   "island.zoom.hint.draw": "판서",
   "island.zoom.hint.exit": "끝",

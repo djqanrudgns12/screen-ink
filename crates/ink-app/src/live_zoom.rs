@@ -248,7 +248,19 @@ pub(crate) struct ZoomEmitKey {
     locked: bool,
 }
 
+/// 숨김 확인을 재시도하는 동안 직접 호출된 화면 캡처에도 같은 오류를 전달한다.
+struct UnconfirmedZoom(String);
+
+impl crate::ScreenSource for UnconfirmedZoom {
+    fn capture(&mut self, _: &ink_domain::geometry::MonitorLayout) -> Result<Vec<crate::Frame>, String> {
+        Err(self.0.clone())
+    }
+}
+
 pub struct ZoomState {
+    pub(crate) hide_pending: bool,
+    screen_before_timeout: Option<Box<dyn crate::ScreenSource>>,
+    click_draw_advertised: bool,
     pub(crate) magnifier: Box<dyn Magnifier>,
     pub(crate) view: Option<LiveZoomView>,
     /// `ZoomDraw` 동안 일시 정지해 둔 확대 상태
@@ -293,6 +305,9 @@ pub struct ZoomState {
 impl Default for ZoomState {
     fn default() -> Self {
         ZoomState {
+            hide_pending: false,
+            screen_before_timeout: None,
+            click_draw_advertised: false,
             magnifier: Box::new(NoMagnifier),
             view: None,
             suspended: None,
@@ -336,6 +351,9 @@ impl InkService {
     pub fn set_magnifier(&mut self, magnifier: Box<dyn Magnifier>) {
         self.end_zoom();
         self.end_suspended_zoom(false);
+        if !self.confirm_zoom_hidden() {
+            return;
+        }
         self.zoom.magnifier = magnifier;
         self.zoom.magnifier.set_share_compat(self.settings.bool("zoom.shareCompat"));
         self.zoom.magnifier.prewarm();
@@ -407,6 +425,15 @@ impl InkService {
 
     /// `on_hotkey_at`이 먼저 묻는다. `None` = 확대와 무관하거나 확대를 끝낸 뒤 원래 처리로 넘김.
     pub(crate) fn zoom_hotkey(&mut self, slot: &str, pressed: Instant) -> Option<HotkeyOutcome> {
+        // 유휴 모드에서 바로 오버레이를 여는 키도 직전 종료의 숨김을 확인한다.
+        if self.zoom.hide_pending
+            && self.zoom.suspended.is_none()
+            && matches!(ink_domain::mode::on_hotkey(&self.mode, slot, self.now_ms()), ink_domain::mode::ModeCommand::Start(_))
+            && self.hotkeys_enabled
+            && self.registered.contains_key(slot)
+        {
+            return self.pass_after_zoom_hidden();
+        }
         let cmd = zoom::on_hotkey(&self.mode, slot)?;
         // 전역 칸은 서비스가 등록한 것만(단축키를 잠시 껐으면 무시), 확대 안 키는 확대 중 잡은 것만
         let allowed = if ZOOM_KEYS.contains(&slot) { self.zoom.keys.contains_key(slot) } else { self.hotkeys_enabled && self.registered.contains_key(slot) };
@@ -432,19 +459,33 @@ impl InkService {
             }
             ZoomCommand::EndThenPass => {
                 // 다음 모드가 곧 화면을 찍는다(F1·F2·F3·직전 판서 열기) — 돋보기가 사라진 뒤에 넘긴다
-                self.end_zoom_settled();
-                return None;
+                self.end_zoom_internal(false);
+                if slot == "record" && self.recording_active() {
+                    return None;
+                }
+                return self.pass_after_zoom_hidden();
             }
             ZoomCommand::ToDraw => {
                 if self.zoom.exiting {
-                    self.end_zoom_settled();
-                    return None;
+                    self.end_zoom_internal(false);
+                    return self.pass_after_zoom_hidden();
                 }
                 self.zoom_to_draw(pressed);
                 return Some(HotkeyOutcome::Draw);
             }
         }
         Some(HotkeyOutcome::Zoom)
+    }
+
+    fn pass_after_zoom_hidden(&mut self) -> Option<HotkeyOutcome> {
+        if self.confirm_zoom_hidden() {
+            return None;
+        }
+        self.island(IslandEvent::new(
+            IslandKind::Problem,
+            self.t("island.capture.screenError"),
+        ));
+        Some(HotkeyOutcome::Ignored)
     }
 
     /// 확대 중 판서는 돋보기를 웜 유지(`pause`)한 채 그 모니터와 배율·원본을 이어받아 `ZoomDraw`로 진입한다.
@@ -479,7 +520,13 @@ impl InkService {
         let (warm_paused, backdrop_visible) = match pause_res {
             Ok(PauseOutcome::FrozenBackdrop) => (true, true),
             Ok(PauseOutcome::HiddenWarm) => (true, false),
-            Ok(PauseOutcome::StoppedFallback) | Err(_) => (false, false),
+            Ok(PauseOutcome::StoppedFallback) => (false, false),
+            Err(error) => {
+                log::warn!("zoom draw pause failed: {error}");
+                self.end_zoom_internal(false);
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
+                return;
+            }
         };
         self.unregister_zoom_keys();
         let layout_fingerprint = self.ports.monitors.layout().fingerprint();
@@ -527,7 +574,7 @@ impl InkService {
             log::warn!("zoom_draw return: monitor/layout changed — ending");
             self.ports.overlay.hide(draw_session);
             self.ports.overlay.set_keep_warm(false);
-            self.zoom.magnifier.stop();
+            self.stop_zoom_device();
             self.mode = self.rest_mode();
             self.draw.entry = None;
             self.draw.session = None;
@@ -571,17 +618,17 @@ impl InkService {
                         }
                         Err(e) => {
                             log::warn!("zoom_draw finish_resume failed ({e}) — retrying cold start");
-                            self.zoom.magnifier.stop();
+                            self.stop_zoom_device();
                         }
                     }
                 }
                 Err(e) => {
                     log::warn!("zoom_draw warm resume failed ({e}) — retrying cold start");
-                    self.zoom.magnifier.stop();
+                    self.stop_zoom_device();
                 }
             }
         } else {
-            self.zoom.magnifier.stop();
+            self.stop_zoom_device();
         }
         if !ok {
             self.ports.overlay.hide(draw_session);
@@ -626,6 +673,8 @@ impl InkService {
         self.zoom.emit_other = 0;
         self.zoom.exiting = false;
         self.zoom.exiting_since = None;
+        self.clear_zoom_hide_pending();
+        self.zoom.click_draw_advertised = self.zoom.magnifier.supports_click_draw();
         self.register_zoom_keys();
         self.island(self.zoom_island(sus.view.scale));
         self.emit_state();
@@ -642,10 +691,10 @@ impl InkService {
     /// `ZoomDraw` 종료/전환 시 일시 정지 중이던 확대 자원을 정리한다.
     pub(crate) fn end_suspended_zoom(&mut self, settle_hidden: bool) {
         self.ports.overlay.set_keep_warm(false);
-        let Some(sus) = self.zoom.suspended.take() else { return };
-        self.zoom.magnifier.stop();
-        if settle_hidden && sus.backdrop_visible {
-            self.zoom.magnifier.wait_hidden();
+        let Some(_) = self.zoom.suspended.take() else { return };
+        self.stop_zoom_device();
+        if settle_hidden {
+            self.confirm_zoom_hidden();
         }
     }
 
@@ -658,20 +707,45 @@ impl InkService {
         }
     }
 
-    /// 확대를 끝내고 돋보기가 화면에서 사라질 때까지 기다린다(곧 정지 캡처를 할 때). 걸린 ms(확대 중이 아니었으면 0).
-    pub(crate) fn end_zoom_settled(&mut self) -> f64 {
-        if !self.zooming() {
-            if self.zoom.suspended.is_some() {
-                let t = Instant::now();
-                self.end_suspended_zoom(true);
-                return ms(t.elapsed());
-            }
-            return 0.0;
+    fn stop_zoom_device(&mut self) {
+        self.zoom.magnifier.stop();
+        self.zoom.hide_pending = true;
+    }
+
+    fn clear_zoom_hide_pending(&mut self) {
+        if let Some(screen) = self.zoom.screen_before_timeout.take() {
+            self.ports.screen = screen;
         }
-        let t = Instant::now();
-        self.end_zoom_internal(false);
-        self.zoom.magnifier.wait_hidden();
-        ms(t.elapsed())
+        self.zoom.hide_pending = false;
+    }
+
+    pub(crate) fn confirm_zoom_hidden(&mut self) -> bool {
+        if !self.zoom.hide_pending {
+            return true;
+        }
+        match self.zoom.magnifier.wait_hidden() {
+            Ok(()) => {
+                self.clear_zoom_hide_pending();
+                true
+            }
+            Err(error) => {
+                log::warn!("zoom hide unconfirmed: {error}");
+                if self.zoom.screen_before_timeout.is_none() {
+                    let blocked = Box::new(UnconfirmedZoom(error));
+                    self.zoom.screen_before_timeout = Some(std::mem::replace(&mut self.ports.screen, blocked));
+                }
+                false
+            }
+        }
+    }
+
+    pub(crate) fn end_zoom_settled(&mut self) -> bool {
+        if self.zooming() {
+            self.end_zoom_internal(false);
+        } else if self.zoom.suspended.is_some() {
+            self.end_suspended_zoom(false);
+        }
+        self.confirm_zoom_hidden()
     }
 
     /// 커서 모니터에 돋보기를 띄운다. 실패하면 모드는 그대로(쉬는 중).
@@ -715,6 +789,7 @@ impl InkService {
         };
         let t = Instant::now();
         if let Err(e) = self.zoom.magnifier.start_frame(monitor.bounds, frame) {
+            self.zoom.hide_pending = true;
             log::warn!("live zoom start failed: {e}");
             self.island(IslandEvent::new(IslandKind::End, "").with_stage(IslandStage::CancelPrepare));
             let text = if e.starts_with(ZOOM_UNSUPPORTED) { self.t("island.zoom.unsupported") } else { self.t("island.zoom.startError") };
@@ -753,6 +828,8 @@ impl InkService {
         self.zoom.lock_used = false;
         self.zoom.exiting = false;
         self.zoom.exiting_since = None;
+        self.clear_zoom_hide_pending();
+        self.zoom.click_draw_advertised = self.zoom.magnifier.supports_click_draw();
         self.register_zoom_keys();
         self.island(self.zoom_island(view.target));
         self.emit_state();
@@ -834,7 +911,7 @@ impl InkService {
         }
         let was_exiting = std::mem::take(&mut self.zoom.exiting);
         self.zoom.exiting_since = None;
-        self.zoom.magnifier.stop();
+        self.stop_zoom_device();
         self.ports.overlay.set_keep_warm(false);
         self.unregister_zoom_keys();
         // 녹화 중이면 녹화 상태로 돌아간다(단계 6)
@@ -969,7 +1046,7 @@ impl InkService {
                 }
                 _ => {
                     if self.zoom.suspended.is_none() {
-                        self.zoom.magnifier.stop();
+                        self.stop_zoom_device();
                     }
                 }
             }
@@ -1093,7 +1170,14 @@ impl InkService {
             crisp_text,
         };
         match self.zoom.magnifier.update_frame(frame) {
-            Ok(()) => true,
+            Ok(()) => {
+                let available = self.zoom.magnifier.supports_click_draw();
+                if self.zoom.click_draw_advertised != available && !self.zoom.exiting {
+                    self.zoom.click_draw_advertised = available;
+                    self.island(self.zoom_island(view.target));
+                }
+                true
+            }
             Err(e) => {
                 log::warn!("live zoom update failed: {e}");
                 self.end_zoom();
@@ -1114,8 +1198,11 @@ impl InkService {
         let click_draw = self.zoom.magnifier.supports_click_draw();
         let draw = self.settings.shortcut("draw");
         let exit = self.settings.shortcut(zoom::ZOOM_EXIT_SLOT);
-        let mut hints: Vec<(String, String)> = vec![(self.t("island.hint.key.wheel"), self.t("island.zoom.hint.scale"))];
-        if locked {
+        let mut hints = Vec::new();
+        if click_draw || self.platform != ink_domain::shortcuts::Platform::Win {
+            hints.push((self.t("island.hint.key.wheel"), self.t("island.zoom.hint.scale")));
+        }
+        if locked && click_draw {
             hints.push((self.t("island.hint.key.rightClick"), self.t("island.zoom.hint.unlock")));
         } else if click_draw {
             hints.push((self.t("island.hint.key.click"), self.t("island.zoom.hint.draw")));
@@ -1127,7 +1214,7 @@ impl InkService {
             hints.push((spoken_for(exit, self.platform, lang), self.t("island.zoom.hint.exit")));
         }
         let pairs: Vec<(&str, &str)> = hints.iter().map(|(k, l)| (k.as_str(), l.as_str())).collect();
-        let detail = if locked {
+        let detail = if locked && click_draw {
             self.t("island.zoom.detailLocked")
         } else if !click_draw {
             let draw_key = self.key_text("draw").unwrap_or_else(|| "Alt+1".into());

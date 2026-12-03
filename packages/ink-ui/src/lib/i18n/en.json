@@ -948,6 +948,7 @@
   "island.zoom.detailFollowing": "Scroll zoom · Left-click draw · Esc exit",
   "island.zoom.detailLocked": "Locked · Scroll zoom · Right-click move",
   "island.zoom.detailNoTap": "Scroll zoom · {drawKey} draw · Esc exit",
+  "island.zoom.detailNoTap~win": "{drawKey} draw · Esc exit",
   "island.zoom.displayChanged": "Zoom ended: display changed",
   "island.zoom.hint.draw": "Draw",
   "island.zoom.hint.exit": "Exit",

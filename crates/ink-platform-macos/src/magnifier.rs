@@ -965,10 +965,11 @@ impl ink_app::Magnifier for MacMagnifier {
         // 휠 탭은 live와 함께 놓인다(Drop = 실행 고리 멈춤)
     }
 
-    fn wait_hidden(&mut self) {
+    fn wait_hidden(&mut self) -> Result<(), String> {
         // 패널을 내린 것을 창 서버로 보내고 화면 갱신 한 번(60 Hz ≈ 17 ms)의 두 배를 기다린다
         CATransaction::flush();
         std::thread::sleep(Duration::from_millis(34));
+        Ok(())
     }
 }
 

@@ -661,8 +661,10 @@ pub trait Magnifier: Send {
     fn stop(&mut self);
     /// `stop` 뒤 곧바로 정지 캡처를 할 때(5.3 판서 이어받기·확대 중 캡처 키) 숨긴 돋보기가 화면에서 실제로
     /// 사라질 때까지(화면 갱신 한 번) 기다린다 — 확대 화면이 캡처에 찍히지 않게.
-    /// 기본 = 기다리지 않음(가짜·미지원, 또는 `stop`이 이미 기다리는 어댑터 — Windows `WinMagnifier`는 숨긴 뒤 `DwmFlush`).
-    fn wait_hidden(&mut self) {}
+    /// 숨김과 합성을 확인하지 못하면 오류를 반환한다. 이미 숨김을 마친 어댑터는 즉시 성공한다.
+    fn wait_hidden(&mut self) -> Result<(), String> {
+        Ok(())
+    }
     /// 지금 돋보기에 표시한 마지막 완전한 원본. 앱 창·커서를 제외한 모니터 전체를 물리 해상도로 돌려준다.
     fn original_frame(&self) -> Option<Frame> {
         None

@@ -1010,7 +1010,8 @@ impl InkService {
                     }
                     self.zoom.magnifier.hide_paused();
                 }
-                self.zoom.magnifier.wait_hidden();
+                self.zoom.hide_pending = true;
+                self.confirm_zoom_hidden();
                 *hide_ms += ms(t.elapsed());
             }
         }
@@ -1026,6 +1027,9 @@ impl InkService {
         } else if let Some(f) = reuse {
             Some(f)
         } else {
+            if !matches!(source, DrawSource::Zoom { .. }) {
+                self.confirm_zoom_hidden();
+            }
             match self.ports.screen.capture(&MonitorLayout::new(vec![mon.clone()])) {
                 Ok(frames) => match frames.into_iter().find(|f| f.monitor_id == mon.id) {
                     Some(f) => Some(f),
