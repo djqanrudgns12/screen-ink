@@ -15,11 +15,14 @@ use objc2::AnyThread;
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGImage, CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
 use objc2_foundation::{NSArray, NSError};
-use objc2_screen_capture_kit::{SCCaptureResolutionType, SCContentFilter, SCDisplay, SCRunningApplication, SCScreenshotManager, SCShareableContent, SCStreamConfiguration, SCWindow};
+use objc2_screen_capture_kit::{
+    SCCaptureResolutionType, SCContentFilter, SCDisplay, SCRunningApplication, SCScreenshotManager,
+    SCShareableContent, SCStreamConfiguration, SCWindow,
+};
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::Mutex;
-use std::ptr::NonNull;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// 권한이 없을 때 돌려주는 오류(서비스가 권한 안내를 띄운다, M10).
@@ -75,7 +78,180 @@ struct Content {
     own_windows: Vec<(u32, Retained<SCWindow>)>,
 }
 
-static CACHE: Mutex<Option<Shared<Content>>> = Mutex::new(None);
+struct Flight {
+    done: Mutex<Option<Result<(), String>>>,
+    cv: Condvar,
+}
+
+impl Flight {
+    fn new() -> Self {
+        Self {
+            done: Mutex::new(None),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn wait(&self) -> Result<(), String> {
+        let mut g = self.done.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(outcome) = g.as_ref() {
+                return outcome.clone();
+            }
+            g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn finish(&self, outcome: Result<(), String>) {
+        let mut g = self.done.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_none() {
+            *g = Some(outcome);
+            self.cv.notify_all();
+        }
+    }
+}
+
+struct CacheState<T> {
+    value: Option<T>,
+    in_flight: Option<Arc<Flight>>,
+    generation: u64,
+}
+
+impl<T> CacheState<T> {
+    const fn new() -> Self {
+        Self {
+            value: None,
+            in_flight: None,
+            generation: 0,
+        }
+    }
+}
+
+struct FetchGuard<'a, T> {
+    cache: &'a ContentCache<T>,
+    flight: Arc<Flight>,
+    finished: bool,
+}
+
+impl<'a, T> FetchGuard<'a, T> {
+    fn finish_ok(mut self, start_gen: u64, fresh: T) {
+        {
+            let mut g = self.cache.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.generation == start_gen {
+                g.value = Some(fresh);
+                g.generation = g.generation.wrapping_add(1);
+            }
+            if g.in_flight
+                .as_ref()
+                .is_some_and(|cur| Arc::ptr_eq(cur, &self.flight))
+            {
+                g.in_flight = None;
+            }
+        }
+        self.finished = true;
+        self.flight.finish(Ok(()));
+    }
+
+    fn finish_err(mut self, err: String) {
+        {
+            let mut g = self.cache.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.in_flight
+                .as_ref()
+                .is_some_and(|cur| Arc::ptr_eq(cur, &self.flight))
+            {
+                g.in_flight = None;
+            }
+        }
+        self.finished = true;
+        self.flight.finish(Err(err));
+    }
+}
+
+impl<T> Drop for FetchGuard<'_, T> {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        {
+            let mut g = self.cache.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.in_flight
+                .as_ref()
+                .is_some_and(|cur| Arc::ptr_eq(cur, &self.flight))
+            {
+                g.in_flight = None;
+            }
+        }
+        self.flight
+            .finish(Err("SCShareableContent fetch aborted".to_string()));
+    }
+}
+
+/// 공유 콘텐츠 스냅샷 캐시.
+/// 외부 조회는 항상 잠금 밖에서 실행하고, 동시 미스는 진행 중인 조회 완료를 기다려 단일 획득으로 병합한다.
+pub(crate) struct ContentCache<T> {
+    inner: Mutex<CacheState<T>>,
+}
+
+impl<T> ContentCache<T> {
+    const fn new() -> Self {
+        Self {
+            inner: Mutex::new(CacheState::new()),
+        }
+    }
+
+    fn peek<R>(&self, f: impl FnOnce(Option<&T>) -> R) -> R {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        f(g.value.as_ref())
+    }
+
+    fn invalidate(&self) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.value = None;
+        g.generation = g.generation.wrapping_add(1);
+    }
+
+    fn get_or_fetch_with<P, E, F, R>(&self, is_fresh: P, extract: E, fetch: F) -> Result<R, String>
+    where
+        P: Fn(&T) -> bool,
+        E: Fn(&T) -> Result<R, String>,
+        F: FnOnce() -> Result<T, String>,
+    {
+        let (start_gen, flight) = loop {
+            let existing = {
+                let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(v) = g.value.as_ref().filter(|v| is_fresh(v)) {
+                    return extract(v);
+                }
+                if let Some(existing) = g.in_flight.as_ref().map(Arc::clone) {
+                    existing
+                } else {
+                    let flight = Arc::new(Flight::new());
+                    g.in_flight = Some(Arc::clone(&flight));
+                    break (g.generation, flight);
+                }
+            };
+            existing.wait()?;
+        };
+
+        let guard = FetchGuard {
+            cache: self,
+            flight,
+            finished: false,
+        };
+        match fetch() {
+            Ok(fresh) => {
+                let out = extract(&fresh);
+                guard.finish_ok(start_gen, fresh);
+                out
+            }
+            Err(err) => {
+                guard.finish_err(err.clone());
+                Err(err)
+            }
+        }
+    }
+}
+
+static CACHE: ContentCache<Shared<Content>> = ContentCache::new();
 /// 정지 캡처에 예외적으로 포함할(보이는) 우리 핀 창 `CGWindowID` 목록.
 static PIN_WINDOW_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 /// 정지 캡처에 예외적으로 포함할(보이고 캡처 제외가 꺼진) 타이머 창 `CGWindowID` 목록.
@@ -120,23 +296,50 @@ fn fetch_content() -> Result<Content, String> {
         // SAFETY: SCK가 넘긴 포인터는 이 호출 동안 유효하다. retain으로 붙잡는다.
         let r = match unsafe { Retained::retain(content) } {
             Some(c) => Ok(Shared(c)),
-            None => Err(unsafe { err.as_ref() }.map(|e| format!("SCShareableContent: {}", e.code())).unwrap_or_else(|| "SCShareableContent: none".into())),
+            None => Err(unsafe { err.as_ref() }
+                .map(|e| format!("SCShareableContent: {}", e.code()))
+                .unwrap_or_else(|| "SCShareableContent: none".into())),
         };
         let _ = tx.send(r);
     });
     // SAFETY: 처리기는 'static이고 SCK가 복사해 둔다.
-    unsafe { SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(false, false, &block) };
-    let content = rx.recv_timeout(WAIT).map_err(|_| "SCShareableContent timeout".to_string())??.0;
+    unsafe {
+        SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(false, false, &block)
+    };
+    let content = rx
+        .recv_timeout(WAIT)
+        .map_err(|_| "SCShareableContent timeout".to_string())??
+        .0;
     let pid = std::process::id() as i32;
     // SAFETY: 읽기 전용 속성들.
     unsafe {
-        let displays = content.displays().iter().map(|d| (d.displayID(), d)).collect();
+        let displays = content
+            .displays()
+            .iter()
+            .map(|d| (d.displayID(), d))
+            .collect();
         let me = content.applications().iter().find(|a| a.processID() == pid);
-        let pin_ids = PIN_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let timer_inc = TIMER_INCLUDE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let app_inc = APP_SURFACE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let rec_exc = RECORDER_EXCLUDE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let pin_windows = if pin_ids.is_empty() && timer_inc.is_empty() && app_inc.is_empty() && rec_exc.is_empty() {
+        let pin_ids = PIN_WINDOW_IDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let timer_inc = TIMER_INCLUDE_WINDOW_IDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let app_inc = APP_SURFACE_WINDOW_IDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let rec_exc = RECORDER_EXCLUDE_WINDOW_IDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let pin_windows = if pin_ids.is_empty()
+            && timer_inc.is_empty()
+            && app_inc.is_empty()
+            && rec_exc.is_empty()
+        {
             Vec::new()
         } else {
             content
@@ -144,7 +347,11 @@ fn fetch_content() -> Result<Content, String> {
                 .iter()
                 .filter_map(|w| {
                     let wid = w.windowID();
-                    (pin_ids.contains(&wid) || timer_inc.contains(&wid) || app_inc.contains(&wid) || rec_exc.contains(&wid)).then_some((wid, w))
+                    (pin_ids.contains(&wid)
+                        || timer_inc.contains(&wid)
+                        || app_inc.contains(&wid)
+                        || rec_exc.contains(&wid))
+                    .then_some((wid, w))
                 })
                 .collect()
         };
@@ -161,7 +368,12 @@ fn fetch_content() -> Result<Content, String> {
         } else {
             Vec::new()
         };
-        Ok(Content { displays, me, pin_windows, own_windows })
+        Ok(Content {
+            displays,
+            me,
+            pin_windows,
+            own_windows,
+        })
     }
 }
 
@@ -185,7 +397,12 @@ fn capture_one(
                 } else {
                     NSArray::from_retained_slice(except_pins)
                 };
-                SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(SCContentFilter::alloc(), display, &apps, &wins)
+                SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
+                    SCContentFilter::alloc(),
+                    display,
+                    &apps,
+                    &wins,
+                )
             }
             None => {
                 // `me` 조회 실패 시에도 자사 PID 창 목록으로 폴백 제외해 ReadOnly 확대·HUD 창 자가 오염을 막는다.
@@ -194,7 +411,11 @@ fn capture_one(
                 } else {
                     NSArray::from_retained_slice(fallback_exclude)
                 };
-                SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), display, &exc)
+                SCContentFilter::initWithDisplay_excludingWindows(
+                    SCContentFilter::alloc(),
+                    display,
+                    &exc,
+                )
             }
         };
         let config = SCStreamConfiguration::new();
@@ -214,50 +435,80 @@ fn capture_one(
                     let sck_ms = ms(asked.elapsed());
                     // SAFETY: SCK가 넘긴 그림은 이 호출 동안 유효하다. retain만 수행해 SCK 직렬 콜백 큐 점유를 즉시 끝낸다.
                     let image = CFRetained::retain(img);
-                    Ok(RawShot { image: Shared(image), sck_ms })
+                    Ok(RawShot {
+                        image: Shared(image),
+                        sck_ms,
+                    })
                 }
-                None => Err(err.as_ref().map(|e| format!("SCScreenshotManager: {}", e.code())).unwrap_or_else(|| "SCScreenshotManager: none".into())),
+                None => Err(err
+                    .as_ref()
+                    .map(|e| format!("SCScreenshotManager: {}", e.code()))
+                    .unwrap_or_else(|| "SCScreenshotManager: none".into())),
             };
             let _ = tx.send(r);
         });
-        SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(&filter, &config, Some(&block));
+        SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
+            &filter,
+            &config,
+            Some(&block),
+        );
     }
     rx
 }
 
-/// 녹화(M15)용 공유 가능한 디스플레이 — 받아 둔 내용 목록에서(없으면 새로 받는다).
+/// 녹화용 공유 가능한 디스플레이 — 받아 둔 내용 목록에서(없으면 새로 받는다).
 pub(crate) fn shareable_display(display: u32) -> Result<Retained<SCDisplay>, String> {
-    if let Some(d) = CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .and_then(|c| c.0.displays.iter().find(|(id, _)| *id == display).map(|(_, d)| d.clone()))
-    {
-        return Ok(d);
-    }
-    let fresh = fetch_content()?;
-    let found = fresh.displays.iter().find(|(id, _)| *id == display).map(|(_, d)| d.clone());
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared(fresh));
-    found.ok_or_else(|| "display not shareable".to_string())
+    CACHE.get_or_fetch_with(
+        |c| c.0.displays.iter().any(|(id, _)| *id == display),
+        |c| {
+            c.0.displays
+                .iter()
+                .find(|(id, _)| *id == display)
+                .map(|(_, d)| d.clone())
+                .ok_or_else(|| "display not shareable".to_string())
+        },
+        || fetch_content().map(Shared),
+    )
 }
 
-/// 실시간 확대(M13)용 우리 앱(필터에서 뺄 것) — 받아 둔 내용 목록에서(없으면 새로 받는다).
-pub(crate) fn shareable_me() -> Option<Retained<SCRunningApplication>> {
-    if let Some(me) = CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .and_then(|c| c.0.me.clone())
-    {
-        return Some(me);
-    }
-    let fresh = fetch_content().ok()?;
-    let me = fresh.me.clone();
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared(fresh));
-    if me.is_none() {
-        log::debug!("mac shareable_me missing after refresh");
-    }
-    me
+/// 확대 시작 시 디스플레이와 자사 앱 핸들을 단일 조회로 가져온다.
+/// 자사 앱이 누락된 경우 추가 재시도 없이 즉시 오류를 반환한다.
+pub(crate) fn resolve_zoom_shareables_with<T, D, M>(
+    cache: &ContentCache<T>,
+    has_display: impl Fn(&T) -> bool,
+    extract_display: impl Fn(&T) -> Result<D, String>,
+    extract_me: impl Fn(&T) -> Option<M>,
+    fetch: impl FnOnce() -> Result<T, String>,
+) -> Result<(D, M), String> {
+    cache.get_or_fetch_with(
+        |c| has_display(c) && extract_me(c).is_some(),
+        |c| {
+            let display = extract_display(c)?;
+            let me = extract_me(c)
+                .ok_or_else(|| "zoom: cannot exclude self application from capture".to_string())?;
+            Ok((display, me))
+        },
+        fetch,
+    )
+}
+
+/// 실시간 확대용 대상 디스플레이와 자사 앱 핸들을 단일 캐시/조회로 함께 확보한다.
+pub(crate) fn shareable_display_and_me(
+    display: u32,
+) -> Result<(Retained<SCDisplay>, Retained<SCRunningApplication>), String> {
+    resolve_zoom_shareables_with(
+        &CACHE,
+        |c| c.0.displays.iter().any(|(id, _)| *id == display),
+        |c| {
+            c.0.displays
+                .iter()
+                .find(|(id, _)| *id == display)
+                .map(|(_, d)| d.clone())
+                .ok_or_else(|| "display not shareable".to_string())
+        },
+        |c| c.0.me.clone(),
+        || fetch_content().map(Shared),
+    )
 }
 
 /// 모니터마다 정지 이미지. 크기가 어긋나면(배율이 그 사이 바뀜) 실패로 알린다.
@@ -266,11 +517,36 @@ pub fn capture(layout: &MonitorLayout, space: &Space) -> Result<Vec<Frame>, Stri
         request_permission_once();
         return Err(NO_PERMISSION.into());
     }
-    let mut include_ids = PIN_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    include_ids.extend(TIMER_INCLUDE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).iter().copied());
-    include_ids.extend(APP_SURFACE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).iter().copied());
-    let need_displays = |c: &Content| layout.monitors.iter().all(|m| space.screen_of(m.bounds).is_some_and(|s| c.displays.iter().any(|(id, _)| *id == s.display)));
-    let need_pins = |c: &Content| include_ids.iter().all(|id| c.pin_windows.iter().any(|(wid, _)| wid == id));
+    let mut include_ids = PIN_WINDOW_IDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    include_ids.extend(
+        TIMER_INCLUDE_WINDOW_IDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .copied(),
+    );
+    include_ids.extend(
+        APP_SURFACE_WINDOW_IDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .copied(),
+    );
+    let need_displays = |c: &Content| {
+        layout.monitors.iter().all(|m| {
+            space
+                .screen_of(m.bounds)
+                .is_some_and(|s| c.displays.iter().any(|(id, _)| *id == s.display))
+        })
+    };
+    let need_pins = |c: &Content| {
+        include_ids
+            .iter()
+            .all(|id| c.pin_windows.iter().any(|(wid, _)| wid == id))
+    };
 
     struct CaptureSnapshot {
         me: Option<Retained<SCRunningApplication>>,
@@ -300,59 +576,85 @@ pub fn capture(layout: &MonitorLayout, space: &Space) -> Result<Vec<Frame>, Stri
             .iter()
             .map(|m| {
                 let s = space.screen_of(m.bounds).ok_or("monitor not in space")?;
-                let (_, d) = c.displays.iter().find(|(id, _)| *id == s.display).ok_or("display not shareable")?;
+                let (_, d) = c
+                    .displays
+                    .iter()
+                    .find(|(id, _)| *id == s.display)
+                    .ok_or("display not shareable")?;
                 Ok::<_, String>((m.id, m.bounds, d.clone()))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(CaptureSnapshot { me: c.me.clone(), except_pins, fallback_exclude, targets })
+        Ok(CaptureSnapshot {
+            me: c.me.clone(),
+            except_pins,
+            fallback_exclude,
+            targets,
+        })
     };
 
-    let cached_hit = {
-        let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        cache
-            .as_ref()
-            .filter(|c| can_reuse_cached_content(c.0.me.is_some()) && need_displays(&c.0) && need_pins(&c.0))
-            .map(|c| extract_snapshot(&c.0))
-    };
-
-    let CaptureSnapshot { me, except_pins, fallback_exclude, targets } = match cached_hit {
-        Some(res) => res?,
-        None => {
-            // SCShareableContent 조회는 수십 ms~수 초가 걸리므로 CACHE 락 밖에서 수행한다.
-            let fresh = fetch_content()?;
-            let snap = extract_snapshot(&fresh)?;
-            *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared(fresh));
-            snap
-        }
-    };
+    let CaptureSnapshot {
+        me,
+        except_pins,
+        fallback_exclude,
+        targets,
+    } = CACHE.get_or_fetch_with(
+        |c| can_reuse_cached_content(c.0.me.is_some()) && need_displays(&c.0) && need_pins(&c.0),
+        |c| extract_snapshot(&c.0),
+        || fetch_content().map(Shared),
+    )?;
 
     let jobs: Vec<_> = targets
         .into_iter()
-        .map(|(id, b, d)| (id, b, capture_one(&d, me.as_ref(), &except_pins, &fallback_exclude, b.w as u32, b.h as u32, None)))
+        .map(|(id, b, d)| {
+            (
+                id,
+                b,
+                capture_one(
+                    &d,
+                    me.as_ref(),
+                    &except_pins,
+                    &fallback_exclude,
+                    b.w as u32,
+                    b.h as u32,
+                    None,
+                ),
+            )
+        })
         .collect();
     let recv_and_decode = |rx: mpsc::Receiver<Result<RawShot, String>>| -> Result<Shot, String> {
-        let raw = rx.recv_timeout(WAIT).map_err(|_| "capture timeout".to_string())??;
+        let raw = rx
+            .recv_timeout(WAIT)
+            .map_err(|_| "capture timeout".to_string())??;
         decode_shot(raw)
     };
-    let decoded: Vec<(u32, ink_domain::geometry::PhysRect, Result<Shot, String>)> = if jobs.len() <= 1 {
-        jobs.into_iter().map(|(id, b, rx)| (id, b, recv_and_decode(rx))).collect()
-    } else {
-        std::thread::scope(|s| {
-            let mut iter = jobs.into_iter();
-            let (first_id, first_b, first_rx) = iter.next().expect("jobs.len() >= 2");
-            let handles: Vec<_> = iter
-                .map(|(id, b, rx)| s.spawn(move || (id, b, recv_and_decode(rx))))
-                .collect();
-            let first = (first_id, first_b, recv_and_decode(first_rx));
-            let mut results = Vec::with_capacity(handles.len() + 1);
-            results.push(first);
-            for h in handles {
-                let item = h.join().unwrap_or_else(|_| (0, ink_domain::geometry::PhysRect::new(0, 0, 0, 0), Err("capture worker panicked".into())));
-                results.push(item);
-            }
-            results
-        })
-    };
+    let decoded: Vec<(u32, ink_domain::geometry::PhysRect, Result<Shot, String>)> =
+        if jobs.len() <= 1 {
+            jobs.into_iter()
+                .map(|(id, b, rx)| (id, b, recv_and_decode(rx)))
+                .collect()
+        } else {
+            std::thread::scope(|s| {
+                let mut iter = jobs.into_iter();
+                let (first_id, first_b, first_rx) = iter.next().expect("jobs.len() >= 2");
+                let handles: Vec<_> = iter
+                    .map(|(id, b, rx)| s.spawn(move || (id, b, recv_and_decode(rx))))
+                    .collect();
+                let first = (first_id, first_b, recv_and_decode(first_rx));
+                let mut results = Vec::with_capacity(handles.len() + 1);
+                results.push(first);
+                for h in handles {
+                    let item = h.join().unwrap_or_else(|_| {
+                        (
+                            0,
+                            ink_domain::geometry::PhysRect::new(0, 0, 0, 0),
+                            Err("capture worker panicked".into()),
+                        )
+                    });
+                    results.push(item);
+                }
+                results
+            })
+        };
 
     let mut out = Vec::with_capacity(decoded.len());
     let mut images = Vec::with_capacity(decoded.len());
@@ -361,12 +663,21 @@ pub fn capture(layout: &MonitorLayout, space: &Space) -> Result<Vec<Frame>, Stri
         let (w, h) = (shot.w, shot.h);
         if (w, h) != (b.w as u32, b.h as u32) {
             // 다음 진입에서 내용 목록을 다시 받게
-            *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            CACHE.invalidate();
             return Err(format!("frame size {w}x{h} != monitor {}x{}", b.w, b.h));
         }
-        log::debug!("capture monitor {id} {w}x{h}: sck {:.0} ms, convert {:.0} ms", shot.sck_ms, shot.convert_ms);
+        log::debug!(
+            "capture monitor {id} {w}x{h}: sck {:.0} ms, convert {:.0} ms",
+            shot.sck_ms,
+            shot.convert_ms
+        );
         images.push((id, shot.image));
-        out.push(Frame { monitor_id: id, width: w, height: h, bgra: std::sync::Arc::new(shot.bgra) });
+        out.push(Frame {
+            monitor_id: id,
+            width: w,
+            height: h,
+            bgra: std::sync::Arc::new(shot.bgra),
+        });
     }
     *IMAGES.lock().unwrap_or_else(|e| e.into_inner()) = images;
     Ok(out)
@@ -440,15 +751,34 @@ pub fn capture_region(
     if monitor.bounds.intersect(&rect) != Some(rect) || rect.is_empty() {
         return Err("capture region outside monitor".into());
     }
-    let mut include_ids = PIN_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    include_ids.extend(TIMER_INCLUDE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).iter().copied());
-    include_ids.extend(APP_SURFACE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).iter().copied());
+    let mut include_ids = PIN_WINDOW_IDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    include_ids.extend(
+        TIMER_INCLUDE_WINDOW_IDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .copied(),
+    );
+    include_ids.extend(
+        APP_SURFACE_WINDOW_IDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .copied(),
+    );
 
-    let s = space.screen_of(monitor.bounds).ok_or("monitor not in space")?;
+    let s = space
+        .screen_of(monitor.bounds)
+        .ok_or("monitor not in space")?;
     let need_ok = |c: &Content| {
         can_reuse_cached_content(c.me.is_some())
             && c.displays.iter().any(|(id, _)| *id == s.display)
-            && include_ids.iter().all(|id| c.pin_windows.iter().any(|(wid, _)| wid == id))
+            && include_ids
+                .iter()
+                .all(|id| c.pin_windows.iter().any(|(wid, _)| wid == id))
     };
     let extract = |c: &Content| -> Result<_, String> {
         let except_pins: Vec<Retained<SCWindow>> = c
@@ -466,37 +796,48 @@ pub fn capture_region(
         } else {
             Vec::new()
         };
-        let (_, d) = c.displays.iter().find(|(id, _)| *id == s.display).ok_or("display not shareable")?;
+        let (_, d) = c
+            .displays
+            .iter()
+            .find(|(id, _)| *id == s.display)
+            .ok_or("display not shareable")?;
         Ok((c.me.clone(), except_pins, fallback_exclude, d.clone()))
     };
-    let cached = {
-        let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        cache.as_ref().filter(|c| need_ok(&c.0)).map(|c| extract(&c.0))
-    };
-    let (me, except_pins, fallback_exclude, d) = match cached {
-        Some(res) => res?,
-        None => {
-            let fresh = fetch_content()?;
-            let snap = extract(&fresh)?;
-            *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared(fresh));
-            snap
-        }
-    };
+    let (me, except_pins, fallback_exclude, d) = CACHE.get_or_fetch_with(
+        |c| need_ok(&c.0),
+        |c| extract(&c.0),
+        || fetch_content().map(Shared),
+    )?;
 
     if let Some(aligned) = align_region_capture(monitor.bounds, s.scale, rect) {
         let src = CGRect::new(
             CGPoint::new(aligned.source_pt.x, aligned.source_pt.y),
             CGSize::new(aligned.source_pt.w, aligned.source_pt.h),
         );
-        let rx = capture_one(&d, me.as_ref(), &except_pins, &fallback_exclude, aligned.capture_w, aligned.capture_h, Some(src));
-        let raw = rx.recv_timeout(WAIT).map_err(|_| "capture timeout".to_string())??;
+        let rx = capture_one(
+            &d,
+            me.as_ref(),
+            &except_pins,
+            &fallback_exclude,
+            aligned.capture_w,
+            aligned.capture_h,
+            Some(src),
+        );
+        let raw = rx
+            .recv_timeout(WAIT)
+            .map_err(|_| "capture timeout".to_string())??;
         let shot = decode_shot(raw)?;
         if (shot.w, shot.h) == (aligned.capture_w, aligned.capture_h) {
             if aligned.captured_bounds == rect {
                 return Ok(shot.bgra);
             }
             let (_, _, cropped) = ink_domain::image::crop(
-                &[ink_domain::image::FrameRef { bounds: aligned.captured_bounds, w: shot.w, h: shot.h, bgra: &shot.bgra }],
+                &[ink_domain::image::FrameRef {
+                    bounds: aligned.captured_bounds,
+                    w: shot.w,
+                    h: shot.h,
+                    bgra: &shot.bgra,
+                }],
                 rect,
             );
             return Ok(cropped);
@@ -505,9 +846,17 @@ pub fn capture_region(
     // 비정수 배율 등으로 정수 포인트 정렬이 안 되거나 SCK 결과 크기가 다르면 전체 모니터 캡처 후 자르기로 폴백한다.
     let frames = capture(&MonitorLayout::new(vec![monitor.clone()]), space)?;
     clear_images();
-    let frame = frames.into_iter().find(|f| f.monitor_id == monitor.id).ok_or("monitor frame missing")?;
+    let frame = frames
+        .into_iter()
+        .find(|f| f.monitor_id == monitor.id)
+        .ok_or("monitor frame missing")?;
     let (_, _, cropped) = ink_domain::image::crop(
-        &[ink_domain::image::FrameRef { bounds: monitor.bounds, w: frame.width, h: frame.height, bgra: &frame.bgra }],
+        &[ink_domain::image::FrameRef {
+            bounds: monitor.bounds,
+            w: frame.width,
+            h: frame.height,
+            bgra: &frame.bgra,
+        }],
         rect,
     );
     Ok(cropped)
@@ -518,7 +867,8 @@ pub(crate) fn take_image(monitor: u32, w: u32, h: u32) -> Option<CFRetained<CGIm
     let mut g = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
     let i = g.iter().position(|(id, _)| *id == monitor)?;
     let img = g.swap_remove(i).1 .0;
-    (CGImage::width(Some(&img)) == w as usize && CGImage::height(Some(&img)) == h as usize).then_some(img)
+    (CGImage::width(Some(&img)) == w as usize && CGImage::height(Some(&img)) == h as usize)
+        .then_some(img)
 }
 
 /// 쥐고 있던 그림을 놓는다(모드 끝).
@@ -526,53 +876,90 @@ pub fn clear_images() {
     IMAGES.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
-/// 내용 목록을 미리 받아 둔다(첫 진입이 수십 ms 늦지 않게). 권한이 없거나 이미 있거나 받는 중이면 그대로.
-pub fn warm() {
-    let valid_cached = CACHE
+fn all_tracked_window_ids() -> Vec<u32> {
+    let mut ids = PIN_WINDOW_IDS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .is_some_and(|c| can_reuse_cached_content(c.0.me.is_some()));
+        .clone();
+    ids.extend(
+        TIMER_INCLUDE_WINDOW_IDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .copied(),
+    );
+    ids.extend(
+        APP_SURFACE_WINDOW_IDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .copied(),
+    );
+    ids.extend(
+        RECORDER_EXCLUDE_WINDOW_IDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .copied(),
+    );
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// 내용 목록을 미리 받아 둔다(첫 진입이 수십 ms 늦지 않게). 권한이 없거나 이미 있거나 받는 중이면 그대로.
+pub fn warm() {
+    let valid_cached =
+        CACHE.peek(|c| c.is_some_and(|c| can_reuse_cached_content(c.0.me.is_some())));
     if !has_permission() || valid_cached || WARMING.swap(true, Ordering::SeqCst) {
         return;
     }
     std::thread::spawn(|| {
         let _guard = WarmGuard;
         let t = Instant::now();
-        match fetch_content() {
-            Ok(c) => {
-                let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-                if !g.as_ref().is_some_and(|old| can_reuse_cached_content(old.0.me.is_some())) || WARM_DIRTY.load(Ordering::SeqCst) {
-                    *g = Some(Shared(c));
-                }
+        match CACHE.get_or_fetch_with(
+            |c| can_reuse_cached_content(c.0.me.is_some()),
+            |_| Ok(()),
+            || fetch_content().map(Shared),
+        ) {
+            Ok(()) => {
                 log::debug!("shareable content warmed in {:.0} ms", ms(t.elapsed()));
             }
             Err(e) => log::debug!("shareable content warm failed: {e}"),
         }
-        if WARM_DIRTY.swap(false, Ordering::SeqCst) {
-            if let Ok(c) = fetch_content() {
-                *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared(c));
-            }
+        while WARM_DIRTY.swap(false, Ordering::SeqCst) {
+            let tracked = all_tracked_window_ids();
+            let _ = CACHE.get_or_fetch_with(
+                |c| {
+                    can_reuse_cached_content(c.0.me.is_some())
+                        && tracked
+                            .iter()
+                            .all(|id| c.0.pin_windows.iter().any(|(wid, _)| wid == id))
+                },
+                |_| Ok(()),
+                || fetch_content().map(Shared),
+            );
         }
     });
 }
 
 /// 디스플레이가 바뀌면 다음 캡처에서 내용 목록을 새로 받는다.
 pub fn invalidate() {
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    CACHE.invalidate();
 }
 
 fn warm_window_ids(ids: &[u32]) {
     if ids.is_empty() || !has_permission() {
         return;
     }
-    let already_cached = {
-        let g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        g.as_ref().is_some_and(|c| {
+    let already_cached = CACHE.peek(|g| {
+        g.is_some_and(|c| {
             can_reuse_cached_content(c.0.me.is_some())
-                && ids.iter().all(|id| c.0.pin_windows.iter().any(|(wid, _)| wid == id))
+                && ids
+                    .iter()
+                    .all(|id| c.0.pin_windows.iter().any(|(wid, _)| wid == id))
         })
-    };
+    });
     if already_cached {
         return;
     }
@@ -584,8 +971,18 @@ fn warm_window_ids(ids: &[u32]) {
         let _guard = WarmGuard;
         loop {
             WARM_DIRTY.store(false, Ordering::SeqCst);
-            if let Ok(c) = fetch_content() {
-                *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared(c));
+            let tracked = all_tracked_window_ids();
+            if let Err(e) = CACHE.get_or_fetch_with(
+                |c| {
+                    can_reuse_cached_content(c.0.me.is_some())
+                        && tracked
+                            .iter()
+                            .all(|id| c.0.pin_windows.iter().any(|(wid, _)| wid == id))
+                },
+                |_| Ok(()),
+                || fetch_content().map(Shared),
+            ) {
+                log::debug!("shareable content window warm failed: {e}");
             }
             if !WARM_DIRTY.load(Ordering::SeqCst) {
                 break;
@@ -618,7 +1015,9 @@ pub fn set_timer_capture_windows(mut ids: Vec<u32>) {
     ids.sort_unstable();
     ids.dedup();
     let changed = {
-        let mut g = TIMER_INCLUDE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = TIMER_INCLUDE_WINDOW_IDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if *g == ids {
             false
         } else {
@@ -636,7 +1035,9 @@ pub fn set_app_surface_windows(mut ids: Vec<u32>) {
     ids.sort_unstable();
     ids.dedup();
     let changed = {
-        let mut g = APP_SURFACE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = APP_SURFACE_WINDOW_IDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if *g == ids {
             false
         } else {
@@ -654,7 +1055,9 @@ pub(crate) fn set_recorder_exclude_ids(mut ids: Vec<u32>) {
     ids.sort_unstable();
     ids.dedup();
     let changed = {
-        let mut g = RECORDER_EXCLUDE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = RECORDER_EXCLUDE_WINDOW_IDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if *g == ids {
             false
         } else {
@@ -672,7 +1075,10 @@ pub(crate) fn windows_for_ids(ids: &[u32]) -> Result<Vec<Retained<SCWindow>>, St
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let has_all = |c: &Content| ids.iter().all(|id| c.pin_windows.iter().any(|(wid, _)| wid == id));
+    let has_all = |c: &Content| {
+        ids.iter()
+            .all(|id| c.pin_windows.iter().any(|(wid, _)| wid == id))
+    };
     let extract = |c: &Content| -> Vec<Retained<SCWindow>> {
         c.pin_windows
             .iter()
@@ -680,19 +1086,11 @@ pub(crate) fn windows_for_ids(ids: &[u32]) -> Result<Vec<Retained<SCWindow>>, St
             .map(|(_, w)| w.clone())
             .collect()
     };
-    if let Some(wins) = CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .filter(|c| has_all(&c.0))
-        .map(|c| extract(&c.0))
-    {
-        return Ok(wins);
-    }
-    let fresh = fetch_content()?;
-    let wins = extract(&fresh);
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared(fresh));
-    Ok(wins)
+    CACHE.get_or_fetch_with(
+        |c| has_all(&c.0),
+        |c| Ok(extract(&c.0)),
+        || fetch_content().map(Shared),
+    )
 }
 
 #[cfg(test)]
@@ -718,19 +1116,36 @@ mod tests {
         assert_eq!(even.captured_bounds, PhysRect::new(100, 200, 400, 600));
 
         // 2) 2x 홀수 크기 rect(실기 재현 사각형 424,270,1527,1711) -> 바깥 정수 pt 정렬
-        let odd_size = align_region_capture(PhysRect::new(0, 0, 3840, 2160), 2.0, PhysRect::new(424, 270, 1527, 1711)).unwrap();
+        let odd_size = align_region_capture(
+            PhysRect::new(0, 0, 3840, 2160),
+            2.0,
+            PhysRect::new(424, 270, 1527, 1711),
+        )
+        .unwrap();
         assert_eq!(odd_size.source_pt, RectF::new(212.0, 135.0, 764.0, 856.0));
         assert_eq!((odd_size.capture_w, odd_size.capture_h), (1528, 1712));
-        assert_eq!(odd_size.captured_bounds, PhysRect::new(424, 270, 1528, 1712));
+        assert_eq!(
+            odd_size.captured_bounds,
+            PhysRect::new(424, 270, 1528, 1712)
+        );
 
         // 3) 2x 홀수 원점 + 홀수 크기 -> 왼쪽/위도 내림, 오른쪽/아래도 올림 (425+101=526 -> 263pt, 271+201=472 -> 236pt)
-        let odd_origin = align_region_capture(primary, 2.0, PhysRect::new(425, 271, 101, 201)).unwrap();
+        let odd_origin =
+            align_region_capture(primary, 2.0, PhysRect::new(425, 271, 101, 201)).unwrap();
         assert_eq!(odd_origin.source_pt, RectF::new(212.0, 135.0, 51.0, 101.0));
         assert_eq!((odd_origin.capture_w, odd_origin.capture_h), (102, 202));
-        assert_eq!(odd_origin.captured_bounds, PhysRect::new(424, 270, 102, 202));
+        assert_eq!(
+            odd_origin.captured_bounds,
+            PhysRect::new(424, 270, 102, 202)
+        );
 
         // 4) 1x 배율 -> 그대로
-        let one_x = align_region_capture(PhysRect::new(3024, 0, 1920, 1080), 1.0, PhysRect::new(3100, 50, 333, 445)).unwrap();
+        let one_x = align_region_capture(
+            PhysRect::new(3024, 0, 1920, 1080),
+            1.0,
+            PhysRect::new(3100, 50, 333, 445),
+        )
+        .unwrap();
         assert_eq!(one_x.source_pt, RectF::new(76.0, 50.0, 333.0, 445.0));
         assert_eq!((one_x.capture_w, one_x.capture_h), (333, 445));
         assert_eq!(one_x.captured_bounds, PhysRect::new(3100, 50, 333, 445));
@@ -739,13 +1154,33 @@ mod tests {
         let left_2x = PhysRect::new(-3840, 0, 3840, 2160);
         let edge = align_region_capture(left_2x, 2.0, PhysRect::new(-101, 2059, 101, 101)).unwrap();
         assert_eq!(edge.source_pt, RectF::new(1869.0, 1029.0, 51.0, 51.0));
-        assert_eq!(left_2x.intersect(&edge.captured_bounds), Some(edge.captured_bounds));
-        assert_eq!(edge.captured_bounds.intersect(&PhysRect::new(-101, 2059, 101, 101)), Some(PhysRect::new(-101, 2059, 101, 101)));
+        assert_eq!(
+            left_2x.intersect(&edge.captured_bounds),
+            Some(edge.captured_bounds)
+        );
+        assert_eq!(
+            edge.captured_bounds
+                .intersect(&PhysRect::new(-101, 2059, 101, 101)),
+            Some(PhysRect::new(-101, 2059, 101, 101))
+        );
 
         // 6) 비정수 배율 또는 모니터 밖/빈 사각형 -> None(폴백)
-        assert_eq!(align_region_capture(PhysRect::new(0, 0, 1500, 900), 1.5, PhysRect::new(10, 10, 100, 100)), None);
-        assert_eq!(align_region_capture(primary, 2.0, PhysRect::new(-1, 0, 100, 100)), None);
-        assert_eq!(align_region_capture(primary, 2.0, PhysRect::new(10, 10, 0, 100)), None);
+        assert_eq!(
+            align_region_capture(
+                PhysRect::new(0, 0, 1500, 900),
+                1.5,
+                PhysRect::new(10, 10, 100, 100)
+            ),
+            None
+        );
+        assert_eq!(
+            align_region_capture(primary, 2.0, PhysRect::new(-1, 0, 100, 100)),
+            None
+        );
+        assert_eq!(
+            align_region_capture(primary, 2.0, PhysRect::new(10, 10, 0, 100)),
+            None
+        );
     }
 
     #[test]
@@ -757,15 +1192,32 @@ mod tests {
 
         let full: Vec<u8> = (0..monitor.h)
             .flat_map(|y| {
-                (0..monitor.w).flat_map(move |x| [((x * 7 + y) & 0xFF) as u8, ((y * 13) & 0xFF) as u8, ((x ^ y) & 0xFF) as u8, 255])
+                (0..monitor.w).flat_map(move |x| {
+                    [
+                        ((x * 7 + y) & 0xFF) as u8,
+                        ((y * 13) & 0xFF) as u8,
+                        ((x ^ y) & 0xFF) as u8,
+                        255,
+                    ]
+                })
             })
             .collect();
         let (_, _, direct_crop) = ink_domain::image::crop(
-            &[ink_domain::image::FrameRef { bounds: monitor, w: monitor.w as u32, h: monitor.h as u32, bgra: &full }],
+            &[ink_domain::image::FrameRef {
+                bounds: monitor,
+                w: monitor.w as u32,
+                h: monitor.h as u32,
+                bgra: &full,
+            }],
             rect,
         );
         let (_, _, aligned_buf) = ink_domain::image::crop(
-            &[ink_domain::image::FrameRef { bounds: monitor, w: monitor.w as u32, h: monitor.h as u32, bgra: &full }],
+            &[ink_domain::image::FrameRef {
+                bounds: monitor,
+                w: monitor.w as u32,
+                h: monitor.h as u32,
+                bgra: &full,
+            }],
             aligned.captured_bounds,
         );
         let (_, _, from_aligned) = ink_domain::image::crop(
@@ -778,5 +1230,235 @@ mod tests {
             rect,
         );
         assert_eq!(from_aligned, direct_crop);
+    }
+
+    #[derive(Clone)]
+    struct FakeContent {
+        display_id: u32,
+        has_me: bool,
+    }
+
+    #[test]
+    fn 동시_조회_요청은_단일_획득으로_병합된다() {
+        use std::sync::{atomic::AtomicUsize, Arc, Barrier};
+
+        let cache = Arc::new(ContentCache::<FakeContent>::new());
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(2));
+
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let cache = cache.clone();
+            let fetches = fetches.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                cache.get_or_fetch_with(
+                    |c| c.display_id == 1 && c.has_me,
+                    |c| Ok(c.display_id),
+                    || {
+                        fetches.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(80));
+                        Ok(FakeContent {
+                            display_id: 1,
+                            has_me: true,
+                        })
+                    },
+                )
+            }));
+        }
+
+        for h in handles {
+            assert_eq!(h.join().unwrap(), Ok(1));
+        }
+        assert_eq!(
+            fetches.load(Ordering::SeqCst),
+            1,
+            "동시 미스는 외부 조회 1회로 병합되어야 한다"
+        );
+    }
+
+    #[test]
+    fn 조회_대기중에도_캐시_잠금을_점유하지_않고_교착하지_않는다() {
+        use std::sync::{Arc, Barrier};
+
+        let cache = Arc::new(ContentCache::<FakeContent>::new());
+        let started = Arc::new(Barrier::new(2));
+        let done_tx = cache.clone();
+        let started_bg = started.clone();
+
+        let fetcher = std::thread::spawn(move || {
+            done_tx.get_or_fetch_with(
+                |c| c.display_id == 7,
+                |c| Ok(c.display_id),
+                || {
+                    started_bg.wait();
+                    // fetch 내부에서 캐시를 읽기 조회해도 교착하지 않아야 한다.
+                    let seen = done_tx.peek(|c| c.is_some());
+                    assert!(!seen);
+                    std::thread::sleep(Duration::from_millis(150));
+                    Ok(FakeContent {
+                        display_id: 7,
+                        has_me: true,
+                    })
+                },
+            )
+        });
+
+        started.wait();
+        let t0 = Instant::now();
+        let peeked = cache.peek(|c| c.is_some());
+        let peek_elapsed = t0.elapsed();
+        assert!(!peeked);
+        assert!(
+            peek_elapsed <= Duration::from_millis(50),
+            "XPC 대기 중 캐시 잠금 점유가 너무 긺: {peek_elapsed:?}"
+        );
+
+        assert_eq!(fetcher.join().unwrap(), Ok(7));
+        assert!(cache.peek(|c| c.is_some_and(|v| v.display_id == 7)));
+    }
+
+    #[test]
+    fn 자사_앱_누락시_재조회는_한_번만_수행한다() {
+        use std::sync::atomic::AtomicUsize;
+
+        let cache = ContentCache::<FakeContent>::new();
+        let fetches = AtomicUsize::new(0);
+        let res = resolve_zoom_shareables_with(
+            &cache,
+            |c| c.display_id == 1 && c.has_me,
+            |c| {
+                if c.display_id == 1 {
+                    Ok(c.display_id)
+                } else {
+                    Err("missing display".into())
+                }
+            },
+            |c| c.has_me.then_some(42u32),
+            || {
+                fetches.fetch_add(1, Ordering::SeqCst);
+                Ok(FakeContent {
+                    display_id: 1,
+                    has_me: false,
+                })
+            },
+        );
+        assert!(
+            res.is_err(),
+            "자사 앱 제외 대상을 찾지 못하면 실패해야 한다"
+        );
+        assert_eq!(
+            fetches.load(Ordering::SeqCst),
+            1,
+            "자사 앱 누락 시 전체 조회는 1회만 수행해야 한다"
+        );
+    }
+
+    #[test]
+    fn 동시_조회_실패는_대기자에게_전파되어_재조회하지_않는다() {
+        use std::sync::{atomic::AtomicUsize, Arc, Barrier};
+
+        let cache = Arc::new(ContentCache::<FakeContent>::new());
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(2));
+
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let cache = cache.clone();
+            let fetches = fetches.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                cache.get_or_fetch_with(
+                    |c| c.display_id == 1 && c.has_me,
+                    |c| Ok(c.display_id),
+                    || {
+                        fetches.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(80));
+                        Err("SCShareableContent timeout".to_string())
+                    },
+                )
+            }));
+        }
+
+        for h in handles {
+            assert_eq!(
+                h.join().unwrap(),
+                Err("SCShareableContent timeout".to_string())
+            );
+        }
+        assert_eq!(
+            fetches.load(Ordering::SeqCst),
+            1,
+            "동시 조회가 실패하면 대기자도 같은 실패를 받고 재조회하지 않아야 한다"
+        );
+
+        let recovered = cache.get_or_fetch_with(
+            |c| c.display_id == 1 && c.has_me,
+            |c| Ok(c.display_id),
+            || {
+                fetches.fetch_add(1, Ordering::SeqCst);
+                Ok(FakeContent {
+                    display_id: 1,
+                    has_me: true,
+                })
+            },
+        );
+        assert_eq!(recovered, Ok(1));
+        assert_eq!(
+            fetches.load(Ordering::SeqCst),
+            2,
+            "실패는 다음 세대 호출까지 캐시되지 않고 재시도되어야 한다"
+        );
+    }
+
+    #[test]
+    fn 예열과_포그라운드_동시_조회는_단일_획득으로_병합된다() {
+        use std::sync::{atomic::AtomicUsize, Arc, Barrier};
+
+        let cache = Arc::new(ContentCache::<FakeContent>::new());
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(2));
+
+        let warm_cache = cache.clone();
+        let warm_fetches = fetches.clone();
+        let warm_barrier = barrier.clone();
+        let warmer = std::thread::spawn(move || {
+            warm_barrier.wait();
+            warm_cache.get_or_fetch_with(
+                |c| c.has_me,
+                |_| Ok(()),
+                || {
+                    warm_fetches.fetch_add(1, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(80));
+                    Ok(FakeContent {
+                        display_id: 3,
+                        has_me: true,
+                    })
+                },
+            )
+        });
+
+        barrier.wait();
+        let fg = cache.get_or_fetch_with(
+            |c| c.display_id == 3 && c.has_me,
+            |c| Ok(c.display_id),
+            || {
+                fetches.fetch_add(1, Ordering::SeqCst);
+                Ok(FakeContent {
+                    display_id: 3,
+                    has_me: true,
+                })
+            },
+        );
+
+        assert_eq!(warmer.join().unwrap(), Ok(()));
+        assert_eq!(fg, Ok(3));
+        assert_eq!(
+            fetches.load(Ordering::SeqCst),
+            1,
+            "예열과 포그라운드 동시 조회는 단일 획득으로 병합되어야 한다"
+        );
     }
 }
