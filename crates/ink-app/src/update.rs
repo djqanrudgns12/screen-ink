@@ -407,7 +407,7 @@ impl SchedulerCore {
     }
 
     /// 결정적 SplitMix64 난수 `[lo, hi]` 포함 범위 반환.
-    pub(super) fn rand_range_inclusive(&mut self, lo: u64, hi: u64) -> u64 {
+    pub fn rand_range_inclusive(&mut self, lo: u64, hi: u64) -> u64 {
         if lo >= hi {
             return lo;
         }
