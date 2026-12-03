@@ -6,7 +6,8 @@
 //   4. 프레임/입력 시각 → performance.now() 기반 결정적 가상 타임스탬프 (8ms/16.67ms 스텝)
 // 실행: npm run bench -w @screen-ink/ui
 
-import { InkEngine, MAX_UNDO, createInkDocument } from './inkEngine.js';
+import { pathToFileURL } from 'node:url';
+import { InkEngine, MAX_UNDO, MAX_UNDO_BYTES, createInkDocument } from './inkEngine.js';
 import {
   bakeItem,
   createCanvasTextMeasurer,
@@ -544,7 +545,117 @@ function fmt(n, digits = 2) {
   return Number(n).toFixed(digits);
 }
 
+function runUndoBudgetCheck() {
+  const e6 = new InkEngine({ docOptions: { docSize: { w: DOC_W, h: DOC_H }, physSize: { w: DOC_W, h: DOC_H }, scale: 1 } });
+  const bigPts = Array.from({ length: 1200 }, (_, i) => ({ x: 40 + i, y: 200 + Math.sin(i * 0.2) * 30, p: 0.5, t: i }));
+  for (let i = 0; i < 300; i++) {
+    e6.push({
+      type: 'add',
+      page: 0,
+      item: withBBox({
+        id: `big-${i}`,
+        kind: 'stroke',
+        tool: 'pen',
+        color: 'R',
+        width: 4,
+        opacity: 1,
+        dashed: false,
+        points: bigPts.map((pt) => ({ ...pt, y: pt.y + (i % 10) })),
+      }),
+    });
+  }
+  const memMb = process.memoryUsage().heapUsed / (1024 * 1024);
+  return {
+    undoStackLen: e6.undoStack.length,
+    maxUndo: MAX_UNDO,
+    undoBytes: e6.undoBytes,
+    maxUndoBytes: MAX_UNDO_BYTES,
+    heapUsedMb: memMb,
+  };
+}
+
+/**
+ * 연산 횟수·구조 불변식 기반 벤치 게이트를 판정한다(실행기 벽시계 시간에는 의존하지 않음).
+ * @param {{ r1: any, r2: any, r3: any, r4: any, r5: any, r6: any, undoCheck: any }} results
+ */
+export function evaluateGates({ r1, r2, r3, r4, r5, r6, undoCheck }) {
+  /** @type {{ gate: string, ok: boolean, detail: string }[]} */
+  const checks = [];
+  const check = (gate, ok, detail) => {
+    checks.push({ gate, ok: Boolean(ok), detail });
+  };
+
+  for (const len of [10, 50, 100, 150]) {
+    const step = r1?.atLen?.[len];
+    check(
+      `게이트 1 (진행 중 획 M=${len} 상수 렌더)`,
+      step && step.stroke <= 2 && step.beginPath <= 2,
+      `stroke=${step?.stroke}, beginPath=${step?.beginPath} (기대 <= 2)`,
+    );
+  }
+  check(
+    '게이트 1 (진행 중 획 2층 총 stroke · 1층 재굽기 0 · 증분 1)',
+    r1?.activeStroke <= 200 && r1?.bakedFullRebakes === 0 && r1?.bakedAppends === 1,
+    `activeStroke=${r1?.activeStroke}, bakedFullRebakes=${r1?.bakedFullRebakes}, bakedAppends=${r1?.bakedAppends}`,
+  );
+
+  check(
+    '게이트 2 (지우개 부분 재그리기 · 전체 재굽기 0)',
+    r2?.erasedItems >= 400 &&
+      r2?.bakedFullRebakes === 0 &&
+      r2?.maxRebakesPerRaf <= 1 &&
+      r2?.bakedDirtyRepaints > 0 &&
+      r2?.bakedRedrawnItems <= 3000,
+    `erased=${r2?.erasedItems}, fullRebakes=${r2?.bakedFullRebakes}, maxPerRaf=${r2?.maxRebakesPerRaf}, dirtyRepaints=${r2?.bakedDirtyRepaints}, redrawn=${r2?.bakedRedrawnItems}`,
+  );
+
+  check(
+    '게이트 3 (전체 선택 180프레임 이동 제로카피)',
+    r3?.selectedCount === BASE_STROKES &&
+      r3?.previewClonedItems === 0 &&
+      r3?.previewClonedPoints === 0 &&
+      r3?.bakedFullRebakes <= 2,
+    `selected=${r3?.selectedCount}, clonedItems=${r3?.previewClonedItems}, clonedPoints=${r3?.previewClonedPoints}, fullRebakes=${r3?.bakedFullRebakes}`,
+  );
+
+  check(
+    '게이트 4 (스냅 직선 100개 증분 굽기)',
+    r4?.finalItems === BASE_STROKES + 100 &&
+      r4?.bakedFullRebakes === 0 &&
+      r4?.bakedAppends === 100 &&
+      r4?.bakedRedrawnItems === 0,
+    `finalItems=${r4?.finalItems}, fullRebakes=${r4?.bakedFullRebakes}, appends=${r4?.bakedAppends}, redrawn=${r4?.bakedRedrawnItems}`,
+  );
+
+  check(
+    '보조 5 (exportDocument 정합성)',
+    r5?.itemCnt === BASE_STROKES && r5?.pointCnt === BASE_STROKES * POINTS_PER_STROKE && r5?.bytes > 0,
+    `items=${r5?.itemCnt}, points=${r5?.pointCnt}, bytes=${r5?.bytes}`,
+  );
+
+  check(
+    '보조 6 (휠 확대 비동기 재굽기)',
+    r6?.rebakesOnWheel === 0 &&
+      r6?.frames > 0 &&
+      r6?.frames <= 60 &&
+      r6?.bakedFullRebakes <= r6?.frames &&
+      Math.abs((r6?.finalScale ?? 0) - 1.3) < 1e-6,
+    `rebakesOnWheel=${r6?.rebakesOnWheel}, frames=${r6?.frames}, fullRebakes=${r6?.bakedFullRebakes}, finalScale=${r6?.finalScale}`,
+  );
+
+  check(
+    '보조 7 (실행 취소 스택·바이트 예산)',
+    undoCheck?.undoStackLen <= MAX_UNDO && undoCheck?.undoBytes <= MAX_UNDO_BYTES,
+    `undoStack=${undoCheck?.undoStackLen}/${MAX_UNDO}, undoBytes=${undoCheck?.undoBytes}/${MAX_UNDO_BYTES}`,
+  );
+
+  const failures = checks.filter((c) => !c.ok);
+  return { ok: failures.length === 0, checks, failures };
+}
+
 function main() {
+  const checkMode = process.argv.includes('--check');
+
   // JIT 워밍업
   setupEngineWith500Strokes();
 
@@ -554,6 +665,7 @@ function main() {
   const r4 = benchScenario4();
   const r5 = benchScenario5();
   const r6 = benchScenario6();
+  const undoCheck = runUndoBudgetCheck();
 
   console.log('\n=== P0-1 판서 soak 벤치 (현재 기준선, 500획×150점 문서 바탕) ===\n');
   console.table([
@@ -648,31 +760,26 @@ function main() {
     `[보조 6] 휠 확대 세 칸: 휠 사건 재굽기=${r6.rebakesOnWheel}회, 움직임 프레임=${r6.frames}개, ` +
       `1층 전체 재굽기=${r6.bakedFullRebakes}회(rAF당 1회), 최종 배율=${r6.finalScale}\n`,
   );
-
-  // 시나리오 6: Z-06 큰 스트로크 연속 push 시 바이트 예산 추적
-  const e6 = new InkEngine({ docOptions: { docSize: { w: DOC_W, h: DOC_H }, physSize: { w: DOC_W, h: DOC_H }, scale: 1 } });
-  const bigPts = Array.from({ length: 1200 }, (_, i) => ({ x: 40 + i, y: 200 + Math.sin(i * 0.2) * 30, p: 0.5, t: i }));
-  for (let i = 0; i < 300; i++) {
-    e6.push({
-      type: 'add',
-      page: 0,
-      item: withBBox({
-        id: `big-${i}`,
-        kind: 'stroke',
-        tool: 'pen',
-        color: 'R',
-        width: 4,
-        opacity: 1,
-        dashed: false,
-        points: bigPts.map((pt) => ({ ...pt, y: pt.y + (i % 10) })),
-      }),
-    });
-  }
-  const memMb = process.memoryUsage().heapUsed / (1024 * 1024);
   console.log(
-    `[보조 6] Z-06 300획 push: undoStack=${e6.undoStack.length}/${MAX_UNDO}, ` +
-      `undoBytes=${(e6.undoBytes / (1024 * 1024)).toFixed(2)} MiB, heapUsed=${memMb.toFixed(1)} MiB\n`,
+    `[보조 6] Z-06 300획 push: undoStack=${undoCheck.undoStackLen}/${undoCheck.maxUndo}, ` +
+      `undoBytes=${(undoCheck.undoBytes / (1024 * 1024)).toFixed(2)} MiB, heapUsed=${undoCheck.heapUsedMb.toFixed(1)} MiB\n`,
   );
+
+  if (checkMode) {
+    const verdict = evaluateGates({ r1, r2, r3, r4, r5, r6, undoCheck });
+    console.log('--- 연산 횟수 게이트 검사 (--check) ---');
+    for (const c of verdict.checks) {
+      console.log(`${c.ok ? '[PASS]' : '[FAIL]'} ${c.gate}: ${c.detail}`);
+    }
+    if (!verdict.ok) {
+      console.error(`판서 엔진 게이트 ${verdict.failures.length}건 실패`);
+      process.exitCode = 1;
+    } else {
+      console.log(`모든 게이트 통과 (${verdict.checks.length}/${verdict.checks.length})`);
+    }
+  }
 }
 
-main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main();
+}
