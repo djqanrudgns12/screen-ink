@@ -788,15 +788,15 @@ test('가장자리_밀기와_멈춤판정은_tick으로_돈다', () => {
   while (w.zoomTarget != null) {
     t += 16;
     w.tick(t);
-    assert.ok(t < 1340, '보호 시간 안에 움직임이 끝난다');
+    assert.ok(t < 1700, '서브픽셀까지 감쇠해도 600ms 이내에 끝난다');
   }
   assert.equal(w.view.s, 1.2);
   const txBefore = w.view.tx;
-  w.tick(1340);
-  assert.equal(w.view.tx, txBefore, '250ms 이내 가장자리 밀기 억제(유휴 후 첫 틱에서 쿨다운이 소진되지 않음)');
-  w.tick(1360);
-  w.tick(1376);
-  assert.ok(w.view.tx < txBefore, '250ms 경과 후 가장자리 밀기 재개');
+  w.tick(t + 200);
+  assert.equal(w.view.tx, txBefore, '확대 종료 후 250ms 이내 가장자리 밀기 억제');
+  w.tick(t + 260);
+  w.tick(t + 276);
+  assert.ok(w.view.tx < txBefore, '확대 종료 후 250ms 경과 시 가장자리 밀기 재개');
 });
 
 test('휠_확대는_목표만_옮기고_tick이_Alt2처럼_부드럽게_따라간다', () => {
@@ -830,7 +830,7 @@ test('휠_확대는_목표만_옮기고_tick이_Alt2처럼_부드럽게_따라�
   assert.deepEqual([...islandZooms], [1.3], '움직이는 동안 섬 글자는 한 번도 바뀌지 않는다(프레임마다 IPC 없음)');
   assert.equal(e.view.s, 1.3, '끝에서 목표에 붙는다');
   assert.equal(e.needsTick(), false);
-  assert.ok(seen.length >= 8 && seen.length <= 14, `${seen.length} 프레임(≈ 130~230 ms)`);
+  assert.ok(seen.length >= 8 && seen.length <= 24, `${seen.length} 프레임(서브픽셀 수렴까지 400ms 이내)`);
   for (let i = 1; i < seen.length; i++) assert.ok(seen[i] > seen[i - 1], '단조 증가');
   // 첫 프레임 = 남은 로그 거리의 0.36(Alt+2 SCALE_ALPHA)
   assert.ok(Math.abs(Math.log(seen[0]) - Math.log(1.3) * 0.36) < 1e-9, `${seen[0]}`);
@@ -846,6 +846,47 @@ test('맥_마우스_휠_가속된_칸도_칸마다_0_1배', () => {
   assert.equal(mac.zoomTarget, 1.3, '세 칸 = 0.3×');
   settleZoom(mac);
   assert.equal(mac.view.s, 1.3);
+});
+
+test('확대한_뒤_휠_배율의_마지막_프레임은_반_물리픽셀_이내에서만_목표에_붙는다', () => {
+  for (const w of [1920, 3840, 5120]) for (const dpr of [1, 1.25, 2]) {
+    const h = w * 9 / 16;
+    const at = { x: w * 0.2, y: h * 0.3 };
+    for (const s of [2, 4, 7.9]) for (const dir of [-1, 1]) for (const hz of [60, 144, 240]) {
+      const e = engine({
+        docOptions: { docSize: { w, h }, physSize: { w: w * dpr, h: h * dpr }, scale: dpr },
+        viewport: { w, h },
+        view: { s, tx: (1 - s) * at.x, ty: (1 - s) * at.y },
+      });
+      e.wheel({ ...at, deltaY: dir * 100 });
+      let prev = e.view;
+      let t = 0;
+      while (e.zoomTarget != null && t < 2000) {
+        prev = e.view;
+        e.tick(t += 1000 / hz);
+        assert.ok(Math.abs((at.x - e.view.tx) / e.view.s - at.x) < 1e-6, '확대 중심의 문서 x 고정');
+        assert.ok(Math.abs((at.y - e.view.ty) / e.view.s - at.y) < 1e-6, '확대 중심의 문서 y 고정');
+      }
+      assert.equal(e.zoomTarget, null);
+      // 직전 화면의 네 모서리 아래 문서 점이 마지막 프레임에서 움직인 거리(물리 px).
+      for (const x of [0, w]) for (const y of [0, h]) {
+        const dx = ((x - prev.tx) / prev.s) * e.view.s + e.view.tx - x;
+        const dy = ((y - prev.ty) / prev.s) * e.view.s + e.view.ty - y;
+        assert.ok(Math.hypot(dx, dy) * dpr <= 0.5 + 1e-6,
+          `${w}px DPR ${dpr} ${s}× dir=${dir} ${hz}Hz: last jump=${Math.hypot(dx, dy) * dpr}px`);
+      }
+    }
+  }
+});
+
+test('휠_확대를_다시_시작할_때_직전_유휴_시간을_첫_프레임에_몰아_진행하지_않는다', () => {
+  const e = engine({ view: { s: 4, tx: -2880, ty: -1620 }, viewport: DOC });
+  e.tick(100);
+  e.wheel({ x: 960, y: 540, deltaY: -100, t: 179 });
+  e.tick(180);
+  const progress = Math.log(e.view.s / 4) / Math.log(4.1 / 4);
+  assert.ok(progress <= 0.36 + 1e-9, `첫 프레임 진행률 ${progress}`);
+  assert.ok(e.zoomTarget != null, '첫 프레임에 목표로 순간 이동하지 않는다');
 });
 
 test('휠_확대_움직이는_중_커서를_옮겨도_휠_자리_아래_점이_고정', () => {

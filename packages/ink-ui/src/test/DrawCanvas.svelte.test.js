@@ -318,8 +318,11 @@ test('휠 확대: 사건에서는 목표만 옮기고 rAF마다 부드럽게 다
     expect(raf.size).toBe(0);
 
     const root = getByRole('application');
+    vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1280, 720));
     // 맥 마우스 휠을 천천히 한 칸(0.1줄 × 40 px)
     const ev = new WheelEvent('wheel', { deltaY: -4.000244140625, deltaMode: 0, clientX: 640, clientY: 360, bubbles: true, cancelable: true });
+    // happy-dom의 WheelEvent가 MouseEvent 좌표를 전달하지 않는 버전도 실제 브라우저와 같은 고정점을 쓴다.
+    Object.defineProperties(ev, { clientX: { value: 640 }, clientY: { value: 360 } });
     root.dispatchEvent(ev);
     expect(ev.defaultPrevented).toBe(true);
     expect(engine.view.s).toBe(1);
