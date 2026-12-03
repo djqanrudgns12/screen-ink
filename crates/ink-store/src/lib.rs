@@ -1023,4 +1023,76 @@ mod tests {
         }
         panic!("초 경계에서 세 번 연속 바뀜");
     }
+
+    /// 정상 백업을 만든 뒤 원본의 설정 구역 모양만 깨뜨린다(값이 배열). 백업 바이트를 돌려준다.
+    fn seed_good_backup_then_break_main(d: &Path) -> (PathBuf, Vec<u8>, Vec<u8>) {
+        let mut seed = JsonFileStore::new(d, false);
+        seed.save_section("settings", &json!({ "values": { "draw.width": 9 }, "shortcuts": {} })).unwrap();
+        let good_bak = fs::read(seed.backup_path()).unwrap();
+        let broken = serde_json::to_vec_pretty(&json!({
+            "schemaVersion": 3,
+            "sections": { "settings": { "revision": 2, "data": { "values": [1, 2, 3], "shortcuts": {} } } }
+        }))
+        .unwrap();
+        fs::write(seed.path(), &broken).unwrap();
+        (seed.path(), good_bak, broken)
+    }
+
+    fn broken_copies(d: &Path) -> Vec<PathBuf> {
+        fs::read_dir(d)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("settings.json.broken-"))
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "깨진 설정 구역 복구 보정 전 — 다음 커밋에서 켠다"]
+    fn 깨진_설정_구역은_정상_백업에서_되살린다_시작_읽기() {
+        let d = temp_dir("malformed-recovers-bak-start");
+        let (main, good_bak, broken) = seed_good_backup_then_break_main(&d);
+        let mut s = JsonFileStore::new(&d, false);
+        let loaded = s.load();
+        assert_eq!(loaded.outcome, LoadOutcome::RecoveredBackup, "JSON이 깨진 파일과 같은 손상으로 본다");
+        assert_eq!(loaded.notice.as_deref(), Some("store.notice.recoveredBackup"));
+        assert_eq!(loaded.file.as_ref().unwrap()["sections"]["settings"]["data"]["values"]["draw.width"], 9);
+        let copies = broken_copies(&d);
+        assert_eq!(copies.len(), 1, "손상 사본 하나");
+        assert_eq!(fs::read(&copies[0]).unwrap(), broken);
+        assert_eq!(fs::read(s.backup_path()).unwrap(), good_bak, "정상 백업은 덮지 않는다");
+        let now: Value = serde_json::from_slice(&fs::read(&main).unwrap()).unwrap();
+        assert_eq!(now["sections"]["settings"]["data"]["values"]["draw.width"], 9, "원본 자리는 백업 값으로");
+
+        // 백업도 깨졌으면 지금처럼 기본값으로 시작한다(손상 사본은 남긴다).
+        let d2 = temp_dir("malformed-bak-also-malformed");
+        let (_, _, broken2) = seed_good_backup_then_break_main(&d2);
+        fs::write(d2.join(format!("{FILE_NAME}.bak")), &broken2).unwrap();
+        let l2 = JsonFileStore::new(&d2, false).load();
+        assert_eq!(l2.outcome, LoadOutcome::CorruptNoBackup);
+        assert!(l2.file.is_none());
+        assert_eq!(broken_copies(&d2).len(), 1);
+        let _ = fs::remove_dir_all(&d);
+        let _ = fs::remove_dir_all(&d2);
+    }
+
+    #[test]
+    #[ignore = "깨진 설정 구역 복구 보정 전 — 다음 커밋에서 켠다"]
+    fn 깨진_설정_구역은_정상_백업에서_되살린다_회복_읽기() {
+        let d = temp_dir("malformed-recovers-bak-retry");
+        let (main, good_bak, broken) = seed_good_backup_then_break_main(&d);
+        let mut s = JsonFileStore::new(&d, false);
+        let _ = s.load_with_reader(|_| Err(io_err()));
+        assert!(s.recovering());
+        let back = s.retry_load().expect("회복");
+        assert_eq!(back.outcome, LoadOutcome::RecoveredBackup);
+        assert_eq!(back.file.as_ref().unwrap()["sections"]["settings"]["data"]["values"]["draw.width"], 9);
+        let copies = broken_copies(&d);
+        assert_eq!(copies.len(), 1, "손상 사본 하나");
+        assert_eq!(fs::read(&copies[0]).unwrap(), broken);
+        assert_eq!(fs::read(s.backup_path()).unwrap(), good_bak, "정상 백업은 덮지 않는다");
+        let now: Value = serde_json::from_slice(&fs::read(&main).unwrap()).unwrap();
+        assert_eq!(now["sections"]["settings"]["data"]["values"]["draw.width"], 9);
+        assert!(!s.read_only && !s.recovering());
+        let _ = fs::remove_dir_all(&d);
+    }
 }
