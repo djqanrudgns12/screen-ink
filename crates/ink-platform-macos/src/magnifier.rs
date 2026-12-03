@@ -24,14 +24,14 @@ use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_foundation::{NSArray, NSError, NSObjectProtocol, NSPoint, NSRect, NSSize};
 use objc2_quartz_core::{CALayer, CATransaction};
 use objc2_screen_capture_kit::{
-    SCContentFilter, SCRunningApplication, SCStream, SCStreamConfiguration, SCStreamOutput,
-    SCStreamOutputType,
+    SCContentFilter, SCRunningApplication, SCStream, SCStreamConfiguration, SCStreamDelegate,
+    SCStreamOutput, SCStreamOutputType,
 };
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// 정지 패널과 같은 층(웹뷰 오버레이·HUD·섬 아래).
@@ -336,20 +336,20 @@ impl Panel {
         });
     }
 
-    fn rerender_current(&mut self) {
-        self.rerender_current_inner(false);
-    }
-
     fn rerender_current_sync(&mut self) {
         self.rerender_current_inner(true);
+    }
+
+    fn present_current(&mut self) {
+        self.rerender_current_inner(false);
     }
 
     fn rerender_current_inner(&mut self, sync_first: bool) {
         if let (Some(pb), Some((vp, mon))) =
             (self.current.as_ref().map(RetainedPb::as_ptr), self.last_vp)
         {
+            let key = (pb as usize, vp.ox, vp.oy, vp.scale, self.crisp_text);
             if let Some(m) = self.metal.as_ref() {
-                let key = (pb as usize, vp.ox, vp.oy, vp.scale, self.crisp_text);
                 if !sync_first
                     && !self.metal_dirty
                     && self.last_rendered == Some(key)
@@ -358,7 +358,7 @@ impl Panel {
                     return;
                 }
                 let use_sync = sync_first || m.layer().isHidden();
-                // SAFETY: `self.current`는 `set_frame`에서 유효한 `CVPixelBufferRef`로 retain되어 보관 중이다.
+                // SAFETY: `self.current`는 `set_frame` 또는 `stage_frame`에서 유효한 `CVPixelBufferRef`로 retain되어 보관 중이다.
                 let rendered = unsafe {
                     if use_sync {
                         m.render_pixel_buffer_sync(pb, vp, mon, self.crisp_text)
@@ -377,12 +377,24 @@ impl Panel {
                     self.metal_dirty = true;
                     if use_sync {
                         self.apply_iosurface_fallback(Some(pb), Some((vp, mon)));
+                        self.last_rendered = Some(key);
                     }
                 }
             } else {
+                if !sync_first && !self.metal_dirty && self.last_rendered == Some(key) {
+                    return;
+                }
                 self.apply_iosurface_fallback(Some(pb), Some((vp, mon)));
+                self.metal_dirty = false;
+                self.last_rendered = Some(key);
             }
         }
+    }
+
+    /// 새 프레임을 그리기를 건너뛰고 최신 슬롯에만 올려 둔다(끌어오기 모델에서 틱이 한 번에 그린다).
+    fn stage_frame(&mut self, pb: RetainedPb) {
+        self.current = Some(pb);
+        self.metal_dirty = true;
     }
 
     /// 첫 프레임·재개 직전 동기 프레젠트(실패 시 IOSurface CALayer 동일 트랜잭션 폴백)로 0-Flash를 보장한다(`CORE-03`).
@@ -561,17 +573,30 @@ impl Panel {
     }
 }
 
-/// SCK 표본 큐에서 프레임을 받는다. 첫 프레임은 `start`가 기다리는 채널로, 그다음은 단일 슬롯 최신 교체 후 메인 대기열로 붙인다.
-/// 세대가 바뀌면(멈춤) 버린다.
+fn monotonic_ns() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let d = START.get_or_init(Instant::now).elapsed();
+    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
+}
+
+fn should_dispatch_fallback(now_ns: u64, last_tick_ns: u64, frame_period_ns: u64) -> bool {
+    frame_period_ns > 0 && now_ns.saturating_sub(last_tick_ns) > frame_period_ns.saturating_mul(2)
+}
+
+/// SCK 표본 큐에서 프레임을 받는다. 첫 프레임은 `start`가 기다리는 채널로, 그다음은 단일 슬롯 최신 교체만 수행하고
+/// 틱이 2프레임 넘게 늦을 때만 메인 대기열로 폴백 그리기를 붙인다. 세대가 바뀌면 버린다.
 struct Sink {
     excludes_self: bool,
     gen: Arc<AtomicU64>,
     mine: u64,
     paused: Arc<AtomicBool>,
     skip_next_frame: Arc<AtomicBool>,
-    first: Mutex<Option<mpsc::Sender<RetainedPb>>>,
+    first: Mutex<Option<mpsc::Sender<Result<RetainedPb, String>>>>,
     latest: Arc<Mutex<Option<RetainedPb>>>,
     dispatch_pending: Arc<AtomicBool>,
+    last_tick_ns: Arc<AtomicU64>,
+    frame_period_ns: u64,
+    health: Arc<StreamHealth>,
 }
 
 impl Sink {
@@ -579,12 +604,24 @@ impl Sink {
         let _ = self.latest.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 
+    fn take_latest(&self) -> Option<RetainedPb> {
+        self.latest.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    fn on_stream_stopped(&self, code: Option<isize>) {
+        if let Some(msg) = self.health.record_stopped(&self.gen, self.mine, code) {
+            if let Some(tx) = self.first.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = tx.send(Err(msg));
+            }
+        }
+    }
+
     fn on_frame(&self, buf: &CMSampleBuffer) {
         if self.gen.load(Ordering::SeqCst) != self.mine || self.paused.load(Ordering::SeqCst) {
             return;
         }
         // SAFETY: SCK가 준 살아 있는 표본. 완전한 프레임만(화면이 그대로면 SCK가 이미지 없는 표본을 준다).
-        // DZ-13: 빈/불완전 샘플은 스킵 플래그를 소모하지 않도록 먼저 검증한다.
+        // 빈/불완전 샘플은 스킵 플래그를 소모하지 않도록 먼저 검증한다.
         let Some(pb) = (unsafe {
             if !buf.is_valid() || !crate::recorder::frame_complete(buf) {
                 return;
@@ -601,15 +638,19 @@ impl Sink {
             return;
         };
         if let Some(tx) = self.first.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = tx.send(pb);
+            let _ = tx.send(Ok(pb));
             return;
         }
-        // 단일 슬롯 최신 교체: 이전 미처리 프레임은 drop으로 자동 해제된다.
+        // 단일 슬롯 최신 교체: 틱이 가져가기 전 지난 프레임은 drop으로 자동 해제된다.
         let _ = self
             .latest
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .replace(pb);
+        let last_tick = self.last_tick_ns.load(Ordering::Acquire);
+        if !should_dispatch_fallback(monotonic_ns(), last_tick, self.frame_period_ns) {
+            return;
+        }
         if self.dispatch_pending.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -621,13 +662,14 @@ impl Sink {
             let Some(pb) = latest.lock().unwrap_or_else(|e| e.into_inner()).take() else {
                 return;
             };
-            // DZ-09: 일시정지 중에는 메인 큐에 늦게 닿은 프레임을 패널에 덮어쓰지 않고 버린다.
+            // 일시정지 중에는 메인 큐에 늦게 닿은 프레임을 패널에 덮어쓰지 않고 버린다.
             if gen.load(Ordering::SeqCst) == mine && !paused.load(Ordering::SeqCst) {
                 let mut pb = Some(pb);
                 PANEL.with_borrow_mut(|p| {
                     if let Some(p) = p.as_mut() {
                         if let Some(frame) = pb.take() {
-                            p.set_frame(Some(frame));
+                            p.stage_frame(frame);
+                            p.present_current();
                         }
                     }
                 });
@@ -664,6 +706,13 @@ define_class!(
             }
         }
     }
+
+    unsafe impl SCStreamDelegate for ZoomOutput {
+        #[unsafe(method(stream:didStopWithError:))]
+        fn stream_did_stop(&self, _stream: &SCStream, error: &NSError) {
+            self.ivars().on_stream_stopped(Some(error.code()));
+        }
+    }
 );
 
 impl ZoomOutput {
@@ -697,13 +746,16 @@ struct Live {
     placed: Placed,
     paused: Arc<AtomicBool>,
     skip_next_frame: Arc<AtomicBool>,
+    last_tick_ns: Arc<AtomicU64>,
+    health: Arc<StreamHealth>,
     wheel: Option<crate::wheel::WheelTap>,
 }
 
 type InputFn = Arc<dyn Fn(ink_app::ZoomInput) + Send + Sync>;
 
 /// 프레임 도착·틱 박자 조율기(끌어오기 모델 순수 단위).
-/// 커밋 시점 동작을 고정하기 위해 현재는 프레임 도착 시 즉시 그리기를 예약한다.
+/// 스트림 프레임 도착 시에는 최신 슬롯만 갱신하고, 틱이 2프레임 넘게 늦을 때만 폴백 그리기를 예약한다.
+#[cfg(test)]
 #[derive(Default)]
 struct PullRenderState {
     has_frame: bool,
@@ -713,6 +765,7 @@ struct PullRenderState {
     frame_period_ns: u64,
 }
 
+#[cfg(test)]
 impl PullRenderState {
     fn new(now_ns: u64, frame_period_ns: u64) -> Self {
         Self {
@@ -724,14 +777,14 @@ impl PullRenderState {
         }
     }
 
-    /// 스트림에서 새 프레임이 도착했을 때 즉시 폴백 그리기를 예약할지 결정한다.
-    fn on_stream_frame(&mut self, _now_ns: u64) -> bool {
+    /// 스트림에서 새 프레임이 도착했을 때 틱 지연 폴백 그리기를 예약할지 결정한다.
+    fn on_stream_frame(&mut self, now_ns: u64) -> bool {
         self.has_frame = true;
         self.pending_frame = true;
-        true
+        should_dispatch_fallback(now_ns, self.last_tick_ns, self.frame_period_ns)
     }
 
-    /// 메인 폴백이 프레임을 소비해 그렸는지 여부(프레임이 있었으면 그린다).
+    /// 메인 폴백이 프레임을 소비해 그렸는지 여부.
     fn on_fallback_draw(
         &mut self,
         frame_id: usize,
@@ -772,33 +825,54 @@ impl PullRenderState {
     }
 }
 
-/// 패널 숨김 반영 대기 시간.
-/// 현재 단계에서는 주사율과 무관하게 34 ms 고정을 반환한다.
-fn wait_hidden_duration(_hz: f64) -> Duration {
-    Duration::from_millis(34)
+/// 패널 숨김 반영 대기 시간: 주사율에 비례해 최대 2프레임+2ms(최대 34 ms)만 기다린다.
+fn wait_hidden_duration(hz: f64) -> Duration {
+    let eff = if hz.is_finite() && hz > 1.0 {
+        hz.clamp(30.0, 240.0)
+    } else {
+        60.0
+    };
+    let ms = ((2000.0 / eff).ceil() as u64).saturating_add(2).min(34);
+    Duration::from_millis(ms)
 }
 
 /// 스트림 중지 오류 상태.
-/// 현재 단계에서는 오류를 기록하지 않고 항상 정상을 반환한다.
 struct StreamHealth {
-    _lost: AtomicBool,
-    _reason: Mutex<Option<String>>,
+    lost: AtomicBool,
+    reason: Mutex<Option<String>>,
 }
 
 impl StreamHealth {
     fn new() -> Self {
         Self {
-            _lost: AtomicBool::new(false),
-            _reason: Mutex::new(None),
+            lost: AtomicBool::new(false),
+            reason: Mutex::new(None),
         }
     }
 
-    fn record_stopped(&self, _gen: &AtomicU64, _mine: u64, _code: Option<isize>) -> Option<String> {
-        None
+    fn record_stopped(&self, gen: &AtomicU64, mine: u64, code: Option<isize>) -> Option<String> {
+        if gen.load(Ordering::Acquire) != mine {
+            return None;
+        }
+        let msg = match code {
+            Some(c) => format!("zoom stream stopped (code {c})"),
+            None => "zoom stream stopped".to_string(),
+        };
+        *self.reason.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg.clone());
+        self.lost.store(true, Ordering::Release);
+        Some(msg)
     }
 
     fn check_ok(&self) -> Result<(), String> {
-        Ok(())
+        if !self.lost.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        Err(self
+            .reason
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_else(|| "zoom stream stopped".to_string()))
     }
 }
 
@@ -809,6 +883,9 @@ pub struct MacMagnifier {
     session: Arc<AtomicU64>,
     locked: Arc<AtomicBool>,
     crisp_text: bool,
+    panel_shown: bool,
+    last_display_hz: f64,
+    pending_hide_wait_hz: Option<f64>,
     on_input: InputFn,
 }
 
@@ -860,25 +937,31 @@ impl MacMagnifier {
             session: Arc::new(AtomicU64::new(0)),
             locked: Arc::new(AtomicBool::new(false)),
             crisp_text: true,
+            panel_shown: false,
+            last_display_hz: 60.0,
+            pending_hide_wait_hz: None,
             on_input: Arc::new(on_input),
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn open_stream(
         &self,
         monitor: PhysRect,
         display: u32,
+        hz: f64,
         mine: u64,
         paused: Arc<AtomicBool>,
         skip_next_frame: Arc<AtomicBool>,
-        first: mpsc::Sender<RetainedPb>,
+        last_tick_ns: Arc<AtomicU64>,
+        health: Arc<StreamHealth>,
+        first: mpsc::Sender<Result<RetainedPb, String>>,
     ) -> Result<(Retained<SCStream>, Retained<ZoomOutput>), String> {
         let display_id = display;
         // 자기 앱 제외 목록 확보 실패 시 빈 필터로 피드백 루프를 열지 않고 즉시 실패로 반환한다.
         let (display, me) = crate::capture::shareable_display_and_me(display_id)?;
-        let hz = crate::display::refresh_hz(display_id)
-            .clamp(60.0, 120.0)
-            .round() as i32;
+        let stream_hz = hz.clamp(60.0, 120.0).round() as i32;
+        let frame_period_ns = (1e9 / hz.clamp(30.0, 240.0)).round() as u64;
         let output = ZoomOutput::new(Sink {
             excludes_self: true,
             gen: self.gen.clone(),
@@ -888,8 +971,11 @@ impl MacMagnifier {
             first: Mutex::new(Some(first)),
             latest: Arc::new(Mutex::new(None)),
             dispatch_pending: Arc::new(AtomicBool::new(false)),
+            last_tick_ns,
+            frame_period_ns,
+            health,
         });
-        // SAFETY: 필터·설정·스트림은 만든 뒤 SCK에 넘긴다. 표본 큐는 직렬.
+        // SAFETY: 필터·설정·스트림은 만든 뒤 SCK에 넘긴다. 표본 큐는 직렬. `output`은 `Live`가 수명을 유지한다.
         let stream = unsafe {
             let apps: Retained<NSArray<SCRunningApplication>> =
                 NSArray::from_retained_slice(std::slice::from_ref(&me));
@@ -903,17 +989,18 @@ impl MacMagnifier {
             config.setCaptureResolution(objc2_screen_capture_kit::SCCaptureResolutionType::Best);
             config.setWidth(monitor.w.max(2) as usize);
             config.setHeight(monitor.h.max(2) as usize);
-            config.setMinimumFrameInterval(CMTime::new(1, hz));
+            config.setMinimumFrameInterval(CMTime::new(1, stream_hz));
             // 포인터 비례 추적에서는 시스템 1× 커서를 그대로 쓰므로 스트림은 커서 없이 캡처한다
             config.setShowsCursor(false);
             config.setPixelFormat(u32::from_be_bytes(*b"BGRA"));
             config.setColorSpaceName(objc2_core_graphics::kCGColorSpaceSRGB);
             config.setQueueDepth(5);
+            let delegate = ProtocolObject::<dyn SCStreamDelegate>::from_ref(&*output);
             let stream = SCStream::initWithFilter_configuration_delegate(
                 SCStream::alloc(),
                 &filter,
                 &config,
-                None,
+                Some(delegate),
             );
             let queue = dispatch2::DispatchQueue::new("kr.shookshok.zoom", None);
             stream
@@ -982,23 +1069,37 @@ impl ink_app::Magnifier for MacMagnifier {
         let mine = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
         let paused = Arc::new(AtomicBool::new(false));
         let skip_next_frame = Arc::new(AtomicBool::new(false));
+        let last_tick_ns = Arc::new(AtomicU64::new(monotonic_ns()));
+        let health = Arc::new(StreamHealth::new());
+        let hz = crate::display::tick_refresh_hz(placed.display);
         let (tx, rx) = mpsc::channel();
         let (stream, output) = self.open_stream(
             monitor,
             placed.display,
+            hz,
             mine,
             paused.clone(),
             skip_next_frame.clone(),
+            last_tick_ns.clone(),
+            health.clone(),
             tx,
         )?;
-        let Ok(first) = rx.recv_timeout(FIRST_FRAME_WAIT) else {
-            self.gen.fetch_add(1, Ordering::SeqCst);
-            // SAFETY: 살아 있는 스트림을 멈춘다(실패 길).
-            unsafe { stream.stopCaptureWithCompletionHandler(None) };
-            return Err("zoom first frame timed out".into());
+        let first = match rx.recv_timeout(FIRST_FRAME_WAIT) {
+            Ok(Ok(pb)) => pb,
+            Ok(Err(msg)) => {
+                self.gen.fetch_add(1, Ordering::SeqCst);
+                // SAFETY: 오류가 보고된 스트림을 정리한다.
+                unsafe { stream.stopCaptureWithCompletionHandler(None) };
+                return Err(msg);
+            }
+            Err(_) => {
+                self.gen.fetch_add(1, Ordering::SeqCst);
+                // SAFETY: 살아 있는 스트림을 멈춘다(실패 길).
+                unsafe { stream.stopCaptureWithCompletionHandler(None) };
+                return Err("zoom first frame timed out".into());
+            }
         };
         let streamed = t.elapsed();
-        let hz = crate::display::refresh_hz(placed.display);
         let mut metal_info: Option<(u32, u32)> = None;
         let mut first = Some(first);
         if crate::guard::objc_guard("magnifier::show_panel", || {
@@ -1021,6 +1122,10 @@ impl ink_app::Magnifier for MacMagnifier {
             unsafe { stream.stopCaptureWithCompletionHandler(None) };
             return Err("zoom panel objc exception".into());
         }
+        last_tick_ns.store(monotonic_ns(), Ordering::Release);
+        self.last_display_hz = hz;
+        self.panel_shown = true;
+        self.pending_hide_wait_hz = None;
         let cb = self.on_input.clone();
         let active_session = self.session.clone();
         let wheel = crate::wheel::start(monitor, self.session.clone(), move |ev| {
@@ -1054,6 +1159,8 @@ impl ink_app::Magnifier for MacMagnifier {
             placed,
             paused,
             skip_next_frame,
+            last_tick_ns,
+            health,
             wheel,
         });
         Ok(())
@@ -1082,19 +1189,20 @@ impl ink_app::Magnifier for MacMagnifier {
         let Some(live) = self.live.as_mut() else {
             return Err("zoom not running".into());
         };
+        live.health.check_ok()?;
         self.session.store(frame.session, Ordering::SeqCst);
         self.locked.store(frame.locked, Ordering::SeqCst);
         self.crisp_text = frame.crisp_text;
-        let r = contents_rect_f(live.monitor, frame.viewport);
+        live.last_tick_ns.store(monotonic_ns(), Ordering::Release);
+        let mut incoming = live.output.0.ivars().take_latest();
         PANEL.with_borrow_mut(|p| {
             if let Some(p) = p.as_mut() {
+                if let Some(pb) = incoming.take() {
+                    p.stage_frame(pb);
+                }
                 p.last_vp = Some((frame.viewport, live.monitor));
                 p.crisp_text = frame.crisp_text;
-                if p.metal.is_some() {
-                    p.rerender_current();
-                } else {
-                    quiet(|| p.image.setContentsRect(cg(r)));
-                }
+                p.present_current();
             }
         });
         Ok(())
@@ -1133,6 +1241,10 @@ impl ink_app::Magnifier for MacMagnifier {
                 p.window.orderOut(None);
             }
         });
+        if self.panel_shown {
+            self.panel_shown = false;
+            self.pending_hide_wait_hz = Some(self.last_display_hz);
+        }
     }
 
     fn mark_draw_visible(&mut self) {
@@ -1193,6 +1305,9 @@ impl ink_app::Magnifier for MacMagnifier {
         if guarded.is_none() {
             return Err("zoom resume panel objc exception".into());
         }
+        live.last_tick_ns.store(monotonic_ns(), Ordering::Release);
+        self.panel_shown = true;
+        self.pending_hide_wait_hz = None;
         if let Some(w) = &live.wheel {
             w.arm_return_from_draw();
         }
@@ -1204,6 +1319,7 @@ impl ink_app::Magnifier for MacMagnifier {
             return Err("zoom not running".into());
         };
         live.output.0.ivars().clear_latest();
+        live.last_tick_ns.store(monotonic_ns(), Ordering::Release);
         if !live.output.0.ivars().excludes_self {
             live.skip_next_frame.store(true, Ordering::SeqCst);
         } else {
@@ -1229,15 +1345,21 @@ impl ink_app::Magnifier for MacMagnifier {
                 p.set_frame(None);
             }
         });
+        if self.panel_shown {
+            self.panel_shown = false;
+            self.pending_hide_wait_hz = Some(self.last_display_hz);
+        }
         // SAFETY: 살아 있는 스트림을 멈춘다(완료를 기다리지 않는다 — 세대가 바뀌어 늦은 프레임은 버려진다).
         unsafe { live.stream.0.stopCaptureWithCompletionHandler(None) };
         // 휠 탭은 live와 함께 놓인다(Drop = 실행 고리 멈춤)
     }
 
     fn wait_hidden(&mut self) {
-        // 패널을 내린 것을 창 서버로 보내고 화면 갱신 한 번(60 Hz ≈ 17 ms)의 두 배를 기다린다
+        let Some(hz) = self.pending_hide_wait_hz.take() else {
+            return;
+        };
         CATransaction::flush();
-        std::thread::sleep(wait_hidden_duration(60.0));
+        std::thread::sleep(wait_hidden_duration(hz));
     }
 }
 
@@ -1432,6 +1554,32 @@ mod tests {
         assert_eq!(wait_hidden_duration(30.0), Duration::from_millis(34));
         assert_eq!(wait_hidden_duration(0.0), Duration::from_millis(34));
         assert_eq!(wait_hidden_duration(f64::NAN), Duration::from_millis(34));
+    }
+
+    #[test]
+    fn 패널을_숨긴_뒤_첫_wait_hidden만_대기하고_두번째는_즉시_반환한다() {
+        use ink_app::Magnifier;
+
+        let mut mag = MacMagnifier::new(|_| {});
+        mag.panel_shown = true;
+        mag.last_display_hz = 120.0;
+        mag.pending_hide_wait_hz = Some(120.0);
+
+        let t0 = Instant::now();
+        mag.wait_hidden();
+        let first = t0.elapsed();
+        assert!(
+            first <= Duration::from_millis(35),
+            "120 Hz wait_hidden 상한 초과: {first:?}"
+        );
+
+        let t1 = Instant::now();
+        mag.wait_hidden();
+        let second = t1.elapsed();
+        assert!(
+            second < Duration::from_millis(10),
+            "두 번째 wait_hidden은 0 ms여야 한다 (실제: {second:?})"
+        );
     }
 
     #[test]
