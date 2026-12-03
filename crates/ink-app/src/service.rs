@@ -651,6 +651,9 @@ pub struct InkService {
     recovery_base: Option<RecoveryBase>,
     /// 이번 실행에서 설정 창 배치 저장을 요청했는지(회복 때 디스크 값보다 이번 실행의 배치를 지킨다)
     window_saved_in_session: bool,
+    /// 이번 실행에서 사용자 명령이 대상으로 삼은 키(모두 처음으로·가져오기·F키 확인 등) — 값이 그대로여도 회복 때
+    /// 디스크 값보다 앞선다. 실패 롤백용 `setting_key_rev`와 따로 둔다.
+    session_touched: BTreeSet<String>,
     /// 단축키 표를 실제로 만든 횟수(상태 방송 비용 확인용)
     rows_built: std::sync::atomic::AtomicU64,
     /// 마지막으로 만든 단축키 표와 그 입력
@@ -1071,6 +1074,7 @@ impl InkService {
             io_fallback_start: loaded.outcome == LoadOutcome::IoError,
             recovery_base,
             window_saved_in_session: false,
+            session_touched: BTreeSet::new(),
             rows_built: std::sync::atomic::AtomicU64::new(0),
             rows_cache: Mutex::new(None),
             runtime_resync: false,
@@ -1123,11 +1127,11 @@ impl InkService {
     /// 저장됨 기억(`persisted`)은 디스크 쓰기 성공(ack) 뒤에만 갱신한다 — 쓰기가 실패하면 같은 배치도 다음 호출에서 다시 쓴다.
     /// 저장 워커에서는 `Saved` = 쓰기 접수(실패해도 워커가 물러서며 다시 쓴다).
     pub fn save_settings_window_layout(&mut self, layout: SettingsWindowLayout) -> WindowLayoutSave {
-        self.window_saved_in_session = true;
         if self.readonly {
             if self.window_layout.settings.as_ref() == Some(&layout) {
                 return WindowLayoutSave::Unchanged;
             }
+            self.window_saved_in_session = true;
             self.window_layout.version = window_layout::WINDOW_LAYOUT_VERSION;
             self.window_layout.settings = Some(layout);
             return WindowLayoutSave::Readonly;
@@ -1139,6 +1143,7 @@ impl InkService {
                 return WindowLayoutSave::Unchanged;
             }
         }
+        self.window_saved_in_session = true;
         self.window_layout.version = window_layout::WINDOW_LAYOUT_VERSION;
         self.window_layout.settings = Some(layout.clone());
         if !self.ensure_settings_persisted() {
@@ -1724,9 +1729,13 @@ impl InkService {
         };
         if let Err(e) = self.settings.set_for("keyboard.fkeyVerified", &Value::String(fp), self.platform, self.lang()) {
             log::warn!("fkeyVerified set failed: {e:?}");
-        } else if !self.readonly {
-            if let Err(e) = self.save() {
-                log::warn!("fkeyVerified save failed: {e:?}");
+        } else {
+            // 잠긴 동안 한 확인도 회복 때 남게 사용자 명령의 대상 키로 기록한다.
+            self.session_touched.insert("keyboard.fkeyVerified".into());
+            if !self.readonly {
+                if let Err(e) = self.save() {
+                    log::warn!("fkeyVerified save failed: {e:?}");
+                }
             }
         }
         self.sync_keyboard_from_env(kenv);
@@ -1741,9 +1750,12 @@ impl InkService {
     pub fn clear_fkey_verified(&mut self) -> InkState {
         if let Err(e) = self.settings.set_for("keyboard.fkeyVerified", &Value::String(String::new()), self.platform, self.lang()) {
             log::warn!("fkeyVerified clear failed: {e:?}");
-        } else if !self.readonly {
-            if let Err(e) = self.save() {
-                log::warn!("fkeyVerified clear save failed: {e:?}");
+        } else {
+            self.session_touched.insert("keyboard.fkeyVerified".into());
+            if !self.readonly {
+                if let Err(e) = self.save() {
+                    log::warn!("fkeyVerified clear save failed: {e:?}");
+                }
             }
         }
         self.refresh_keyboard();
@@ -3362,6 +3374,7 @@ impl InkService {
         };
         next.preserve_internal_runtime_from(&self.settings);
         let prev_settings = std::mem::replace(&mut self.settings, next);
+        self.touch_all_user_keys();
         self.settings_revision += 1;
         let rev = self.settings_revision;
         let changed = changed_keys(&prev_settings, &self.settings);
@@ -3423,6 +3436,7 @@ impl InkService {
         };
         next.preserve_internal_runtime_from(&self.settings);
         let prev = std::mem::replace(&mut self.settings, next);
+        self.touch_all_user_keys();
         if let Err(f) = self.save() {
             self.settings = prev;
             self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
@@ -3456,6 +3470,7 @@ impl InkService {
         let mut next = Settings::defaults(self.platform);
         next.preserve_internal_runtime_from(&self.settings);
         let prev_settings = std::mem::replace(&mut self.settings, next);
+        self.touch_all_user_keys();
         let onboarding_val = match onboarding {
             Some(Value::Bool(true)) => Value::Bool(true),
             _ if onboarding_state != "pending" || !self.is_first_run() => Value::Bool(true),
@@ -3529,6 +3544,7 @@ impl InkService {
         let mut next = Settings::defaults(self.platform);
         next.preserve_internal_runtime_from(&self.settings);
         let prev = std::mem::replace(&mut self.settings, next);
+        self.touch_all_user_keys();
         let onboarding_val = match onboarding {
             Some(Value::Bool(true)) => Value::Bool(true),
             _ if onboarding_state != "pending" || !self.is_first_run() => Value::Bool(true),
@@ -3726,6 +3742,15 @@ impl InkService {
         }
     }
 
+    /// 사용자 명령이 설정 전체(모두 처음으로·가져오기)를 대상으로 삼았음을 남긴다 — 내부 운영·시작 마법사 키를 뺀
+    /// 모든 값과 단축키. 값이 그대로인 키도 포함한다(회복 때 그 선택이 디스크 값보다 앞서게).
+    fn touch_all_user_keys(&mut self) {
+        let values: Vec<String> = self.settings.values.keys().filter(|k| !settings::is_internal_runtime_key(k)).cloned().collect();
+        let shortcuts: Vec<String> = self.settings.shortcuts.keys().map(|id| shortcut_key(id)).collect();
+        self.session_touched.extend(values);
+        self.session_touched.extend(shortcuts);
+    }
+
     /// 저장 실패 뒤 안내. 롤백에서 '지금 키를 그대로 두었다'를 방금 띄웠으면 그 안내(더 구체적인 이유)를 남긴다.
     fn save_error_island(&mut self) {
         if std::mem::take(&mut self.kept_conflict_island) {
@@ -3801,7 +3826,8 @@ impl InkService {
                     *lock_durable(&self.durable) = DurableSettings::initial(self.settings_revision, next.clone());
                     // 읽기 전용인 동안 사용자가 손댄 설정·단축키는 지킨다(손대지 않은 키는 디스크 값). 읽기 전용 중에는
                     // 저장이 일어나지 않아 롤백도 없으므로 손댄 키 기록에는 사용자 명령만 남는다.
-                    overlay_session_changes(&mut next, &self.settings, self.setting_key_rev.keys());
+                    let touched: BTreeSet<&String> = self.setting_key_rev.keys().chain(self.session_touched.iter()).collect();
+                    overlay_session_changes(&mut next, &self.settings, touched.into_iter());
                     self.settings = next;
                     self.settings_persisted = file.pointer("/sections/settings").is_some();
                 }

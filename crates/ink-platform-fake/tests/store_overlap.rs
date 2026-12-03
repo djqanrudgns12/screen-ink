@@ -1192,7 +1192,6 @@ fn completed(values: Value) -> Value {
 }
 
 #[test]
-#[ignore = "명령 대상 키 기록 보정 전 — 다음 커밋에서 켠다"]
 fn 회복_때_잠긴_동안_한_모두_처음으로는_디스크_값보다_앞선다() {
     let w = FakeWorld::new();
     let default = ink_domain::settings::Settings::defaults(Platform::Win).get("draw.width").cloned().unwrap();
@@ -1206,7 +1205,6 @@ fn 회복_때_잠긴_동안_한_모두_처음으로는_디스크_값보다_앞�
 }
 
 #[test]
-#[ignore = "명령 대상 키 기록 보정 전 — 다음 커밋에서 켠다"]
 fn 회복_때_잠긴_동안_한_가져오기는_디스크_값보다_앞선다() {
     let w = FakeWorld::new();
     let (mut svc, ctl) = locked_start(&w, Some(completed(json!({ "draw.width": 4 }))));
@@ -1219,7 +1217,6 @@ fn 회복_때_잠긴_동안_한_가져오기는_디스크_값보다_앞선다() 
 }
 
 #[test]
-#[ignore = "명령 대상 키 기록 보정 전 — 다음 커밋에서 켠다"]
 fn 회복_때_잠긴_동안_한_f키_검증을_잃지_않는다() {
     let w = FakeWorld::new();
     let (mut svc, ctl) = locked_start(&w, Some(completed(json!({}))));
