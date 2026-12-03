@@ -8,10 +8,8 @@
 
 use ink_app::{PinOpenKind, PinOpenSpec};
 use ink_domain::geometry::{LogicalRect, MonitorLayout, PhysPoint, PhysRect};
-use ink_domain::pin::{
-    compute_pin_resize, next_zoom, rescue_pin_to_layout, zoom_rect_logical, ParsedColor, PinChromeInsets, PinContentKind, ResizeDir, ResizeSessionInput,
-    COLOR_USER_MAX_LOGICAL, COLOR_USER_MIN_LOGICAL, IMAGE_USER_MIN_LOGICAL, TEXT_USER_MIN_LOGICAL,
-};
+use ink_domain::pin::{next_zoom, rescue_pin_to_layout, zoom_rect_logical, ParsedColor};
+pub use crate::pin_resize::{PinResizeEndPayload, PinResizeStepPayload};
 use ink_domain::resample::downsample_bgra_lanczos3;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -86,7 +84,7 @@ type SharedPngCache = Arc<OnceLock<Option<Arc<Vec<u8>>>>>;
 type BgPngEncodeTask = (u32, u32, Arc<Vec<u8>>, SharedPngCache);
 
 /// 휠·크기 조절이 이어지는 동안 축소 작업을 미루는 시간(마지막 단계만 실제로 줄인다).
-const DISPLAY_DEBOUNCE: Duration = Duration::from_millis(120);
+pub(crate) const DISPLAY_DEBOUNCE: Duration = Duration::from_millis(120);
 
 #[derive(Clone)]
 pub struct DisplayCache {
@@ -193,22 +191,6 @@ impl PinDisplay {
 }
 
 #[derive(Clone)]
-struct ActiveResize {
-    kind: PinContentKind,
-    dir: ResizeDir,
-    insets: PinChromeInsets,
-    monitor: ink_domain::geometry::Monitor,
-    start_rect_l: LogicalRect,
-    natural_logical: (f64, f64),
-    work_rect_l: LogicalRect,
-    min_size: (f64, f64),
-    max_size: (f64, f64),
-    start_cursor_l: (f64, f64),
-    last_rect_l: LogicalRect,
-    last_phys: PhysRect,
-}
-
-#[derive(Clone)]
 pub enum PinEntryKind {
     Image {
         w: u32,
@@ -249,7 +231,8 @@ pub struct PinEntry {
 #[derive(Clone, Default)]
 pub struct PinStore {
     entries: Arc<Mutex<HashMap<u64, PinEntry>>>,
-    resizes: Arc<Mutex<HashMap<u64, ActiveResize>>>,
+    /// 진행 중인 크기 조절(`pin_resize`).
+    pub(crate) resizes: crate::pin_resize::PinResizeSessions,
     /// 진행 중인 끌어 옮기기(`pin_drag`).
     pub(crate) drags: crate::pin_drag::PinDragSessions,
     standby: Arc<Mutex<StandbySlot>>,
@@ -426,7 +409,7 @@ impl PinStore {
     }
 
     pub(crate) fn remove_if_present(&self, id: u64) -> bool {
-        self.resizes.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        self.resizes.cancel(id);
         self.drags.finish(id, None);
         self.lock().remove(&id).is_some()
     }
@@ -499,7 +482,7 @@ impl PinStore {
         }
     }
 
-    fn apply_resized(&self, id: u64, base_logical: (f64, f64), rect: PhysRect, zoom: u32) {
+    pub(crate) fn apply_resized(&self, id: u64, base_logical: (f64, f64), rect: PhysRect, zoom: u32) {
         if let Some(e) = self.lock().get_mut(&id) {
             e.base_logical = base_logical;
             e.rect = rect;
@@ -687,7 +670,7 @@ pub(crate) fn current_window_rect<R: Runtime>(win: &tauri::WebviewWindow<R>) -> 
     Some(PhysRect::new(pos.x, pos.y, size.width as i32, size.height as i32))
 }
 
-fn place_window_phys<R: Runtime>(win: &tauri::WebviewWindow<R>, rect: PhysRect) {
+pub(crate) fn place_window_phys<R: Runtime>(win: &tauri::WebviewWindow<R>, rect: PhysRect) {
     #[cfg(target_os = "macos")]
     {
         let space = ink_platform_macos::space();
@@ -1068,8 +1051,8 @@ fn attach_pin_window_events<R: Runtime>(win: &tauri::WebviewWindow<R>, app: &App
                         ev_store.set_rect(id, r);
                     }
                 }
-                // 끌기 중에는 틱마다 툴바 숨김·재부착 예약을 만들지 않는다(끝날 때 `pin_drag::end`가 한 번 붙인다)
-                if !ev_store.drags.is_dragging(id) {
+                // 끌기·크기 조절 중에는 틱마다 툴바 숨김·재부착 예약을 만들지 않는다(끝날 때 한 번 붙인다)
+                if !ev_store.drags.is_dragging(id) && !ev_store.resizes.is_resizing(id) {
                     crate::pin_toolbar::on_pin_moved(&ev_app, id);
                 }
             }
@@ -1495,224 +1478,6 @@ pub fn zoom<R: Runtime>(win: &tauri::WebviewWindow<R>, store: &PinStore, id: u64
     }
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PinResizeStepPayload {
-    pub w: f64,
-    pub h: f64,
-    pub scale_pct: u32,
-    pub snapped_100: bool,
-    pub aspect_free: bool,
-}
-
-#[derive(Clone, Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PinResizeEndPayload {
-    pub w: f64,
-    pub h: f64,
-    pub zoom: u32,
-}
-
-fn cursor_logical_for_resize(scale: f64) -> (f64, f64) {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = scale;
-        ink_platform_macos::display::cursor_pt()
-    }
-    #[cfg(windows)]
-    {
-        let p = ink_platform_windows::screen::cursor_pos();
-        let s = scale.max(0.5);
-        (p.x as f64 / s, p.y as f64 / s)
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let _ = scale;
-        (0.0, 0.0)
-    }
-}
-
-fn logical_bounds_for_monitor(mon: &ink_domain::geometry::Monitor, rect: PhysRect) -> (LogicalRect, LogicalRect) {
-    #[cfg(target_os = "macos")]
-    {
-        let space = ink_platform_macos::space();
-        let r = space.rect_to_points(rect);
-        let w = space.rect_to_points(mon.work);
-        (
-            LogicalRect { x: r.x, y: r.y, w: r.w, h: r.h },
-            LogicalRect { x: w.x, y: w.y, w: w.w, h: w.h },
-        )
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let scale = mon.scale.max(0.5);
-        (
-            LogicalRect {
-                x: (rect.x - mon.bounds.x) as f64 / scale,
-                y: (rect.y - mon.bounds.y) as f64 / scale,
-                w: rect.w as f64 / scale,
-                h: rect.h as f64 / scale,
-            },
-            LogicalRect {
-                x: (mon.work.x - mon.bounds.x) as f64 / scale,
-                y: (mon.work.y - mon.bounds.y) as f64 / scale,
-                w: mon.work.w as f64 / scale,
-                h: mon.work.h as f64 / scale,
-            },
-        )
-    }
-}
-
-fn logical_to_phys_for_monitor(mon: &ink_domain::geometry::Monitor, rect_l: LogicalRect) -> PhysRect {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = mon;
-        let space = ink_platform_macos::space();
-        space.rect_to_phys(ink_platform_macos::coords::RectF::new(rect_l.x, rect_l.y, rect_l.w, rect_l.h))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let scale = mon.scale.max(0.5);
-        PhysRect::new(
-            (mon.bounds.x as f64 + rect_l.x * scale).round() as i32,
-            (mon.bounds.y as f64 + rect_l.y * scale).round() as i32,
-            (rect_l.w * scale).round().max(1.0) as i32,
-            (rect_l.h * scale).round().max(1.0) as i32,
-        )
-    }
-}
-
-pub fn resize_start<R: Runtime>(
-    app: &AppHandle<R>,
-    win: &tauri::WebviewWindow<R>,
-    store: &PinStore,
-    id: u64,
-    dir: ResizeDir,
-    insets: PinChromeInsets,
-) -> bool {
-    if win.label() != label(id) {
-        return false;
-    }
-    let Some(entry) = store.get(id) else {
-        return false;
-    };
-    let cur_phys = current_window_rect(win).unwrap_or(entry.rect);
-    let layout = crate::current_monitors();
-    let center = PhysPoint {
-        x: cur_phys.x + cur_phys.w / 2,
-        y: cur_phys.y + cur_phys.h / 2,
-    };
-    let Some(mon) = layout
-        .monitor_at(center)
-        .or_else(|| layout.nearest(center))
-        .or_else(|| layout.primary())
-        .cloned()
-    else {
-        return false;
-    };
-
-    let (start_rect_l, work_rect_l) = logical_bounds_for_monitor(&mon, cur_phys);
-    let (kind, min_size, max_size) = match entry.kind {
-        PinEntryKind::Image { .. } => (
-            PinContentKind::Image,
-            (IMAGE_USER_MIN_LOGICAL.0 + insets.horiz(), IMAGE_USER_MIN_LOGICAL.1 + insets.vert()),
-            (work_rect_l.w * 0.92, work_rect_l.h * 0.92),
-        ),
-        PinEntryKind::Color { .. } => (PinContentKind::Color, COLOR_USER_MIN_LOGICAL, COLOR_USER_MAX_LOGICAL),
-        PinEntryKind::Text { .. } => (PinContentKind::Text, TEXT_USER_MIN_LOGICAL, (work_rect_l.w * 0.90, work_rect_l.h * 0.90)),
-    };
-    let start_cursor_l = cursor_logical_for_resize(mon.scale);
-    store.resizes.lock().unwrap_or_else(|e| e.into_inner()).insert(
-        id,
-        ActiveResize {
-            kind,
-            dir,
-            insets,
-            monitor: mon,
-            start_rect_l,
-            natural_logical: entry.natural_logical,
-            work_rect_l,
-            min_size,
-            max_size,
-            start_cursor_l,
-            last_rect_l: start_rect_l,
-            last_phys: cur_phys,
-        },
-    );
-    crate::pin_toolbar::on_pin_move_or_resize_start(app, id);
-    true
-}
-
-pub fn resize_step<R: Runtime>(
-    win: &tauri::WebviewWindow<R>,
-    store: &PinStore,
-    id: u64,
-    shift_free: bool,
-) -> Option<PinResizeStepPayload> {
-    if win.label() != label(id) {
-        return None;
-    }
-    let snapshot = store.resizes.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned()?;
-    let cur = cursor_logical_for_resize(snapshot.monitor.scale);
-    let dx = cur.0 - snapshot.start_cursor_l.0;
-    let dy = cur.1 - snapshot.start_cursor_l.1;
-    let res = compute_pin_resize(
-        &ResizeSessionInput {
-            kind: snapshot.kind,
-            dir: snapshot.dir,
-            start_rect: snapshot.start_rect_l,
-            natural_size: snapshot.natural_logical,
-            work_rect: snapshot.work_rect_l,
-            insets: snapshot.insets,
-            min_size: snapshot.min_size,
-            max_size: snapshot.max_size,
-        },
-        dx,
-        dy,
-        shift_free,
-    );
-    let next_phys = logical_to_phys_for_monitor(&snapshot.monitor, res.rect);
-    place_window_phys(win, next_phys);
-    if let Some(s) = store.resizes.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&id) {
-        s.last_rect_l = res.rect;
-        s.last_phys = next_phys;
-    }
-    store.apply_resized(id, (res.rect.w, res.rect.h), next_phys, 100);
-    Some(PinResizeStepPayload {
-        w: res.rect.w,
-        h: res.rect.h,
-        scale_pct: res.scale_pct,
-        snapped_100: res.snapped_100,
-        aspect_free: res.aspect_free,
-    })
-}
-
-pub fn resize_end<R: Runtime>(app: &AppHandle<R>, store: &PinStore, id: u64) -> Option<PinResizeEndPayload> {
-    let session = store.resizes.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-    let entry = store.get(id)?;
-    let (base_w, base_h) = session.as_ref().map_or(entry.base_logical, |s| (s.last_rect_l.w, s.last_rect_l.h));
-    let phys = session.as_ref().map_or(entry.rect, |s| s.last_phys);
-    store.apply_resized(id, (base_w, base_h), phys, 100);
-    app.state::<crate::Ink>().lock().pin_resize_commit(id, (base_w, base_h));
-
-    if matches!(entry.kind, PinEntryKind::Image { .. }) {
-        let target_dw = session
-            .as_ref()
-            .map_or(phys.w.max(1) as u32, |s| {
-                ((base_w - s.insets.horiz()).max(1.0) * s.monitor.scale.max(0.5)).round().max(1.0) as u32
-            });
-        let target_dh = session
-            .as_ref()
-            .map_or(phys.h.max(1) as u32, |s| {
-                ((base_h - s.insets.vert()).max(1.0) * s.monitor.scale.max(0.5)).round().max(1.0) as u32
-            });
-        schedule_display(app.clone(), store.clone(), id, (target_dw, target_dh), DISPLAY_DEBOUNCE);
-    }
-
-    crate::pin_toolbar::on_pin_resize_end(app, id);
-    Some(PinResizeEndPayload { w: base_w, h: base_h, zoom: 100 })
-}
-
 pub fn reset_size<R: Runtime>(app: &AppHandle<R>, store: &PinStore, id: u64) -> Option<PinResizeEndPayload> {
     let (_rect, nat) = app.state::<crate::Ink>().lock().pin_reset_size(id)?;
     if let Some(PinEntry {
@@ -1740,7 +1505,7 @@ fn emit_display<R: Runtime>(app: &AppHandle<R>, id: u64, url: String, rev: u64) 
 
 /// 그림 핀을 물리 px 칸 `slot`에 그릴 표시본을 정한다: 원본의 65% 미만이면 `delay` 뒤 작업 스레드에서 원본 비율 그대로
 /// Lanczos3 축소본을 만들어 알리고, 원본으로 돌아갈 때는 화면이 이미 원본을 보이고 있지 않을 때만 알린다.
-fn schedule_display<R: Runtime>(app: AppHandle<R>, store: PinStore, id: u64, slot: (u32, u32), delay: Duration) {
+pub(crate) fn schedule_display<R: Runtime>(app: AppHandle<R>, store: PinStore, id: u64, slot: (u32, u32), delay: Duration) {
     let Some(PinEntry {
         kind: PinEntryKind::Image { w, h, bgra, has_alpha, display, .. },
         ..
@@ -2061,6 +1826,39 @@ mod tests {
         assert!(s.drags.get(3, gen).is_some());
         assert!(!s.remove_if_present(3));
         assert!(!s.drags.is_dragging(3));
+    }
+
+    #[test]
+    fn 핀을_닫으면_진행_중인_크기_조절도_끝난다() {
+        let s = PinStore::default();
+        let mon = ink_domain::geometry::Monitor {
+            id: 1,
+            bounds: PhysRect::new(0, 0, 1920, 1080),
+            work: PhysRect::new(0, 0, 1920, 1040),
+            scale: 1.0,
+            primary: true,
+        };
+        let gen = s.resizes.begin(
+            4,
+            crate::pin_resize::ResizeSessionInit {
+                kind: ink_domain::pin::PinContentKind::Image,
+                dir: ink_domain::pin::ResizeDir::SE,
+                insets: ink_domain::pin::PinChromeInsets::default(),
+                monitor: mon,
+                start_rect_l: LogicalRect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 },
+                natural_logical: (100.0, 100.0),
+                work_rect_l: LogicalRect { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 },
+                min_size: (40.0, 40.0),
+                max_size: (1200.0, 900.0),
+                start_cursor_l: (100.0, 100.0),
+                start_phys: PhysRect::new(0, 0, 100, 100),
+            },
+            std::time::Instant::now(),
+        );
+        assert!(s.resizes.is_resizing(4));
+        assert!(s.resizes.get(4, gen).is_some());
+        assert!(!s.remove_if_present(4));
+        assert!(!s.resizes.is_resizing(4));
     }
 
     #[test]

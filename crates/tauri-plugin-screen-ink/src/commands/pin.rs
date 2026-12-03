@@ -211,7 +211,7 @@ pub async fn pin_resize_start<R: Runtime>(
         return Err("pin window mismatch".into());
     }
     on_main_thread(&app, move |h| {
-        pins::resize_start(h, &window, &h.state::<pins::PinStore>(), id, dir, insets.unwrap_or_default())
+        crate::pin_resize::start(h, &window, &h.state::<pins::PinStore>(), id, dir, insets.unwrap_or_default())
     })
     .await
 }
@@ -228,7 +228,7 @@ pub async fn pin_resize_step<R: Runtime>(
         return Err("pin window mismatch".into());
     }
     on_main_thread(&app, move |h| {
-        pins::resize_step(&window, &h.state::<pins::PinStore>(), id, shift_free)
+        crate::pin_resize::step(&window, &h.state::<pins::PinStore>(), id, shift_free)
     })
     .await
 }
@@ -243,7 +243,7 @@ pub async fn pin_resize_end<R: Runtime>(
     if window.label() != pins::label(id) {
         return Err("pin window mismatch".into());
     }
-    on_main_thread(&app, move |h| pins::resize_end(h, &h.state::<pins::PinStore>(), id)).await
+    on_main_thread(&app, move |h| crate::pin_resize::end(h, &h.state::<pins::PinStore>(), id, None)).await
 }
 
 /// 핀 크기·배율 100% 원복(더블탭/`0`/`1`).

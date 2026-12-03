@@ -118,6 +118,11 @@ pub fn alt_down() -> bool {
     CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState).contains(CGEventFlags::MaskAlternate)
 }
 
+/// ⇧(Shift)를 누르고 있는지.
+pub fn shift_down() -> bool {
+    CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState).contains(CGEventFlags::MaskShift)
+}
+
 /// ⌘·⌃·⌥·⇧ 중 하나라도 누르고 있는지(스크롤 캡처가 휠을 보내면 확대·가로 스크롤이 되는 조합).
 pub fn any_modifier_down() -> bool {
     let flags = CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState);

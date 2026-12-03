@@ -309,7 +309,7 @@ test('크기 조절 단계는 응답 전 프레임을 하나로 합쳐 한 번�
     return d.promise;
   };
   client.pinResizeEnd = async () => ({ w: 330, h: 220, zoom: 100 });
-  const { container } = renderWithClient(PinView, { client, props: { pinId: 1 } });
+  const { container } = renderWithClient(PinView, { client, props: { pinId: 1, directResize: false } });
   await flushClientState();
   const handle = /** @type {HTMLElement} */ (container.querySelector('.ink-pin-handle-se'));
   expect(handle).toBeTruthy();
@@ -587,4 +587,30 @@ test('크기_조절_중에는_단계_IPC를_호출하지_않고_앱_진행과_�
   await flushClientState();
   expect(textBody.style.fontSize).toBe('13px');
   txtView.unmount();
+});
+
+test('크기_조절_중_buttons0이면_pinResizeEnd를_호출해_복구한다', async () => {
+  let endCalls = 0;
+  const { client } = createImagePinClient({ zoom: 100, baseW: 300, baseH: 200, w: 300, h: 200 });
+  client.pinResizeStart = async () => true;
+  client.pinResizeEnd = async () => {
+    endCalls += 1;
+    return { w: 320, h: 213, zoom: 100 };
+  };
+
+  const { container, unmount } = renderWithClient(PinView, { client, props: { pinId: 1 } });
+  await flushClientState();
+  const handle = /** @type {HTMLElement} */ (container.querySelector('.ink-pin-handle-se'));
+  handle.dispatchEvent(createPointerEvent('pointerdown', { clientX: 300, clientY: 200, buttons: 1 }));
+  await flushClientState();
+
+  handle.dispatchEvent(createPointerEvent('pointermove', { clientX: 320, clientY: 213, buttons: 0 }));
+  await flushClientState();
+  expect(endCalls).toBe(1);
+
+  // 이미 끝난 뒤에는 buttons === 0 이동이 다시 end를 부르지 않는다
+  handle.dispatchEvent(createPointerEvent('pointermove', { clientX: 330, clientY: 220, buttons: 0 }));
+  await flushClientState();
+  expect(endCalls).toBe(1);
+  unmount();
 });

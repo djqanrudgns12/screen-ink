@@ -38,6 +38,7 @@ mod chrome;
 mod island_hit;
 mod overlay;
 mod pin_drag;
+mod pin_resize;
 mod pin_toolbar;
 mod pins;
 mod rec_frame;
