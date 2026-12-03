@@ -78,33 +78,68 @@ struct Content {
     own_windows: Vec<(u32, Retained<SCWindow>)>,
 }
 
+struct FlightState {
+    outcome: Option<Result<(), String>>,
+    #[cfg(test)]
+    waiters: usize,
+}
+
 struct Flight {
-    done: Mutex<Option<Result<(), String>>>,
+    state: Mutex<FlightState>,
     cv: Condvar,
 }
 
 impl Flight {
     fn new() -> Self {
         Self {
-            done: Mutex::new(None),
+            state: Mutex::new(FlightState {
+                outcome: None,
+                #[cfg(test)]
+                waiters: 0,
+            }),
             cv: Condvar::new(),
         }
     }
 
     fn wait(&self) -> Result<(), String> {
-        let mut g = self.done.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(test)]
+        {
+            g.waiters += 1;
+            self.cv.notify_all();
+        }
         loop {
-            if let Some(outcome) = g.as_ref() {
+            if let Some(outcome) = g.outcome.as_ref() {
                 return outcome.clone();
             }
             g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
         }
     }
 
+    #[cfg(test)]
+    fn wait_until_waiters(&self, expected: usize, timeout: Duration) -> bool {
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let deadline = Instant::now() + timeout;
+        while g.waiters < expected {
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            let (next, res) = self
+                .cv
+                .wait_timeout(g, rem)
+                .unwrap_or_else(|e| e.into_inner());
+            g = next;
+            if res.timed_out() {
+                return g.waiters >= expected;
+            }
+        }
+        true
+    }
+
     fn finish(&self, outcome: Result<(), String>) {
-        let mut g = self.done.lock().unwrap_or_else(|e| e.into_inner());
-        if g.is_none() {
-            *g = Some(outcome);
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if g.outcome.is_none() {
+            g.outcome = Some(outcome);
             self.cv.notify_all();
         }
     }
@@ -207,6 +242,15 @@ impl<T> ContentCache<T> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.value = None;
         g.generation = g.generation.wrapping_add(1);
+    }
+
+    #[cfg(test)]
+    fn wait_for_in_flight_waiters(&self, expected: usize, timeout: Duration) -> bool {
+        let flight = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.in_flight.as_ref().map(Arc::clone)
+        };
+        flight.is_some_and(|f| f.wait_until_waiters(expected, timeout))
     }
 
     fn get_or_fetch_with<P, E, F, R>(&self, is_fresh: P, extract: E, fetch: F) -> Result<R, String>
@@ -1361,33 +1405,43 @@ mod tests {
 
         let cache = Arc::new(ContentCache::<FakeContent>::new());
         let fetches = Arc::new(AtomicUsize::new(0));
-        let barrier = Arc::new(Barrier::new(2));
+        let started = Arc::new(Barrier::new(2));
 
-        let mut handles = Vec::new();
-        for _ in 0..2 {
-            let cache = cache.clone();
-            let fetches = fetches.clone();
-            let barrier = barrier.clone();
-            handles.push(std::thread::spawn(move || {
-                barrier.wait();
-                cache.get_or_fetch_with(
-                    |c| c.display_id == 1 && c.has_me,
-                    |c| Ok(c.display_id),
-                    || {
-                        fetches.fetch_add(1, Ordering::SeqCst);
-                        std::thread::sleep(Duration::from_millis(80));
-                        Err("SCShareableContent timeout".to_string())
-                    },
-                )
-            }));
-        }
+        let fetcher_cache = cache.clone();
+        let fetcher_wait_cache = cache.clone();
+        let fetcher_fetches = fetches.clone();
+        let fetcher_started = started.clone();
+        let fetcher = std::thread::spawn(move || {
+            fetcher_cache.get_or_fetch_with(
+                |c| c.display_id == 1 && c.has_me,
+                |c| Ok(c.display_id),
+                || {
+                    fetcher_fetches.fetch_add(1, Ordering::SeqCst);
+                    fetcher_started.wait();
+                    assert!(
+                        fetcher_wait_cache.wait_for_in_flight_waiters(1, Duration::from_secs(5)),
+                        "두 번째 스레드가 진행 중인 조회 대기에 들어가야 한다"
+                    );
+                    Err("SCShareableContent timeout".to_string())
+                },
+            )
+        });
 
-        for h in handles {
-            assert_eq!(
-                h.join().unwrap(),
-                Err("SCShareableContent timeout".to_string())
-            );
-        }
+        started.wait();
+        let waiter_res = cache.get_or_fetch_with(
+            |c| c.display_id == 1 && c.has_me,
+            |c| Ok(c.display_id),
+            || {
+                fetches.fetch_add(1, Ordering::SeqCst);
+                Err("unexpected second fetch".to_string())
+            },
+        );
+
+        assert_eq!(
+            fetcher.join().unwrap(),
+            Err("SCShareableContent timeout".to_string())
+        );
+        assert_eq!(waiter_res, Err("SCShareableContent timeout".to_string()));
         assert_eq!(
             fetches.load(Ordering::SeqCst),
             1,
