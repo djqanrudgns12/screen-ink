@@ -439,13 +439,15 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             if matches!(event, RunEvent::ExitRequested { code: Some(_), .. } | RunEvent::Exit) {
                 // 운영체제 종료·업데이트 재시작처럼 [끝내기] 밖에서 온 종료도 녹화를 마무리한다(C2-12, 한 번만 실행)
                 actions::finish_shutdown(_app, false);
-                capture_and_flush_settings(_app);
-                if let Some(ink) = _app.try_state::<Ink>() {
-                    ink.lock().flush_store();
-                }
                 pins::shutdown_standby(_app);
                 #[cfg(windows)]
                 if let Some(ink) = _app.try_state::<Ink>() { ink.lock().unpin_all(false); }
+            }
+            if matches!(event, RunEvent::Exit) {
+                // 마지막: 업데이트 종료 처리까지 끝난 뒤 남은 쓰기를 마치고 저장 워커를 멈춘다.
+                if let Some(store) = _app.try_state::<ink_store::StoreHandle>() {
+                    store.flush_and_join();
+                }
             }
             // 트레이 상주 앱: 마지막 창을 닫아도 끝나지 않는다(끝내기는 팝오버 [끝내기] = exit(0))
             if let RunEvent::ExitRequested { api, code, .. } = event {

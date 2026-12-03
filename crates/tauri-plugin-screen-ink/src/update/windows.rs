@@ -427,8 +427,11 @@ pub(super) fn apply_ready_on_main<R: Runtime>(app: &AppHandle<R>, offered: Arc<O
                 return outcome;
             }
 
-            if let Some(ink) = app.try_state::<crate::Ink>() {
-                ink.lock().flush_store();
+            // 백업이 최신 설정을 담도록 밀린 쓰기를 먼저 반영한다(서비스 잠금 밖). 못 끝내도 종료 때 한 번 더 쓰므로 경고만 남긴다.
+            if let Some(store) = app.try_state::<ink_store::StoreHandle>() {
+                if !store.flush_bounded() {
+                    log::warn!("event=apply_prepared settings_flush=incomplete");
+                }
             }
             let current_clean = app.package_info().version.to_string().trim_start_matches(['v', 'V']).to_string();
             if let Err(e) = ink_store::backup_pre_update(&settings_path, &current_clean) {

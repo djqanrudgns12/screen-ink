@@ -48,8 +48,12 @@ pub(crate) fn finish_shutdown<R: Runtime>(app: &AppHandle<R>, restart: bool) {
         }
         let _ = app.global_shortcut().unregister_all();
         capture_and_flush_settings(app);
+        // 지금까지의 쓰기를 디스크에 반영한다. 워커는 아직 멈추지 않는다 — 자동 실행 마무리·업데이트 종료 처리가
+        // 뒤따라 기록을 남길 수 있다. 워커 합류는 마지막 종료 사건(`RunEvent::Exit`)에서 한다.
         if let Some(store) = app.try_state::<ink_store::StoreHandle>() {
-            store.flush_and_join();
+            if !store.flush_bounded() {
+                log::warn!("settings flush before exit incomplete");
+            }
         }
         drop(done);
     });
@@ -492,12 +496,12 @@ pub async fn run<R: Runtime>(
         }
         // 설정 › 일반 › 설정 위치 [열기](R2-FIX-1): 저장 폴더가 아니라 설정 파일이 있는 곳을 그 파일을 고른 채로
         "settings.reveal" => {
-            let path = {
-                let ink = app.state::<Ink>();
-                let mut s = ink.lock();
-                s.flush_store();
-                s.store_path()
-            };
+            let path = app.state::<Ink>().lock().store_path();
+            // 파일을 열기 전에 밀린 쓰기를 반영한다 — 서비스 잠금 밖에서 기다린다.
+            if let Some(store) = app.try_state::<ink_store::StoreHandle>() {
+                let store = store.inner().clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || store.flush_bounded()).await;
+            }
             reveal_path(std::path::Path::new(&path));
         }
         "folder.pick" => pick_output_folder(&app).await?,

@@ -356,6 +356,17 @@ pub(crate) fn sync_autostart<R: Runtime>(app: &AppHandle<R>, startup: bool) {
     }
 }
 
+/// 정해 둔 값으로 OS 자동 실행을 요청한다. 서비스를 다시 읽지 않는다 — OS 효과 맞추기가 기록한 값과
+/// 실제로 요청한 값이 늘 같게(다시 읽으면 그사이 다른 명령의 미확정 값이 나갈 수 있다).
+pub(crate) fn request_autostart<R: Runtime>(app: &AppHandle<R>, on: bool) {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    if let Err(e) = app.state::<AppAutostart<R>>().request((app.clone(), on)) {
+        log::warn!("autostart worker spawn failed: {e}");
+    }
+}
+
 #[cfg(any(windows, test))]
 fn retry_startup_task(
     mut apply: impl FnMut() -> Result<ink_domain::package::AutostartNotice, String>,

@@ -6,7 +6,7 @@
 //! 실패하든 끝날 때와 저장소가 다시 읽혔을 때 지금 설정(목표)과 비교해 다른 것만 적용한다.
 //! 잠긴 채 시작해 보류한 키(사용자가 이번 실행에서 직접 바꾸지 않은 것)는 건드리지 않는다.
 
-use crate::setup::sync_autostart;
+use crate::setup::request_autostart;
 #[cfg(any(windows, target_os = "macos"))]
 use crate::{chrome, setup::LAST_THEME_DARK};
 use crate::{telemetry, timer, update, Ink};
@@ -187,9 +187,9 @@ fn apply<R: Runtime>(app: &AppHandle<R>, p: &SideEffectPlan) {
     if let Some(on) = p.update_auto {
         update::set_auto_enabled(app, on);
     }
-    if p.autostart.is_some() {
-        // 자동 실행 워커가 서비스의 최신 값을 다시 읽어 마지막 요청만 OS에 반영한다.
-        sync_autostart(app, false);
+    if let Some(on) = p.autostart {
+        // 계획한 값 그대로 요청한다(기록한 적용 값 = 요청 값). 자동 실행 워커는 마지막 요청만 OS에 반영한다.
+        request_autostart(app, on);
     }
 }
 
