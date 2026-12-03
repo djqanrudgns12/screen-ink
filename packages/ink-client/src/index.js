@@ -502,7 +502,7 @@
  * @property {(id: number, dy: -1|1, fx: number, fy: number) => Promise<number | null>} pinZoom  휠 한 칸 확대(-1)·축소(1), 커서 자리 = 창 안 비율 → 새 배율(%)
  * @property {(id: number, width: number, height: number) => Promise<void>} [pinFit]  텍스트 핀 WebView 실측 크기 반영(1회 배치·표시)
  * @property {(id: number, layoutRev: number, width: number, height: number) => Promise<void>} [pinReflow]  테마·프레임 변경 후 텍스트 핀 제자리 실측 크기 반영
- * @property {(id: number, dir: 'n'|'s'|'e'|'w'|'ne'|'nw'|'se'|'sw', insets?: {left: number, right: number, top: number, bottom: number}) => Promise<boolean>} [pinResizeStart]
+ * @property {(id: number, dir: 'n'|'s'|'e'|'w'|'ne'|'nw'|'se'|'sw', insets?: {left: number, right: number, top: number, bottom: number}, direct?: boolean) => Promise<{ok: boolean, direct: boolean} | boolean>} [pinResizeStart]
  * @property {(id: number, shiftFree: boolean) => Promise<{w: number, h: number, scalePct: number, snapped100: boolean, aspectFree: boolean} | null>} [pinResizeStep]
  * @property {(id: number) => Promise<{w: number, h: number, zoom: number} | null>} [pinResizeEnd]
  * @property {(id: number) => Promise<{w: number, h: number, zoom: number} | null>} [pinResetSize]

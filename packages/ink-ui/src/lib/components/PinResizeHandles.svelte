@@ -11,6 +11,8 @@
    *   disabled?: boolean,
    *   active?: boolean,
    *   showEdgeCues?: boolean,
+   *   resizing?: boolean,
+   *   directResize?: boolean,
    *   onHoverDir?: (dir: string | null) => void,
    *   onResizeStart?: (dir: 'n'|'s'|'e'|'w'|'ne'|'nw'|'se'|'sw', shiftFree: boolean) => void,
    *   onResizeStep?: (shiftFree: boolean) => void,
@@ -22,6 +24,8 @@
     disabled = false,
     active = false,
     showEdgeCues = false,
+    resizing = undefined,
+    directResize = false,
     onHoverDir = () => {},
     onResizeStart = () => {},
     onResizeStep = () => {},
@@ -99,10 +103,16 @@
   function handleMove(e) {
     if (!draggingDir) return;
     e.stopPropagation();
+    if (e.buttons === 0) {
+      finishDrag();
+      return;
+    }
     if (e.shiftKey !== shiftFree) {
       shiftFree = e.shiftKey;
     }
-    scheduleStep();
+    if (!directResize) {
+      scheduleStep();
+    }
   }
 
   /** @param {PointerEvent} e */
@@ -121,7 +131,7 @@
 
   /** @param {KeyboardEvent} e */
   function onWinKey(e) {
-    if (!draggingDir) return;
+    if (!draggingDir || directResize) return;
     if (e.key === 'Shift' || e.shiftKey !== shiftFree) {
       const next = e.type === 'keydown' ? (e.key === 'Shift' ? true : e.shiftKey) : (e.key === 'Shift' ? false : e.shiftKey);
       if (next !== shiftFree) {
@@ -130,6 +140,16 @@
       }
     }
   }
+
+  $effect(() => {
+    if (resizing === false && draggingDir) {
+      draggingDir = null;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    }
+  });
 
   $effect(() => {
     return () => {

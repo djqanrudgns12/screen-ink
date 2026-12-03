@@ -36,9 +36,10 @@
    *   client: import('@screen-ink/client').InkClient,
    *   pinId?: number,
    *   platform?: 'windows' | 'macos',
+   *   directResize?: boolean,
    * }}
    */
-  let { client, pinId = 0, platform: platformProp = undefined } = $props();
+  let { client, pinId = 0, platform: platformProp = undefined, directResize = true } = $props();
 
   /** @type {import('@screen-ink/client').PinView | null} */
   let info = $state.raw(null);
@@ -61,6 +62,8 @@
 
   // 8방향 리사이즈 상태
   let resizing = $state(false);
+  let resizeSessionReady = $state(false);
+  let resizeDirectActive = $state(false);
   let resizeDir = $state('');
   let resizeHudText = $state('');
   let resizeSnapped100 = $state(false);
@@ -535,13 +538,18 @@
 
       if (typeof window !== 'undefined') {
         window.addEventListener('ink-pin-drag-end', onRustDragEnd);
+        window.addEventListener('ink-pin-resize-progress', onRustResizeProgress);
+        window.addEventListener('ink-pin-resize-end', onRustResizeEnd);
       }
       return () => {
         alive = false;
         if (typeof window !== 'undefined') {
           window.removeEventListener('ink-pin-drag-end', onRustDragEnd);
+          window.removeEventListener('ink-pin-resize-progress', onRustResizeProgress);
+          window.removeEventListener('ink-pin-resize-end', onRustResizeEnd);
         }
         if (dragging) onPointerUp();
+        if (resizing) void finishLocalResize(true);
         down = null;
         unsub?.();
         clearTimeout(tipTimer);
@@ -656,21 +664,39 @@
     return () => document.removeEventListener('pointerup', onDocUp);
   });
 
+  /** @param {unknown} raw */
+  function normalizeResizeStart(raw) {
+    if (raw && typeof raw === 'object') {
+      const obj = /** @type {{ ok?: unknown, direct?: unknown }} */ (raw);
+      const ok = Boolean(obj.ok);
+      return { ok, direct: ok && Boolean(directResize) && Boolean(obj.direct) };
+    }
+    if (raw === true) {
+      return { ok: true, direct: Boolean(directResize) };
+    }
+    return { ok: false, direct: false };
+  }
+
   // 8방향 리사이즈 핸들러
   async function startPinResize(dir, shiftFree) {
     if (!info) return;
     const mySessionSeq = ++resizeSessionSeq;
     resizing = true;
+    resizeSessionReady = false;
+    resizeDirectActive = false;
     resizeDir = dir;
     resizeAspectFree = shiftFree;
     resizeSnapped100 = false;
     cornerStartFontPx = Number(cardStyle.fontSize) || 13;
     cornerStartW = Math.max(1, logicalW);
     cornerStartRuns = cloneRuns(runs);
-    const ok = await client.pinResizeStart?.(pinId, dir, chromeInsets)?.catch(() => false);
+    const raw = await client.pinResizeStart?.(pinId, dir, chromeInsets, Boolean(directResize))?.catch(() => null);
+    const { ok, direct } = normalizeResizeStart(raw);
     if (!ok) {
       if (mySessionSeq === resizeSessionSeq) {
         resizing = false;
+        resizeSessionReady = false;
+        resizeDirectActive = false;
         resizeStepQueued = null;
         resizeDir = '';
         resizeHudText = '';
@@ -683,11 +709,15 @@
       await client.pinResizeEnd?.(pinId)?.catch(() => {});
       return;
     }
-    await stepPinResize(shiftFree);
+    resizeDirectActive = direct;
+    resizeSessionReady = true;
+    if (!direct) {
+      await stepPinResize(shiftFree);
+    }
   }
 
   async function stepPinResize(shiftFree) {
-    if (!resizing || !info) return;
+    if (!resizeSessionReady || resizeDirectActive || !resizing || !info) return;
     if (resizeStepBusy) {
       resizeStepQueued = Boolean(shiftFree);
       return;
@@ -705,18 +735,16 @@
     }
   }
 
-  async function runPinResizeStep(shiftFree) {
-    if (!resizing || !info) return;
-    const seq = ++resizeStepSeq;
-    const res = await client.pinResizeStep?.(pinId, shiftFree)?.catch(() => null);
-    if (!res || !resizing || seq !== resizeStepSeq) return;
+  /** @param {{ w: number, h: number, scalePct?: number, snapped100?: boolean, aspectFree?: boolean }} res */
+  function applyResizeProgress(res) {
+    if (!res || !resizing || !info) return;
     info = { ...info, baseW: res.w, baseH: res.h, zoom: 100 };
     resizeSnapped100 = Boolean(res.snapped100);
     resizeAspectFree = Boolean(res.aspectFree);
 
     let activeFontPx = Number(cardStyle.fontSize) || 13;
     if (info.kind === 'text' && isCornerDir(resizeDir)) {
-      if (!shiftFree) {
+      if (!resizeAspectFree) {
         const nextFont = computeCornerFontScale(cornerStartFontPx, cornerStartW, res.w);
         const ratio = nextFont / Math.max(1, cornerStartFontPx);
         cardStyle = { ...cardStyle, fontSize: nextFont };
@@ -741,24 +769,49 @@
     });
   }
 
-  async function endPinResize() {
+  async function runPinResizeStep(shiftFree) {
+    if (!resizeSessionReady || resizeDirectActive || !resizing || !info) return;
+    const seq = ++resizeStepSeq;
+    const res = await client.pinResizeStep?.(pinId, shiftFree)?.catch(() => null);
+    if (!res || !resizing || seq !== resizeStepSeq) return;
+    applyResizeProgress(res);
+  }
+
+  /**
+   * @param {boolean} notifyRust
+   * @param {{ w: number, h: number, zoom?: number } | null} [rustEnded]
+   */
+  async function finishLocalResize(notifyRust, rustEnded = null) {
     if (!resizing) return;
     const wasTextCorner = info?.kind === 'text' && isCornerDir(resizeDir);
-    const prevFont = Number(cardStyle.fontSize) || 13;
+    const wasAspectFree = resizeAspectFree;
     resizing = false;
+    resizeSessionReady = false;
+    resizeDirectActive = false;
     resizeStepQueued = null;
     resizeDir = '';
     resizeHudText = '';
     resizeSnapped100 = false;
     resizeAspectFree = false;
-    const ended = await client.pinResizeEnd?.(pinId)?.catch(() => null);
+    const ended = notifyRust ? await client.pinResizeEnd?.(pinId)?.catch(() => null) : rustEnded;
     if (ended && info) {
       info = { ...info, baseW: ended.w, baseH: ended.h, zoom: ended.zoom ?? 100 };
+      if (wasTextCorner && !wasAspectFree) {
+        const nextFont = computeCornerFontScale(cornerStartFontPx, cornerStartW, ended.w);
+        const ratio = nextFont / Math.max(1, cornerStartFontPx);
+        cardStyle = { ...cardStyle, fontSize: nextFont };
+        runs = scaleRunsFontSize(cornerStartRuns, ratio);
+      }
     }
-    if (wasTextCorner && prevFont !== cornerStartFontPx) {
+    const finalFont = Number(cardStyle.fontSize) || 13;
+    if (wasTextCorner && finalFont !== cornerStartFontPx) {
       styleHistory.push({ cardStyle: { ...cardStyle }, runs: cloneRuns(runs) });
       historyTick += 1;
     }
+  }
+
+  async function endPinResize() {
+    await finishLocalResize(true, null);
   }
 
   async function resetPinSize() {
@@ -809,6 +862,9 @@
     if (dragging && e.buttons === 0) {
       onPointerUp();
     }
+    if (resizing && e.buttons === 0) {
+      void endPinResize();
+    }
   }
 
   /** @param {boolean} notifyRust */
@@ -850,6 +906,30 @@
     const detail = /** @type {CustomEvent<{ id?: number }> | undefined} */ (e)?.detail;
     if (detail?.id != null && Number(detail.id) !== Number(pinId)) return;
     finishLocalDrag(false);
+  }
+
+  /** @param {Event} e */
+  function onRustResizeProgress(e) {
+    const detail = /** @type {CustomEvent<{ id?: number, w?: number, h?: number, scalePct?: number, snapped100?: boolean, aspectFree?: boolean }> | undefined} */ (e)?.detail;
+    if (!detail || (detail.id != null && Number(detail.id) !== Number(pinId))) return;
+    if (typeof detail.w !== 'number' || typeof detail.h !== 'number') return;
+    applyResizeProgress({
+      w: detail.w,
+      h: detail.h,
+      scalePct: detail.scalePct,
+      snapped100: detail.snapped100,
+      aspectFree: detail.aspectFree,
+    });
+  }
+
+  /** @param {Event} e */
+  function onRustResizeEnd(e) {
+    const detail = /** @type {CustomEvent<{ id?: number, w?: number, h?: number, zoom?: number }> | undefined} */ (e)?.detail;
+    if (!detail || (detail.id != null && Number(detail.id) !== Number(pinId))) return;
+    const ended = typeof detail.w === 'number' && typeof detail.h === 'number'
+      ? { w: detail.w, h: detail.h, zoom: detail.zoom ?? 100 }
+      : null;
+    void finishLocalResize(false, ended);
   }
 
   /** 끌기 손잡이(그림·색상 본체, 노트 머리, studio 막대) 더블클릭 = 닫기. 끌기를 놓은 직후의 더블클릭은 무시한다. */
@@ -1339,6 +1419,8 @@
       <PinResizeHandles
         active={hover}
         showEdgeCues={hover}
+        resizing={resizing}
+        directResize={!resizeSessionReady || resizeDirectActive}
         onHoverDir={(dir) => { hoverHandleDir = dir; }}
         onResizeStart={startPinResize}
         onResizeStep={stepPinResize}
