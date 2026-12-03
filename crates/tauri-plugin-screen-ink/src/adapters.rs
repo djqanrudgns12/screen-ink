@@ -466,10 +466,20 @@ pub fn save_image_to_path_direct(path: &str, w: u32, h: u32, bgra: &[u8], opts: 
     })
 }
 
+/// 자동 저장 이름 정하기~파일 쓰기를 한 줄로 세운다 — 동시에 끝난 두 저장이 같은 순번을 고르지 않게.
+static SAVE_NAME_LOCK: Mutex<()> = Mutex::new(());
+
 /// 백그라운드 워커: 일반/토스트/툴바/핀 이미지 인코딩·저장 (`R-LOG-1` 비식별 로그).
-pub(crate) fn run_image_save_blocking(pictures: &Path, ticket: &ImageSaveTicket) -> Result<SavedFile, String> {
+/// 자동 저장 티켓(`seq`)이면 서비스 잠금 밖인 여기서 같은 이름 파일을 건너뛰어 `ticket.stem`을 정한다.
+pub(crate) fn run_image_save_blocking(pictures: &Path, ticket: &mut ImageSaveTicket) -> Result<SavedFile, String> {
     let t = Instant::now();
     let encoded = encode_image(ticket.w, ticket.h, &ticket.bgra, &ticket.opts, true)?;
+    let _name_guard = SAVE_NAME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if ticket.seq.is_some() {
+        let base = if ticket.folder.trim().is_empty() { pictures.to_path_buf() } else { PathBuf::from(&ticket.folder) };
+        let dir = resolve_save_dir(&base, ticket.date_dir.as_deref());
+        ticket.resolve_seq(|name| dir.join(name).exists());
+    }
     let saved = save_image_bytes(
         pictures,
         &ticket.folder,

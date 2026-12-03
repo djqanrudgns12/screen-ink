@@ -681,6 +681,15 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
         });
         service.set_recorder(Box::new(rec));
     }
+    // 스크롤 캡처 대상 준비·영역 캡처·이어 붙이기·휠은 잠금 밖 워커에서 처리한다. 워커를 못 띄우면 기존 동기 경로.
+    #[cfg(windows)]
+    let scroll_worker = service.set_scroll_port(Box::new(ink_app::ScreenScrollPort(ink_platform_windows::screen::WindowsScreen)));
+    #[cfg(target_os = "macos")]
+    let scroll_worker = service.set_scroll_port(Box::new(ink_app::ScreenScrollPort(ink_platform_macos::MacScreen)));
+    #[cfg(any(windows, target_os = "macos"))]
+    if !scroll_worker {
+        log::warn!("scroll capture worker could not start; using the synchronous path");
+    }
     // 개발용 사람 정답 도구: 확정할 때마다 인식 시험 사례를 쓴다(시험 문서 화면에서만, 08 §5.2)
     if let Ok(dir) = std::env::var("SCREEN_INK_CASE_DIR") {
         log::warn!("recognition cases will be written on every confirm");

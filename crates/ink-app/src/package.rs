@@ -7,6 +7,29 @@ use crate::ports::{AutostartControl, NoopAutostart, NoopUpdater, PackageRuntime,
 use crate::service::InkService;
 use ink_domain::package::{AutostartNotice, InstallChannel};
 use serde_json::Value;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+type SharedAutostart = Arc<Mutex<Box<dyn AutostartControl>>>;
+
+/// 서비스 잠금 밖에서 자동 실행 포트를 부르는 손잡이(Store `StartupTask` WinRT 호출이 잠금을 쥐지 않게).
+/// 요청마다 번호를 받아, 더 새 요청이 들어왔으면 OS 호출도 안내 반영도 건너뛴다(마지막 요청이 이긴다).
+pub struct AutostartSync {
+    seq: u64,
+    latest: Arc<AtomicU64>,
+    port: SharedAutostart,
+}
+
+impl AutostartSync {
+    /// OS에 반영한다(잠금 밖에서 부른다). 더 새 요청이 있으면 `None`.
+    pub fn run(&self, enabled: bool) -> Option<Result<AutostartNotice, String>> {
+        let mut port = self.port.lock().unwrap_or_else(|e| e.into_inner());
+        if self.latest.load(Ordering::Acquire) != self.seq {
+            return None;
+        }
+        Some(port.set_enabled(enabled))
+    }
+}
 
 /// 사용자 설정과 별개로 업데이터가 기록하는 값.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,7 +52,8 @@ pub enum UpdateRecordStep {
 
 pub(crate) struct PackageState {
     pub(crate) runtime: Box<dyn PackageRuntime>,
-    pub(crate) autostart: Box<dyn AutostartControl>,
+    pub(crate) autostart: SharedAutostart,
+    pub(crate) autostart_seq: Arc<AtomicU64>,
     pub(crate) updater: Box<dyn Updater>,
     pub(crate) autostart_notice: Option<AutostartNotice>,
 }
@@ -38,7 +62,8 @@ impl Default for PackageState {
     fn default() -> Self {
         Self {
             runtime: Box::new(UnpackagedRuntime),
-            autostart: Box::new(NoopAutostart),
+            autostart: Arc::new(Mutex::new(Box::new(NoopAutostart))),
+            autostart_seq: Arc::new(AtomicU64::new(0)),
             updater: Box::new(NoopUpdater),
             autostart_notice: None,
         }
@@ -161,7 +186,7 @@ impl InkService {
 
     /// 로그인 자동 실행 어댑터를 꽂는다(기본 = `NoopAutostart`).
     pub fn set_autostart(&mut self, autostart: Box<dyn AutostartControl>) {
-        self.pkg.autostart = autostart;
+        *self.pkg.autostart.lock().unwrap_or_else(|e| e.into_inner()) = autostart;
     }
 
     /// OS 업데이터 어댑터를 꽂는다(기본 = `NoopUpdater`).
@@ -194,10 +219,29 @@ impl InkService {
     }
 
     /// 연결된 `AutostartControl` 포트로 자동 실행을 반영하고 안내 문구를 상태에 기록한다.
+    /// 잠금을 쥔 채 OS를 부르므로 실제 앱은 `begin_autostart_sync` → `AutostartSync::run`(잠금 밖) →
+    /// `finish_autostart_sync`로 나눠 쓴다.
     pub fn sync_autostart_via_port(&mut self, enabled: bool) -> Result<AutostartNotice, String> {
-        let notice = self.pkg.autostart.set_enabled(enabled)?;
-        self.set_autostart_notice(Some(notice.clone()));
-        Ok(notice)
+        let sync = self.begin_autostart_sync();
+        let res = sync.run(enabled).unwrap_or_else(|| Err("superseded".into()));
+        self.finish_autostart_sync(&sync, &res);
+        res
+    }
+
+    /// 자동 실행 반영 요청 번호를 받고 잠금 밖에서 부를 손잡이를 돌려준다.
+    pub fn begin_autostart_sync(&mut self) -> AutostartSync {
+        let seq = self.pkg.autostart_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        AutostartSync { seq, latest: Arc::clone(&self.pkg.autostart_seq), port: Arc::clone(&self.pkg.autostart) }
+    }
+
+    /// 잠금 밖 OS 호출 결과의 안내 문구를 상태에 남긴다. 그 사이 더 새 요청이 들어왔으면 그 요청이 남긴다.
+    pub fn finish_autostart_sync(&mut self, sync: &AutostartSync, res: &Result<AutostartNotice, String>) {
+        if self.pkg.autostart_seq.load(Ordering::Acquire) != sync.seq {
+            return;
+        }
+        if let Ok(notice) = res {
+            self.set_autostart_notice(Some(notice.clone()));
+        }
     }
 
     /// 연결된 `Updater` 포트로 준비된 새 버전을 확인한다(1차 비패키지는 `NoopUpdater` → `Ok(None)`).
@@ -471,5 +515,41 @@ mod tests {
         assert!(err.is_err());
         assert_eq!(flushes.load(Ordering::SeqCst), 2);
         assert_eq!(svc.settings().str("update.inflight"), "");
+    }
+
+    #[test]
+    fn 자동_실행_반영은_잠금_밖에서_돌고_더_새_요청이_있으면_앞_요청은_건너뛴다() {
+        use std::sync::atomic::AtomicUsize;
+        struct CountingAutostart(Arc<AtomicUsize>);
+        impl AutostartControl for CountingAutostart {
+            fn set_enabled(&mut self, enabled: bool) -> Result<AutostartNotice, String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(evaluate_startup_task(enabled, StartupTaskState::DisabledByUser))
+            }
+        }
+        let (mut svc, _) = make_service(true);
+        let calls = Arc::new(AtomicUsize::new(0));
+        svc.set_autostart(Box::new(CountingAutostart(Arc::clone(&calls))));
+
+        // 켜기 요청 뒤 곧바로 끄기 요청 — 앞 요청은 OS를 부르지도, 안내를 남기지도 않는다
+        let on = svc.begin_autostart_sync();
+        let off = svc.begin_autostart_sync();
+        assert!(on.run(true).is_none(), "밀린 요청은 OS를 부르지 않는다");
+        let res = off.run(false).expect("최신 요청은 반영한다");
+        svc.finish_autostart_sync(&off, &res);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(svc.state().autostart_notice, None);
+
+        // 잠금 밖 손잡이는 서비스와 따로 다른 스레드에서 돈다
+        let on = svc.begin_autostart_sync();
+        let res = std::thread::spawn(move || {
+            let r = on.run(true).expect("최신 요청");
+            (on, r)
+        })
+        .join()
+        .unwrap();
+        svc.finish_autostart_sync(&res.0, &res.1);
+        assert_eq!(svc.state().autostart_notice.as_deref(), Some("Windows 시작 앱 설정에서 켜 주세요"));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }

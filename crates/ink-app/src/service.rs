@@ -19,6 +19,31 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+/// 스크롤 캡처 워커 스레드가 잠금 밖에서 한 스텝의 대상 준비·영역 캡처·휠 스크롤을 수행하기 위한 포트.
+pub trait ScrollStepPort: Send + 'static {
+    fn prepare_scroll_target(&mut self) -> Result<(), String>;
+    fn capture_region(&mut self, monitor: &ink_domain::geometry::Monitor, rect: ink_domain::geometry::PhysRect) -> Result<Vec<u8>, String>;
+    fn scroll_down(&mut self) -> Result<bool, String>;
+}
+
+/// 화면 포트 한 몸(`ScreenSource` + `MonitorProbe` — Windows `WindowsScreen`·맥 `MacScreen`)을 스크롤 워커 포트로 쓴다.
+/// 동기 경로(`ports.screen`·`ports.monitors`)와 같은 플랫폼 함수를 워커 스레드에서 부를 뿐이라 이어 붙인 픽셀이 같다.
+pub struct ScreenScrollPort<T>(pub T);
+
+impl<T: crate::ports::ScreenSource + crate::ports::MonitorProbe + 'static> ScrollStepPort for ScreenScrollPort<T> {
+    fn prepare_scroll_target(&mut self) -> Result<(), String> {
+        crate::ports::MonitorProbe::prepare_scroll_target(&self.0)
+    }
+
+    fn capture_region(&mut self, monitor: &ink_domain::geometry::Monitor, rect: ink_domain::geometry::PhysRect) -> Result<Vec<u8>, String> {
+        crate::ports::ScreenSource::capture_region(&mut self.0, monitor, rect)
+    }
+
+    fn scroll_down(&mut self) -> Result<bool, String> {
+        crate::ports::MonitorProbe::scroll_down(&self.0)
+    }
+}
+
 /// 진입 시간 표본을 몇 개까지 기억할지(M1 통계, n ≥ 100).
 const TIMING_KEEP: usize = 500;
 
@@ -1640,10 +1665,10 @@ impl InkService {
     /// 녹화 마이크 권한을 다시 읽는다(맥·Windows 공통, 권한 점검 마이크 줄).
     pub fn refresh_microphone(&mut self) -> crate::state::MicStatus {
         use crate::state::MicStatus;
-        let status = if !self.rec.recorder.mic_supported() {
+        let status = if !self.rec.recorder_mic_supported() {
             MicStatus::Unsupported
         } else {
-            match self.rec.recorder.mic_access() {
+            match self.rec.recorder_mic_access() {
                 crate::ports::MicAccess::Granted => MicStatus::Granted,
                 crate::ports::MicAccess::NotDetermined => MicStatus::NotDetermined,
                 crate::ports::MicAccess::Denied => MicStatus::Denied,
@@ -1653,11 +1678,19 @@ impl InkService {
         status
     }
 
+    /// 잠금 밖에서 조회한 마이크 권한 상태를 서비스 상태에 반영한다.
+    pub fn apply_microphone_status(&mut self, status: crate::state::MicStatus) {
+        if self.microphone != Some(status) {
+            self.microphone = Some(status);
+            self.emit_state();
+        }
+    }
+
     /// 권한 점검의 마이크 [허용 요청]: 아직 묻지 않았으면 OS 허용 창을 띄우고 true. 이미 정해졌으면 false
     /// (그때는 어댑터가 시스템 설정의 마이크 칸을 연다 — 거기서만 켤 수 있다).
     pub fn request_microphone_if_undetermined(&mut self) -> bool {
         if self.refresh_microphone() == crate::state::MicStatus::NotDetermined {
-            self.rec.recorder.request_mic_access();
+            self.rec.request_recorder_mic_access();
             return true;
         }
         false
@@ -3327,7 +3360,7 @@ impl InkService {
 
     pub fn has_active_session_or_recording(&self) -> bool {
         // 스크롤 캡처는 모드가 Idle인 채 커서·휠을 쥐고 있다 — 업데이트 재시작이 끼어들면 안 된다
-        self.mode != Mode::Idle || self.recording_active() || self.cap.scroll.is_some()
+        self.mode != Mode::Idle || self.recording_busy() || self.cap.scroll.is_some()
     }
 
     /// 업데이트 적용 직전 실행 실패 시 해제했던 전역 단축키와 훅 상태를 복원한다(`B-18`).
@@ -3592,6 +3625,20 @@ impl InkService {
         Ok(())
     }
 
+    /// 실행 취소 기록(`history`)을 건드리지 않고 내부 불리언 설정만 갱신·저장한다.
+    pub(crate) fn set_internal_bool_setting(&mut self, path: &str, value: bool) {
+        let val = Value::Bool(value);
+        if self.settings.get(path) == Some(&val) {
+            return;
+        }
+        let lang = self.lang();
+        if self.settings.set_for(path, &val, self.platform, lang).is_ok() {
+            if let Err(f) = self.save() {
+                log::warn!("internal setting save failed ({path}): {}", f.reason);
+            }
+        }
+    }
+
     /// 설정 구역 쓰기를 예약한다(개정 = 지금 `settings_revision`). 쓰기가 성공하면 저장 워커 스레드에서 바로
     /// 그 스냅숏을 "마지막으로 디스크에 성공한 값"으로 남겨 실패 롤백 기준으로 쓴다.
     pub(crate) fn enqueue_settings_save(&mut self, ack: Option<StoreAck>) {
@@ -3848,23 +3895,41 @@ impl InkService {
         self.emit_state();
     }
 
-    /// 녹화 파일부터 닫은 뒤 화면 모드와 임시·전역 단축키를 한 번만 정리한다.
-    pub fn shutdown(&mut self) {
-        if self.shutting_down { return; }
+    /// 녹화 마무리 예약과 모드·오버레이·핀 정리를 시작한다. 비동기 워커가 돌고 있으면 대기 핸들을 반환한다.
+    pub fn begin_shutdown(&mut self) -> Option<crate::record::RecordWaiter> {
+        if self.shutting_down {
+            return self.record_waiter();
+        }
         self.shutting_down = true;
         self.stop_recording();
+        self.cancel_scroll_capture();
         self.end_zoom();
         self.end_draw_for_switch();
         self.end_capture_quiet();
         self.cancel_delay_quiet();
         self.clear_discarded_capture();
         self.unpin_all(false);
+        self.record_waiter()
+    }
+
+    /// 비동기 녹화 마무리 결과를 반영한 뒤 전역 단축키를 모두 해제한다.
+    pub fn complete_shutdown(&mut self) {
+        self.poll_record_worker();
         for accel in std::mem::take(&mut self.registered).into_values() {
             self.ports.hotkeys.unregister(&accel);
         }
     }
 
+    /// 녹화 파일부터 닫은 뒤 화면 모드와 임시·전역 단축키를 한 번만 정리한다.
+    pub fn shutdown(&mut self) {
+        if let Some(waiter) = self.begin_shutdown() {
+            waiter.wait_timeout(std::time::Duration::from_millis(4500));
+        }
+        self.complete_shutdown();
+    }
+
     pub fn set_tick_waker(&mut self, wake: std::sync::mpsc::SyncSender<()>) {
+        self.rec.set_tick_waker(wake.clone());
         self.tick_wake = Some(wake);
     }
 

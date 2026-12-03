@@ -289,6 +289,9 @@ struct Sink {
     sync: Mutex<SyncTimeline>,
     started: AtomicBool,
     frames: AtomicU64,
+    bytes: AtomicU64,
+    temp_path: PathBuf,
+    last_bytes_poll: Mutex<Option<Instant>>,
     t0: Mutex<Option<Instant>>,
     /// 스트림이 스스로 멈춘 까닭(창 닫힘 등)
     failure: Mutex<Option<String>>,
@@ -303,6 +306,24 @@ struct Sink {
 }
 
 impl Sink {
+    fn poll_bytes(&self, force: bool) {
+        let should_poll = {
+            let mut last = self.last_bytes_poll.lock().unwrap_or_else(|e| e.into_inner());
+            let now = Instant::now();
+            if force || last.map_or(true, |t| now.duration_since(t) >= Duration::from_secs(1)) {
+                *last = Some(now);
+                true
+            } else {
+                false
+            }
+        };
+        if should_poll {
+            if let Ok(m) = std::fs::metadata(&self.temp_path) {
+                self.bytes.store(m.len(), Ordering::Relaxed);
+            }
+        }
+    }
+
     /// 완전한 화면 프레임 하나를 작성기에 넣는다(표본 큐에서).
     fn on_frame(&self, buf: &CMSampleBuffer) {
         if self.stopped.load(Ordering::Acquire) {
@@ -349,6 +370,7 @@ impl Sink {
                 self.frames.fetch_add(1, Ordering::Relaxed);
                 // 화면 하나(IOSurface)만 붙잡는다 — 큐 깊이 6이라 SCK가 모자라지 않는다
                 *self.last_frame.lock().unwrap_or_else(|e| e.into_inner()) = Some(Hold(CFRetained::retain(NonNull::from(sample))));
+                self.poll_bytes(false);
             }
         }
     }
@@ -387,8 +409,8 @@ impl Sink {
                 return;
             }
             let input = &audio_input.0;
-            if input.isReadyForMoreMediaData() {
-                let _ = input.appendSampleBuffer(sample);
+            if input.isReadyForMoreMediaData() && input.appendSampleBuffer(sample) {
+                self.poll_bytes(false);
             }
         }
     }
@@ -553,16 +575,23 @@ fn list_audio_inputs() -> Vec<(String, String)> {
     // SAFETY: AVFoundation 정적 장치 유형 + AVCaptureDeviceDiscoverySession 공개 클래스 메서드.
     unsafe {
         let types: Retained<NSArray<NSString>> = NSArray::from_slice(&[AVCaptureDeviceTypeMicrophone, AVCaptureDeviceTypeExternal]);
-        let session: Retained<AnyObject> = msg_send![
+        let session: Option<Retained<AnyObject>> = msg_send![
             cls,
             discoverySessionWithDeviceTypes: &*types,
             mediaType: media,
             position: 0isize
         ];
-        let devices: Retained<NSArray<AnyObject>> = msg_send![&*session, devices];
+        let Some(session) = session else {
+            return Vec::new();
+        };
+        let devices: Option<Retained<NSArray<AnyObject>>> = msg_send![&*session, devices];
+        let Some(devices) = devices else {
+            return Vec::new();
+        };
         for dev in devices.iter() {
-            let uid: Retained<NSString> = msg_send![&*dev, uniqueID];
-            let name: Retained<NSString> = msg_send![&*dev, localizedName];
+            let uid: Option<Retained<NSString>> = msg_send![&*dev, uniqueID];
+            let name: Option<Retained<NSString>> = msg_send![&*dev, localizedName];
+            let (Some(uid), Some(name)) = (uid, name) else { continue };
             let id = uid.to_string();
             let label = name.to_string();
             if !id.is_empty() && !label.is_empty() && seen.insert(id.clone()) {
@@ -571,6 +600,20 @@ fn list_audio_inputs() -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// 현재 macOS 버전이 SCK 마이크 캡처를 지원하는지 반환한다.
+pub fn mic_supported() -> bool {
+    os_supports_sck_mic(os_major_version())
+}
+
+/// 전역 잠금 밖에서 마이크 입력 장치 목록을 직접 조회한다.
+pub fn audio_inputs() -> Vec<(String, String)> {
+    if mic_supported() {
+        list_audio_inputs()
+    } else {
+        Vec::new()
+    }
 }
 
 /// 요청한 마이크 설정을 실제 캡처 설정으로 확인한다.
@@ -953,6 +996,9 @@ impl Recorder for MacRecorder {
                 sync: Mutex::new(SyncTimeline::default()),
                 started: AtomicBool::new(false),
                 frames: AtomicU64::new(0),
+                bytes: AtomicU64::new(0),
+                temp_path: opts.temp_path.clone(),
+                last_bytes_poll: Mutex::new(None),
                 t0: Mutex::new(None),
                 failure: Mutex::new(None),
                 window_target: matches!(opts.target, RecTarget::Window { .. }),
@@ -1069,7 +1115,7 @@ impl Recorder for MacRecorder {
     fn stats(&self) -> RecStats {
         let Some(l) = &self.live else { return RecStats::default() };
         let elapsed_ms = l.sink.t0.lock().unwrap_or_else(|e| e.into_inner()).map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
-        let bytes = std::fs::metadata(&l.temp).map(|m| m.len()).unwrap_or(0);
+        let bytes = l.sink.bytes.load(Ordering::Relaxed);
         RecStats { elapsed_ms, bytes, frames: l.sink.frames.load(Ordering::Relaxed), width: l.width, height: l.height }
     }
 
@@ -1149,12 +1195,18 @@ fn mp4_kinds(path: &Path) -> Vec<[u8; 4]> {
 
 /// 임시 폴더의 `rec-*.mp4`(지금 녹화 중인 것 빼고).
 pub fn scan_leftovers(dir: &Path, active: Option<&Path>) -> Vec<Leftover> {
+    let excluded: Vec<PathBuf> = active.map(|p| vec![p.to_path_buf()]).unwrap_or_default();
+    scan_leftovers_excluding(dir, &excluded)
+}
+
+/// 임시 폴더의 `rec-*.mp4` 중 `excluded`에 포함된 경로를 빼고 반환한다.
+pub fn scan_leftovers_excluding(dir: &Path, excluded: &[PathBuf]) -> Vec<Leftover> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut out: Vec<Leftover> = entries
         .filter_map(|e| e.ok())
         .filter(|e| e.file_name().to_str().and_then(recording::parse_temp_name).is_some())
         .map(|e| e.path())
-        .filter(|p| Some(p.as_path()) != active)
+        .filter(|p| !excluded.iter().any(|ex| ex == p))
         .map(|p| {
             let bytes = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
             let playable = recording::mp4_playable(&mp4_kinds(&p));
@@ -1425,6 +1477,53 @@ mod tests {
         });
         assert!(exc_res.is_err());
         assert!(!exc_temp.exists(), "ObjC 예외 시 임시 파일이 정리되어야 함");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_leftovers_excluding는_진행중_파일을_제외하고_원자_바이트를_갱신한다() {
+        let dir = std::env::temp_dir().join(format!("shookshok-leftover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let active = dir.join("rec-100.mp4");
+        let leftover = dir.join("rec-101.mp4");
+        std::fs::write(&active, b"active-data").unwrap();
+        std::fs::write(&leftover, b"leftover-data-123").unwrap();
+
+        let found = scan_leftovers_excluding(&dir, std::slice::from_ref(&active));
+        assert_eq!(found.len(), 1);
+        assert_eq!(PathBuf::from(&found[0].path), leftover);
+        assert_eq!(found[0].bytes, 17);
+
+        let pair = writer_for(&dir.join("rec-102.mp4"), 320, 240, 30, 1_000_000, false).unwrap();
+        let sink = Sink {
+            writer: Hold(pair.writer),
+            input: Hold(pair.video),
+            audio_input: None,
+            sync: Mutex::new(SyncTimeline::default()),
+            started: AtomicBool::new(false),
+            frames: AtomicU64::new(0),
+            bytes: AtomicU64::new(0),
+            temp_path: active.clone(),
+            last_bytes_poll: Mutex::new(None),
+            t0: Mutex::new(None),
+            failure: Mutex::new(None),
+            window_target: false,
+            last_frame: Mutex::new(None),
+            frame_ns: 33_333_333,
+            stopped: AtomicBool::new(false),
+            writer_lock: Mutex::new(()),
+        };
+        assert_eq!(sink.bytes.load(Ordering::Relaxed), 0);
+        sink.poll_bytes(false);
+        assert_eq!(sink.bytes.load(Ordering::Relaxed), 11);
+        // 1초 안 재호출 시 파일 크기가 커져도 디스크 stat을 건너뛰어 캐시 값을 유지한다
+        std::fs::write(&active, b"active-data-grown").unwrap();
+        sink.poll_bytes(false);
+        assert_eq!(sink.bytes.load(Ordering::Relaxed), 11);
+        sink.poll_bytes(true);
+        assert_eq!(sink.bytes.load(Ordering::Relaxed), 17);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

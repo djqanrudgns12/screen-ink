@@ -4,15 +4,20 @@
 //! `start_scroll_capture`(오버레이를 닫고 커서를 영역 가운데로) → 준비(`prepare_scroll_target`: 대상 창을 앞으로·권한 확인)
 //! → 단계마다 [화면 찍기 → 이전 프레임과 겹침 찾기 → 이어 붙이기 → 휠 한 칸] → 끝(바닥 도달·완료 키·섬 [완료]·상한)
 //! 또는 취소(Esc·섬 [취소]·다른 모드 시작·잠금). 환경이 바뀌어 끊기면(보안 화면·모니터 배치·대상 창 바뀜) 이어 붙인 부분까지 결과로 낸다.
+//!
+//! `ScrollStepPort`가 연결된 경우(`set_scroll_port`), 대상 준비·영역 캡처·매칭·휠 스크롤을
+//! 전용 워커 스레드(`shookshok-scroll-worker`)에서 실행해 `Ink.lock()` 보유를 줄이고 섬 `[취소]` 즉시 반응을 보장한다.
 
 use crate::ports::NO_ACCESSIBILITY_PERMISSION;
-use crate::service::{InkService, ACTION_PERM_AX};
+use crate::service::{InkService, ScrollStepPort, ACTION_PERM_AX};
 use crate::state::{CaptureToastSource, IslandEvent, IslandHint, IslandKind};
 use ink_domain::geometry::{Monitor, MonitorLayout, PhysPoint, PhysRect};
 use ink_domain::image::{self, ScrollMatch};
 use ink_domain::settings::ExcludedApp;
 use ink_domain::shortcuts::{spoken_for, Platform};
 use ink_domain::snapshot::{filter_windows_with_surfaces, CaptureKind, WindowInfo};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 
 /// 한 장 캡처(모든 모니터·자유형)의 픽셀 상한 — BGRA 256 MB.
 const MAX_CAPTURE_PIXELS: i64 = 64_000_000;
@@ -102,6 +107,169 @@ impl ScrollStitcher {
     }
 }
 
+enum ScrollJob {
+    Prepare {
+        gen: u64,
+        cancel: Arc<AtomicBool>,
+    },
+    Step {
+        gen: u64,
+        monitor: Monitor,
+        rect: PhysRect,
+        stitcher: ScrollStitcher,
+        skipped: bool,
+        steps: u32,
+        cancel: Arc<AtomicBool>,
+        finish: Arc<AtomicBool>,
+    },
+}
+
+enum ScrollStepResult {
+    Cancelled,
+    CaptureError(String),
+    Done {
+        frame_outcome: ScrollFrameOutcome,
+        scroll_res: Option<Result<bool, String>>,
+    },
+}
+
+enum ScrollDone {
+    Prepared {
+        gen: u64,
+        result: Result<(), String>,
+    },
+    Step {
+        gen: u64,
+        stitcher: ScrollStitcher,
+        outcome: ScrollStepResult,
+    },
+}
+
+pub(crate) struct ScrollWorker {
+    job_tx: Option<mpsc::Sender<ScrollJob>>,
+    done_rx: mpsc::Receiver<ScrollDone>,
+    pending: usize,
+    next_gen: u64,
+    done_count: Arc<Mutex<u64>>,
+    consumed_count: u64,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ScrollWorker {
+    /// 워커 스레드를 띄운다. 스레드를 만들지 못하면 `None` — 호출 쪽은 기존 동기 경로를 쓴다.
+    fn start(
+        mut port: Box<dyn ScrollStepPort>,
+        tick_wake: Arc<Mutex<Option<mpsc::SyncSender<()>>>>,
+    ) -> Option<Self> {
+        let (job_tx, job_rx) = mpsc::channel::<ScrollJob>();
+        let (done_tx, done_rx) = mpsc::channel::<ScrollDone>();
+        let done_count = Arc::new(Mutex::new(0u64));
+        let done_count_bg = done_count.clone();
+        let thread = std::thread::Builder::new()
+            .name("shookshok-scroll-worker".into())
+            .spawn(move || {
+                while let Ok(job) = job_rx.recv() {
+                    let done = match job {
+                        ScrollJob::Prepare { gen, cancel } => {
+                            let result = if cancel.load(Ordering::Acquire) {
+                                Ok(())
+                            } else {
+                                port.prepare_scroll_target()
+                            };
+                            ScrollDone::Prepared { gen, result }
+                        }
+                        ScrollJob::Step {
+                            gen,
+                            monitor,
+                            rect,
+                            mut stitcher,
+                            skipped,
+                            steps,
+                            cancel,
+                            finish,
+                        } => {
+                            let outcome = if cancel.load(Ordering::Acquire) {
+                                ScrollStepResult::Cancelled
+                            } else {
+                                match port.capture_region(&monitor, rect) {
+                                    Err(e) => ScrollStepResult::CaptureError(e),
+                                    Ok(pixels) => {
+                                        if cancel.load(Ordering::Acquire) {
+                                            ScrollStepResult::Cancelled
+                                        } else {
+                                            let frame_outcome = stitcher.push_frame(pixels, skipped);
+                                            let can_continue = matches!(
+                                                frame_outcome,
+                                                ScrollFrameOutcome::Initial { .. }
+                                                    | ScrollFrameOutcome::Stitched { .. }
+                                                    | ScrollFrameOutcome::Unchanged { .. }
+                                            );
+                                            let scroll_res = if can_continue
+                                                && steps < MAX_SCROLL_STEPS
+                                                && !cancel.load(Ordering::Acquire)
+                                                && !finish.load(Ordering::Acquire)
+                                            {
+                                                Some(port.scroll_down())
+                                            } else {
+                                                None
+                                            };
+                                            ScrollStepResult::Done { frame_outcome, scroll_res }
+                                        }
+                                    }
+                                }
+                            };
+                            ScrollDone::Step { gen, stitcher, outcome }
+                        }
+                    };
+                    let _ = done_tx.send(done);
+                    {
+                        let mut c = done_count_bg.lock().unwrap_or_else(|e| e.into_inner());
+                        *c = c.saturating_add(1);
+                    }
+                    if let Some(wake) = tick_wake.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                        let _ = wake.try_send(());
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self {
+            job_tx: Some(job_tx),
+            done_rx,
+            pending: 0,
+            next_gen: 0,
+            done_count,
+            consumed_count: 0,
+            thread: Some(thread),
+        })
+    }
+
+    fn alloc_gen(&mut self) -> u64 {
+        self.next_gen = self.next_gen.saturating_add(1);
+        self.next_gen
+    }
+
+    /// 작업을 넘긴다. 워커가 사라져 받지 못하면 작업을 그대로 돌려준다(호출 쪽이 동기 경로로 되돌린다).
+    fn enqueue(&mut self, job: ScrollJob) -> Result<(), Box<ScrollJob>> {
+        let Some(tx) = &self.job_tx else { return Err(Box::new(job)) };
+        match tx.send(job) {
+            Ok(()) => {
+                self.pending += 1;
+                Ok(())
+            }
+            Err(mpsc::SendError(job)) => Err(Box::new(job)),
+        }
+    }
+}
+
+impl Drop for ScrollWorker {
+    fn drop(&mut self) {
+        self.job_tx.take();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum RepeatTarget {
     Desktop,
@@ -128,6 +296,7 @@ pub(crate) enum RepeatTarget {
 }
 
 pub(crate) struct ScrollSession {
+    gen: u64,
     rect: PhysRect,
     monitor: Monitor,
     layout: String,
@@ -137,15 +306,66 @@ pub(crate) struct ScrollSession {
     due_ms: u64,
     /// 대상 창 준비(`prepare_scroll_target`)를 마쳤는지 — 오버레이가 완전히 사라진 다음 틱에 한다.
     armed: bool,
+    in_flight: bool,
+    cancel: Arc<AtomicBool>,
+    finish: Arc<AtomicBool>,
+    pending_finish: Option<bool>,
     steps: u32,
     /// 직전 단계에서 휠을 건너뛰었는지(그 다음 프레임이 같아도 "바닥 도달"로 세지 않는다).
     skipped: bool,
     skips: u8,
     paused_since: Option<u64>,
-    stitcher: ScrollStitcher,
+    stitcher: Option<ScrollStitcher>,
 }
 
 impl InkService {
+    /// 스크롤 캡처 스텝·매칭을 잠금 밖 워커 스레드로 오프로드할 포트를 연결한다.
+    /// 워커 스레드를 띄우지 못하면 `false`이고 기존 동기 경로(`ports.screen`·`ports.monitors`)를 그대로 쓴다.
+    pub fn set_scroll_port(&mut self, port: Box<dyn ScrollStepPort>) -> bool {
+        let wake = self.rec.share_tick_wake();
+        self.rec.scroll_worker = ScrollWorker::start(port, wake);
+        self.rec.scroll_worker.is_some()
+    }
+
+    /// 스크롤 워커가 작업을 받지 못하면(스레드가 사라짐) 워커를 떼고 이 세션을 동기 경로로 잇는다.
+    /// 단계 작업이 쥐고 가던 이어 붙이기 상태는 돌려받아 그대로 이어 쓴다.
+    fn submit_scroll_job(&mut self, mut session: ScrollSession, job: ScrollJob) {
+        let sent = match self.rec.scroll_worker.as_mut() {
+            Some(w) => w.enqueue(job),
+            None => Err(Box::new(job)),
+        };
+        match sent {
+            Ok(()) => session.in_flight = true,
+            Err(job) => {
+                log::warn!("scroll worker unavailable; falling back to the synchronous path");
+                self.rec.scroll_worker = None;
+                session.in_flight = false;
+                if let ScrollJob::Step { stitcher, .. } = *job {
+                    session.stitcher = Some(stitcher);
+                }
+            }
+        }
+        self.cap.scroll = Some(session);
+    }
+
+    /// 진행 중인 스크롤 워커 작업이 있는지(시험 폴링용).
+    pub fn has_pending_scroll_work(&self) -> bool {
+        self.rec.scroll_worker.as_ref().is_some_and(|w| w.pending > 0)
+    }
+
+    /// 완료되어 메인 스레드 커밋을 기다리는 스크롤 워커 결과가 있는지(`next_tick_delay` 연동용).
+    pub fn has_ready_scroll_work(&self) -> bool {
+        self.rec.scroll_worker.as_ref().is_some_and(|w| {
+            let done = *w.done_count.lock().unwrap_or_else(|e| e.into_inner());
+            done > w.consumed_count
+        })
+    }
+
+    /// 녹화 또는 스크롤 워커에서 메인 스레드 반영을 기다리는 완료 결과가 있는지.
+    pub fn has_ready_async_work(&self) -> bool {
+        self.has_ready_record_work() || self.has_ready_scroll_work()
+    }
+
     pub(crate) fn fixed_capture_size(&self) -> (i32, i32) {
         let size = |path, default| self.settings.get(path).and_then(|v| v.as_i64()).unwrap_or(default).clamp(1, 8192) as i32;
         (size("capture.fixedWidth", 640), size("capture.fixedHeight", 480))
@@ -318,7 +538,9 @@ impl InkService {
         }
         self.cancel_delay_quiet();
         let step_hint = self.ports.monitors.scroll_step_px(&monitor);
+        let gen = self.rec.scroll_worker.as_mut().map_or(0, ScrollWorker::alloc_gen);
         self.cap.scroll = Some(ScrollSession {
+            gen,
             rect,
             monitor,
             layout: layout.fingerprint(),
@@ -327,11 +549,15 @@ impl InkService {
             cursor,
             due_ms: self.clock_ms() + SCROLL_SETTLE_MS,
             armed: false,
+            in_flight: false,
+            cancel: Arc::new(AtomicBool::new(false)),
+            finish: Arc::new(AtomicBool::new(false)),
+            pending_finish: None,
             steps: 0,
             skipped: false,
             skips: 0,
             paused_since: None,
-            stitcher: ScrollStitcher::with_step_hint(rect.w as u32, rect.h as u32, step_hint),
+            stitcher: Some(ScrollStitcher::with_step_hint(rect.w as u32, rect.h as u32, step_hint)),
         });
         // 스크롤하는 동안에는 고르기 화면이 없어 Esc가 오지 않는다 — 지연 캡처처럼 전역으로 잠시 빌린다
         self.hold_cancel_esc();
@@ -364,7 +590,139 @@ impl InkService {
         ev
     }
 
+    fn poll_scroll_worker(&mut self, now: u64) {
+        let mut drained = Vec::new();
+        if let Some(w) = self.rec.scroll_worker.as_mut() {
+            while let Ok(done) = w.done_rx.try_recv() {
+                drained.push(done);
+            }
+            let n = drained.len();
+            if n > 0 {
+                w.pending = w.pending.saturating_sub(n);
+                w.consumed_count = w.consumed_count.saturating_add(n as u64);
+            }
+        }
+        for done in drained {
+            match done {
+                ScrollDone::Prepared { gen, result } => {
+                    let Some(mut session) = self.cap.scroll.take() else { continue };
+                    if session.gen != gen || session.cancel.load(Ordering::Acquire) {
+                        self.cap.scroll = Some(session);
+                        continue;
+                    }
+                    session.in_flight = false;
+                    if let Some(incomplete) = session.pending_finish.take() {
+                        self.deliver_scroll(session, incomplete);
+                        continue;
+                    }
+                    match result {
+                        Ok(()) => {
+                            session.armed = true;
+                            session.due_ms = now.max(self.clock_ms()) + SCROLL_SETTLE_MS;
+                            self.cap.scroll = Some(session);
+                        }
+                        Err(e) => {
+                            log::info!("scroll capture target: {e}");
+                            self.close_scroll(&session);
+                            let ev = if e.starts_with(NO_ACCESSIBILITY_PERMISSION) {
+                                self.scroll_permission_island()
+                            } else {
+                                IslandEvent::new(IslandKind::Info, self.t("island.capture.scrollNoTarget"))
+                            };
+                            self.island(ev);
+                        }
+                    }
+                }
+                ScrollDone::Step { gen, stitcher, outcome } => {
+                    let Some(mut session) = self.cap.scroll.take() else { continue };
+                    if session.gen != gen || session.cancel.load(Ordering::Acquire) {
+                        self.cap.scroll = Some(session);
+                        continue;
+                    }
+                    session.stitcher = Some(stitcher);
+                    session.in_flight = false;
+                    match outcome {
+                        ScrollStepResult::Cancelled => {
+                            self.cap.scroll = Some(session);
+                        }
+                        ScrollStepResult::CaptureError(e) => {
+                            let h = session.stitcher.as_ref().map_or(0, ScrollStitcher::height);
+                            if e.starts_with(crate::ports::NO_SCREEN_PERMISSION) && h <= session.rect.h as u32 {
+                                log::warn!("scroll capture screen permission missing: {e}");
+                                self.close_scroll(&session);
+                                self.island(self.no_screen_permission_island());
+                            } else {
+                                log::info!("scroll capture stopped: region capture failed after {} steps: {e}", session.steps);
+                                self.deliver_scroll(session, true);
+                            }
+                        }
+                        ScrollStepResult::Done { frame_outcome, scroll_res } => {
+                            log::debug!("scroll capture step {}: {:?}", session.steps, frame_outcome);
+                            match frame_outcome {
+                                ScrollFrameOutcome::Initial { .. } | ScrollFrameOutcome::Stitched { .. } | ScrollFrameOutcome::Unchanged { .. } => {}
+                                ScrollFrameOutcome::ReachedBottom => {
+                                    self.deliver_scroll(session, false);
+                                    continue;
+                                }
+                                ScrollFrameOutcome::HitLimit | ScrollFrameOutcome::NoMatch => {
+                                    log::info!("scroll capture stopped: {frame_outcome:?} after {} steps", session.steps);
+                                    self.deliver_scroll(session, true);
+                                    continue;
+                                }
+                            }
+                            if let Some(incomplete) = session.pending_finish.take() {
+                                self.deliver_scroll(session, incomplete);
+                                continue;
+                            }
+                            if session.steps >= MAX_SCROLL_STEPS {
+                                self.deliver_scroll(session, true);
+                                continue;
+                            }
+                            match scroll_res {
+                                Some(Ok(true)) => {
+                                    session.steps += 1;
+                                    session.skipped = false;
+                                    session.skips = 0;
+                                    session.due_ms = now.max(self.clock_ms()) + SCROLL_SETTLE_MS;
+                                    self.cap.scroll = Some(session);
+                                }
+                                Some(Ok(false)) => {
+                                    session.skipped = true;
+                                    session.skips += 1;
+                                    if session.skips >= MAX_SCROLL_SKIPS {
+                                        self.deliver_scroll(session, false);
+                                    } else {
+                                        session.due_ms = now.max(self.clock_ms()) + SCROLL_SETTLE_MS;
+                                        self.cap.scroll = Some(session);
+                                    }
+                                }
+                                Some(Err(e)) => {
+                                    log::info!("scroll capture stopped: {e}");
+                                    let h = session.stitcher.as_ref().map_or(0, ScrollStitcher::height);
+                                    if e.starts_with(NO_ACCESSIBILITY_PERMISSION) && h <= session.rect.h as u32 {
+                                        self.close_scroll(&session);
+                                        self.island(self.scroll_permission_island());
+                                    } else {
+                                        self.deliver_scroll(session, true);
+                                    }
+                                }
+                                None => {
+                                    let incomplete = !session.finish.load(Ordering::Acquire);
+                                    self.deliver_scroll(session, incomplete);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn tick_scroll_capture(&mut self, now: u64) {
+        self.poll_scroll_worker(now);
+        if self.cap.scroll.as_ref().is_some_and(|s| s.in_flight) {
+            return;
+        }
         if !self.cap.scroll.as_ref().is_some_and(|s| now >= s.due_ms) {
             return;
         }
@@ -392,6 +750,36 @@ impl InkService {
             return;
         }
         session.paused_since = None;
+
+        // 비동기 스크롤 워커 경로
+        if self.rec.scroll_worker.is_some() {
+            if !session.armed {
+                let job = ScrollJob::Prepare {
+                    gen: session.gen,
+                    cancel: session.cancel.clone(),
+                };
+                self.submit_scroll_job(session, job);
+                return;
+            }
+            let Some(stitcher) = session.stitcher.take() else {
+                self.deliver_scroll(session, true);
+                return;
+            };
+            let job = ScrollJob::Step {
+                gen: session.gen,
+                monitor: session.monitor.clone(),
+                rect: session.rect,
+                stitcher,
+                skipped: session.skipped,
+                steps: session.steps,
+                cancel: session.cancel.clone(),
+                finish: session.finish.clone(),
+            };
+            self.submit_scroll_job(session, job);
+            return;
+        }
+
+        // 동기 경로(워커 포트 미연결 시험 호환)
         if !session.armed {
             match self.ports.monitors.prepare_scroll_target() {
                 Ok(()) => {
@@ -414,7 +802,7 @@ impl InkService {
         }
         let pixels = match self.ports.screen.capture_region(&session.monitor, session.rect) {
             Ok(px) => px,
-            Err(e) if e.starts_with(crate::ports::NO_SCREEN_PERMISSION) && session.stitcher.height() <= session.rect.h as u32 => {
+            Err(e) if e.starts_with(crate::ports::NO_SCREEN_PERMISSION) && session.stitcher.as_ref().map_or(0, ScrollStitcher::height) <= session.rect.h as u32 => {
                 log::warn!("scroll capture screen permission missing: {e}");
                 self.close_scroll(&session);
                 self.island(self.no_screen_permission_island());
@@ -426,7 +814,11 @@ impl InkService {
                 return;
             }
         };
-        let outcome = session.stitcher.push_frame(pixels, session.skipped);
+        let Some(stitcher) = session.stitcher.as_mut() else {
+            self.deliver_scroll(session, true);
+            return;
+        };
+        let outcome = stitcher.push_frame(pixels, session.skipped);
         // 실기 진단(SCREEN_INK_LOG=debug): 단계마다 고른 오프셋·고정 띠·누적 높이
         log::debug!("scroll capture step {}: {:?}", session.steps, outcome);
         match outcome {
@@ -461,7 +853,8 @@ impl InkService {
             }
             Err(e) => {
                 log::info!("scroll capture stopped: {e}");
-                if e.starts_with(NO_ACCESSIBILITY_PERMISSION) && session.stitcher.height() <= session.rect.h as u32 {
+                let h = session.stitcher.as_ref().map_or(0, ScrollStitcher::height);
+                if e.starts_with(NO_ACCESSIBILITY_PERMISSION) && h <= session.rect.h as u32 {
                     self.close_scroll(&session);
                     self.island(self.scroll_permission_island());
                 } else {
@@ -477,21 +870,29 @@ impl InkService {
     /// 스크롤 캡처를 버린다(Esc·섬 [취소]·다른 모드 시작·잠금). 없으면 아무 일도 없다.
     pub fn cancel_scroll_capture(&mut self) {
         if let Some(session) = self.cap.scroll.take() {
+            session.cancel.store(true, Ordering::Release);
             self.close_scroll(&session);
         }
     }
 
     /// 지금까지 이어 붙인 부분으로 끝낸다(완료 단축키·섬 [완료]).
     pub fn finish_scroll_capture(&mut self) {
-        if let Some(session) = self.cap.scroll.take() {
-            self.deliver_scroll(session, false);
-        }
+        self.finish_scroll_with(false);
     }
 
     /// 모니터 배치가 바뀌는 등 중간에 끊겼다 — 이어 붙인 부분까지 결과로 낸다.
     pub(crate) fn interrupt_scroll_capture(&mut self) {
-        if let Some(session) = self.cap.scroll.take() {
-            self.deliver_scroll(session, true);
+        self.finish_scroll_with(true);
+    }
+
+    fn finish_scroll_with(&mut self, incomplete: bool) {
+        let Some(mut session) = self.cap.scroll.take() else { return };
+        if session.in_flight || session.stitcher.is_none() {
+            session.finish.store(true, Ordering::Release);
+            session.pending_finish = Some(incomplete);
+            self.cap.scroll = Some(session);
+        } else {
+            self.deliver_scroll(session, incomplete);
         }
     }
 
@@ -505,15 +906,19 @@ impl InkService {
         self.island(IslandEvent::new(IslandKind::End, ""));
     }
 
-    fn deliver_scroll(&mut self, session: ScrollSession, incomplete: bool) {
+    fn deliver_scroll(&mut self, mut session: ScrollSession, incomplete: bool) {
         self.close_scroll(&session);
         let w = session.rect.w as u32;
-        let h = session.stitcher.height();
+        let Some(stitcher) = session.stitcher.take() else {
+            self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.scrollNoMovement")));
+            return;
+        };
+        let h = stitcher.height();
         if h <= session.rect.h as u32 {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.scrollNoMovement")));
             return;
         }
-        let image = session.stitcher.into_image();
+        let image = stitcher.into_image();
         self.cap.repeat = Some(RepeatTarget::Scroll { rect: session.rect, layout: session.layout });
         // 결과 높이는 영역보다 크다. rect는 배율·모니터 판정용(영역 위치)으로만 쓴다 — 판서로 넘기기는 없다.
         self.deliver_rect(
