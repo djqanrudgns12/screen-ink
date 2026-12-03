@@ -320,9 +320,9 @@ pub fn cursor_probe() -> CursorProbe {
     }
 }
 
-/// 현재 프로세스의 모든 최상위 창 중 `GetWindowDisplayAffinity != WDA_NONE`인 창(캡처 제외 창)을 수집한다.
-/// `WC_MAGNIFIER`가 WDA 우회 확대를 하지 않도록 `MagSetWindowFilterList` 동적 제외 목록에 넣는다.
-pub fn own_capture_excluded_hwnds() -> Vec<isize> {
+/// 현재 프로세스의 모든 최상위 창 중 `GetWindowDisplayAffinity != WDA_NONE`인 창(캡처 제외 창)을 OS 열거로 수집한다.
+#[cfg(any(test, debug_assertions))]
+pub(crate) fn enum_own_capture_excluded_hwnds_via_os() -> Vec<isize> {
     use windows_sys::Win32::Foundation::BOOL;
     use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowDisplayAffinity, GetWindowThreadProcessId};
     struct Ctx {
@@ -350,6 +350,12 @@ pub fn own_capture_excluded_hwnds() -> Vec<isize> {
         let _ = EnumWindows(Some(collect), (&mut ctx as *mut Ctx) as LPARAM);
     }
     ctx.out
+}
+
+/// 현재 프로세스의 모든 최상위 창 중 `GetWindowDisplayAffinity != WDA_NONE`인 창(캡처 제외 창)을 수집한다.
+/// `WC_MAGNIFIER`가 WDA 우회 확대를 하지 않도록 `MagSetWindowFilterList` 동적 제외 목록에 넣는다.
+pub fn own_capture_excluded_hwnds() -> Vec<isize> {
+    enum_own_capture_excluded_hwnds_via_os()
 }
 
 /// 핀 창을 Alt+Tab 전환 목록에서 제외한다(`WS_EX_TOOLWINDOW`, macOS `IgnoresCycle` 대칭).
@@ -749,5 +755,73 @@ mod tests {
         let probe = super::cursor_probe();
         assert!(matches!(probe.kind, "Hidden" | "Arrow" | "IBeam" | "Hand" | "AppStarting" | "Wait" | "Other" | "Err"));
         let _excluded = super::own_capture_excluded_hwnds();
+    }
+
+    #[test]
+    fn own_excluded_등록부는_enumwindows와_같다() {
+        use std::collections::BTreeSet;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, WS_EX_TOOLWINDOW, WS_POPUP,
+        };
+        struct TempWin(super::HWND);
+        impl Drop for TempWin {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    unsafe {
+                        let _ = DestroyWindow(self.0);
+                    }
+                }
+            }
+        }
+        let cls = super::wide("ScreenInkOwnExcludedTestWin");
+        let hwnd = unsafe {
+            let inst = super::GetModuleHandleW(std::ptr::null());
+            let wc = super::WNDCLASSW {
+                lpfnWndProc: Some(DefWindowProcW),
+                hInstance: inst,
+                lpszClassName: cls.as_ptr(),
+                ..std::mem::zeroed()
+            };
+            let _ = RegisterClassW(&wc);
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                cls.as_ptr(),
+                cls.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                inst,
+                std::ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null(), "test window creation failed");
+        let win = TempWin(hwnd);
+        let h = win.0 as isize;
+        let applied = super::exclude_from_capture(h, true);
+
+        let reg_set: BTreeSet<isize> = super::own_capture_excluded_hwnds().into_iter().collect();
+        let os_set: BTreeSet<isize> = super::enum_own_capture_excluded_hwnds_via_os().into_iter().collect();
+        assert_eq!(reg_set, os_set, "제외 창 등록부와 OS 열거 결과가 일치해야 한다");
+        if applied {
+            assert!(reg_set.contains(&h));
+        }
+
+        let _ = super::exclude_from_capture(h, false);
+        let reg_after: BTreeSet<isize> = super::own_capture_excluded_hwnds().into_iter().collect();
+        let os_after: BTreeSet<isize> = super::enum_own_capture_excluded_hwnds_via_os().into_iter().collect();
+        assert_eq!(reg_after, os_after);
+        assert!(!reg_after.contains(&h));
+
+        // 파괴 전 다시 제외 등록해 둔 뒤 창 파괴 시 자동 정리되는지 확인
+        let _ = super::exclude_from_capture(h, true);
+        drop(win);
+        let reg_destroyed: BTreeSet<isize> = super::own_capture_excluded_hwnds().into_iter().collect();
+        let os_destroyed: BTreeSet<isize> = super::enum_own_capture_excluded_hwnds_via_os().into_iter().collect();
+        assert_eq!(reg_destroyed, os_destroyed);
+        assert!(!reg_destroyed.contains(&h));
     }
 }

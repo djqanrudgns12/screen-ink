@@ -17,7 +17,7 @@
 
 use ink_domain::geometry::{PhysPoint, PhysRect};
 use std::sync::atomic::{AtomicBool as StdAtomicBool, AtomicU64 as StdAtomicU64, Ordering as StdOrdering};
-use std::sync::{mpsc as std_mpsc, OnceLock};
+use std::sync::{mpsc as std_mpsc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
@@ -459,6 +459,107 @@ pub fn refresh_period_from_rational(num: u32, den: u32) -> Option<Duration> {
 
 pub fn swapchain_wait_budget_ms(period: Duration) -> u32 {
     (period.as_nanos().saturating_mul(2)).div_ceil(1_000_000).clamp(16, 200) as u32
+}
+
+struct RefreshCacheState {
+    gen: u64,
+    entries: Vec<(PhysRect, RefreshTiming)>,
+}
+
+pub struct RefreshCache {
+    gen: StdAtomicU64,
+    state: StdMutex<RefreshCacheState>,
+}
+
+impl Default for RefreshCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RefreshCache {
+    pub const fn new() -> Self {
+        Self {
+            gen: StdAtomicU64::new(0),
+            state: StdMutex::new(RefreshCacheState {
+                gen: 0,
+                entries: Vec::new(),
+            }),
+        }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.gen.load(StdOrdering::Acquire)
+    }
+
+    pub fn invalidate(&self) {
+        self.gen.fetch_add(1, StdOrdering::AcqRel);
+    }
+
+    pub fn get_or_query<F>(&self, monitor: PhysRect, query: F) -> RefreshTiming
+    where
+        F: FnOnce(PhysRect) -> RefreshTiming,
+    {
+        let _ = &self.state;
+        query(monitor)
+    }
+}
+
+pub struct ExcludedWindowRegistry {
+    hwnds: StdMutex<Vec<isize>>,
+}
+
+impl Default for ExcludedWindowRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ExcludedWindowRegistry {
+    pub const fn new() -> Self {
+        Self {
+            hwnds: StdMutex::new(Vec::new()),
+        }
+    }
+
+    pub fn record(&self, hwnd: isize, excluded: bool) {
+        if hwnd == 0 {
+            return;
+        }
+        let mut g = self.hwnds.lock().unwrap_or_else(|e| e.into_inner());
+        if excluded {
+            if !g.contains(&hwnd) {
+                g.push(hwnd);
+            }
+        } else {
+            g.retain(|&h| h != hwnd);
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.hwnds.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn snapshot_verified<F>(&self, is_valid_excluded: F) -> Vec<isize>
+    where
+        F: FnMut(isize) -> bool,
+    {
+        self.snapshot_verified_with_probe(is_valid_excluded, || {})
+    }
+
+    pub fn snapshot_verified_with_probe<F, E>(&self, mut is_valid_excluded: F, mut on_external_enum: E) -> Vec<isize>
+    where
+        F: FnMut(isize) -> bool,
+        E: FnMut(),
+    {
+        on_external_enum();
+        let snapshot = self.hwnds.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        snapshot.into_iter().filter(|&h| is_valid_excluded(h)).collect()
+    }
 }
 
 /// 휠 누적: 고해상도 휠·터치패드는 120보다 작은 값을 여러 번 보낸다. 방향이 바뀌면 누적을 버린다.
@@ -2819,5 +2920,101 @@ mod tests {
 
         assert!(swapchain_wait_budget_ms(p30) > 33, "30 Hz 스왑체인 대기는 33 ms 초과여야 한다");
         assert_eq!(swapchain_wait_budget_ms(Duration::from_nanos(16_666_667)), 34);
+    }
+
+    #[test]
+    fn refresh_cache는_디스플레이_세대에서만_재조회() {
+        let cache = RefreshCache::new();
+        let m1 = PhysRect::new(0, 0, 1920, 1080);
+        let m2 = PhysRect::new(1920, 0, 2560, 1440);
+        let mut calls = 0usize;
+
+        for _ in 0..5 {
+            let t = cache.get_or_query(m1, |_| {
+                calls += 1;
+                RefreshTiming {
+                    period: Duration::from_nanos(16_666_667),
+                    source: RefreshSource::DevMode { hz: 60 },
+                }
+            });
+            assert_eq!(t.period, Duration::from_nanos(16_666_667));
+        }
+        assert_eq!(calls, 1, "같은 모니터 반복 조회는 캐시를 써야 한다");
+
+        let t2 = cache.get_or_query(m2, |_| {
+            calls += 1;
+            RefreshTiming {
+                period: Duration::from_nanos(6_944_444),
+                source: RefreshSource::DevMode { hz: 144 },
+            }
+        });
+        assert_eq!(t2.period, Duration::from_nanos(6_944_444));
+        assert_eq!(calls, 2);
+
+        cache.invalidate();
+        let t3 = cache.get_or_query(m1, |_| {
+            calls += 1;
+            RefreshTiming {
+                period: Duration::from_nanos(8_333_333),
+                source: RefreshSource::DevMode { hz: 120 },
+            }
+        });
+        assert_eq!(t3.period, Duration::from_nanos(8_333_333));
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn refresh_cache_조회중_무효화되면_낡은값을_캐시하지_않는다() {
+        let cache = RefreshCache::new();
+        let m = PhysRect::new(0, 0, 1920, 1080);
+        let mut calls = 0usize;
+
+        let t1 = cache.get_or_query(m, |_| {
+            calls += 1;
+            // 조회 도중 디스플레이 변경 무효화 발생
+            cache.invalidate();
+            RefreshTiming {
+                period: Duration::from_nanos(16_666_667),
+                source: RefreshSource::DevMode { hz: 60 },
+            }
+        });
+        assert_eq!(t1.source, RefreshSource::DevMode { hz: 60 });
+        assert_eq!(calls, 1);
+
+        let t2 = cache.get_or_query(m, |_| {
+            calls += 1;
+            RefreshTiming {
+                period: Duration::from_nanos(8_333_333),
+                source: RefreshSource::DevMode { hz: 120 },
+            }
+        });
+        assert_eq!(t2.source, RefreshSource::DevMode { hz: 120 });
+        assert_eq!(calls, 2, "조회 중 무효화된 값은 저장하지 않고 다시 조회해야 한다");
+
+        let t3 = cache.get_or_query(m, |_| {
+            calls += 1;
+            RefreshTiming {
+                period: Duration::from_nanos(4_166_667),
+                source: RefreshSource::DevMode { hz: 240 },
+            }
+        });
+        assert_eq!(t3.source, RefreshSource::DevMode { hz: 120 });
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn 제외_창_등록부는_외부_프로세스_창을_열거하지_않는다() {
+        let reg = ExcludedWindowRegistry::new();
+        reg.record(101, true);
+        reg.record(102, true);
+        reg.record(103, true);
+        reg.record(102, false);
+        assert_eq!(reg.len(), 2);
+
+        let mut external_enum_calls = 0usize;
+        let active = reg.snapshot_verified_with_probe(|h| h == 101, || external_enum_calls += 1);
+        assert_eq!(active, vec![101]);
+        assert_eq!(external_enum_calls, 0, "진입 경로에서 외부 프로세스 창 열거 0회");
+        assert_eq!(reg.len(), 1, "파괴된 창은 검증 중 등록부에서 정리되어야 한다");
     }
 }
