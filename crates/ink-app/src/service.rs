@@ -302,14 +302,45 @@ fn note_durable(cell: &Mutex<DurableSettings>, rev: u64, snapshot: Settings) {
     d.prune();
 }
 
-/// 업데이트 운영 키 — 회복 때도 이번 실행의 메모리 값을 이어 쓴다(시작 마법사 키와 달리 디스크 값으로 되돌리지 않는다).
-const UPDATE_RUNTIME_KEYS: &[&str] = &[
-    "update.snooze",
-    "update.lastCheckAt",
-    "update.lastReleaseSeq",
-    "update.inflight",
-    "update.coexistenceNotified",
-];
+/// 잠긴 채 시작한 순간의 메모리 값(백업 또는 처음 값).
+pub(crate) struct RecoveryBase {
+    settings: Settings,
+    ranges: ink_domain::history::History,
+    window: Option<SettingsWindowLayout>,
+}
+
+/// 이번 실행에서 바뀐 키(시작 값과 다른 값)만 디스크 설정 위에 얹는다. 시작 마법사 키는 디스크 기준이라 얹지 않는다.
+fn overlay_session_changes(disk: &mut Settings, mem: &Settings, base: &Settings) {
+    for (key, val) in &mem.values {
+        if key.starts_with("onboarding.") || base.values.get(key) == Some(val) {
+            continue;
+        }
+        disk.values.insert(key.clone(), val.clone());
+    }
+    for (id, combo) in &mem.shortcuts {
+        if base.shortcuts.get(id) != Some(combo) {
+            disk.shortcuts.insert(id.clone(), combo.clone());
+        }
+    }
+}
+
+/// 디스크 범위 기록에 이번 실행에서 새로 남긴 기록을 앞에 합친다(같은 범위는 하나로, 최신이 앞, `max`까지).
+fn merge_session_ranges(
+    disk: &ink_domain::history::History,
+    mem: &ink_domain::history::History,
+    base: &ink_domain::history::History,
+    max: usize,
+) -> ink_domain::history::History {
+    let mut entries: Vec<ink_domain::history::HistoryEntry> = mem.entries.iter().filter(|e| !base.entries.contains(e)).cloned().collect();
+    for e in &disk.entries {
+        if !entries.iter().any(|x| x.rect == e.rect && x.layout == e.layout) {
+            entries.push(e.clone());
+        }
+    }
+    entries.sort_by_key(|e| std::cmp::Reverse(e.at));
+    entries.truncate(max);
+    ink_domain::history::History { entries }
+}
 
 /// 회복 때 디스크에서 읽은 시작 마법사 키를 시작 로드와 같은 규칙으로 정리한다(이번 실행에서는 자동으로 열지 않는다).
 /// 디스크의 '기다림'(`pending`)과 한 번 이어 열기(`resumeOnceStep`)는 시도 상한 전이면 그대로 둬 다음 실행이 다시 시도한다.
@@ -536,6 +567,8 @@ pub struct InkService {
     pub(crate) settings_persisted: bool,
     pub(crate) wizard_session_active: bool,
     io_fallback_start: bool,
+    /// 잠긴 채(읽기 전용으로) 시작했을 때의 설정·범위 기록·창 배치 — 회복 때 이번 실행에서 바뀐 것만 디스크 위에 얹는다.
+    recovery_base: Option<RecoveryBase>,
     pub(crate) startup_nudge_emitted: bool,
 }
 
@@ -889,7 +922,17 @@ impl InkService {
             persisted: if readonly { None } else { window_layout.settings.clone() },
             ..WindowPersist::default()
         };
-        let durable = Arc::new(Mutex::new(DurableSettings::initial(1, settings.clone())));
+        // 잠김(I/O 오류)으로 시작하면 지금 값은 백업·처음 값이라 디스크 값이 아니다 — 롤백 기준으로 쓰지 않는다.
+        let durable = if loaded.outcome == LoadOutcome::IoError {
+            Arc::new(Mutex::new(DurableSettings::default()))
+        } else {
+            Arc::new(Mutex::new(DurableSettings::initial(1, settings.clone())))
+        };
+        let recovery_base = store_recovering.then(|| RecoveryBase {
+            settings: settings.clone(),
+            ranges: ranges.clone(),
+            window: window_layout.settings.clone(),
+        });
         let startup_wizard = decision.trigger;
         let mut svc = InkService {
             ports,
@@ -940,6 +983,7 @@ impl InkService {
             settings_persisted,
             wizard_session_active: false,
             io_fallback_start: loaded.outcome == LoadOutcome::IoError,
+            recovery_base,
             startup_nudge_emitted: false,
         };
         svc.refresh_environment();
@@ -3542,8 +3586,11 @@ impl InkService {
         if !self.store_recovering {
             return;
         }
+        // 회복 표시를 먼저 읽는다. 저장소는 파일을 내려놓은 뒤에 표시를 끄므로, 꺼진 표시를 봤다면 파일은 이미 있다.
+        // 순서가 거꾸로면 '파일 없음'을 본 직후 표시가 꺼져 회복을 놓치고 그 실행 내내 읽기 전용으로 남는다.
+        let still_recovering = self.ports.store.recovering();
         let Some(loaded) = self.ports.store.take_recovered() else {
-            if !self.ports.store.recovering() {
+            if !still_recovering {
                 self.store_recovering = false;
             }
             return;
@@ -3558,6 +3605,9 @@ impl InkService {
             !matches!(n, StartupNotice::ReadOnlyDir)
                 && !matches!(n, StartupNotice::KeyOrText(k) if k == crate::ports::STORE_NOTICE_READ_IO)
         });
+        let base = self.recovery_base.take();
+        let mut save_history = false;
+        let mut save_window = None;
         if let Some(file) = loaded.file.as_ref() {
             match settings::migrate(file) {
                 Ok(data) => {
@@ -3569,34 +3619,55 @@ impl InkService {
                     // 디스크의 '기다림'을 덮으면 새 사용자에게 마법사가 다시는 뜨지 않는다. 이번 실행은 계속 조용히 둔다.
                     normalize_onboarding_from_disk(&data, &mut next, self.platform, lang);
                     settings::migrate_share_compat_default_v2(&data, &mut next, self.platform, lang);
-                    for key in UPDATE_RUNTIME_KEYS {
-                        if let Some(val) = self.settings.get(key) {
-                            next.values.insert((*key).to_string(), val.clone());
-                        }
+                    // 다시 저장이 실패하면 시작 때 대체 값이 아니라 지금 디스크 값으로 되돌린다.
+                    *lock_durable(&self.durable) = DurableSettings::initial(self.settings_revision, next.clone());
+                    // 읽기 전용인 동안 사용자가 바꾼 설정·단축키는 지킨다(바꾸지 않은 키는 디스크 값).
+                    if let Some(base) = base.as_ref() {
+                        overlay_session_changes(&mut next, &self.settings, &base.settings);
                     }
                     self.settings = next;
                     self.settings_persisted = file.pointer("/sections/settings").is_some();
                 }
                 Err(e) => log::warn!("recovered settings unreadable, keeping memory values: {e:?}"),
             }
-            if let Some(ranges) = file
+            let disk_ranges = file
                 .pointer("/sections/history/data")
                 .and_then(|v| serde_json::from_value::<ink_domain::history::History>(v.clone()).ok())
-            {
-                self.cap.ranges = ranges;
-            }
-            self.window_layout = window_layout::parse_window_section(Some(file));
+                .unwrap_or_default();
+            let max = self.settings.get("capture.historyMax").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
+            let ranges = match base.as_ref() {
+                Some(base) => merge_session_ranges(&disk_ranges, &self.cap.ranges, &base.ranges, max),
+                None => disk_ranges.clone(),
+            };
+            save_history = ranges != disk_ranges;
+            self.cap.ranges = ranges;
+            let disk_window = window_layout::parse_window_section(Some(file));
+            let window_changed = base.as_ref().is_some_and(|b| b.window != self.window_layout.settings);
             *self.window_persist.lock().unwrap_or_else(|e| e.into_inner()) = WindowPersist {
-                persisted: self.window_layout.settings.clone(),
+                persisted: disk_window.settings.clone(),
                 ..WindowPersist::default()
             };
+            if window_changed && self.window_layout.settings != disk_window.settings {
+                save_window = self.window_layout.settings.clone();
+            } else {
+                self.window_layout = disk_window;
+            }
         }
         self.history.clear();
         self.dropped_history.clear();
         let kenv = self.keyboard_env.clone();
         self.sync_keyboard_from_env(kenv);
         self.reregister_all();
+        // 설정 구역을 먼저 다시 쓰고(디스크 = 메모리), 합친 범위 기록·이번 실행 창 배치를 뒤따라 쓴다.
         self.resave_settings();
+        if save_history {
+            if let Ok(v) = serde_json::to_value(&self.cap.ranges) {
+                self.ports.store.save_section_async("history", v, None);
+            }
+        }
+        if let Some(layout) = save_window {
+            let _ = self.save_settings_window_layout(layout);
+        }
         self.island(IslandEvent::new(IslandKind::Result, self.t("island.settings.storeRecovered")));
         self.emit_state();
     }

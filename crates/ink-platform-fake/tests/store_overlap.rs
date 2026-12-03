@@ -644,7 +644,6 @@ fn 회복_때_마법사_상태와_공유_호환_이관은_디스크_기준이다
 }
 
 #[test]
-#[ignore = "회복 정합 보정 전 — 다음 커밋에서 켠다"]
 fn 회복_때_읽기_전용_중_바꾼_설정_단축키_범위기록을_지킨다() {
     let w = FakeWorld::new();
     let old = settings_file(json!({ "onboarding.state": "completed", "onboarding.done": true, "draw.width": 4 }), json!({}));
@@ -755,7 +754,6 @@ impl Lcg {
 }
 
 #[test]
-#[ignore = "회복 정합 보정 전 — 다음 커밋에서 켠다"]
 fn 회복_뒤_첫_쓰기_실패는_디스크_값으로_되돌린다() {
     let w = FakeWorld::new();
     // 잠긴 동안은 백업 값(굵기 4)으로 돌고, 원본은 굵기 7이다.
@@ -784,7 +782,6 @@ fn 회복_뒤_첫_쓰기_실패는_디스크_값으로_되돌린다() {
 }
 
 #[test]
-#[ignore = "회복 정합 보정 전 — 다음 커밋에서 켠다"]
 fn 회복_표시와_파일_사이를_보아도_회복을_놓치지_않는다() {
     let mut rng = Lcg(0x5EED_0001);
     let mut missed = 0;
