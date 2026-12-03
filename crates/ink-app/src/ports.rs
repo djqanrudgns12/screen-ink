@@ -572,7 +572,10 @@ pub trait Notifier: Send + Sync {
     /// 캡처 완료 찰칵 소리(설정이 켜졌을 때만 서비스가 부른다).
     fn play_shutter_sound(&self) {}
     /// 워커가 없으면 소유권을 돌려주어 같은 렌더 경로를 동기로 실행한다.
-    fn spawn_rect_render(&self, job: crate::capture::RectRenderJob) -> Result<(), crate::capture::RectRenderJob> {
+    fn spawn_rect_render(
+        &self,
+        job: crate::capture::RectRenderJob,
+    ) -> Result<(), crate::capture::RectRenderJob> {
         Err(job)
     }
     /// 백그라운드 스레드에서 이미지 인코딩·저장을 비동기로 실행할 수 있으면 `true`를 반환한다.

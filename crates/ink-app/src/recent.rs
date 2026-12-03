@@ -90,25 +90,36 @@ impl RecentCaptures {
     }
 }
 
+type Thumbnail = (u32, u32, Vec<u8>);
+
+pub(crate) struct CapturePreviews {
+    preview: Thumbnail,
+    tray: Thumbnail,
+}
+
+impl CapturePreviews {
+    pub(crate) fn new(w: u32, h: u32, pixels: &[u8]) -> Self {
+        let preview = image::thumbnail(w, h, pixels, 560, 360);
+        let tray = image::thumbnail(preview.0, preview.1, &preview.2, 96, 96);
+        Self { preview, tray }
+    }
+}
+
 impl InkService {
     pub(crate) fn remember_capture(&mut self, capture: &LastCapture) -> String {
-        self.remember_capture_with_preview(capture, capture.w, capture.h, &capture.bgra)
+        self.remember_thumbnail(
+            capture,
+            image::thumbnail(capture.w, capture.h, &capture.bgra, 96, 96),
+        )
     }
 
-    pub(crate) fn remember_capture_with_preview(
-        &mut self,
-        capture: &LastCapture,
-        src_w: u32,
-        src_h: u32,
-        src_bgra: &[u8],
-    ) -> String {
+    fn remember_thumbnail(&mut self, capture: &LastCapture, (w, h, px): Thumbnail) -> String {
         let now = self.clock_ms();
         let captured_at = self.ports.clock.unix();
         let recent = &mut self.cap.recent;
         recent.seq += 1;
         let id = recent.seq;
         let thumb_url = self.ports.overlay.recent_thumbnail_url(id);
-        let (w, h, px) = image::thumbnail(src_w, src_h, src_bgra, 96, 96);
         let expires_ms = now + TTL_MS;
         recent.entries.push_front(RecentCapture {
             view: RecentCaptureView { id, captured_at, thumb_url: thumb_url.clone() },
@@ -132,8 +143,19 @@ impl InkService {
 
     /// 원본 이미지에서 `560×360` 프리뷰 썸네일을 1회만 만들고, 최근 캡처용 `96×96` 썸네일은 축소본에서 파생한다.
     pub(crate) fn remember_capture_and_preview(&mut self, capture: &LastCapture) -> String {
-        let (pw, ph, preview_px) = image::thumbnail(capture.w, capture.h, &capture.bgra, 560, 360);
-        let recent_thumb = self.remember_capture_with_preview(capture, pw, ph, &preview_px);
+        self.remember_prepared_capture(
+            capture,
+            CapturePreviews::new(capture.w, capture.h, &capture.bgra),
+        )
+    }
+
+    pub(crate) fn remember_prepared_capture(
+        &mut self,
+        capture: &LastCapture,
+        previews: CapturePreviews,
+    ) -> String {
+        let (pw, ph, preview_px) = previews.preview;
+        let recent_thumb = self.remember_thumbnail(capture, previews.tray);
         self.ports.overlay.thumbnail(pw, ph, preview_px).unwrap_or(recent_thumb)
     }
 

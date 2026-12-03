@@ -1320,13 +1320,17 @@ fn 사각형_확정은_4k_원본을_두_번_이내로_훑고_픽셀을_보존한
     use ink_domain::image::{capture_metrics, thumbnail};
     let (world, pixels) = screen_4k();
     let (w, h) = (3840, 2160);
+    let (render_tx, render_rx) = std::sync::mpsc::channel();
+    world.notifier.0.lock().unwrap().rect_renderer = Some(render_tx);
     let mut app = service(&world);
     let thumb_store = app.recent_thumb_store();
     app.on_hotkey("region");
-    // 계수는 현재 스레드에 한정된다. 렌더·축소를 워커로 옮기면 그 스레드의 계수를 전달해야 한다.
+    // 계수가 스레드 로컬이므로 가짜 워커는 이 스레드에서 서비스 참조 없이 실행한다.
     capture_metrics::take_passes();
     capture_metrics::take_crop_pixels();
     confirm_region(&mut app);
+    let commit = render_rx.try_recv().expect("영역 렌더 예약")();
+    commit(&mut app);
     let passes = capture_metrics::take_passes();
     let (copied, alpha_filled) = capture_metrics::take_crop_pixels();
     let desk = world.desk.0.lock().unwrap();
@@ -1365,14 +1369,23 @@ fn 사각형_렌더_중_취소하거나_새_세션을_열면_결과를_버린다
         if restart {
             app.start_capture(CaptureKind::Region);
         } else {
-            app.capture_input(ink_app::CaptureInput::Command { name: "cancel".into() });
+            app.capture_input(ink_app::CaptureInput::Command {
+                name: "cancel".into(),
+            });
         }
         let mode = app.mode();
         commit(&mut app);
         assert_eq!(app.mode(), mode);
         assert!(world.desk.0.lock().unwrap().images.is_empty());
         assert!(app.state().recent_captures.is_empty());
-        assert!(world.notifier.0.lock().unwrap().capture_toasts.iter().all(Option::is_none));
+        assert!(world
+            .notifier
+            .0
+            .lock()
+            .unwrap()
+            .capture_toasts
+            .iter()
+            .all(Option::is_none));
     }
 }
 
@@ -1402,6 +1415,8 @@ fn 사각형_확정의_4k_서비스_잠금은_6ms_이내다() {
     use std::sync::{mpsc, Mutex};
 
     let (world, _) = screen_4k();
+    let (render_tx, render_rx) = mpsc::channel();
+    world.notifier.0.lock().unwrap().rect_renderer = Some(render_tx);
     let mut app = service(&world);
     let (tx, rx) = mpsc::channel();
     app.set_clipboard_writer(move |job| tx.send(job).map_err(|err| err.0));
@@ -1412,10 +1427,23 @@ fn 사각형_확정의_4k_서비스_잠금은_6ms_이내다() {
     let start = Instant::now();
     confirm_region(&mut guard);
     drop(guard);
-    let held = start.elapsed();
+    let reserve = start.elapsed();
+
+    let commit = render_rx.try_recv().expect("렌더 예약")();
+    let mut guard = service.lock().unwrap();
+    let start = Instant::now();
+    commit(&mut guard);
+    drop(guard);
+    let apply = start.elapsed();
 
     let (complete, result) = rx.try_recv().unwrap().execute(&mut world.desk.clone());
-    complete(&mut service.lock().unwrap(), result);
+    let mut guard = service.lock().unwrap();
+    let start = Instant::now();
+    complete(&mut guard, result);
+    drop(guard);
+    let output = start.elapsed();
+    let held = reserve + apply + output;
+    eprintln!("예약 {reserve:?}, 반영 {apply:?}, 클립보드 완료 {output:?}");
     assert_eq!(world.desk.0.lock().unwrap().images, [(3840, 2160)]);
     eprintln!("4K 사각형 확정 서비스 잠금 {held:?}");
     assert!(held <= Duration::from_millis(6), "{held:?}");

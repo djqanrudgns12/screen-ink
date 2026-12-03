@@ -521,6 +521,75 @@ impl PinRecord {
     }
 }
 
+/// 렌더 요청은 불변 프레임을 공유한다. 모니터의 겹침 순서도 캡처 시점 그대로다.
+struct RectSource {
+    frames: Vec<(PhysRect, Frame)>,
+    cursor: Option<image::CursorSprite>,
+    app: Option<String>,
+}
+
+impl RectSource {
+    fn render(
+        self,
+        rect: PhysRect,
+        layer: Option<&AnnotLayer>,
+    ) -> (u32, u32, Vec<u8>, Option<String>) {
+        let refs: Vec<_> = self
+            .frames
+            .iter()
+            .map(|(bounds, frame)| FrameRef {
+                bounds: *bounds,
+                w: frame.width,
+                h: frame.height,
+                bgra: &frame.bgra,
+            })
+            .collect();
+        let (w, h, mut px) = image::crop(&refs, rect);
+        if let Some(c) = self.cursor.as_ref() {
+            image::composite_cursor(&mut px, w, h, (rect.x, rect.y), c);
+        }
+        if let Some(layer) = layer {
+            layer.apply(&mut px, w, h);
+        }
+        (w, h, px, self.app)
+    }
+}
+
+pub(crate) struct PreparedRect {
+    w: u32,
+    h: u32,
+    pixels: Vec<u8>,
+    app: Option<String>,
+    hex: Option<String>,
+    has_alpha: bool,
+    previews: crate::recent::CapturePreviews,
+}
+
+impl PreparedRect {
+    pub(crate) fn new(
+        (w, h, pixels, app): (u32, u32, Vec<u8>, Option<String>),
+        masked: bool,
+    ) -> Self {
+        let (rgb, has_alpha) = if masked {
+            let scan = image::scan_bgra(w, h, &pixels);
+            (scan.uniform_rgb, scan.has_alpha)
+        } else {
+            (image::uniform_color(w, h, &pixels), false)
+        };
+        let hex = rgb.map(|[r, g, b]| format!("#{r:02X}{g:02X}{b:02X}"));
+        let previews = crate::recent::CapturePreviews::new(w, h, &pixels);
+        Self {
+            w,
+            h,
+            pixels,
+            app,
+            hex,
+            has_alpha,
+            previews,
+        }
+    }
+}
+
 /// 정지 프레임을 잠금 밖에서 렌더한 뒤 메인 루프에서 결과를 반영한다.
 pub type RectRenderJob = Box<dyn FnOnce() -> RectRenderCommit + Send>;
 pub type RectRenderCommit = Box<dyn FnOnce(&mut InkService) + Send>;
@@ -577,6 +646,7 @@ impl ClipboardJob {
 #[derive(Default)]
 pub struct CaptureState {
     clipboard_writer: Option<ClipboardWriter>,
+    rect_request: u64,
     /// 첫 입력 전에는 네이티브 커서로 웹뷰에 아직 전달되지 않은 이동을 확인한다.
     #[cfg(windows)]
     native_move_pending: bool,
@@ -1972,6 +2042,41 @@ impl InkService {
         if self.cap.case_dir.is_some() {
             self.write_case(rect);
         }
+        if let Some(session) = self.session() {
+            if source == CaptureToastSource::Region
+                && polygon.is_none()
+                && !self.annotated()
+                && self.cap.annot.layer.is_none()
+            {
+                let Some(input) = self.rect_source(rect) else {
+                    return;
+                };
+                let request = self.cap.rect_request;
+                let job: RectRenderJob = Box::new(move || {
+                    let prepared = PreparedRect::new(input.render(rect, None), false);
+                    Box::new(move |service| {
+                        if service.session() == Some(session)
+                            && service.cap.rect_request == request
+                            && !service.annotated()
+                        {
+                            service.finish_rendered_rect(
+                                rect,
+                                prepared,
+                                save,
+                                quick_policy,
+                                source,
+                                save_opts,
+                                None,
+                            );
+                        }
+                    })
+                });
+                if let Err(job) = self.ports.notifier.spawn_rect_render(job) {
+                    job()(self);
+                }
+                return;
+            }
+        }
         let Some((w, h, mut px, app)) = self.render_rect(rect) else { return };
         let masked = polygon.is_some();
         if let Some(points) = polygon.as_ref() {
@@ -1982,6 +2087,29 @@ impl InkService {
                 return;
             }
         }
+        let prepared = PreparedRect::new((w, h, px, app), masked);
+        self.finish_rendered_rect(
+            rect,
+            prepared,
+            save,
+            quick_policy,
+            source,
+            save_opts,
+            polygon,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_rendered_rect(
+        &mut self,
+        rect: PhysRect,
+        prepared: PreparedRect,
+        save: bool,
+        quick_policy: bool,
+        source: CaptureToastSource,
+        save_opts: Option<SaveImageOverride>,
+        polygon: Option<Vec<PhysPoint>>,
+    ) {
         // 자유형의 바깥 사각형은 "직전 범위"(Shift+F1)로 남기지 않는다 — 모양 없이 사각형으로 다시 찍혀 놀라게 된다
         if polygon.is_none() {
             self.remember_range(rect);
@@ -1994,40 +2122,29 @@ impl InkService {
                 _ => RepeatTarget::Region { rect, layout: snap.layout.fingerprint(), source, quick_policy, polygon },
             });
         }
-        self.deliver_rect(
-            rect,
-            (w, h, px, app),
-            save,
-            quick_policy,
-            source,
-            save_opts,
-            false,
-            masked,
-        );
+        self.deliver_rect(rect, prepared, save, quick_policy, source, save_opts, false);
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn deliver_rect(
         &mut self,
         rect: PhysRect,
-        rendered: (u32, u32, Vec<u8>, Option<String>),
+        prepared: PreparedRect,
         save: bool,
         quick_policy: bool,
         source: CaptureToastSource,
         save_opts: Option<SaveImageOverride>,
         partial: bool,
-        masked: bool,
     ) {
-        let (w, h, px, app) = rendered;
-        // crop과 스크롤 프레임은 불투명하다. 자유형 마스크만 알파를 바꾼다.
-        let (uniform_rgb, has_alpha) = if masked {
-            let scan = image::scan_bgra(w, h, &px);
-            (scan.uniform_rgb, scan.has_alpha)
-        } else {
-            (image::uniform_color(w, h, &px), false)
-        };
-        let hex = uniform_rgb.map(|c| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
-
+        let PreparedRect {
+            w,
+            h,
+            pixels: px,
+            app,
+            hex,
+            has_alpha,
+            previews,
+        } = prepared;
         let is_overlay_capture = matches!(self.mode, Mode::Capture { .. });
         let was_annotated = self.annotated();
         let mosaic_used = self.cap.annot.layer.as_ref().is_some_and(|l| !l.mosaics.is_empty());
@@ -2071,7 +2188,7 @@ impl InkService {
             scale_known,
             spans_mixed_dpi,
         };
-        let thumb_url = self.remember_capture_and_preview(&capture);
+        let thumb_url = self.remember_prepared_capture(&capture, previews);
         capture.thumb_url = Some(thumb_url);
         self.cap.last = Some(capture);
         // 화면을 먼저 돌려준다(클립보드·파일은 그 뒤)
@@ -2237,28 +2354,23 @@ impl InkService {
 
     /// 확정한 범위의 결과 그림(정지 이미지 자르기 + 커서 합성)과 그 자리 앱 이름(파일 이름 {app}).
     fn render_rect(&self, rect: PhysRect) -> Option<(u32, u32, Vec<u8>, Option<String>)> {
+        Some(
+            self.rect_source(rect)?
+                .render(rect, self.cap.annot.layer.as_ref()),
+        )
+    }
+
+    fn rect_source(&self, rect: PhysRect) -> Option<RectSource> {
         let snap = self.snapshot.as_ref()?;
-        let refs: Vec<FrameRef> = self
-            .cap
-            .frames
-            .iter()
-            .filter_map(|f| snap.layout.monitors.iter().find(|m| m.id == f.monitor_id).map(|m| FrameRef { bounds: m.bounds, w: f.width, h: f.height, bgra: &f.bgra }))
-            .collect();
-        let (w, h, mut px) = image::crop(&refs, rect);
-        // 커서 포함 = 설정("커서도 찍기") XOR 이번에 ` 키
+        let frames = self.cap.frames.iter().filter_map(|frame| {
+            let monitor = snap.layout.monitors.iter().find(|m| m.id == frame.monitor_id)?;
+            Some((monitor.bounds, frame.clone()))
+        }).collect();
         let toggled = self.cap.selector.as_ref().is_some_and(|s| s.cursor_included());
-        if self.settings.bool("capture.cursor") != toggled {
-            if let Some(c) = self.cap.cursor.as_ref() {
-                image::composite_cursor(&mut px, w, h, (rect.x, rect.y), c);
-            }
-        }
-        // 캡처 주석(4.9): 모자이크(원본 화소) → 주석 층 알파 합성. 결과·핀·저장 모두 이 그림을 쓴다
-        if let Some(layer) = self.cap.annot.layer.as_ref() {
-            layer.apply(&mut px, w, h);
-        }
+        let cursor = if self.settings.bool("capture.cursor") != toggled { self.cap.cursor.clone() } else { None };
         let center = PhysPoint { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 };
         let app = snap.window_at(center, true).map(|w| w.exe.trim_end_matches(".exe").to_string()).filter(|s| !s.is_empty());
-        Some((w, h, px, app))
+        Some(RectSource { frames, cursor, app })
     }
 
     /// 범위 기록(사각형만 — R·쉼표·마침표로 다시 고르기).
@@ -4212,6 +4324,7 @@ impl InkService {
 
     fn commit_with_opts(&mut self, action: CommitAction, rect: PhysRect, save_opts: Option<SaveImageOverride>) {
         let Some(session) = self.session() else { return };
+        self.cap.rect_request += 1;
         // 판정 계측(R2-CAP-6): 숫자만 — 근거 종류 비트·가림 비율·고른 단계/사슬 길이(창 제목 없음)
         if let Some(m) = self.picked_metrics() {
             log::info!(

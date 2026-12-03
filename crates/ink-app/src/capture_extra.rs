@@ -518,13 +518,12 @@ impl InkService {
         // 결과 높이는 영역보다 크다. rect는 배율·모니터 판정용(영역 위치)으로만 쓴다 — 판서로 넘기기는 없다.
         self.deliver_rect(
             session.rect,
-            (w, h, image, session.app),
+            crate::capture::PreparedRect::new((w, h, image, session.app), false),
             false,
             false,
             CaptureToastSource::Scroll,
             None,
             incomplete,
-            false,
         );
     }
 }

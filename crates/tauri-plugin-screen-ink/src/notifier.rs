@@ -316,12 +316,14 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
                 .try_state::<pins::PinStore>()
                 .and_then(|ps| ps.standby_id()),
         };
-        for label in self.app.webview_windows().into_keys() {
-            if should_emit_state_to_label(&label, filter_ctx) {
-                perf_emit!(EVT_STATE, &label, json: state);
-                let _ = self.app.emit_to(label.as_str(), EVT_STATE, state);
+        adapters::display_capture(&self.app, state, move |app, state| {
+            for label in app.webview_windows().into_keys() {
+                if should_emit_state_to_label(&label, filter_ctx) {
+                    perf_emit!(EVT_STATE, &label, json: state);
+                    let _ = app.emit_to(label.as_str(), EVT_STATE, state);
+                }
             }
-        }
+        });
         update::on_mode_idle(&self.app, state.mode == Mode::Idle);
         let dark = chrome::resolve_dark(&state.theme);
         let dark_changed = {
@@ -434,7 +436,9 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
             *self.last_island_state.lock().unwrap_or_else(|e| e.into_inner()) = None;
             if self.capture_island_rect.lock().unwrap_or_else(|e| e.into_inner()).take().is_some() {
                 let g = self.app.state::<IslandGen>().0.fetch_add(1, Ordering::SeqCst) + 1;
-                let _ = self.app.emit_to(ISLAND, EVT_ISLAND_GEN, g);
+                adapters::display_capture(&self.app, &g, |app, gen| {
+                    let _ = app.emit_to(ISLAND, EVT_ISLAND_GEN, gen);
+                });
             }
         } else {
             let capture_mode = event.kind == IslandKind::Mode && matches!(event.variant.as_deref(), Some("region" | "window"));
@@ -481,10 +485,12 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
             self.app.get_webview_window(WIZARD).is_some(),
             self.app.get_webview_window(CAPTURE_TOAST).is_some(),
         );
-        for target in targets {
-            perf_emit!(EVT_ISLAND, target, json: event);
-            let _ = self.app.emit_to(target, EVT_ISLAND, event);
-        }
+        adapters::display_capture(&self.app, event, move |app, event| {
+            for target in targets {
+                perf_emit!(EVT_ISLAND, target, json: event);
+                let _ = app.emit_to(target, EVT_ISLAND, event);
+            }
+        });
     }
 
     fn capture(&self, view: &ink_app::CaptureView) {
@@ -617,36 +623,41 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
     }
 
     fn capture_toast(&self, event: Option<&ink_app::CaptureToastEvent>) {
-        match event {
+        adapters::display_capture(&self.app, &event.cloned(), |app, event| match event {
             Some(ev) => {
                 if ev.can_draw {
-                    release_capture_frame_later(&self.app);
+                    release_capture_frame_later(app);
                 }
-                let target = resolve_capture_toast_placement(&self.app, ev.monitor_id);
-                show_capture_toast(&self.app, target, &ev.duration, ev.morphed, ev.id);
-                let _ = self.app.emit(EVT_CAPTURE_TOAST, Some(ev));
+                let target = resolve_capture_toast_placement(app, ev.monitor_id);
+                show_capture_toast(app, target, &ev.duration, ev.morphed, ev.id);
+                let _ = app.emit(EVT_CAPTURE_TOAST, Some(ev));
             }
             None => {
-                if let Some(st) = self.app.try_state::<CaptureToastState>() {
+                if let Some(st) = app.try_state::<CaptureToastState>() {
                     st.active_id.store(0, Ordering::SeqCst);
                     let generation = st.gen.fetch_add(1, Ordering::SeqCst) + 1;
                     st.paused.store(false, Ordering::SeqCst);
-                    hide_capture_toast_at(&self.app, generation, None);
+                    hide_capture_toast_at(app, generation, None);
                 }
-                let _ = self.app.emit(EVT_CAPTURE_TOAST, None::<ink_app::CaptureToastEvent>);
             }
-        }
+        });
     }
 
     fn play_shutter_sound(&self) {
-        #[cfg(target_os = "macos")]
-        {
-            let _ = self.app.run_on_main_thread(ink_platform_macos::sound::play_shutter);
-        }
-        #[cfg(windows)]
-        {
+        adapters::display_capture(&self.app, &(), |_app, _| {
+            #[cfg(target_os = "macos")]
+            let _ = _app.run_on_main_thread(ink_platform_macos::sound::play_shutter);
+            #[cfg(windows)]
             ink_platform_windows::sound::play_shutter();
-        }
+        });
+    }
+
+    fn spawn_rect_render(
+        &self,
+        job: ink_app::capture::RectRenderJob,
+    ) -> Result<(), ink_app::capture::RectRenderJob> {
+        adapters::render_rect(&self.app, job);
+        Ok(())
     }
 
     fn spawn_image_save(&self, ticket: ink_app::ImageSaveTicket) -> bool {
@@ -661,7 +672,7 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
             let h = app.clone();
             let _ = app.run_on_main_thread(move || {
                 if let Some(ink) = h.try_state::<Ink>() {
-                    ink.lock().complete_image_save(ticket, res);
+                    adapters::commit_capture(|| ink.lock().complete_image_save(ticket, res));
                 }
             });
         });
