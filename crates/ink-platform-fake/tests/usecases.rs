@@ -1013,7 +1013,6 @@ fn 전역_단축키를_맞바꾼_묶음은_복원과_되돌리기에서_등록�
 }
 
 #[test]
-#[ignore = "단축키 표 캐시 보정 전 — 다음 커밋에서 켠다"]
 fn 상태_10번에_표는_한번만_만든다() {
     let w = FakeWorld::new();
     let mut s = InkService::new(w.ports(), Platform::Win, "test");

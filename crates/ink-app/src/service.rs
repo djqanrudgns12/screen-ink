@@ -37,7 +37,7 @@ const KNOWN_APPS: [(&str, &str); 5] = [
     ("powertoys.exe", "powertoys"),
 ];
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FailureKind {
     Analysis,
     Taken,
@@ -45,7 +45,7 @@ pub(crate) enum FailureKind {
     Message(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Failure {
     kind: FailureKind,
     reason: String,
@@ -300,6 +300,37 @@ fn note_durable(cell: &Mutex<DurableSettings>, rev: u64, snapshot: Settings) {
     let mut d = lock_durable(cell);
     d.snapshots.insert(rev, snapshot);
     d.prune();
+}
+
+/// 단축키 표(`rows`)를 만든 입력. 상태를 보낼 때마다 73칸 충돌 분석을 다시 하지 않도록, 입력이 같으면 지난 표를 쓴다.
+/// 표는 언어·단축키 값·OS 등록 여부·등록 실패·다른 앱 환경으로만 정해진다(카탈로그·플랫폼은 고정).
+pub(crate) struct RowsInput {
+    lang: Lang,
+    shortcuts: BTreeMap<String, String>,
+    registered: Vec<String>,
+    failures: BTreeMap<String, Failure>,
+    env: Environment,
+}
+
+impl RowsInput {
+    fn of(svc: &InkService) -> Self {
+        RowsInput {
+            lang: svc.lang(),
+            shortcuts: svc.settings.shortcuts.clone(),
+            registered: svc.registered.keys().cloned().collect(),
+            failures: svc.failures.clone(),
+            env: svc.env.clone(),
+        }
+    }
+
+    fn matches(&self, svc: &InkService) -> bool {
+        self.lang == svc.lang()
+            && self.shortcuts == svc.settings.shortcuts
+            && self.registered.len() == svc.registered.len()
+            && self.registered.iter().zip(svc.registered.keys()).all(|(a, b)| a == b)
+            && self.failures == svc.failures
+            && self.env == svc.env
+    }
 }
 
 /// 잠긴 채 시작한 순간의 메모리 값(백업 또는 처음 값).
@@ -615,6 +646,8 @@ pub struct InkService {
     recovery_base: Option<RecoveryBase>,
     /// 단축키 표를 실제로 만든 횟수(상태 방송 비용 확인용)
     rows_built: std::sync::atomic::AtomicU64,
+    /// 마지막으로 만든 단축키 표와 그 입력
+    rows_cache: Mutex<Option<(RowsInput, Vec<ShortcutRow>)>>,
     /// 저장소 회복 등으로 OS 효과(자동 실행·통계·자동 업데이트 등)를 지금 설정에 다시 맞춰야 함
     runtime_resync: bool,
     pub(crate) startup_nudge_emitted: bool,
@@ -1033,6 +1066,7 @@ impl InkService {
             io_fallback_start: loaded.outcome == LoadOutcome::IoError,
             recovery_base,
             rows_built: std::sync::atomic::AtomicU64::new(0),
+            rows_cache: Mutex::new(None),
             runtime_resync: false,
             startup_nudge_emitted: false,
         };
@@ -1530,7 +1564,20 @@ impl InkService {
         self.rows_built.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// 단축키 표. 입력이 지난번과 같으면 다시 분석하지 않고 지난 표를 쓴다.
     fn rows(&self) -> Vec<ShortcutRow> {
+        let mut cache = self.rows_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((input, rows)) = cache.as_ref() {
+            if input.matches(self) {
+                return rows.clone();
+            }
+        }
+        let rows = self.build_rows();
+        *cache = Some((RowsInput::of(self), rows.clone()));
+        rows
+    }
+
+    fn build_rows(&self) -> Vec<ShortcutRow> {
         self.rows_built.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let lang = self.lang();
         catalog()
