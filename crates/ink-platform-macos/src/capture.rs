@@ -1252,4 +1252,59 @@ mod tests {
             "자사 앱 누락 시 전체 조회는 1회만 수행해야 한다"
         );
     }
+
+    #[test]
+    fn 동시_조회_실패는_대기자에게_전파되어_재조회하지_않는다() {
+        use std::sync::{atomic::AtomicUsize, Arc, Barrier};
+
+        let cache = Arc::new(ContentCache::<FakeContent>::new());
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(2));
+
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let cache = cache.clone();
+            let fetches = fetches.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                cache.get_or_fetch_with(
+                    |c| c.display_id == 1 && c.has_me,
+                    |c| Ok(c.display_id),
+                    || {
+                        fetches.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(80));
+                        Err("SCShareableContent timeout".to_string())
+                    },
+                )
+            }));
+        }
+
+        for h in handles {
+            assert_eq!(h.join().unwrap(), Err("SCShareableContent timeout".to_string()));
+        }
+        assert_eq!(
+            fetches.load(Ordering::SeqCst),
+            1,
+            "동시 조회가 실패하면 대기자도 같은 실패를 받고 재조회하지 않아야 한다"
+        );
+
+        let recovered = cache.get_or_fetch_with(
+            |c| c.display_id == 1 && c.has_me,
+            |c| Ok(c.display_id),
+            || {
+                fetches.fetch_add(1, Ordering::SeqCst);
+                Ok(FakeContent {
+                    display_id: 1,
+                    has_me: true,
+                })
+            },
+        );
+        assert_eq!(recovered, Ok(1));
+        assert_eq!(
+            fetches.load(Ordering::SeqCst),
+            2,
+            "실패는 다음 세대 호출까지 캐시되지 않고 재시도되어야 한다"
+        );
+    }
 }
