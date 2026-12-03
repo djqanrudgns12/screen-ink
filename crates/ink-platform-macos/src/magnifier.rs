@@ -901,15 +901,26 @@ struct Live {
 
 type InputFn = Arc<dyn Fn(ink_app::ZoomInput) + Send + Sync>;
 
-fn detach_and_stop_stream(stream: &SCStream, output: &ZoomOutput) {
-    // SAFETY: `output`을 해제하기 전에 출력 핸들러 참조를 먼저 분리한다.
-    // `SCStream`의 `delegate`는 ObjC 약한 참조이므로 `output` 해제 후에도 댕글링 참조가 남지 않는다.
+fn stop_completion_holding<T: Send + 'static>(keep: T) -> RcBlock<dyn Fn(*mut NSError)> {
+    let keep = Mutex::new(Some(keep));
+    RcBlock::new(move |_err: *mut NSError| {
+        let _ = keep.lock().unwrap_or_else(|e| e.into_inner()).take();
+    })
+}
+
+fn detach_and_stop_stream(stream: &SCStream, output: Retained<ZoomOutput>) {
+    // SAFETY: `output`을 스트림 출력에서 먼저 분리한 뒤 비동기 중지를 요청한다.
+    // ScreenCaptureKit 헤더에는 표본·델리게이트 콜백 디스패치 중 `output`을 강하게 쥔다는 보장이 없으므로,
+    // 중지 완료 블록이 `Retained<ZoomOutput>`을 붙잡아 중지 완료 콜백이 실행되거나 블록이 해제될 때까지 수명을 유지한다.
+    // 호출 전에 `gen`을 증가시켰고 `ZoomOutput`의 ivar(`Sink`)는 스레드 안전한 필드만 가지므로
+    // 완료 큐에서 해제해도 안전하다.
     unsafe {
         let _ = stream.removeStreamOutput_type_error(
-            ProtocolObject::from_ref(output),
+            ProtocolObject::from_ref(&*output),
             SCStreamOutputType::Screen,
         );
-        stream.stopCaptureWithCompletionHandler(None);
+        let done = stop_completion_holding(Hold(output));
+        stream.stopCaptureWithCompletionHandler(Some(&done));
     }
 }
 
@@ -921,12 +932,13 @@ struct ZoomRates {
 }
 
 impl ZoomRates {
-    fn from_hz(stream_display_hz: f64, tick_hz: f64) -> Self {
-        let stream_hz = if stream_display_hz.is_finite() {
-            stream_display_hz.clamp(60.0, 120.0).round() as i32
-        } else {
-            60
-        };
+    /// 디스플레이 모드 주사율(`CGDisplayMode`)과 화면 최대 주사율(`NSScreen`)로부터
+    /// 스트림 캡처 주사율(60~120 Hz)과 틱·숨김 대기 주사율(30~240 Hz)을 계산한다.
+    fn from_display_rates(mode_hz: Option<f64>, screen_max: Option<f64>) -> Self {
+        let stream_hz = mode_hz
+            .filter(|hz| hz.is_finite() && *hz > 1.0)
+            .map_or(60, |hz| hz.clamp(60.0, 120.0).round() as i32);
+        let tick_hz = crate::vsync::pick_refresh_hz(screen_max, mode_hz);
         let tick_hz = if tick_hz.is_finite() && tick_hz > 1.0 {
             tick_hz.clamp(30.0, 240.0)
         } else {
@@ -941,9 +953,9 @@ impl ZoomRates {
     }
 
     fn for_display(display: u32) -> Self {
-        Self::from_hz(
-            crate::display::refresh_hz(display),
-            crate::display::tick_refresh_hz(display),
+        Self::from_display_rates(
+            crate::display::mode_refresh_hz(display),
+            crate::display::screen_max_fps(display),
         )
     }
 }
@@ -1097,7 +1109,7 @@ impl MacMagnifier {
             health,
         });
         // SAFETY: 필터·설정·스트림은 만든 뒤 SCK에 넘긴다. 표본 큐는 직렬.
-        // 성공 시 `Live`가 `output` 수명을 유지하고, 실패·중지 시 `gen`을 올린 뒤 `removeStreamOutput`·`stopCapture`로 분리한다.
+        // 성공 시 `Live`가 `output` 수명을 유지하고, 실패·중지 시 `gen`을 올린 뒤 `detach_and_stop_stream`으로 중지 완료까지 수명을 연장한다.
         let stream = unsafe {
             let apps: Retained<NSArray<SCRunningApplication>> =
                 NSArray::from_retained_slice(std::slice::from_ref(&me));
@@ -1140,7 +1152,7 @@ impl MacMagnifier {
             START_WAIT,
         ) {
             self.gen.fetch_add(1, Ordering::SeqCst);
-            detach_and_stop_stream(&stream, &output);
+            detach_and_stop_stream(&stream, output);
             return Err(format!("zoom stream did not start: {e}"));
         }
         Ok((stream, output))
@@ -1213,12 +1225,12 @@ impl ink_app::Magnifier for MacMagnifier {
             Ok(Ok(pb)) => pb,
             Ok(Err(msg)) => {
                 self.gen.fetch_add(1, Ordering::SeqCst);
-                detach_and_stop_stream(&stream, &output);
+                detach_and_stop_stream(&stream, output);
                 return Err(msg);
             }
             Err(_) => {
                 self.gen.fetch_add(1, Ordering::SeqCst);
-                detach_and_stop_stream(&stream, &output);
+                detach_and_stop_stream(&stream, output);
                 return Err("zoom first frame timed out".into());
             }
         };
@@ -1242,7 +1254,7 @@ impl ink_app::Magnifier for MacMagnifier {
         .is_none()
         {
             self.gen.fetch_add(1, Ordering::SeqCst);
-            detach_and_stop_stream(&stream, &output);
+            detach_and_stop_stream(&stream, output);
             return Err("zoom panel objc exception".into());
         }
         last_tick_ns.store(monotonic_ns(), Ordering::Release);
@@ -1485,7 +1497,7 @@ impl ink_app::Magnifier for MacMagnifier {
             self.panel_shown = false;
             self.pending_hide_wait_hz = Some(self.last_display_hz);
         }
-        detach_and_stop_stream(&live.stream.0, &live.output.0);
+        detach_and_stop_stream(&live.stream.0, live.output.0);
         // 휠 탭은 live와 함께 놓인다(Drop = 실행 고리 멈춤)
     }
 
@@ -1654,26 +1666,85 @@ mod tests {
     }
 
     #[test]
+    fn 스트림_중지_완료_블록이_실행될_때까지_출력_객체_수명을_유지한다() {
+        use std::sync::atomic::AtomicUsize;
+
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        unsafe fn fake_release(_ptr: CFTypeRef) {
+            DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+
+        DROPS.store(0, Ordering::SeqCst);
+        let (sink1, _rx1) = make_test_sink(16_666_667, 0);
+        *sink1.latest.lock().unwrap() =
+            RetainedPb::from_raw_with_releaser(101usize as CFTypeRef, fake_release);
+        let output1 = ZoomOutput::new(sink1);
+        let done1 = stop_completion_holding(Hold(output1));
+        assert_eq!(
+            DROPS.load(Ordering::SeqCst),
+            0,
+            "완료 콜백 전에는 출력 객체가 해제되면 안 된다"
+        );
+        done1.call((std::ptr::null_mut(),));
+        assert_eq!(
+            DROPS.load(Ordering::SeqCst),
+            1,
+            "완료 콜백이 실행되면 붙잡은 출력 객체를 해제해야 한다"
+        );
+        done1.call((std::ptr::null_mut(),));
+        drop(done1);
+        assert_eq!(
+            DROPS.load(Ordering::SeqCst),
+            1,
+            "중복 호출이나 블록 해제 시 중복 해제되면 안 된다"
+        );
+
+        let (sink2, _rx2) = make_test_sink(16_666_667, 0);
+        *sink2.latest.lock().unwrap() =
+            RetainedPb::from_raw_with_releaser(102usize as CFTypeRef, fake_release);
+        let output2 = ZoomOutput::new(sink2);
+        let done2 = stop_completion_holding(Hold(output2));
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+        drop(done2);
+        assert_eq!(
+            DROPS.load(Ordering::SeqCst),
+            2,
+            "콜백이 불리지 않고 블록이 해제돼도 출력 객체는 누수 없이 해제되어야 한다"
+        );
+    }
+
+    #[test]
     fn 내장_고주사율_화면에서도_스트림은_60hz이고_틱_주기와_숨김대기는_120hz를_쓴다() {
-        let stream_hz_builtin = None::<f64>.map_or(60.0, |hz| hz.clamp(30.0, 240.0));
-        let tick_hz_builtin = crate::vsync::pick_refresh_hz(Some(120.0), None);
-        let builtin = ZoomRates::from_hz(stream_hz_builtin, tick_hz_builtin);
+        // 내장 고주사율 화면: 모드 주사율은 비어 있고(None), 화면 최대 주사율만 120 Hz로 보고된다.
+        let builtin = ZoomRates::from_display_rates(None, Some(120.0));
         assert_eq!(builtin.stream_hz, 60);
         assert_eq!(builtin.tick_hz, 120.0);
         assert_eq!(builtin.frame_period_ns, 8_333_333);
         assert!(wait_hidden_duration(builtin.tick_hz) <= Duration::from_millis(20));
 
-        let external_120 = ZoomRates::from_hz(
-            120.0,
-            crate::vsync::pick_refresh_hz(Some(120.0), Some(120.0)),
-        );
-        assert_eq!(external_120.stream_hz, 120);
-        assert_eq!(external_120.tick_hz, 120.0);
+        // 두 인자(mode_hz, screen_max)가 뒤바뀌면 아래 단언이 실패한다.
+        let mixed = ZoomRates::from_display_rates(Some(60.0), Some(120.0));
+        assert_eq!(mixed.stream_hz, 60);
+        assert_eq!(mixed.tick_hz, 120.0);
 
-        let fallback = ZoomRates::from_hz(f64::NAN, f64::NAN);
+        let mode_only_120 = ZoomRates::from_display_rates(Some(120.0), None);
+        assert_eq!(mode_only_120.stream_hz, 120);
+        assert_eq!(mode_only_120.tick_hz, 120.0);
+        assert_eq!(mode_only_120.frame_period_ns, 8_333_333);
+
+        let external_144 = ZoomRates::from_display_rates(Some(144.0), Some(144.0));
+        assert_eq!(external_144.stream_hz, 120);
+        assert_eq!(external_144.tick_hz, 144.0);
+
+        let fallback = ZoomRates::from_display_rates(Some(f64::NAN), Some(f64::NAN));
         assert_eq!(fallback.stream_hz, 60);
         assert_eq!(fallback.tick_hz, 60.0);
         assert_eq!(fallback.frame_period_ns, 16_666_667);
+
+        let unknown = ZoomRates::for_display(u32::MAX);
+        assert_eq!(unknown.stream_hz, 60);
+        assert_eq!(unknown.tick_hz, 60.0);
+        assert_eq!(unknown.frame_period_ns, 16_666_667);
     }
 
     #[test]
