@@ -667,33 +667,10 @@ fn find_hmonitor(target: PhysRect) -> Option<HMONITOR> {
     (!h.is_invalid()).then_some(h)
 }
 
-/// 주사율 조회 출처(계측·진단 로그용).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RefreshSource {
-    QueryDisplayConfig { num: u32, den: u32 },
-    DevMode { hz: u32 },
-    Default,
-}
-
-/// 대상 모니터의 정밀 주사 주기 및 조회 출처.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RefreshTiming {
-    pub period: Duration,
-    pub source: RefreshSource,
-}
-
-/// 분자/분모 유리수 주사율(Hz)을 `[50, 240] Hz` 범위의 나노초 틱 주기로 환산한다.
-pub fn refresh_period_from_rational(num: u32, den: u32) -> Option<Duration> {
-    if num == 0 || den == 0 {
-        return None;
-    }
-    let hz = (f64::from(num) / f64::from(den)).clamp(50.0, 240.0);
-    if !hz.is_finite() || hz <= 0.0 {
-        return None;
-    }
-    let ns = (1_000_000_000.0 / hz).round().max(1.0) as u64;
-    Some(Duration::from_nanos(ns))
-}
+pub use crate::magnifier::{
+    clamp_refresh_hz, refresh_period_from_hz, refresh_period_from_rational, swapchain_wait_budget_ms, RefreshSource, RefreshTiming,
+    REFRESH_MAX_HZ, REFRESH_MIN_HZ,
+};
 
 fn wide_z_eq(a: &[u16], b: &[u16]) -> bool {
     let al = a.iter().position(|&c| c == 0).unwrap_or(a.len());
@@ -792,9 +769,9 @@ pub fn monitor_refresh_period(monitor: PhysRect) -> RefreshTiming {
         {
             return fallback;
         }
-        let hz = dm.dmDisplayFrequency.clamp(50, 240);
+        let hz = clamp_refresh_hz(dm.dmDisplayFrequency);
         RefreshTiming {
-            period: Duration::from_nanos((1_000_000_000u64 / u64::from(hz)).max(1)),
+            period: refresh_period_from_hz(hz),
             source: RefreshSource::DevMode { hz },
         }
     }
@@ -821,7 +798,7 @@ pub fn monitor_refresh_hz(monitor: PhysRect) -> u32 {
         {
             return 60;
         }
-        dm.dmDisplayFrequency.clamp(30, 360)
+        clamp_refresh_hz(dm.dmDisplayFrequency)
     }
 }
 
@@ -2370,8 +2347,9 @@ fn run_wgc_session(
 
     let out_w = monitor.w.max(1) as u32;
     let out_h = monitor.h.max(1) as u32;
+    let swapchain_wait_ms = swapchain_wait_budget_ms(monitor_refresh_period(monitor).period);
     let t_present = Instant::now();
-    if !presenter.wait_swapchain(32) {
+    if !presenter.wait_swapchain(swapchain_wait_ms) {
         presenter.hide();
         cap.close();
         presenter.close();
@@ -2437,7 +2415,7 @@ fn run_wgc_session(
                 Cmd::ResumeVisual { vp, crisp_text, overlay_hwnd, reply } => {
                     shared.set_crisp_text(crisp_text);
                     shared.set_viewport(vp);
-                    let _ = presenter.wait_swapchain(32);
+                    let _ = presenter.wait_swapchain(swapchain_wait_ms);
                     let res = match presenter.render(vp, out_w, out_h, crisp_text, 0) {
                         Ok(()) => {
                             rendered_vp = Some(vp);
@@ -2520,7 +2498,7 @@ fn run_wgc_session(
         pending_present = update_pending_present(pending_present, new_tex, vp_changed, false);
 
         if pending_present {
-            if !presenter.wait_swapchain(32) {
+            if !presenter.wait_swapchain(swapchain_wait_ms) {
                 continue;
             }
             let min_ts_post = match resume_floor {
@@ -2645,7 +2623,8 @@ fn run_dxgi_worker(
 
     let out_w = monitor.w.max(1) as u32;
     let out_h = monitor.h.max(1) as u32;
-    if !pipe.presenter.wait_swapchain(32) {
+    let swapchain_wait_ms = swapchain_wait_budget_ms(monitor_refresh_period(monitor).period);
+    if !pipe.presenter.wait_swapchain(swapchain_wait_ms) {
         pipe.hide_and_close();
         let _ = init_tx.send(Err("dxgi swapchain wait timed out".into()));
         let _ = hide_tx.send(());
@@ -2694,7 +2673,7 @@ fn run_dxgi_worker(
                 Cmd::ResumeVisual { vp, crisp_text, overlay_hwnd, reply } => {
                     shared.set_crisp_text(crisp_text);
                     shared.set_viewport(vp);
-                    let _ = pipe.presenter.wait_swapchain(32);
+                    let _ = pipe.presenter.wait_swapchain(swapchain_wait_ms);
                     let res = match pipe.presenter.render(vp, out_w, out_h, crisp_text, 0) {
                         Ok(()) => {
                             rendered_vp = Some(vp);
@@ -2774,7 +2753,7 @@ fn run_dxgi_worker(
         pending_present = update_pending_present(pending_present, new_tex, vp_changed, false);
 
         if pending_present {
-            if !pipe.presenter.wait_swapchain(32) {
+            if !pipe.presenter.wait_swapchain(swapchain_wait_ms) {
                 continue;
             }
             let (vp, _) = shared.latest();
@@ -2818,6 +2797,9 @@ pub struct WinZoomMagnifier {
     hook: Option<MouseHook>,
     session: Arc<AtomicU64>,
     active: WinZoomBackend,
+    last_stopped: WinZoomBackend,
+    gpu_needs_settle: bool,
+    hook_recreate_tried: bool,
     monitor_id: u32,
     last_monitor: PhysRect,
     zorder_dirty: bool,
@@ -2835,6 +2817,9 @@ impl WinZoomMagnifier {
             hook: None,
             session: Arc::new(AtomicU64::new(0)),
             active: WinZoomBackend::None,
+            last_stopped: WinZoomBackend::None,
+            gpu_needs_settle: false,
+            hook_recreate_tried: false,
             monitor_id: 0,
             last_monitor: PhysRect::new(0, 0, 0, 0),
             zorder_dirty: false,
@@ -2893,7 +2878,12 @@ impl WinZoomMagnifier {
             }
             WinZoomBackend::Win | WinZoomBackend::None => {}
         }
-        self.start_win_fallback(self.last_monitor, frame)?;
+        if let Err(e) = self.start_win_fallback(self.last_monitor, frame) {
+            self.stop_hook();
+            self.active = WinZoomBackend::None;
+            self.zorder_dirty = false;
+            return Err(e);
+        }
         self.zorder_dirty = true;
         Ok(())
     }
@@ -2963,6 +2953,9 @@ impl Magnifier for WinZoomMagnifier {
             match self.wgc.start_with(monitor, frame.viewport, frame.crisp_text) {
                 Ok(()) => {
                     self.active = WinZoomBackend::Wgc;
+                    self.last_stopped = WinZoomBackend::None;
+                    self.gpu_needs_settle = false;
+                    self.hook_recreate_tried = false;
                     self.hook = spawn_mouse_hook(monitor, self.session.clone(), self.on_hook.clone());
                     log::info!("live zoom started with WGC Shader v3 backend (crisp={})", frame.crisp_text);
                     return Ok(());
@@ -2975,6 +2968,9 @@ impl Magnifier for WinZoomMagnifier {
             match self.dxgi.start_with(monitor, frame.viewport, frame.crisp_text) {
                 Ok(()) => {
                     self.active = WinZoomBackend::Dxgi;
+                    self.last_stopped = WinZoomBackend::None;
+                    self.gpu_needs_settle = false;
+                    self.hook_recreate_tried = false;
                     self.hook = spawn_mouse_hook(monitor, self.session.clone(), self.on_hook.clone());
                     log::info!("live zoom started with DXGI Desktop Duplication Shader v3 backend (crisp={})", frame.crisp_text);
                     return Ok(());
@@ -2985,6 +2981,9 @@ impl Magnifier for WinZoomMagnifier {
             self.wgc.release_warm();
         }
         self.start_win_fallback(monitor, frame)?;
+        self.last_stopped = WinZoomBackend::None;
+        self.gpu_needs_settle = false;
+        self.hook_recreate_tried = false;
         self.hook = spawn_mouse_hook(monitor, self.session.clone(), self.on_hook.clone());
         Ok(())
     }
@@ -3006,6 +3005,13 @@ impl Magnifier for WinZoomMagnifier {
     fn update_frame(&mut self, frame: MagnifierFrame) -> Result<(), String> {
         self.session.store(frame.session, Ordering::SeqCst);
         let tick_cursor = ink_app::live_zoom::current_tick_cursor();
+        if self.hook.as_ref().is_some_and(|h| !h.alive()) {
+            self.stop_hook();
+            if !self.hook_recreate_tried {
+                self.hook_recreate_tried = true;
+                self.hook = spawn_mouse_hook(self.last_monitor, self.session.clone(), self.on_hook.clone());
+            }
+        }
         if let Some(h) = self.hook.as_mut() {
             if let Some(pt) = tick_cursor {
                 h.check_health(pt);
@@ -3037,7 +3043,8 @@ impl Magnifier for WinZoomMagnifier {
 
     fn stop(&mut self) {
         self.stop_hook();
-        match self.active {
+        let prev = self.active;
+        match prev {
             WinZoomBackend::Wgc => {
                 if self.share_compat {
                     self.wgc.release_warm();
@@ -3050,11 +3057,25 @@ impl Magnifier for WinZoomMagnifier {
             WinZoomBackend::None => {}
         }
         self.active = WinZoomBackend::None;
+        self.last_stopped = prev;
+        self.gpu_needs_settle = false;
         self.zorder_dirty = false;
     }
 
     fn wait_hidden(&mut self) {
-        let _ = unsafe { DwmFlush() };
+        match self.active {
+            WinZoomBackend::Win => self.win.wait_hidden(),
+            WinZoomBackend::Wgc | WinZoomBackend::Dxgi => {
+                if std::mem::take(&mut self.gpu_needs_settle) {
+                    let _ = unsafe { DwmFlush() };
+                }
+            }
+            WinZoomBackend::None => {
+                if matches!(std::mem::replace(&mut self.last_stopped, WinZoomBackend::None), WinZoomBackend::Win) {
+                    self.win.wait_hidden();
+                }
+            }
+        }
     }
 
     fn original_frame(&self) -> Option<Frame> {
@@ -3134,8 +3155,14 @@ impl Magnifier for WinZoomMagnifier {
 
     fn hide_paused(&mut self) {
         match self.active {
-            WinZoomBackend::Wgc => self.wgc.hide_paused(),
-            WinZoomBackend::Dxgi => self.dxgi.hide_paused(),
+            WinZoomBackend::Wgc => {
+                self.wgc.hide_paused();
+                self.gpu_needs_settle = true;
+            }
+            WinZoomBackend::Dxgi => {
+                self.dxgi.hide_paused();
+                self.gpu_needs_settle = true;
+            }
             WinZoomBackend::Win => self.win.hide_paused_backdrop(),
             WinZoomBackend::None => {}
         }
@@ -3200,7 +3227,7 @@ impl Magnifier for WinZoomMagnifier {
     }
 
     fn supports_click_draw(&self) -> bool {
-        self.active == WinZoomBackend::None || self.hook.is_some()
+        self.active == WinZoomBackend::None || self.hook.as_ref().is_some_and(MouseHook::alive)
     }
 }
 
@@ -3543,9 +3570,9 @@ mod tests {
         let p59 = refresh_period_from_rational(60_000, 1001).expect("59.94 Hz");
         assert!((p59.as_nanos() as i64 - 16_683_333).abs() <= 2);
 
-        // 하한 50 Hz · 상한 240 Hz clamp
-        let p_low = refresh_period_from_rational(24, 1).expect("clamped 50 Hz");
-        assert_eq!(p_low, Duration::from_nanos(20_000_000));
+        // 하한 24 Hz · 상한 240 Hz clamp
+        let p_low = refresh_period_from_rational(10, 1).expect("clamped 24 Hz");
+        assert_eq!(p_low, Duration::from_nanos(41_666_667));
         let p_hi = refresh_period_from_rational(360, 1).expect("clamped 240 Hz");
         assert_eq!(p_hi, Duration::from_nanos(4_166_667));
     }
