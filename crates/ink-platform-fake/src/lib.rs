@@ -631,6 +631,8 @@ pub struct Desk {
     pub existing_names: std::collections::HashSet<String>,
     /// `file_exists`를 부른 횟수(서비스 잠금 안 파일 확인 계측)
     pub exists_checks: usize,
+    /// `file_exists` 호출 시 지연(느린 네트워크 드라이브 흉내)
+    pub file_exists_delay: std::time::Duration,
 }
 
 /// 클립보드·저장 폴더 흉내.
@@ -669,9 +671,15 @@ impl ink_app::Clipboard for FakeDesk {
 
 impl ink_app::FileSink for FakeDesk {
     fn file_exists(&self, _folder: &str, _date_dir: Option<&str>, file_name: &str) -> bool {
-        let mut d = self.0.lock().unwrap();
-        d.exists_checks += 1;
-        d.existing_names.contains(file_name)
+        let (delay, exists) = {
+            let mut d = self.0.lock().unwrap();
+            d.exists_checks += 1;
+            (d.file_exists_delay, d.existing_names.contains(file_name))
+        };
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
+        exists
     }
 
     fn save_png(&mut self, folder: &str, stem: &str, w: u32, h: u32, bgra: &[u8]) -> Result<ink_app::SavedFile, String> {

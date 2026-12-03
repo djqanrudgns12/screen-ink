@@ -1549,3 +1549,73 @@ fn 캡처_동시_핀복사_설정토글_장치조회_잠금_예산() {
     eprintln!("cap4k max_hold={max_hold:?}");
     assert!(max_hold <= lock_budget());
 }
+
+#[test]
+fn 판서_저장_예약과_다른위치_제안은_잠금_안에서_file_exists를_부르지_않는다() {
+    use ink_app::{DrawExportMeta, ExportAction};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    s.update_setting("output.template", &json!("shot-{n}"));
+    s.start_quick("desktop");
+
+    // 기존 파일 3개 + 느린 파일 조회(50 ms) 주입
+    {
+        let mut d = w.desk.0.lock().unwrap();
+        d.existing_names.extend([
+            "shot-1.png".into(),
+            "shot-2.png".into(),
+            "shot-3.png".into(),
+            "shot-1.webp".into(),
+            "shot-2.webp".into(),
+            "shot-3.webp".into(),
+        ]);
+        d.file_exists_delay = Duration::from_millis(50);
+        d.exists_checks = 0;
+    }
+
+    let svc = Arc::new(Mutex::new(s));
+    let mut max_hold = Duration::ZERO;
+
+    // 1) [다른 위치…] 저장 티켓 예약
+    let res = measure_lock(&svc, &mut max_hold, "begin_save_last_as", |s| s.begin_save_last_as(None, None));
+    assert!(res.is_some());
+    assert_eq!(
+        w.desk.0.lock().unwrap().exists_checks,
+        0,
+        "begin_save_last_as는 잠금 안에서 file_exists를 부르면 안 된다"
+    );
+
+    // 2) 판서 내보내기 저장 예약(reserve_draw_export + begin_draw_export)
+    svc.lock().unwrap().on_hotkey("draw");
+    let ticket = measure_lock(&svc, &mut max_hold, "reserve_draw_export", |s| {
+        s.reserve_draw_export(ExportAction::Save, 1920, 1080, None).unwrap()
+    });
+    assert_eq!(
+        w.desk.0.lock().unwrap().exists_checks,
+        0,
+        "reserve_draw_export는 잠금 안에서 file_exists를 부르면 안 된다"
+    );
+
+    let meta = DrawExportMeta {
+        action: ExportAction::Save,
+        w: 1920,
+        h: 1080,
+        session: Some(ticket.session),
+        bgra: false,
+        ticket: None,
+    };
+    let byte_len = 1920 * 1080 * 4;
+    let direct_ticket = measure_lock(&svc, &mut max_hold, "begin_draw_export", |s| {
+        s.begin_draw_export(meta, byte_len).unwrap()
+    });
+    assert!(direct_ticket.save_target.is_some());
+    assert_eq!(
+        w.desk.0.lock().unwrap().exists_checks,
+        0,
+        "begin_draw_export는 잠금 안에서 file_exists를 부르면 안 된다"
+    );
+    assert!(max_hold < Duration::from_millis(5), "잠금 보유 초과: {max_hold:?}");
+}
