@@ -256,6 +256,7 @@ impl MonitorProbe for FakeScreen {
 
 #[derive(Debug, Default)]
 pub struct OverlayLog {
+    pub last_thumbnail: Option<(u32, u32, Vec<u8>)>,
     pub prepared: usize,
     /// 지금 보이는 세션과 쥔 이미지 수
     pub showing: Option<(u64, usize)>,
@@ -309,7 +310,8 @@ impl OverlayHost for FakeOverlay {
         }
     }
 
-    fn thumbnail(&mut self, w: u32, h: u32, _bgra: Vec<u8>) -> Option<String> {
+    fn thumbnail(&mut self, w: u32, h: u32, bgra: Vec<u8>) -> Option<String> {
+        self.0.lock().unwrap().last_thumbnail = Some((w, h, bgra));
         Some(format!("fake://thumb/{w}x{h}"))
     }
 
@@ -405,6 +407,7 @@ impl SettingsStore for MemoryStore {
 
 #[derive(Debug, Default)]
 pub struct Inbox {
+    pub rect_renderer: Option<std::sync::mpsc::Sender<ink_app::capture::RectRenderJob>>,
     pub islands: Vec<IslandEvent>,
     pub states: usize,
     /// `screen-ink://capture`로 보낸 고르기 상태
@@ -470,6 +473,16 @@ impl Notifier for RecordingNotifier {
 
     fn play_shutter_sound(&self) {
         self.0.lock().unwrap().shutter_sounds += 1;
+    }
+
+    fn spawn_rect_render(
+        &self,
+        job: ink_app::capture::RectRenderJob,
+    ) -> Result<(), ink_app::capture::RectRenderJob> {
+        match &self.0.lock().unwrap().rect_renderer {
+            Some(sender) => sender.send(job).map_err(|e| e.0),
+            None => Err(job),
+        }
     }
 
     fn spawn_image_save(&self, ticket: ink_app::ImageSaveTicket) -> bool {

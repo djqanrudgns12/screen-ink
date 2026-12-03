@@ -3,6 +3,43 @@
 
 use crate::geometry::{PhysPoint, PhysRect};
 
+/// 큰 원본을 순회하는 연산 수. 캡처 통합 시험에서만 활성화한다.
+#[cfg(feature = "capture-metrics")]
+pub mod capture_metrics {
+    use std::cell::Cell;
+
+    thread_local! {
+        static PASSES: Cell<usize> = const { Cell::new(0) };
+        static COPIED_PIXELS: Cell<usize> = const { Cell::new(0) };
+        static OPAQUE_PIXELS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn visit(bytes: usize) {
+        if bytes >= 4_000_000 {
+            PASSES.with(|passes| passes.set(passes.get() + 1));
+        }
+    }
+
+    pub fn take_passes() -> usize {
+        PASSES.with(|passes| passes.replace(0))
+    }
+
+    pub(super) fn copied(pixels: usize) {
+        COPIED_PIXELS.with(|n| n.set(n.get() + pixels));
+    }
+
+    pub(super) fn filled_alpha(pixels: usize) {
+        OPAQUE_PIXELS.with(|n| n.set(n.get() + pixels));
+    }
+
+    pub fn take_crop_pixels() -> (usize, usize) {
+        (
+            COPIED_PIXELS.with(|n| n.replace(0)),
+            OPAQUE_PIXELS.with(|n| n.replace(0)),
+        )
+    }
+}
+
 /// 모니터 한 장(가상 화면 물리 px 경계 + 픽셀).
 #[derive(Clone, Copy)]
 pub struct FrameRef<'a> {
@@ -18,33 +55,68 @@ pub fn crop(frames: &[FrameRef], r: PhysRect) -> (u32, u32, Vec<u8>) {
     let Some(total_bytes) = w.checked_mul(h).and_then(|px| px.checked_mul(4)) else {
         return (0, 0, Vec::new());
     };
-    let mut out = vec![0u8; total_bytes];
-    for px in out.chunks_exact_mut(4) {
-        px[3] = 255;
+    #[cfg(feature = "capture-metrics")]
+    capture_metrics::visit(total_bytes);
+    let mut out = vec![0; total_bytes];
+    if total_bytes == 0 {
+        return (w as u32, h as u32, out);
     }
-    for f in frames {
-        let Some(part) = f.bounds.intersect(&r) else { continue };
-        let Some(row_len) = (part.w.max(0) as usize).checked_mul(4) else { continue };
-        for y in 0..part.h {
-            let sy = (part.y - f.bounds.y + y) as usize;
-            let sx = (part.x - f.bounds.x) as usize;
-            let Some(src) = sy.checked_mul(f.w as usize).and_then(|v| v.checked_add(sx)).and_then(|v| v.checked_mul(4)) else {
+
+    // 모니터 경계에서만 행을 나눈다. 겹친 곳은 뒤쪽 프레임이 우선이다.
+    let mut edges = vec![r.x, r.right()];
+    let mut parts = Vec::with_capacity(frames.len());
+    for frame in frames {
+        if let Some(part) = frame.bounds.intersect(&r) {
+            edges.extend([part.x, part.right()]);
+            parts.push((frame, part));
+        }
+    }
+    edges.sort_unstable();
+    edges.dedup();
+    let mut rows = Vec::with_capacity(parts.len());
+    for (y, output) in (r.y..r.bottom()).zip(out.chunks_exact_mut(w * 4)) {
+        rows.clear();
+        for &(frame, part) in &parts {
+            if y < part.y || y >= part.bottom() {
                 continue;
-            };
-            let dy = (part.y - r.y + y) as usize;
-            let dx = (part.x - r.x) as usize;
-            let Some(dst) = dy.checked_mul(w).and_then(|v| v.checked_add(dx)).and_then(|v| v.checked_mul(4)) else {
-                continue;
-            };
-            if let (Some(s), Some(d)) = (
-                src.checked_add(row_len).and_then(|end| f.bgra.get(src..end)),
-                dst.checked_add(row_len).and_then(|end| out.get_mut(dst..end)),
-            ) {
-                d.copy_from_slice(s);
-                for px in d.chunks_exact_mut(4) {
-                    px[3] = 255;
-                }
             }
+            let sy = (y - frame.bounds.y) as usize;
+            let sx = (part.x - frame.bounds.x) as usize;
+            let Some(start) = sy
+                .checked_mul(frame.w as usize)
+                .and_then(|i| i.checked_add(sx))
+                .and_then(|i| i.checked_mul(4))
+            else {
+                continue;
+            };
+            if let Some(row) = frame
+                .bgra
+                .get(start..)
+                .and_then(|row| row.get(..part.w as usize * 4))
+            {
+                rows.push((part, row));
+            }
+        }
+        for span in edges.windows(2) {
+            let x = span[0];
+            let len = (span[1] - x) as usize * 4;
+            let offset = (x - r.x) as usize * 4;
+            let dst = &mut output[offset..offset + len];
+            if let Some(&(part, row)) = rows
+                .iter()
+                .rev()
+                .find(|(part, _)| x >= part.x && x < part.right())
+            {
+                let start = (x - part.x) as usize * 4;
+                dst.copy_from_slice(&row[start..start + len]);
+                #[cfg(feature = "capture-metrics")]
+                capture_metrics::copied(dst.len() / 4);
+            }
+            for pixel in dst.chunks_exact_mut(4) {
+                pixel[3] = 255;
+            }
+            #[cfg(feature = "capture-metrics")]
+            capture_metrics::filled_alpha(dst.len() / 4);
         }
     }
     (w as u32, h as u32, out)
@@ -1203,6 +1275,8 @@ pub fn alpha_from_two(black: &[u8], white: &[u8]) -> Vec<u8> {
 
 /// 상자 필터로 `max_w×max_h` 안에 들어가게 줄인다(키우지는 않음).
 pub fn thumbnail(w: u32, h: u32, bgra: &[u8], max_w: u32, max_h: u32) -> (u32, u32, Vec<u8>) {
+    #[cfg(feature = "capture-metrics")]
+    capture_metrics::visit(bgra.len());
     if w == 0 || h == 0 || max_w == 0 || max_h == 0 {
         return (0, 0, Vec::new());
     }
@@ -1218,6 +1292,46 @@ pub fn thumbnail(w: u32, h: u32, bgra: &[u8], max_w: u32, max_h: u32) -> (u32, u
         return (0, 0, Vec::new());
     };
     let mut out = vec![0u8; dst_bytes];
+    // 여러 행을 줄일 때에는 연속된 메모리에서 열 합을 먼저 구한다.
+    // 한 열이 u16에 들어가는 범위이며, 채널 평균은 마지막에 한 번만 나눈다.
+    let max_rows = h.div_ceil(th);
+    let max_area = u64::from(max_rows) * u64::from(w.div_ceil(tw));
+    if h / th >= 2 && max_rows <= u32::from(u16::MAX) / 255 && max_area <= u64::from(u32::MAX / 255)
+    {
+        let stride = w as usize * 4;
+        let columns: Vec<_> = (0..tw as usize)
+            .map(|x| {
+                (
+                    x * w as usize / tw as usize,
+                    (x + 1) * w as usize / tw as usize,
+                )
+            })
+            .collect();
+        let mut sums = vec![0u16; stride];
+        for (ty, dest) in out.chunks_exact_mut(tw as usize * 4).enumerate() {
+            let top = ty * h as usize / th as usize;
+            let bottom = (ty + 1) * h as usize / th as usize;
+            sums.fill(0);
+            for row in bgra[top * stride..bottom * stride].chunks_exact(stride) {
+                for (sum, &channel) in sums.iter_mut().zip(row) {
+                    *sum += u16::from(channel);
+                }
+            }
+            for (&(left, right), pixel) in columns.iter().zip(dest.chunks_exact_mut(4)) {
+                let mut total = [0u32; 4];
+                for column in sums[left * 4..right * 4].chunks_exact(4) {
+                    for (channel, &value) in total.iter_mut().zip(column) {
+                        *channel += u32::from(value);
+                    }
+                }
+                let count = ((bottom - top) * (right - left)) as u32;
+                for (channel, sum) in pixel.iter_mut().zip(total) {
+                    *channel = (sum / count) as u8;
+                }
+            }
+        }
+        return (tw, th, out);
+    }
     for ty in 0..th {
         let (y0, y1) = ((ty * h / th) as usize, (((ty + 1) * h / th).max(ty * h / th + 1)) as usize);
         let y_end = y1.min(h as usize);
@@ -1266,14 +1380,25 @@ pub struct ImageScan {
 /// 단일 패스로 단색 여부와 투명 픽셀 존재 여부를 함께 판정한다.
 /// 비단색(`!is_uniform`)과 투명도 존재(`has_alpha`)가 모두 확정되는 즉시 조기 종료(`break`)한다.
 pub fn scan_bgra(w: u32, h: u32, bgra: &[u8]) -> ImageScan {
+    #[cfg(feature = "capture-metrics")]
+    capture_metrics::visit(bgra.len());
     let Some(total) = (w as usize).checked_mul(h as usize) else {
-        return ImageScan { uniform_rgb: None, has_alpha: has_any_transparency(bgra) };
+        return ImageScan {
+            uniform_rgb: None,
+            has_alpha: contains_transparency(bgra),
+        };
     };
     let Some(need) = total.checked_mul(4) else {
-        return ImageScan { uniform_rgb: None, has_alpha: has_any_transparency(bgra) };
+        return ImageScan {
+            uniform_rgb: None,
+            has_alpha: contains_transparency(bgra),
+        };
     };
     if total == 0 || bgra.len() < need {
-        return ImageScan { uniform_rgb: None, has_alpha: has_any_transparency(bgra) };
+        return ImageScan {
+            uniform_rgb: None,
+            has_alpha: contains_transparency(bgra),
+        };
     }
     let pixels = &bgra[..need];
     let step = (total / 200_000).max(1);
@@ -1301,7 +1426,7 @@ pub fn scan_bgra(w: u32, h: u32, bgra: &[u8]) -> ImageScan {
                 break;
             }
             if !is_uniform {
-                has_alpha = has_any_transparency(&pixels[(idx + 1) * 4..]);
+                has_alpha = contains_transparency(&pixels[(idx + 1) * 4..]);
                 break;
             }
         }
@@ -1316,7 +1441,7 @@ pub fn scan_bgra(w: u32, h: u32, bgra: &[u8]) -> ImageScan {
                     is_uniform = false;
                 }
             }
-            if !has_alpha && has_any_transparency(&pixels[off..end]) {
+            if !has_alpha && contains_transparency(&pixels[off..end]) {
                 has_alpha = true;
             }
             if !is_uniform && has_alpha {
@@ -1324,7 +1449,7 @@ pub fn scan_bgra(w: u32, h: u32, bgra: &[u8]) -> ImageScan {
             }
             if !is_uniform {
                 if end < need {
-                    has_alpha = has_any_transparency(&pixels[end..]);
+                    has_alpha = contains_transparency(&pixels[end..]);
                 }
                 break;
             }
@@ -1333,7 +1458,7 @@ pub fn scan_bgra(w: u32, h: u32, bgra: &[u8]) -> ImageScan {
     }
 
     if !has_alpha && bgra.len() > need {
-        has_alpha = has_any_transparency(&bgra[need..]);
+        has_alpha = contains_transparency(&bgra[need..]);
     }
 
     ImageScan {
@@ -1500,6 +1625,55 @@ mod tests {
     }
 
     #[test]
+    fn 겹친_모니터는_마지막_유효한_행을_쓰고_틈은_불투명하다() {
+        let back = solid(3, 2, 10, 20, 30);
+        // 앞쪽 프레임의 둘째 행은 전달되지 않았다.
+        let front = solid(2, 1, 40, 50, 60);
+        let frames = [
+            FrameRef {
+                bounds: PhysRect::new(-2, 0, 3, 2),
+                w: 3,
+                h: 2,
+                bgra: &back,
+            },
+            FrameRef {
+                bounds: PhysRect::new(-1, 0, 2, 2),
+                w: 2,
+                h: 2,
+                bgra: &front,
+            },
+        ];
+        let (_, _, pixels) = crop(&frames, PhysRect::new(-2, 0, 4, 2));
+        let (a, b, gap) = ([10, 20, 30, 255], [40, 50, 60, 255], [0, 0, 0, 255]);
+        assert_eq!(pixels, [a, b, b, gap, a, a, a, gap].concat());
+    }
+
+    #[test]
+    fn 행을_묶어_줄인_썸네일은_모든_채널의_상자_평균과_같다() {
+        for (w, h, max_w, max_h) in [(37, 23, 6, 4), (3, 514, 1, 2), (4, 516, 1, 2)] {
+            let src: Vec<u8> = (0..w * h * 4).map(|i| (255 - i % 13) as u8).collect();
+            let (tw, th, result) = thumbnail(w, h, &src, max_w, max_h);
+            for y in 0..th {
+                for x in 0..tw {
+                    let mut sum = [0u64; 4];
+                    let mut count = 0;
+                    for sy in y * h / th..(y + 1) * h / th {
+                        for sx in x * w / tw..(x + 1) * w / tw {
+                            let i = ((sy * w + sx) * 4) as usize;
+                            for c in 0..4 {
+                                sum[c] += u64::from(src[i + c]);
+                            }
+                            count += 1;
+                        }
+                    }
+                    let i = ((y * tw + x) * 4) as usize;
+                    assert_eq!(result[i..i + 4], sum.map(|v| (v / count) as u8));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn 썸네일은_비율을_지키고_평균색() {
         let img = solid(400, 100, 0, 0, 200);
         let (w, h, t) = thumbnail(400, 100, &img, 120, 48);
@@ -1659,6 +1833,8 @@ const BGRA_ALPHA_MASK_U64: u64 = 0xFF00_0000_FF00_0000;
 
 /// 알파를 모두 255로(창 그림의 반투명 배경을 지우고 귀만 깎기 전에 — 사용자 결정: 귀만 투명).
 pub fn make_opaque(bgra: &mut [u8]) {
+    #[cfg(feature = "capture-metrics")]
+    capture_metrics::filled_alpha(bgra.len() / 4);
     for px in bgra.chunks_exact_mut(4) {
         let v = u32::from_le_bytes([px[0], px[1], px[2], px[3]]) | 0xFF00_0000;
         px.copy_from_slice(&v.to_le_bytes());
@@ -1716,6 +1892,12 @@ pub fn has_mixed_alpha(bgra: &[u8]) -> bool {
 
 /// 1픽셀이라도 알파가 255보다 작은지(전부 반투명 이미지까지 포함해 투명도 보존 여부 판정).
 pub fn has_any_transparency(bgra: &[u8]) -> bool {
+    #[cfg(feature = "capture-metrics")]
+    capture_metrics::visit(bgra.len());
+    contains_transparency(bgra)
+}
+
+fn contains_transparency(bgra: &[u8]) -> bool {
     let chunks = bgra.chunks_exact(32);
     let rem = chunks.remainder();
     for block in chunks {

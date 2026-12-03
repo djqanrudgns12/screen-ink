@@ -32,6 +32,7 @@ pub use ports::{
 };
 pub use ports::{MicAccess, NoRecorder, RecStartOpts, RecStats, Recorder, WindowShot, REC_ENCODER_FAILED, REC_UNSUPPORTED, REC_WINDOW_CLOSED, WINDOW_PROTECTED};
 pub use quick::Delay;
+pub use recent::RecentThumbStore;
 pub use capture::{CaptureInput, ImageSaveTicket, PendingSaveAs, SaveTicketKind};
 pub use draw::{
     prepare_draw_export, DrawExportMeta, DrawExportReservation, DrawExportTicket, DrawExported, DrawFinish, DrawFinishAction, DrawIslandPatch, DrawRestoreResult, DrawSaveTarget,

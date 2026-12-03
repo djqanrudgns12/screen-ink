@@ -765,7 +765,8 @@ pub fn serve_async<R: Runtime>(app: &AppHandle<R>, req: &Request<Vec<u8>>) -> Re
     if matches!(first, Some("thumb" | "recent")) {
         let Some(id) = parts.next().and_then(|s| s.parse::<u64>().ok()) else { return not_found() };
         let bmp = if first == Some("recent") {
-            app.try_state::<crate::Ink>().and_then(|s| s.lock().recent_thumbnail(id))
+            app.try_state::<ink_app::RecentThumbStore>()
+                .and_then(|store| store.bmp(id))
         } else {
             app.try_state::<crate::adapters::ThumbStore>().and_then(|t| t.bmp(id))
         };
@@ -1006,55 +1007,62 @@ impl<R: Runtime> TauriOverlayHost<R> {
         }
         let token = self.bump_afterimage_gen();
         let targets = afterimage_payloads_with(session, rect, layout, token, flash, duration_ms);
-        // 시작 마법사는 캡처 연습 완료를 이 신호로 판정한다. 화면 쪽 구독이 자기 창 대상만 받으므로
-        // 마법사가 열려 있으면 캡처마다 한 번 따로 보낸다(오버레이 그리기와 무관, 내용은 보지 않음).
-        if let Some((_, first)) = targets.first() {
-            if self.app.get_webview_window(crate::WIZARD).is_some() {
-                let _ = self.app.emit_to(crate::WIZARD, EVT_AFTERIMAGE, first);
-            }
-        }
-        let mut shown_labels = Vec::with_capacity(targets.len());
-        for (l, payload) in targets {
-            let Some(w) = self.app.get_webview_window(&l) else { continue };
-            let _ = w.set_ignore_cursor_events(true);
-            crate::chrome::apply_class_b(&w, true);
-            // 그 창 기준 CSS 사각형을 그 창에만 — 화면(CaptureOverlay)이 SelectionFrame/셔터 플래시로 그린다
-            let _ = self.app.emit_to(l.as_str(), EVT_AFTERIMAGE, &payload);
-            if show_raw(&w, true).is_ok() {
-                shown_labels.push(l);
-            } else {
-                let _ = w.set_ignore_cursor_events(false);
-            }
-        }
-        if shown_labels.is_empty() {
-            return;
-        }
-        self.afterimage_active.store(true, Ordering::SeqCst);
-        let app = self.app.clone();
         let gen = self.afterimage_gen.clone();
         let active = self.afterimage_active.clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(duration_ms)).await;
+        crate::adapters::display_capture(&self.app, &targets, move |app, targets| {
             if gen.load(Ordering::SeqCst) != token {
                 return;
             }
-            let h = app.clone();
-            let _ = app.run_on_main_thread(move || {
+            // 시작 마법사는 캡처 연습 완료를 이 신호로 판정한다. 화면 쪽 구독이 자기 창 대상만 받으므로
+            // 마법사가 열려 있으면 캡처마다 한 번 따로 보낸다(오버레이 그리기와 무관, 내용은 보지 않음).
+            if let Some((_, first)) = targets.first() {
+                if app.get_webview_window(crate::WIZARD).is_some() {
+                    let _ = app.emit_to(crate::WIZARD, EVT_AFTERIMAGE, first);
+                }
+            }
+            let mut shown_labels = Vec::with_capacity(targets.len());
+            for (l, payload) in targets {
+                let Some(w) = app.get_webview_window(l) else {
+                    continue;
+                };
+                let _ = w.set_ignore_cursor_events(true);
+                crate::chrome::apply_class_b(&w, true);
+                // 그 창 기준 CSS 사각형을 그 창에만 — 화면(CaptureOverlay)이 SelectionFrame/셔터 플래시로 그린다
+                let _ = app.emit_to(l.as_str(), EVT_AFTERIMAGE, payload);
+                if show_raw(&w, true).is_ok() {
+                    shown_labels.push(l.clone());
+                } else {
+                    let _ = w.set_ignore_cursor_events(false);
+                }
+            }
+            if shown_labels.is_empty() {
+                return;
+            }
+            active.store(true, Ordering::SeqCst);
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(duration_ms)).await;
                 if gen.load(Ordering::SeqCst) != token {
                     return;
                 }
-                active.store(false, Ordering::SeqCst);
-                for l in &shown_labels {
-                    if let Some(w) = h.get_webview_window(l) {
-                        #[cfg(not(windows))]
-                        let _ = show_raw(&w, false);
-                        let _ = w.set_ignore_cursor_events(false);
-                        crate::chrome::apply_class_b(&w, true);
-                        // 클릭 통과 해제가 창 스타일을 다시 적용한다. 잔상 창은 그 뒤에 숨겨야 입력이 돌아간다.
-                        #[cfg(windows)]
-                        let _ = show_raw(&w, false);
+                let h = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if gen.load(Ordering::SeqCst) != token {
+                        return;
                     }
-                }
+                    active.store(false, Ordering::SeqCst);
+                    for l in &shown_labels {
+                        if let Some(w) = h.get_webview_window(l) {
+                            #[cfg(not(windows))]
+                            let _ = show_raw(&w, false);
+                            let _ = w.set_ignore_cursor_events(false);
+                            crate::chrome::apply_class_b(&w, true);
+                            // 클릭 통과 해제가 창 스타일을 다시 적용한다. 잔상 창은 그 뒤에 숨겨야 입력이 돌아간다.
+                            #[cfg(windows)]
+                            let _ = show_raw(&w, false);
+                        }
+                    }
+                });
             });
         });
     }

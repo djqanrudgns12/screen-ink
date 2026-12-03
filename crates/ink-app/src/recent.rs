@@ -6,7 +6,8 @@ use crate::state::RecentCaptureView;
 use ink_domain::geometry::PhysRect;
 use ink_domain::image::{self, FrameRef};
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const LIMIT: usize = 5;
 const TTL_MS: u64 = 30 * 60 * 1000;
@@ -17,7 +18,33 @@ pub(crate) struct RecentCapture {
     width: u32,
     height: u32,
     pixels: Arc<Vec<u8>>,
-    thumb: Vec<u8>,
+    thumb: Arc<RecentThumb>,
+}
+
+struct RecentThumb {
+    id: u64,
+    expires: Instant,
+    w: u32,
+    h: u32,
+    pixels: Vec<u8>,
+}
+
+/// 프로토콜 워커에서 서비스 잠금 없이 읽는 최근 썸네일 목록.
+#[derive(Clone, Default)]
+pub struct RecentThumbStore(Arc<Mutex<Vec<Arc<RecentThumb>>>>);
+
+impl RecentThumbStore {
+    pub fn bmp(&self, id: u64) -> Option<Vec<u8>> {
+        let image = {
+            let entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let now = Instant::now();
+            entries
+                .iter()
+                .find(|image| image.id == id && now < image.expires)?
+                .clone()
+        };
+        Some(ink_domain::bmp::encode(image.w, image.h, &image.pixels))
+    }
 }
 
 impl RecentCapture {
@@ -45,9 +72,15 @@ impl RecentCapture {
 pub(crate) struct RecentCaptures {
     entries: VecDeque<RecentCapture>,
     seq: u64,
+    thumbs: RecentThumbStore,
 }
 
 impl RecentCaptures {
+    fn publish_thumbnails(&self) {
+        let entries = self.entries.iter().map(|e| e.thumb.clone()).collect();
+        *self.thumbs.0.lock().unwrap_or_else(|e| e.into_inner()) = entries;
+    }
+
     pub(crate) fn views(&self, now: u64) -> Vec<RecentCaptureView> {
         self.entries.iter().filter(|e| now < e.expires_ms).map(|e| e.view.clone()).collect()
     }
@@ -57,42 +90,72 @@ impl RecentCaptures {
     }
 }
 
+type Thumbnail = (u32, u32, Vec<u8>);
+
+pub(crate) struct CapturePreviews {
+    preview: Thumbnail,
+    tray: Thumbnail,
+}
+
+impl CapturePreviews {
+    pub(crate) fn new(w: u32, h: u32, pixels: &[u8]) -> Self {
+        let preview = image::thumbnail(w, h, pixels, 560, 360);
+        let tray = image::thumbnail(preview.0, preview.1, &preview.2, 96, 96);
+        Self { preview, tray }
+    }
+}
+
 impl InkService {
     pub(crate) fn remember_capture(&mut self, capture: &LastCapture) -> String {
-        self.remember_capture_with_preview(capture, capture.w, capture.h, &capture.bgra)
+        self.remember_thumbnail(
+            capture,
+            image::thumbnail(capture.w, capture.h, &capture.bgra, 96, 96),
+        )
     }
 
-    pub(crate) fn remember_capture_with_preview(
-        &mut self,
-        capture: &LastCapture,
-        src_w: u32,
-        src_h: u32,
-        src_bgra: &[u8],
-    ) -> String {
+    fn remember_thumbnail(&mut self, capture: &LastCapture, (w, h, px): Thumbnail) -> String {
         let now = self.clock_ms();
         let captured_at = self.ports.clock.unix();
         let recent = &mut self.cap.recent;
         recent.seq += 1;
         let id = recent.seq;
         let thumb_url = self.ports.overlay.recent_thumbnail_url(id);
-        let (w, h, px) = image::thumbnail(src_w, src_h, src_bgra, 96, 96);
+        let expires_ms = now + TTL_MS;
         recent.entries.push_front(RecentCapture {
             view: RecentCaptureView { id, captured_at, thumb_url: thumb_url.clone() },
-            expires_ms: now + TTL_MS,
+            expires_ms,
             width: capture.w,
             height: capture.h,
             pixels: capture.bgra.clone(),
-            thumb: ink_domain::bmp::encode(w, h, &px),
+            thumb: Arc::new(RecentThumb {
+                id,
+                expires: self.epoch + Duration::from_millis(expires_ms),
+                w,
+                h,
+                pixels: px,
+            }),
         });
         recent.entries.truncate(LIMIT);
+        recent.publish_thumbnails();
         self.release_unlisted_result();
         thumb_url
     }
 
     /// 원본 이미지에서 `560×360` 프리뷰 썸네일을 1회만 만들고, 최근 캡처용 `96×96` 썸네일은 축소본에서 파생한다.
     pub(crate) fn remember_capture_and_preview(&mut self, capture: &LastCapture) -> String {
-        let (pw, ph, preview_px) = image::thumbnail(capture.w, capture.h, &capture.bgra, 560, 360);
-        let recent_thumb = self.remember_capture_with_preview(capture, pw, ph, &preview_px);
+        self.remember_prepared_capture(
+            capture,
+            CapturePreviews::new(capture.w, capture.h, &capture.bgra),
+        )
+    }
+
+    pub(crate) fn remember_prepared_capture(
+        &mut self,
+        capture: &LastCapture,
+        previews: CapturePreviews,
+    ) -> String {
+        let (pw, ph, preview_px) = previews.preview;
+        let recent_thumb = self.remember_thumbnail(capture, previews.tray);
         self.ports.overlay.thumbnail(pw, ph, preview_px).unwrap_or(recent_thumb)
     }
 
@@ -102,13 +165,18 @@ impl InkService {
         }
     }
 
+    pub fn recent_thumb_store(&self) -> RecentThumbStore {
+        self.cap.recent.thumbs.clone()
+    }
+
     pub fn recent_thumbnail(&self, id: u64) -> Option<Vec<u8>> {
-        self.cap.recent.get(id, self.clock_ms()).map(|e| e.thumb.clone())
+        self.cap.recent.thumbs.bmp(id)
     }
 
     pub(crate) fn expire_recent(&mut self, now: u64) {
         if self.cap.recent.entries.back().is_some_and(|e| now >= e.expires_ms) {
             self.cap.recent.entries.retain(|e| now < e.expires_ms);
+            self.cap.recent.publish_thumbnails();
             self.release_unlisted_result();
             self.emit_state();
         }
@@ -117,6 +185,7 @@ impl InkService {
     pub(crate) fn clear_recent(&mut self) {
         if !self.cap.recent.entries.is_empty() {
             self.cap.recent.entries.clear();
+            self.cap.recent.publish_thumbnails();
             self.cap.last = None;
             self.emit_state();
         }
