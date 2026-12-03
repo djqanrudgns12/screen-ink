@@ -1414,8 +1414,8 @@ mod tests {
 
     #[test]
     fn 녹화기_남은_녹화_찾기_옮기기_이름_겹침() {
-        let root = out_dir().join("files");
-        let _ = std::fs::remove_dir_all(&root);
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
         let temp = root.join("temp");
         std::fs::create_dir_all(&temp).unwrap();
         // 마무리된 것(ftyp + moov) · 강제 종료된 것(moov 없음) · 다른 파일

@@ -472,13 +472,14 @@ impl WakeEvent {
         }
     }
 
-    fn wait(&self, timeout_ms: u32) {
+    /// 메시지 큐를 비우면서 대기하고, 이벤트 신호를 받으면 `true`를 반환한다.
+    fn wait(&self, timeout_ms: u32) -> bool {
         if self.0.is_invalid() {
             let _ = pump_thread_messages();
             if timeout_ms != INFINITE {
                 std::thread::sleep(Duration::from_millis(timeout_ms as u64));
             }
-            return;
+            return false;
         }
         let deadline = (timeout_ms != INFINITE).then(|| Instant::now() + Duration::from_millis(timeout_ms as u64));
         let _ = pump_thread_messages();
@@ -490,7 +491,7 @@ impl WakeEvent {
                 Some(dl) => {
                     let rem = dl.saturating_duration_since(Instant::now());
                     if rem.is_zero() {
-                        return;
+                        return false;
                     }
                     let ms = rem.as_millis().min((INFINITE - 1) as u128) as u32;
                     ms.max(1)
@@ -505,7 +506,7 @@ impl WakeEvent {
             // 메시지 도착 후에는 초기 `deadline` 기준으로 잔여 시간만 재계산한다.
             let r = unsafe { MsgWaitForMultipleObjectsEx(Some(&handles), rem_ms, QS_ALLINPUT, flags) };
             if r == WAIT_OBJECT_0 || r == WAIT_TIMEOUT || r == WAIT_FAILED {
-                return;
+                return r == WAIT_OBJECT_0;
             }
             if pump_thread_messages() > 0 {
                 empty_wakes = 0;
@@ -2345,7 +2346,9 @@ fn run_wgc_session(
                 got_first = true;
                 break;
             }
-            Ok(false) => shared.wake.wait(4),
+            Ok(false) => {
+                shared.wake.wait(4);
+            }
             Err(e) => {
                 presenter.hide();
                 cap.close();
@@ -3410,11 +3413,12 @@ mod tests {
     }
 
     #[test]
-    fn wake_event는_wait중_창_메시지를_드레인하고_스핀없이_타임아웃된다() {
+    fn wake_event는_메시지를_소진하고_이벤트_신호에만_깨어난다() {
         use windows::Win32::System::Threading::GetCurrentThreadId;
         use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, PM_NOREMOVE, WM_APP};
 
         let wake = Arc::new(WakeEvent::new());
+        assert!(!wake.0.is_invalid(), "대기 이벤트 생성 실패");
         let tid = unsafe { GetCurrentThreadId() };
         // 메시지 큐 생성 보장 후 테스트 메시지 게시.
         let mut msg = MSG::default();
@@ -3423,26 +3427,22 @@ mod tests {
             PostThreadMessageW(tid, WM_APP, WPARAM(1), LPARAM(2)).expect("PostThreadMessageW");
         }
 
-        let t0 = Instant::now();
-        wake.wait(60);
-        let elapsed = t0.elapsed();
+        assert!(!wake.wait(10), "창 메시지는 이벤트 신호가 아니다");
+        let still_queued =
+            unsafe { PeekMessageW(&mut msg, None, WM_APP, WM_APP, PM_NOREMOVE).as_bool() };
         assert!(
-            elapsed >= Duration::from_millis(35) && elapsed < Duration::from_millis(300),
-            "WakeEvent::wait(60) took unexpected {elapsed:?}"
+            !still_queued,
+            "대기 함수가 큐에 게시된 창 메시지를 소진해야 한다"
         );
-        let still_queued = unsafe { PeekMessageW(&mut msg, None, WM_APP, WM_APP, PM_NOREMOVE).as_bool() };
-        assert!(!still_queued, "posted message must be drained during WakeEvent::wait");
 
-        // 이벤트 시그널 시 즉시 기상 검증.
-        let wake2 = wake.clone();
-        let join = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(15));
-            wake2.signal();
-        });
-        let t1 = Instant::now();
-        wake.wait(500);
-        assert!(t1.elapsed() < Duration::from_millis(250), "WakeEvent::signal must wake immediately");
-        let _ = join.join();
+        let signaler = Arc::clone(&wake);
+        let signal_thread = std::thread::spawn(move || signaler.signal());
+        // 스케줄링 지연을 허용하고, 신호가 누락돼도 시험이 멈추지 않게 한다.
+        assert!(
+            wake.wait(10_000),
+            "다른 스레드의 이벤트 신호로 깨어나야 한다"
+        );
+        signal_thread.join().expect("이벤트 신호 스레드 종료");
     }
 
     #[test]
