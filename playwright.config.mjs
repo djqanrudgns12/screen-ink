@@ -1,8 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 
-// 시각 골든 기준 PNG는 저장소에 올리지 않는다(무게·플랫폼 차). 기준 커밋에서 한 번
-// `npx playwright test e2e/golden --update-snapshots`로 만든 뒤 `.golden/BASE`에 그 커밋을 적어 둔다.
-// 다른 폴더를 쓰려면 SCREEN_INK_GOLDEN_DIR로 바꾼다.
+// 시각 골든 기준 PNG는 고정 Linux 컨테이너 기준으로 `.golden/`에 추적하며 `.golden/BASE`에 기준 커밋을 기록한다.
+// 다른 OS나 별도 임시 폴더에서 비교할 때는 `SCREEN_INK_GOLDEN_DIR` 환경변수로 경로를 바꾼다.
 const goldenDir = process.env.SCREEN_INK_GOLDEN_DIR || '.golden';
 
 export default defineConfig({

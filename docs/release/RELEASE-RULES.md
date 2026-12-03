@@ -53,7 +53,7 @@
 
 ## 5. 릴리스 표준 절차 및 긴급 중단
 
-1. 버전 확인 (`tauri.conf.json`, `Cargo.toml`, `package.json` 일치 + `release-verify` 통과).
+1. `npm run release:bump -- X.Y.Z`로 버전을 올리고 `npm run release:check-version`으로 일치를 확인한다.
 2. 태그 푸시 (`vX.Y.Z`) → `release-msix.yml`이 Windows Draft를 먼저 생성하고 `latest-win-exe.json`을 서명한다(`package-msix` → `sign-feeds` → `attach-draft`; Direct MSIX는 `workflow_dispatch` 전용, 노트는 `docs/release/notes-<v>.md` §1 사용, Actions 맥 `ad-hoc` 산출물은 릴리스 미첨부) (2026-11-30 `6985286`·`8503abb`).
 3. Windows 실기 관문(직전 공개판 위 덮어쓰기 + 로컬 시험 피드 인앱 업데이트 리허설) 후, 로컬 Mac(`Shookshok Self Sign`)에서 같은 최대 5줄 노트로 `APPLE_SIGNING_IDENTITY="Shookshok Self Sign" sh scripts/release-mac.sh "<노트1>" ... "<노트5>"`을 실행해 기존 Draft에 `gh release upload --clobber`로 합류한다(이미 공개된 릴리스면 중단; DR 불일치 시 `mac-build-dmg.sh` `exit 1` 중단, `ALLOW_DR_CHANGE=1`은 원인 보고 뒤에만 사용) (2026-11-30 `e72f35f`·`8503abb`).
 4. 게시 전 검증: `npm run release:verify -- --draft vX.Y.Z --require-mac` (2026-11-30 `e72f35f`).

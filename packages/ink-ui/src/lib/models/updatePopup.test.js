@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   formatBytes,
   formatEta,
@@ -10,6 +11,7 @@ import {
   resolveChannelProfile,
   resolveIncomingUpdate,
   resolveStepStates,
+  resolveUpdateErrorText,
   shouldAcceptSnapshot,
   shouldAutoSwitchToStatus,
 } from './updatePopup.js';
@@ -156,4 +158,17 @@ test('normalizeUpdateState와 자동 탭 전환 조건을 검증한다', () => {
   });
   assert.equal(stalePoll.accept, false);
   assert.equal(stalePoll.revision, 7);
+});
+
+test('resolveUpdateErrorText: 번역 키는 현재 언어로 변환하고 빈 값은 기본 문구로 대체한다', () => {
+  const enDict = JSON.parse(readFileSync(new URL('../i18n/en.json', import.meta.url), 'utf8'));
+  const trEn = (key) => enDict[key] ?? key;
+
+  const translated = resolveUpdateErrorText({ message: 'update.error.feedExpired' }, trEn);
+  assert.equal(translated, enDict['update.error.feedExpired']);
+  assert.equal(/[가-힣]/.test(translated), false);
+
+  assert.equal(resolveUpdateErrorText(null, trEn), enDict['updateUi.popup.subErrorFallback']);
+  assert.equal(resolveUpdateErrorText({ message: '' }, trEn), enDict['updateUi.popup.subErrorFallback']);
+  assert.equal(resolveUpdateErrorText({ message: 'Custom error' }, trEn), 'Custom error');
 });

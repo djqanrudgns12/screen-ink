@@ -225,7 +225,7 @@ pub fn parse_utc_timestamp(raw: &str) -> Option<u64> {
     let year: i64 = d_it.next()?.parse().ok()?;
     let month: i64 = d_it.next()?.parse().ok()?;
     let day: i64 = d_it.next()?.parse().ok()?;
-    if d_it.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    if d_it.next().is_some() || !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }
     let mut t_it = time_part.split(':');
@@ -236,14 +236,18 @@ pub fn parse_utc_timestamp(raw: &str) -> Option<u64> {
     if t_it.next().is_some() || !(0..=23).contains(&hour) || !(0..=59).contains(&min) || !(0..=59).contains(&sec) {
         return None;
     }
-    let y = year - if month <= 2 { 1 } else { 0 };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
+    let y = year.checked_sub(if month <= 2 { 1 } else { 0 })?;
+    let era = if y >= 0 { y } else { y.checked_sub(399)? } / 400;
+    let yoe = y.checked_sub(era.checked_mul(400)?)?;
     let m = month;
     let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    let total = days * 86_400 + hour * 3_600 + min * 60 + sec;
+    let doe = yoe.checked_mul(365)? + yoe / 4 - yoe / 100 + doy;
+    let days = era.checked_mul(146_097)?.checked_add(doe)?.checked_sub(719_468)?;
+    let total = days
+        .checked_mul(86_400)?
+        .checked_add(hour.checked_mul(3_600)?)?
+        .checked_add(min.checked_mul(60)?)?
+        .checked_add(sec)?;
     (total >= 0).then_some(total as u64)
 }
 

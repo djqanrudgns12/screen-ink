@@ -302,14 +302,14 @@ test('크기 조절 단계는 응답 전 프레임을 하나로 합쳐 한 번�
   /** @type {Array<ReturnType<typeof deferred>>} */
   const steps = [];
   const { client } = createImagePinClient({ zoom: 100, baseW: 300, baseH: 200, w: 300, h: 200 });
-  client.pinResizeStart = async () => true;
+  client.pinResizeStart = async () => ({ ok: true, direct: false });
   client.pinResizeStep = () => {
     const d = deferred();
     steps.push(d);
     return d.promise;
   };
   client.pinResizeEnd = async () => ({ w: 330, h: 220, zoom: 100 });
-  const { container } = renderWithClient(PinView, { client, props: { pinId: 1 } });
+  const { container } = renderWithClient(PinView, { client, props: { pinId: 1, directResize: false } });
   await flushClientState();
   const handle = /** @type {HTMLElement} */ (container.querySelector('.ink-pin-handle-se'));
   expect(handle).toBeTruthy();
@@ -336,50 +336,52 @@ test('크기 조절 단계는 응답 전 프레임을 하나로 합쳐 한 번�
 });
 
 test('시작_실패면_resizing_복구', async () => {
-  for (const mode of ['false', 'reject']) {
-    let stepCalls = 0;
-    let endCalls = 0;
-    const { client } = createImagePinClient({ zoom: 100, baseW: 300, baseH: 200, w: 300, h: 200 });
-    client.pinResizeStart = async () => {
-      if (mode === 'reject') throw new Error('closed');
-      return false;
-    };
-    client.pinResizeStep = async () => {
-      stepCalls += 1;
-      return { w: 320, h: 213, scalePct: 107, snapped100: false, aspectFree: false };
-    };
-    client.pinResizeEnd = async () => {
-      endCalls += 1;
-      return { w: 300, h: 200, zoom: 100 };
-    };
+  for (const directResize of [true, false]) {
+    for (const mode of ['false', 'reject']) {
+      let stepCalls = 0;
+      let endCalls = 0;
+      const { client } = createImagePinClient({ zoom: 100, baseW: 300, baseH: 200, w: 300, h: 200 });
+      client.pinResizeStart = async () => {
+        if (mode === 'reject') throw new Error('closed');
+        return { ok: false, direct: false };
+      };
+      client.pinResizeStep = async () => {
+        stepCalls += 1;
+        return { w: 320, h: 213, scalePct: 107, snapped100: false, aspectFree: false };
+      };
+      client.pinResizeEnd = async () => {
+        endCalls += 1;
+        return { w: 300, h: 200, zoom: 100 };
+      };
 
-    const { container, unmount } = renderWithClient(PinView, { client, props: { pinId: 1 } });
-    await flushClientState();
-    const root = /** @type {HTMLElement} */ (container.querySelector('.ink-pin-root'));
-    const handle = /** @type {HTMLElement} */ (container.querySelector('.ink-pin-handle-se'));
-    expect(root).toBeTruthy();
-    expect(handle).toBeTruthy();
+      const { container, unmount } = renderWithClient(PinView, { client, props: { pinId: 1, directResize } });
+      await flushClientState();
+      const root = /** @type {HTMLElement} */ (container.querySelector('.ink-pin-root'));
+      const handle = /** @type {HTMLElement} */ (container.querySelector('.ink-pin-handle-se'));
+      expect(root).toBeTruthy();
+      expect(handle).toBeTruthy();
 
-    root.dispatchEvent(createPointerEvent('pointerenter', { clientX: 150, clientY: 100 }));
-    await flushClientState();
-    expect(container.querySelector('.ink-pin-hint')).toBeTruthy();
+      root.dispatchEvent(createPointerEvent('pointerenter', { clientX: 150, clientY: 100 }));
+      await flushClientState();
+      expect(container.querySelector('.ink-pin-hint')).toBeTruthy();
 
-    handle.dispatchEvent(createPointerEvent('pointerdown', { clientX: 300, clientY: 200 }));
-    await flushClientState();
-    await flushClientState();
+      handle.dispatchEvent(createPointerEvent('pointerdown', { clientX: 300, clientY: 200 }));
+      await flushClientState();
+      await flushClientState();
 
-    // 실패 후 resizing이 false로 복구되어 호버 힌트가 다시 보여야 함
-    expect(container.querySelector('.ink-pin-hint')).toBeTruthy();
+      // 실패 후 resizing이 false로 복구되어 호버 힌트가 다시 보여야 함
+      expect(container.querySelector('.ink-pin-hint')).toBeTruthy();
 
-    // 이후 move/up이 와도 resize step/end 요청이 나가지 않아야 함
-    handle.dispatchEvent(createPointerEvent('pointermove', { clientX: 320, clientY: 220 }));
-    await new Promise((r) => setTimeout(r, 25));
-    expect(stepCalls).toBe(0);
+      // 이후 move/up이 와도 resize step/end 요청이 나가지 않아야 함
+      handle.dispatchEvent(createPointerEvent('pointermove', { clientX: 320, clientY: 220 }));
+      await new Promise((r) => setTimeout(r, 25));
+      expect(stepCalls).toBe(0);
 
-    handle.dispatchEvent(createPointerEvent('pointerup', { clientX: 320, clientY: 220 }));
-    await flushClientState();
-    expect(endCalls).toBe(0);
-    unmount();
+      handle.dispatchEvent(createPointerEvent('pointerup', { clientX: 320, clientY: 220 }));
+      await flushClientState();
+      expect(endCalls).toBe(0);
+      unmount();
+    }
   }
 });
 
@@ -470,5 +472,235 @@ test('drag_시작_IPC_실패시_dragging이_해제되어_다음_끌기가_가능
   await flushClientState();
   expect(actions.filter(([, a]) => a === 'drag')).toHaveLength(2);
 
+  unmount();
+});
+
+test('크기_조절_중에는_단계_IPC를_호출하지_않고_앱_진행과_종료_이벤트를_반영한다', async () => {
+  // 1) 이미지 핀: 기본 directResize(true) 경로에서 pointermove 중 pinResizeStep 호출 0회 + 진행/종료 이벤트 반영
+  let imgStartCalls = 0;
+  let imgStepCalls = 0;
+  let imgEndCalls = 0;
+  const { client: imgClient } = createImagePinClient({ zoom: 100, baseW: 300, baseH: 200, w: 300, h: 200 });
+  imgClient.pinResizeStart = async () => {
+    imgStartCalls += 1;
+    return { ok: true, direct: true };
+  };
+  imgClient.pinResizeStep = async () => {
+    imgStepCalls += 1;
+    return { w: 320, h: 213, scalePct: 107, snapped100: false, aspectFree: false };
+  };
+  imgClient.pinResizeEnd = async () => {
+    imgEndCalls += 1;
+    return { w: 380, h: 253, zoom: 100 };
+  };
+
+  const imgView = renderWithClient(PinView, { client: imgClient, props: { pinId: 1 } });
+  await flushClientState();
+  const imgHandle = /** @type {HTMLElement} */ (imgView.container.querySelector('.ink-pin-handle-se'));
+  expect(imgHandle).toBeTruthy();
+
+  imgHandle.dispatchEvent(createPointerEvent('pointerdown', { clientX: 300, clientY: 200 }));
+  await flushClientState();
+  for (let i = 0; i < 5; i += 1) {
+    imgHandle.dispatchEvent(createPointerEvent('pointermove', { clientX: 305 + i * 8, clientY: 204 + i * 5 }));
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  await flushClientState();
+  expect(imgStartCalls).toBe(1);
+  expect(imgStepCalls).toBe(0);
+
+  window.dispatchEvent(
+    new CustomEvent('ink-pin-resize-progress', {
+      detail: { id: 1, w: 360, h: 240, scalePct: 120, snapped100: false, aspectFree: false },
+    }),
+  );
+  await flushClientState();
+  const hud = imgView.container.querySelector('.ink-pin-hud');
+  expect(hud?.textContent?.trim()).toBe('360 × 240 · 120%');
+
+  // 다른 핀 id의 종료 이벤트는 무시한다
+  window.dispatchEvent(
+    new CustomEvent('ink-pin-resize-end', {
+      detail: { id: 99, w: 100, h: 100, zoom: 100 },
+    }),
+  );
+  await flushClientState();
+  expect(imgView.container.querySelector('.ink-pin-hud')).toBeTruthy();
+
+  // 자기 핀 id의 종료 이벤트가 오면 HUD를 닫고 중복 pinResizeEnd IPC를 보내지 않는다
+  window.dispatchEvent(
+    new CustomEvent('ink-pin-resize-end', {
+      detail: { id: 1, w: 380, h: 253, zoom: 100 },
+    }),
+  );
+  await flushClientState();
+  expect(imgView.container.querySelector('.ink-pin-hud')).toBeNull();
+  expect(imgEndCalls).toBe(0);
+
+  imgHandle.dispatchEvent(createPointerEvent('pointerup', { clientX: 380, clientY: 253 }));
+  await flushClientState();
+  expect(imgEndCalls).toBe(0);
+  imgView.unmount();
+
+  // 2) 텍스트 핀 모서리 크기 조절: 진행 이벤트로 글자 크기 비례 반영 + 종료 시 서식 이력 기록
+  let txtStepCalls = 0;
+  let txtEndCalls = 0;
+  const txtHarness = createPinTestClient();
+  txtHarness.client.pinResizeStart = async () => ({ ok: true, direct: true });
+  txtHarness.client.pinResizeStep = async () => {
+    txtStepCalls += 1;
+    return { w: 400, h: 180, scalePct: 154, snapped100: false, aspectFree: false };
+  };
+  txtHarness.client.pinResizeEnd = async () => {
+    txtEndCalls += 1;
+    return { w: 520, h: 240, zoom: 100 };
+  };
+
+  const txtView = renderWithClient(PinView, { client: txtHarness.client, props: { pinId: 1 } });
+  await flushClientState();
+  const txtHandle = /** @type {HTMLElement} */ (txtView.container.querySelector('.ink-pin-handle-se'));
+  expect(txtHandle).toBeTruthy();
+
+  txtHandle.dispatchEvent(createPointerEvent('pointerdown', { clientX: 260, clientY: 120 }));
+  await flushClientState();
+  txtHandle.dispatchEvent(createPointerEvent('pointermove', { clientX: 400, clientY: 180 }));
+  await new Promise((r) => setTimeout(r, 20));
+  await flushClientState();
+  expect(txtStepCalls).toBe(0);
+
+  window.dispatchEvent(
+    new CustomEvent('ink-pin-resize-progress', {
+      detail: { id: 1, w: 520, h: 240, scalePct: 200, snapped100: false, aspectFree: false },
+    }),
+  );
+  await flushClientState();
+  const textBody = /** @type {HTMLElement} */ (txtView.container.querySelector('.ink-pin-text-body'));
+  expect(textBody.style.fontSize).toBe('26px');
+
+  window.dispatchEvent(
+    new CustomEvent('ink-pin-resize-end', {
+      detail: { id: 1, w: 520, h: 240, zoom: 100 },
+    }),
+  );
+  await flushClientState();
+  expect(txtEndCalls).toBe(0);
+
+  txtHarness.emit({ type: 'pinToolbarCmd', pinId: 1, cmd: { type: 'undo' } });
+  await flushClientState();
+  expect(textBody.style.fontSize).toBe('13px');
+  txtView.unmount();
+});
+
+test('크기_조절_중_buttons0이면_pinResizeEnd를_호출해_복구한다', async () => {
+  let endCalls = 0;
+  const { client } = createImagePinClient({ zoom: 100, baseW: 300, baseH: 200, w: 300, h: 200 });
+  client.pinResizeStart = async () => ({ ok: true, direct: true });
+  client.pinResizeEnd = async () => {
+    endCalls += 1;
+    return { w: 320, h: 213, zoom: 100 };
+  };
+
+  const { container, unmount } = renderWithClient(PinView, { client, props: { pinId: 1 } });
+  await flushClientState();
+  const handle = /** @type {HTMLElement} */ (container.querySelector('.ink-pin-handle-se'));
+  handle.dispatchEvent(createPointerEvent('pointerdown', { clientX: 300, clientY: 200, buttons: 1 }));
+  await flushClientState();
+
+  handle.dispatchEvent(createPointerEvent('pointermove', { clientX: 320, clientY: 213, buttons: 0 }));
+  await flushClientState();
+  expect(endCalls).toBe(1);
+
+  // 이미 끝난 뒤에는 buttons === 0 이동이 다시 end를 부르지 않는다
+  handle.dispatchEvent(createPointerEvent('pointermove', { clientX: 330, clientY: 220, buttons: 0 }));
+  await flushClientState();
+  expect(endCalls).toBe(1);
+  unmount();
+});
+
+test('directResize_false와_직접_경로_폴백_응답에서는_단계_IPC로_크기를_조절한다', async () => {
+  for (const directResize of [false, true]) {
+    /** @type {Array<{ dir: string, direct: unknown }>} */
+    const startCalls = [];
+    let stepCalls = 0;
+    let endCalls = 0;
+    const { client } = createImagePinClient({ zoom: 100, baseW: 300, baseH: 200, w: 300, h: 200 });
+    client.pinResizeStart = async (_id, dir, _insets, direct) => {
+      startCalls.push({ dir, direct });
+      return { ok: true, direct: false };
+    };
+    client.pinResizeStep = async () => {
+      stepCalls += 1;
+      const w = 300 + stepCalls * 20;
+      const h = Math.round((w * 200) / 300);
+      return { w, h, scalePct: Math.round((w / 300) * 100), snapped100: false, aspectFree: false };
+    };
+    client.pinResizeEnd = async () => {
+      endCalls += 1;
+      return { w: 340, h: 227, zoom: 100 };
+    };
+
+    const { container, unmount } = renderWithClient(PinView, {
+      client,
+      props: { pinId: 1, directResize },
+    });
+    await flushClientState();
+    const handle = /** @type {HTMLElement} */ (container.querySelector('.ink-pin-handle-se'));
+    expect(handle).toBeTruthy();
+
+    handle.dispatchEvent(createPointerEvent('pointerdown', { clientX: 300, clientY: 200 }));
+    await flushClientState();
+    await flushClientState();
+    expect(startCalls).toEqual([{ dir: 'se', direct: directResize }]);
+    expect(stepCalls).toBe(1);
+
+    handle.dispatchEvent(createPointerEvent('pointermove', { clientX: 340, clientY: 227 }));
+    await new Promise((r) => setTimeout(r, 25));
+    await flushClientState();
+    expect(stepCalls).toBeGreaterThanOrEqual(2);
+    expect(container.querySelector('.ink-pin-hud')?.textContent?.trim()).toContain('340 × 227');
+
+    handle.dispatchEvent(createPointerEvent('pointerup', { clientX: 340, clientY: 227 }));
+    await flushClientState();
+    expect(endCalls).toBe(1);
+    expect(container.querySelector('.ink-pin-hud')).toBeNull();
+    unmount();
+  }
+});
+
+test('가짜_클라이언트_미리보기에서는_기본_설정으로_크기_조절과_HUD가_동작한다', async () => {
+  const client = createFakeClient();
+  await client.run('capture.region');
+  await client.captureInput({ type: 'move', x: 800, y: 500 });
+  await client.captureInput({ type: 'command', name: 'pin' });
+
+  const before = await client.pinInfo(1);
+  expect(before).toBeTruthy();
+  const initialW = before?.baseW ?? 0;
+
+  const { container, unmount } = renderWithClient(PinView, { client, props: { pinId: 1 } });
+  await flushClientState();
+  const handle = /** @type {HTMLElement} */ (container.querySelector('.ink-pin-handle-se'));
+  expect(handle).toBeTruthy();
+
+  handle.dispatchEvent(createPointerEvent('pointerdown', { clientX: 300, clientY: 200 }));
+  await flushClientState();
+  await flushClientState();
+
+  for (let i = 1; i <= 3; i += 1) {
+    handle.dispatchEvent(createPointerEvent('pointermove', { clientX: 300 + i * 20, clientY: 200 + i * 12 }));
+    await new Promise((r) => setTimeout(r, 25));
+    await flushClientState();
+  }
+
+  const hud = container.querySelector('.ink-pin-hud');
+  expect(hud).toBeTruthy();
+  expect(hud?.textContent?.trim()).not.toBe('');
+
+  handle.dispatchEvent(createPointerEvent('pointerup', { clientX: 360, clientY: 236 }));
+  await flushClientState();
+  expect(container.querySelector('.ink-pin-hud')).toBeNull();
+
+  const after = await client.pinInfo(1);
+  expect(after?.baseW ?? 0).toBeGreaterThan(initialW);
   unmount();
 });

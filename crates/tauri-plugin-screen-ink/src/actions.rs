@@ -1,6 +1,5 @@
 use crate::commands::diagnostics::{ACTION_DIAG_OPEN_FOLDER, LAST_DIAG_ZIP};
 use crate::commands::draw::{ACTION_PDF_OPEN, LAST_PDF};
-use crate::commands::settings::{sync_runtime_toggles, RuntimeSettingsSnapshot};
 use crate::export::{
     export_settings, on_main_thread, open_file, open_folder, output_folder, pick_output_folder,
     pick_quick_folder, quick_output_folder, reveal_path, save_last_as,
@@ -49,8 +48,12 @@ pub(crate) fn finish_shutdown<R: Runtime>(app: &AppHandle<R>, restart: bool) {
         }
         let _ = app.global_shortcut().unregister_all();
         capture_and_flush_settings(app);
-        if let Some(ink) = app.try_state::<Ink>() {
-            ink.lock().flush_store();
+        // 지금까지의 쓰기를 디스크에 반영한다. 워커는 아직 멈추지 않는다 — 자동 실행 마무리·업데이트 종료 처리가
+        // 뒤따라 기록을 남길 수 있다. 워커 합류는 마지막 종료 사건(`RunEvent::Exit`)에서 한다.
+        if let Some(store) = app.try_state::<ink_store::StoreHandle>() {
+            if !store.flush_bounded() {
+                log::warn!("settings flush before exit incomplete");
+            }
         }
         drop(done);
     });
@@ -458,11 +461,7 @@ pub async fn run<R: Runtime>(
         }
         "folder.pickQuick" => pick_quick_folder(&app).await?,
         "folder.resetQuick" => {
-            let h = app.clone();
-            app.run_on_main_thread(move || {
-                h.state::<Ink>().lock().update_setting("capture.quickFolder", &Value::String(String::new()));
-            })
-            .map_err(|e| e.to_string())?;
+            let _ = crate::commands::settings::update_setting_async(&app, "capture.quickFolder".into(), Value::String(String::new())).await;
         }
         // 자동 업데이트(R2-UPD): 모든 확인·전송·적용·창 제어는 코디네이터/스텁을 통해 처리
         update::ACTION_CHECK => update::check_with_request(&app, true, request_id),
@@ -497,12 +496,12 @@ pub async fn run<R: Runtime>(
         }
         // 설정 › 일반 › 설정 위치 [열기](R2-FIX-1): 저장 폴더가 아니라 설정 파일이 있는 곳을 그 파일을 고른 채로
         "settings.reveal" => {
-            let path = {
-                let ink = app.state::<Ink>();
-                let mut s = ink.lock();
-                s.flush_store();
-                s.store_path()
-            };
+            let path = app.state::<Ink>().lock().store_path();
+            // 파일을 열기 전에 밀린 쓰기를 반영한다 — 서비스 잠금 밖에서 기다린다.
+            if let Some(store) = app.try_state::<ink_store::StoreHandle>() {
+                let store = store.inner().clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || store.flush_bounded()).await;
+            }
             reveal_path(std::path::Path::new(&path));
         }
         "folder.pick" => pick_output_folder(&app).await?,
@@ -568,21 +567,7 @@ pub async fn run<R: Runtime>(
             }).await?;
         }
         "undo" => {
-            let h = app.clone();
-            app.run_on_main_thread(move || {
-                let ink = h.state::<Ink>();
-                let (before, r, after) = {
-                    let mut s = ink.lock();
-                    let before = RuntimeSettingsSnapshot::capture(&s);
-                    let r = s.undo();
-                    let after = before.after_edit(&h, &s, r.ok, false);
-                    (before, r, after)
-                };
-                if r.ok {
-                    let _ = sync_runtime_toggles(&h, &before, &after, false);
-                }
-            })
-            .map_err(|e| e.to_string())?;
+            let _ = crate::commands::settings::undo_async(&app).await;
         }
         "capture.region" | "capture.fixed" | "capture.freehand" | "capture.scroll" => {
             let kind = CaptureKind::from_slot(&action["capture.".len()..]).expect("capture selection action");

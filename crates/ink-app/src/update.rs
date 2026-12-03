@@ -4,8 +4,6 @@
 //! - 모든 상태 전이는 `reduce(&mut SchedulerCore, Event, ClockSample) -> Vec<Effect>` 한 곳에서만 일어나며,
 //!   부수효과 실행기는 락을 모두 내려놓은 상태에서 `Effect`를 수행하고 결과 `Event`를 다시 돌려준다.
 
-#![cfg_attr(all(windows, not(feature = "exe-updater")), allow(dead_code))]
-
 pub const MIN_RELAUNCH_COOLDOWN_SECS: u64 = 60;
 pub const COLD_BOOT_UPTIME_THRESHOLD_SECS: u64 = 180;
 pub const RESUME_MIN_GUARD_SECS: u64 = 300;
@@ -17,6 +15,15 @@ pub const CHECKING_WATCHDOG_MS: u64 = 95_000;
 pub const SHOW_RETRY_DELAY_MS: u64 = 15_000;
 pub const MAX_SHOW_RETRY_ATTEMPTS: u8 = 3;
 pub const BOOT_RETRY_DELAYS_SECS: [u64; 3] = [15, 60, 240];
+pub const ERR_FEED_EXPIRED_KEY: &str = "update.error.feedExpired";
+
+pub fn localize_error_message(lang: ink_domain::i18n::Lang, message: &str) -> String {
+    if message == ERR_FEED_EXPIRED_KEY {
+        ink_domain::i18n::tr(lang, ERR_FEED_EXPIRED_KEY)
+    } else {
+        message.to_string()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CheckId(pub u64);
@@ -409,7 +416,7 @@ impl SchedulerCore {
     }
 
     /// 결정적 SplitMix64 난수 `[lo, hi]` 포함 범위 반환.
-    pub(super) fn rand_range_inclusive(&mut self, lo: u64, hi: u64) -> u64 {
+    pub fn rand_range_inclusive(&mut self, lo: u64, hi: u64) -> u64 {
         if lo >= hi {
             return lo;
         }
@@ -1695,7 +1702,7 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
                             offer: offer_clone,
                             step: Step::Apply,
                             retry: RetryAction::Redownload,
-                            message: "업데이트 서명 유효 기간이 지나 다시 받아야 해요".into(),
+                            message: ERR_FEED_EXPIRED_KEY.into(),
                         };
                         core.revision += 1;
                         effects.push(Effect::PublishSnapshot);
@@ -1859,7 +1866,7 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
                     offer,
                     step: Step::Apply,
                     retry: RetryAction::Redownload,
-                    message: "업데이트 서명 유효 기간이 지나 다시 받아야 해요".into(),
+                    message: ERR_FEED_EXPIRED_KEY.into(),
                 };
                 core.revision += 1;
                 effects.push(Effect::PublishSnapshot);
@@ -2817,5 +2824,57 @@ mod tests {
         assert!(matches!(core.poll, PollState::Waiting(d) if d.at_mono_ms == delay));
         reduce(&mut core, Event::ResumeOrUnlock { is_unlock: true }, mk_clock(20, 1_300, "2026-12-01"));
         assert!(matches!(core.poll, PollState::Waiting(d) if (10_020..=25_020).contains(&d.at_mono_ms)));
+    }
+
+    #[test]
+    fn 만료된_후보_적용_오류는_영어_설정에서_한글을_포함하지_않는다() {
+        use ink_domain::i18n::{tr, Lang};
+
+        // 1. Ready 상태에서 RequestRelaunch 만료
+        let mut core_relaunch = mk_core(true, 0, 0);
+        let expired_offer = Offer { expires_at: Some(500), ..mk_offer("1.0.1", 10) };
+        core_relaunch.offer = OfferLifecycle::Ready { job_id: JobId(5), offer: expired_offer.clone() };
+        reduce(
+            &mut core_relaunch,
+            Event::RequestRelaunch { expected_offer_id: expired_offer.id.clone() },
+            mk_clock(10, 1000, "2026-12-01"),
+        );
+
+        // 2. Error(Reapply) 상태에서 RequestTransfer 만료
+        let mut core_retry = mk_core(true, 0, 0);
+        core_retry.offer = OfferLifecycle::Error {
+            offer: expired_offer.clone(),
+            step: Step::Apply,
+            retry: RetryAction::Reapply,
+            message: "prev".into(),
+        };
+        reduce(
+            &mut core_retry,
+            Event::RequestTransfer { expected_offer_id: expired_offer.id },
+            mk_clock(20, 1000, "2026-12-01"),
+        );
+
+        for core in [core_relaunch, core_retry] {
+            let OfferLifecycle::Error { step, retry, message, .. } = core.offer else {
+                panic!("expected Error");
+            };
+            assert_eq!(step, Step::Apply);
+            assert_eq!(retry, RetryAction::Redownload);
+            assert!(!message.chars().any(|c| ('가'..='힣').contains(&c)), "raw error message contains hangul: {message}");
+
+            let en = tr(Lang::En, &message);
+            assert!(!en.is_empty());
+            assert_ne!(en, message, "missing en translation for key: {message}");
+            assert!(!en.chars().any(|c| ('가'..='힣').contains(&c)), "en contains hangul: {en}");
+
+            let ko = tr(Lang::Ko, &message);
+            assert!(!ko.is_empty());
+            assert_ne!(ko, message, "missing ko translation for key: {message}");
+
+            let loc_en = super::localize_error_message(Lang::En, &message);
+            assert_eq!(loc_en, en);
+            let loc_ko = super::localize_error_message(Lang::Ko, &message);
+            assert_eq!(loc_ko, ko);
+        }
     }
 }

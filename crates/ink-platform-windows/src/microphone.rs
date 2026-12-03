@@ -166,6 +166,74 @@ pub(crate) struct Microphone {
     pcm: Vec<u8>,
 }
 
+struct CaptureBufferGuard<'a> {
+    capture: &'a IAudioCaptureClient,
+    frames: u32,
+    released: bool,
+}
+
+impl<'a> CaptureBufferGuard<'a> {
+    fn new(capture: &'a IAudioCaptureClient, frames: u32) -> Self {
+        Self {
+            capture,
+            frames,
+            released: false,
+        }
+    }
+
+    fn release(mut self) -> Result<()> {
+        self.released = true;
+        // SAFETY: `GetBuffer`로 획득한 프레임 수 그대로 반납한다.
+        unsafe { self.capture.ReleaseBuffer(self.frames) }
+    }
+}
+
+impl Drop for CaptureBufferGuard<'_> {
+    fn drop(&mut self) {
+        if !self.released {
+            // SAFETY: 조기 종료/패닉 시에도 획득한 버퍼를 반납해 장치 잠금을 막는다.
+            unsafe {
+                let _ = self.capture.ReleaseBuffer(self.frames);
+            }
+        }
+    }
+}
+
+struct BufferLockGuard<'a> {
+    buf: &'a IMFMediaBuffer,
+    locked: bool,
+}
+
+impl<'a> BufferLockGuard<'a> {
+    fn new(buf: &'a IMFMediaBuffer) -> Self {
+        Self { buf, locked: true }
+    }
+
+    fn unlock(mut self) -> Result<()> {
+        self.locked = false;
+        // SAFETY: `Lock`에 성공한 미디어 버퍼 잠금을 해제한다.
+        unsafe { self.buf.Unlock() }
+    }
+}
+
+impl Drop for BufferLockGuard<'_> {
+    fn drop(&mut self) {
+        if self.locked {
+            // SAFETY: 검증 실패/조기 종료 시에도 잠금을 해제한다.
+            unsafe {
+                let _ = self.buf.Unlock();
+            }
+        }
+    }
+}
+
+fn validate_pcm_lock_target(ptr: *const u8, max_len: u32, len: usize) -> Result<()> {
+    if ptr.is_null() || (max_len as usize) < len {
+        return Err(E_INVALIDARG.into());
+    }
+    Ok(())
+}
+
 impl Microphone {
     // 녹화 스레드의 MTA 안에서만 만들고 읽고 해제한다.
     pub(crate) fn open(id: &str) -> Result<Self> {
@@ -218,7 +286,9 @@ impl Microphone {
             while remaining > 0 && self.capture.GetNextPacketSize()? != 0 {
                 let (mut ptr, mut frames, mut flags, mut qpc) = (std::ptr::null_mut(), 0, 0, 0);
                 self.capture.GetBuffer(&mut ptr, &mut frames, &mut flags, None, Some(&mut qpc))?;
+                let guard = CaptureBufferGuard::new(&self.capture, frames);
                 if frames == 0 {
+                    let _ = guard.release();
                     break;
                 }
                 let length = duration(frames);
@@ -241,7 +311,7 @@ impl Microphone {
                     }
                 }
                 // 장치 버퍼를 반납한 다음에만 시간이 걸릴 수 있는 인코더를 부른다.
-                self.capture.ReleaseBuffer(frames)?;
+                guard.release()?;
                 remaining = remaining.saturating_sub(frames);
                 if let Some(ts) = ts {
                     write_pcm(writer, stream, &self.pcm, ts, length)?;
@@ -276,13 +346,19 @@ pub(crate) fn add_stream(writer: &IMFSinkWriter) -> Result<u32> {
 }
 
 pub(crate) fn write_pcm(writer: &IMFSinkWriter, stream: u32, bytes: &[u8], ts: i64, length: i64) -> Result<()> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
     unsafe {
         let size = u32::try_from(bytes.len()).map_err(|_| E_INVALIDARG)?;
         let buf = MFCreateMemoryBuffer(size)?;
         let mut ptr = std::ptr::null_mut();
-        buf.Lock(&mut ptr, None, None)?;
+        let mut max_len = 0u32;
+        buf.Lock(&mut ptr, Some(&mut max_len), None)?;
+        let lock_guard = BufferLockGuard::new(&buf);
+        validate_pcm_lock_target(ptr.cast_const(), max_len, bytes.len())?;
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
-        buf.Unlock()?;
+        lock_guard.unlock()?;
         buf.SetCurrentLength(size)?;
         let sample = MFCreateSample()?;
         sample.AddBuffer(&buf)?;
@@ -316,5 +392,13 @@ mod tests {
         assert_eq!(packet_time(clock, Some(len), Some(origin), origin + len, len), None);
         assert_eq!(packet_time(clock, Some(len), None, origin + 3 * len, len), Some(len));
         assert_eq!(packet_time(clock, Some(len), Some(origin + 3 * len), origin + 4 * len, len), Some(3 * len));
+    }
+
+    #[test]
+    fn pcm_버퍼_잠금_검증은_널과_용량_부족을_거부한다() {
+        let mut dummy = [0u8; 8];
+        assert!(validate_pcm_lock_target(std::ptr::null(), 8, 4).is_err());
+        assert!(validate_pcm_lock_target(dummy.as_mut_ptr().cast_const(), 3, 4).is_err());
+        assert!(validate_pcm_lock_target(dummy.as_mut_ptr().cast_const(), 8, 8).is_ok());
     }
 }

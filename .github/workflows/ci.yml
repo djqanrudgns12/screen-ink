@@ -76,16 +76,17 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      # 실제 화면(UIA·모니터)이 필요한 ink-platform-windows 시험은 돌리지 않고 빌드·clippy만
       - name: 시험(플러그인 포함)
         run: cargo test --workspace --exclude screen-ink --exclude ink-platform-windows
       - name: 크롬·웹뷰2의 V 단독 첫 강조 적중률 80% 검사
         run: cargo run -p ink-platform-fake --bin recog-replay -- --vision-only --filter "RB-01,RB-03" --min-top1 80
       - name: 새 장면 인식 Top-1 80% 검사
+        shell: bash
         run: |
           cargo run -p ink-platform-fake --bin recog-replay -- --holdout --min-top1 80
           cargo run -p ink-platform-fake --bin recog-replay -- --holdout-dir bench/recog/holdout2 --min-top1 80
       - name: clippy(Windows 어댑터·플러그인 포함)
+        shell: bash
         run: |
           cargo clippy --workspace --exclude screen-ink --all-targets -- -D warnings
           cargo clippy -p ink-platform-windows -p tauri-plugin-screen-ink --features exe-updater --all-targets -- -D warnings
@@ -101,15 +102,27 @@ jobs:
             echo "$status"
             exit 1
           fi
-      # ink-platform-windows 중 화면을 쓰지 않는 순수 판정만(DPI 보정·MSAA 걸음·확대경·패키지·업데이터)
-      - name: 시험(Windows 어댑터 순수 판정 · Store 및 exe-updater 양쪽)
+      # 실제 화면·GPU·마이크 세션이 필요한 시험만 #[ignore]로 빼고 ink-platform-windows --lib 전체를 돌린다.
+      - name: 시험(Windows 어댑터 전체 단위 시험 · Store 및 exe-updater 양쪽)
+        shell: bash
         run: |
-          cargo test -p ink-platform-windows --lib -- dpi:: msaa:: magnifier:: package:: time:: events:: zoom_policy::
-          cargo test -p ink-platform-windows --features exe-updater --lib -- dpi:: msaa:: magnifier:: package:: time:: events:: zoom_policy:: updater::
+          cargo test -p ink-platform-windows --lib -- --test-threads=1
+          cargo test -p ink-platform-windows --features exe-updater --lib -- --test-threads=1
           cargo test -p ink-platform-windows --test rb15_16
           cargo test -p tauri-plugin-screen-ink --features exe-updater,telemetry --lib -- --test-threads=1
+      - name: 훅 불변식 전용 검사 (Windows)
+        shell: bash
+        run: |
+          out=$(cargo test -p ink-platform-windows --lib -- win_hook_ 마우스_훅_ --test-threads=1)
+          printf '%s\n' "$out"
+          passed=$(printf '%s\n' "$out" | sed -n 's/.*test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' | tail -1)
+          if [ "${passed:-0}" -lt 6 ]; then
+            echo "::error::Windows 훅 불변식 시험이 6건 미만 실행됐습니다(실행=${passed:-0})."
+            exit 1
+          fi
       # 저장소 작업 공간 밖 시험 도구(RB-04·RB-20 시험 앱, Snipaste 판독)
       - name: clippy(시험 도구)
+        shell: bash
         run: |
           cargo clippy --manifest-path bench/recog/tools/rb04-win32/Cargo.toml -- -D warnings
           cargo clippy --manifest-path bench/recog/tools/rb20-frozen/Cargo.toml -- -D warnings
@@ -138,6 +151,16 @@ jobs:
         run: |
           cargo test -p ink-platform-macos --lib -- --test-threads=1
           cargo test -p tauri-plugin-screen-ink --features telemetry --lib -- --test-threads=1
+      - name: 훅 불변식 전용 검사 (macOS)
+        shell: bash
+        run: |
+          out=$(cargo test -p ink-platform-macos --lib -- mac_tap_ 맥_마우스_탭_ sim7_tap_machine_ --test-threads=1)
+          printf '%s\n' "$out"
+          passed=$(printf '%s\n' "$out" | sed -n 's/.*test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' | tail -1)
+          if [ "${passed:-0}" -lt 3 ]; then
+            echo "::error::macOS 훅 불변식 시험이 3건 미만 실행됐습니다(실행=${passed:-0})."
+            exit 1
+          fi
 
   ui:
     runs-on: ubuntu-latest
@@ -154,6 +177,8 @@ jobs:
       - name: 구조 감시(새 위반만 실패)
         run: npm run audit:ratchet
       - run: npm test
+      - name: 판서 엔진 연산 횟수 게이트
+        run: npm run bench:check
       - run: npm run check
       - run: npm run build
       - name: 운영 번들 검사
@@ -164,3 +189,45 @@ jobs:
         run: |
           node --test infra/telemetry-worker/test/worker.test.mjs
           node infra/telemetry-worker/scripts/verify-staging.mjs --self-test
+
+  golden:
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    container:
+      image: mcr.microsoft.com/playwright:v1.64.1-noble
+      options: --ipc=host
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: npm 캐시
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-playwright-npm-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-playwright-npm-
+      - name: 프로젝트의 npm 버전 적용
+        shell: bash
+        run: |
+          npm_package=$(node -p 'require("./package.json").packageManager')
+          if [ "npm@$(npm --version)" != "$npm_package" ]; then
+            npm install --global "$npm_package"
+          fi
+          node --version
+          npm --version
+          test "npm@$(npm --version)" = "$npm_package"
+      - name: 의존성 설치
+        run: npm ci
+      - name: 시각 골든 시험
+        run: npm run e2e:golden
+      - name: 실패 시 골든 차이 보관
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-diff
+          path: test-results/
+          retention-days: 7

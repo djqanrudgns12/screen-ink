@@ -38,6 +38,7 @@ mod chrome;
 mod island_hit;
 mod overlay;
 mod pin_drag;
+mod pin_resize;
 mod pin_toolbar;
 mod pins;
 mod rec_frame;
@@ -52,6 +53,7 @@ mod commands;
 mod export;
 mod island;
 mod notifier;
+mod runtime_sync;
 mod settings_window;
 mod setup;
 mod tray;
@@ -172,7 +174,27 @@ pub struct Ink(pub(crate) Mutex<InkService>);
 #[cfg(feature = "perf-trace")]
 pub(crate) type InkGuard<'a> = perf::lock::TrackedGuard<'a, InkService>;
 #[cfg(not(feature = "perf-trace"))]
-pub(crate) type InkGuard<'a> = MutexGuard<'a, InkService>;
+pub(crate) struct LockGuard<'a, T> {
+    // 필드 선언 순서로 MutexGuard가 먼저 해제된 뒤 InkLockScope가 해제된다.
+    guard: MutexGuard<'a, T>,
+    _scope: ink_app::lock_guard::InkLockScope,
+}
+#[cfg(not(feature = "perf-trace"))]
+impl<T> std::ops::Deref for LockGuard<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+#[cfg(not(feature = "perf-trace"))]
+impl<T> std::ops::DerefMut for LockGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.guard
+    }
+}
+#[cfg(not(feature = "perf-trace"))]
+pub(crate) type InkGuard<'a> = LockGuard<'a, InkService>;
 
 impl Ink {
     #[cfg(feature = "perf-trace")]
@@ -185,7 +207,9 @@ impl Ink {
 
     #[cfg(not(feature = "perf-trace"))]
     pub(crate) fn lock(&self) -> InkGuard<'_> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let scope = ink_app::lock_guard::InkLockScope::enter();
+        LockGuard { guard, _scope: scope }
     }
 }
 
@@ -400,7 +424,12 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
                 responder.respond(overlay::serve_async(&app, &req));
             });
         })
-        .setup(|app, _api| setup(app))
+        .setup(|app, _api| {
+            setup(app)?;
+            let thumbs = app.state::<Ink>().lock().recent_thumb_store();
+            app.manage(thumbs);
+            Ok(())
+        })
         .on_event(|_app, event| {
             if matches!(event, RunEvent::ExitRequested { code: Some(_), .. }) {
                 update::begin_shutdown(_app);
@@ -412,17 +441,24 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             }
             if matches!(event, RunEvent::Exit) {
                 update::flush_shutdown(_app);
+                #[cfg(windows)]
+                ink_platform_windows::events::shutdown();
             }
             if matches!(event, RunEvent::ExitRequested { code: Some(_), .. } | RunEvent::Exit) {
                 // 운영체제 종료·업데이트 재시작처럼 [끝내기] 밖에서 온 종료도 녹화를 마무리한다(C2-12, 한 번만 실행)
                 actions::finish_shutdown(_app, false);
-                capture_and_flush_settings(_app);
-                if let Some(ink) = _app.try_state::<Ink>() {
-                    ink.lock().flush_store();
-                }
                 pins::shutdown_standby(_app);
                 #[cfg(windows)]
                 if let Some(ink) = _app.try_state::<Ink>() { ink.lock().unpin_all(false); }
+            }
+            if matches!(event, RunEvent::Exit) {
+                // 마지막: 업데이트 종료 처리까지 끝난 뒤 남은 쓰기를 마치고 저장 워커를 멈춘다.
+                if let Some(store) = _app.try_state::<ink_store::StoreHandle>() {
+                    // 느린 저장 장치에서 종료가 멈추지 않게 상한을 둔다(넘으면 경고 뒤 진행).
+                    if !store.flush_and_join_timeout(std::time::Duration::from_secs(3)) {
+                        log::warn!("settings store did not finish within shutdown limit");
+                    }
+                }
             }
             // 트레이 상주 앱: 마지막 창을 닫아도 끝나지 않는다(끝내기는 팝오버 [끝내기] = exit(0))
             if let RunEvent::ExitRequested { api, code, .. } = event {
@@ -523,7 +559,7 @@ mod tests {
             "island.onboarding.legacyNudgeDetail",
             "island.onboarding.autostartDeferred",
             "island.onboarding.autostartDeferredDetail",
-            "store.notice.ioLocked",
+            "store.notice.readIoError",
         ];
         for key in keys {
             let ko = tr_for(Lang::Ko, key);

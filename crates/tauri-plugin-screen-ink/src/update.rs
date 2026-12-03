@@ -56,13 +56,40 @@ pub(crate) fn is_window_open() -> bool {
     UPDATE_WINDOW_OPEN.load(Ordering::Acquire)
 }
 
+// 업데이트 순수 스케줄러는 앱 계층(`ink_app::update`)이 가진다. 기존 경로(`update::scheduler`)는 그대로 쓴다.
 #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
-pub mod scheduler;
+pub use ink_app::update as scheduler;
 #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
 pub mod state_file;
 
 #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
 pub(crate) mod coordinator;
+
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+pub(super) fn save_update_record_off_lock<R: Runtime>(
+    app: &AppHandle<R>,
+    record: ink_app::package::UpdateRecord,
+) -> Result<(), String> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let step = app.state::<Ink>().lock().begin_update_record_with_ack(
+        record,
+        Box::new(move |res| {
+            let _ = tx.send(res);
+        }),
+    )?;
+    match step {
+        ink_app::UpdateRecordStep::Done => Ok(()),
+        ink_app::UpdateRecordStep::Pending(pending) => {
+            let write_res = rx
+                .recv()
+                .map_err(|_| ink_app::StoreError::Io("store worker closed".into()))
+                .and_then(|r| r);
+            app.state::<Ink>()
+                .lock()
+                .finish_update_record(pending, write_res)
+        }
+    }
+}
 
 #[cfg(all(windows, feature = "exe-updater"))]
 mod windows;
@@ -71,13 +98,18 @@ mod windows;
 mod windows_store_stub;
 
 #[cfg(any(all(windows, feature = "exe-updater"), test))]
-fn verify_staged_hash(path: &std::path::Path, expected: &str, hash: Result<String, String>) -> Result<(), scheduler::ApplyOutcome> {
+fn verify_staged_hash(
+    lang: ink_domain::i18n::Lang,
+    path: &std::path::Path,
+    expected: &str,
+    hash: Result<String, String>,
+) -> Result<(), scheduler::ApplyOutcome> {
     use scheduler::{ApplyOutcome, RetryAction};
     let (message, retry) = match hash {
         Ok(actual) if actual.eq_ignore_ascii_case(expected) => return Ok(()),
         Ok(_) => {
             discard_changed_file(path);
-            ("설치 파일 해시가 검증 이후 바뀌었어요".into(), RetryAction::Redownload)
+            (crate::tr_for(lang, "update.error.hashChanged"), RetryAction::Redownload)
         }
         Err(message) => {
             // 해시를 읽지 못하면 보존한다. 경로가 없다고 확인된 경우에만 다시 받는다.
@@ -746,6 +778,12 @@ pub fn set_auto_enabled<R: Runtime>(_app: &AppHandle<R>, enabled: bool) {
     coordinator::push_msg(coordinator::CoordMsg::AutoEnabled(enabled));
 }
 
+/// 설정 파일이 잠겨 읽기 전용으로 시작했다가 다시 쓸 수 있게 되었음을 업데이트 조정자에 알린다(확인 기록 저장 재개).
+pub fn set_store_writable<R: Runtime>(_app: &AppHandle<R>) {
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::push_msg(coordinator::CoordMsg::StoreWritable);
+}
+
 pub fn set_onboarding_open<R: Runtime>(_app: &AppHandle<R>, open: bool) {
     let _ = open;
     #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
@@ -803,22 +841,81 @@ mod tests {
 
     #[test]
     fn 설치_파일은_읽기_오류에서_보존하고_해시가_달라야_삭제한다() {
+        use ink_domain::i18n::Lang;
         use scheduler::{ApplyOutcome, RetryAction};
         let path = std::env::temp_dir().join(format!("shookshok-staged-hash-{}", std::process::id()));
         let fixture = b"verified download";
         std::fs::write(&path, fixture).unwrap();
 
-        let read_failure = verify_staged_hash(&path, "abcd", Err("파일 사용 중".into()));
+        let read_failure = verify_staged_hash(Lang::Ko, &path, "abcd", Err("파일 사용 중".into()));
         assert!(matches!(read_failure, Err(ApplyOutcome::Failed { retry: RetryAction::Reapply, .. })));
         assert_eq!(std::fs::read(&path).unwrap(), fixture);
-        assert_eq!(verify_staged_hash(&path, "abcd", Ok("ABCD".into())), Ok(()));
+        assert_eq!(verify_staged_hash(Lang::Ko, &path, "abcd", Ok("ABCD".into())), Ok(()));
         assert_eq!(std::fs::read(&path).unwrap(), fixture);
 
-        let mismatch = verify_staged_hash(&path, "abcd", Ok("dcba".into()));
+        let mismatch = verify_staged_hash(Lang::Ko, &path, "abcd", Ok("dcba".into()));
         assert!(matches!(mismatch, Err(ApplyOutcome::Failed { retry: RetryAction::Redownload, .. })));
         assert!(!path.exists());
-        let missing = verify_staged_hash(&path, "abcd", Err("파일 없음".into()));
+        let missing = verify_staged_hash(Lang::Ko, &path, "abcd", Err("파일 없음".into()));
         assert!(matches!(missing, Err(ApplyOutcome::Failed { retry: RetryAction::Redownload, .. })));
+    }
+
+    #[test]
+    fn 영어_설정에서_업데이트_보류와_오류_안내에_한글이_없다() {
+        use ink_domain::i18n::Lang;
+        use scheduler::ApplyOutcome;
+        let keys = [
+            "update.busyKeepReady",
+            "update.devBundle",
+            "update.portableSaved",
+            "update.error.applyStart",
+            "update.error.cacheDir",
+            "update.error.downloadAborted",
+            "update.error.downloadSpawn",
+            "update.error.feedExpired",
+            "update.error.hashChanged",
+            "update.error.integrityChanged",
+            "update.error.launchInstaller",
+            "update.error.missingStaged",
+            "update.error.noOffer",
+            "update.error.nsisOnly",
+            "update.error.portableReveal",
+            "update.error.preapplySpawn",
+            "update.error.rateLimitedHold",
+            "update.error.readInstaller",
+            "update.error.saveSeqInstall",
+            "update.error.saveSeqReplace",
+            "update.error.verifyFeedHold",
+            "update.fetch.cancelled",
+            "update.fetch.captivePortal",
+            "update.fetch.disallowedHost",
+            "update.fetch.httpStatus",
+            "update.fetch.invalidFeedUrl",
+            "update.fetch.invalidUrl",
+            "update.fetch.rateLimited",
+            "update.fetch.sizeMismatch",
+            "update.fetch.storage",
+            "update.fetch.timeout",
+            "update.fetch.tooLarge",
+            "update.fetch.transport",
+            "update.fetch.verifyFailed",
+        ];
+        for key in keys {
+            let ko = crate::tr_for(Lang::Ko, key);
+            let en = crate::tr_for(Lang::En, key);
+            assert_ne!(ko, key, "ko missing: {key}");
+            assert_ne!(en, key, "en missing: {key}");
+            assert!(!en.chars().any(|c| ('가'..='힣').contains(&c)), "en has hangul for {key}: {en}");
+        }
+        assert!(!crate::tr_for(Lang::Ko, "update.error.nsisOnly").contains("NSIS"));
+        let path = std::env::temp_dir().join(format!("shookshok-staged-en-{}", std::process::id()));
+        std::fs::write(&path, b"fixture").unwrap();
+        let err = verify_staged_hash(Lang::En, &path, "abcd", Ok("dcba".into())).unwrap_err();
+        if let ApplyOutcome::Failed { message, .. } = err {
+            assert!(!message.chars().any(|c| ('가'..='힣').contains(&c)), "en has hangul: {message}");
+        } else {
+            panic!("expected ApplyOutcome::Failed");
+        }
     }
 
     #[test]

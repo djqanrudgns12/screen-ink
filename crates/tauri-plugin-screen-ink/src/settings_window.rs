@@ -1253,7 +1253,14 @@ fn finish_settings_build_on_main<R: Runtime>(
                         }
                     }
                     WindowEvent::CloseRequested { .. } => {
-                        capture_and_flush_settings(&h);
+                        if let Some(win) = h.get_webview_window(SETTINGS) {
+                            if win.is_visible().unwrap_or(false) {
+                                let _ = record_settings_snapshot(&h, &win, gen, false);
+                            }
+                        }
+                        // CloseRequested 콜백 안에서 Ink::lock()을 잡지 않고 다음 메인 루프 턴으로 넘겨 재진입 교착을 막는다.
+                        let h_flush = h.clone();
+                        let _ = h.run_on_main_thread(move || flush_settings_layout(&h_flush, Some(gen), None));
                         let clear_onboarding = if let Some(tracker) = h.try_state::<SettingsTracker>() {
                             let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
                             if st.generation == gen {
@@ -1368,7 +1375,17 @@ fn finish_settings_build_on_main<R: Runtime>(
             });
 
             let handle = app.clone();
-            let _ = app.run_on_main_thread(move || handle.state::<Ink>().lock().begin_settings_session());
+            let _ = app.run_on_main_thread(move || {
+                let resync = {
+                    let ink = handle.state::<Ink>();
+                    let mut s = ink.lock();
+                    s.begin_settings_session();
+                    s.take_runtime_resync()
+                };
+                if resync {
+                    crate::runtime_sync::reconcile(&handle, false);
+                }
+            });
         }
         Err(e) => {
             if let Some(tracker) = app.try_state::<SettingsTracker>() {

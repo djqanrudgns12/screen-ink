@@ -16,6 +16,7 @@ exe-updater = [
   "dep:minisign-verify",
   "dep:sha2",
   "dep:tempfile",
+  "dep:tokio",
   "windows/Win32_Security_WinTrust",
   "windows/Win32_Security_Cryptography",
   "windows/Win32_Security_Cryptography_Catalog",
@@ -32,6 +33,7 @@ log.workspace = true
 [target.'cfg(windows)'.dependencies]
 serde = { workspace = true, optional = true }
 tempfile = { version = "3", optional = true }
+tokio = { version = "1", default-features = false, features = ["rt", "time"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls", "system-proxy"], optional = true }
 minisign-verify = { version = "0.2", optional = true }
 sha2 = { version = "0.10", optional = true }
@@ -101,7 +103,9 @@ windows-sys = { version = "0.59", features = [
   "Win32_UI_Magnification",
   "Win32_System_Threading",
   "Win32_Devices_Display",
+  "Win32_Security",
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
 ink-platform-fake = { path = "../ink-platform-fake" }
+tempfile = "3"

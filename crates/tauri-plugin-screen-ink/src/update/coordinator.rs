@@ -97,6 +97,8 @@ pub(super) enum CoordMsg {
         is_unlock: bool,
     },
     AutoEnabled(bool),
+    /// 읽기 전용으로 시작한 설정 저장소가 다시 쓸 수 있게 됨(확인 기록·출시 순번 저장을 다시 한다)
+    StoreWritable,
     ManualCheck(Option<String>),
     CheckFinished {
         check_id: CheckId,
@@ -658,6 +660,9 @@ fn handle_msg<R: Runtime>(
             let eff = reduce(core, Event::ResumeOrUnlock { is_unlock }, now.clone());
             execute_effects(app, probe, core, ctx, eff, now);
         }
+        CoordMsg::StoreWritable => {
+            ctx.readonly = false;
+        }
         CoordMsg::AutoEnabled(enabled) => {
             if !enabled && core.manual_waiters.is_empty() {
                 ctx.check_cancel.store(true, Ordering::Release);
@@ -697,7 +702,7 @@ fn handle_msg<R: Runtime>(
                     _ => 0,
                 };
                 if incoming_seq > ctx.persisted_release_seq {
-                    let save_res = app.state::<Ink>().lock().save_update_record(ink_app::package::UpdateRecord::LastReleaseSeq(incoming_seq));
+                    let save_res = super::save_update_record_off_lock(app, ink_app::package::UpdateRecord::LastReleaseSeq(incoming_seq));
                     if save_res.is_ok() {
                         ctx.persisted_release_seq = incoming_seq;
                     } else {
@@ -1027,7 +1032,7 @@ fn build_current_snapshot<R: Runtime>(app: &AppHandle<R>, core: &SchedulerCore, 
                 },
                 Some(UpdateError {
                     step: step_str.into(),
-                    message: message.clone(),
+                    message: super::scheduler::localize_error_message(lang, message),
                 }),
             ))
         }
@@ -1103,11 +1108,13 @@ fn execute_effects<R: Runtime>(
                 let cancel = Arc::new(AtomicBool::new(false));
                 ctx.transfer_cancel = Some((job_id, cancel.clone()));
                 let app_h = app.clone();
+                let abort_message = tr(app, "update.error.downloadAborted");
                 if let Err(err) = std::thread::Builder::new()
                     .name(format!("ink-upd-dl-{}", job_id.0))
                     .spawn(move || {
                         struct TransferPanicGuard {
                             job_id: JobId,
+                            abort_message: String,
                         }
                         impl Drop for TransferPanicGuard {
                             fn drop(&mut self) {
@@ -1117,14 +1124,14 @@ fn execute_effects<R: Runtime>(
                                         outcome: TransferOutcome::Error {
                                             step: Step::Download,
                                             retry: super::scheduler::RetryAction::Redownload,
-                                            message: "업데이트 다운로드가 예기치 않게 중단되었어요.".into(),
+                                            message: std::mem::take(&mut self.abort_message),
                                         },
                                         artifact: None,
                                     });
                                 }
                             }
                         }
-                        let _guard = TransferPanicGuard { job_id };
+                        let _guard = TransferPanicGuard { job_id, abort_message };
                         run_transfer_worker(&app_h, job_id, payload, cancel);
                     })
                 {
@@ -1134,7 +1141,7 @@ fn execute_effects<R: Runtime>(
                         outcome: TransferOutcome::Error {
                             step: Step::Download,
                             retry: super::scheduler::RetryAction::Redownload,
-                            message: "다운로드 작업 스레드를 시작하지 못했어요.".into(),
+                            message: tr(app, "update.error.downloadSpawn"),
                         },
                         artifact: None,
                     });
@@ -1196,13 +1203,13 @@ fn execute_effects<R: Runtime>(
             Effect::SaveReleaseSeq(seq) => {
                 if !ctx.readonly
                     && seq > ctx.persisted_release_seq
-                    && app.state::<Ink>().lock().save_update_record(ink_app::package::UpdateRecord::LastReleaseSeq(seq)).is_ok()
+                    && super::save_update_record_off_lock(app, ink_app::package::UpdateRecord::LastReleaseSeq(seq)).is_ok()
                 {
                     ctx.persisted_release_seq = seq;
                 }
             }
             Effect::SaveSnoozeDate(date) => {
-                let _ = app.state::<Ink>().lock().save_update_record(ink_app::package::UpdateRecord::Snooze(date));
+                let _ = super::save_update_record_off_lock(app, ink_app::package::UpdateRecord::Snooze(date));
             }
             Effect::ProbePresentation => {
                 let next_gate = GateSnapshot {
@@ -1546,7 +1553,7 @@ fn run_apply_worker<R: Runtime>(
                         use ink_platform_macos::updater;
                         // P0 #3: 메인 스레드 교체 직전 판서·녹화 활성 상태를 반드시 검사한다.
                         if h.state::<Ink>().lock().has_active_session_or_recording() {
-                            island(&h, IslandEvent::new(IslandKind::Info, "판서나 녹화가 진행 중이어서 적용을 보류했어요."));
+                            island(&h, IslandEvent::new(IslandKind::Info, tr(&h, "update.busyKeepReady")));
                             ApplyOutcome::BusyKeepReady
                         } else if let Some(bundle) = updater::current_bundle() {
                             match updater::install(&staged, &bundle) {
@@ -1578,7 +1585,7 @@ fn run_apply_worker<R: Runtime>(
                         }
                     }
                     _ => ApplyOutcome::Failed {
-                        message: "적용할 업데이트 항목이 없어요".into(),
+                        message: tr(&h, "update.error.noOffer"),
                         retry: super::scheduler::RetryAction::Redownload,
                     },
                 };
@@ -1594,7 +1601,7 @@ fn run_apply_worker<R: Runtime>(
             push_msg(CoordMsg::ApplyFinished {
                 job_id,
                 outcome: ApplyOutcome::Failed {
-                    message: "업데이트 적용을 시작하지 못했어요".into(),
+                    message: tr(app, "update.error.applyStart"),
                     retry: super::scheduler::RetryAction::Reapply,
                 },
                 superseded_payload: None,
@@ -1607,26 +1614,28 @@ fn run_apply_worker<R: Runtime>(
     {
         if let Some(PlatformOffer::Windows(offered)) = offer.clone() {
             let app_bg = app.clone();
+            let preapply_lang = crate::lang_of(app);
             if std::thread::Builder::new()
                 .name(format!("ink-upd-preapply-{}", job_id.0))
                 .spawn(move || {
-                    let check = super::windows::verify_ready_before_apply(&current_version, last_release_seq, &offered, &|| {
-                        !STOPPING.load(Ordering::Acquire)
-                    });
+                    let check = super::windows::verify_ready_before_apply(
+                        &current_version,
+                        last_release_seq,
+                        &offered,
+                        preapply_lang,
+                        &|| !STOPPING.load(Ordering::Acquire),
+                    );
                     match check {
                         super::windows::PreApplyCheck::Valid { release_seq } => {
                             let mut saved_seq = None;
                             if !readonly && release_seq > last_release_seq {
-                                if app_bg
-                                    .state::<Ink>()
-                                    .lock()
-                                    .save_update_record(ink_app::package::UpdateRecord::LastReleaseSeq(release_seq))
+                                if super::save_update_record_off_lock(&app_bg, ink_app::package::UpdateRecord::LastReleaseSeq(release_seq))
                                     .is_err()
                                 {
                                     push_msg(CoordMsg::ApplyFinished {
                                         job_id,
                                         outcome: ApplyOutcome::Failed {
-                                            message: "업데이트 순번 기록을 저장하지 못해 설치를 보류했어요.".into(),
+                                            message: crate::tr_for(preapply_lang, "update.error.saveSeqInstall"),
                                             retry: super::scheduler::RetryAction::Reapply,
                                         },
                                         superseded_payload: None,
@@ -1642,10 +1651,7 @@ fn run_apply_worker<R: Runtime>(
                             let mut saved_seq = None;
                             if !readonly
                                 && release_seq > last_release_seq
-                                && app_bg
-                                    .state::<Ink>()
-                                    .lock()
-                                    .save_update_record(ink_app::package::UpdateRecord::LastReleaseSeq(release_seq))
+                                && super::save_update_record_off_lock(&app_bg, ink_app::package::UpdateRecord::LastReleaseSeq(release_seq))
                                     .is_ok()
                             {
                                 saved_seq = Some(release_seq);
@@ -1663,16 +1669,13 @@ fn run_apply_worker<R: Runtime>(
                         super::windows::PreApplyCheck::Superseded { release_seq, offer: new_off } => {
                             let mut saved_seq = None;
                             if !readonly && release_seq > last_release_seq {
-                                if app_bg
-                                    .state::<Ink>()
-                                    .lock()
-                                    .save_update_record(ink_app::package::UpdateRecord::LastReleaseSeq(release_seq))
+                                if super::save_update_record_off_lock(&app_bg, ink_app::package::UpdateRecord::LastReleaseSeq(release_seq))
                                     .is_err()
                                 {
                                     push_msg(CoordMsg::ApplyFinished {
                                         job_id,
                                         outcome: ApplyOutcome::Failed {
-                                            message: "업데이트 순번 기록을 저장하지 못해 교체를 보류했어요.".into(),
+                                            message: crate::tr_for(preapply_lang, "update.error.saveSeqReplace"),
                                             retry: super::scheduler::RetryAction::Reapply,
                                         },
                                         superseded_payload: None,
@@ -1736,7 +1739,7 @@ fn run_apply_worker<R: Runtime>(
                 push_msg(CoordMsg::ApplyFinished {
                     job_id,
                     outcome: ApplyOutcome::Failed {
-                        message: "사전 서명 재검증 스레드를 시작하지 못했어요.".into(),
+                        message: tr(app, "update.error.preapplySpawn"),
                         retry: super::scheduler::RetryAction::Reapply,
                     },
                     superseded_payload: None,

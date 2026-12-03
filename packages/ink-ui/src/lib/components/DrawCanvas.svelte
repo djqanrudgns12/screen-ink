@@ -1297,6 +1297,7 @@
       engine.setWidth(drawToolSizeToEngineWidth(pId, savedSize));
     }
     engine.notify();
+    emit(engine.takeEffects());
     schedule();
     resetToolbarIdle();
   }
@@ -1403,6 +1404,7 @@
   function handleBoardPrevPage() {
     if (engine.prevBoardPage()) {
       engine.notify();
+      emit(engine.takeEffects());
       schedule();
     }
     resetToolbarIdle();
@@ -1411,6 +1413,7 @@
   function handleBoardNextPage() {
     if (engine.doc.activePage < engine.doc.pages.length - 1 && engine.gotoPage(engine.doc.activePage + 1)) {
       engine.notify();
+      emit(engine.takeEffects());
       schedule();
     }
     resetToolbarIdle();
@@ -1419,6 +1422,7 @@
   function handleBoardNewPage() {
     engine.addPage();
     engine.notify();
+    emit(engine.takeEffects());
     schedule();
     resetToolbarIdle();
   }

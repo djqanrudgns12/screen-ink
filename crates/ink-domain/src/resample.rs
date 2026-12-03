@@ -41,7 +41,12 @@ pub fn downsample_bgra_lanczos3(
     }
 
     // 2단계: on-the-fly 프리멀티플라이 분리형 Lanczos3(가로 → 세로, `!has_alpha` 시 3채널)
-    let out_pixels = (dst_w as usize) * (dst_h as usize);
+    let out_pixels = (dst_w as usize).checked_mul(dst_h as usize)?;
+    let horizontal_pixels = (dst_w as usize).checked_mul(cur_h as usize)?;
+    let channels = if has_alpha { 4 } else { 3 };
+    // 두 f32 버퍼와 출력 BGRA를 할당하기 전에 가장 큰 바이트 크기를 검증한다.
+    std::alloc::Layout::array::<f32>(out_pixels.max(horizontal_pixels).checked_mul(channels)?)
+        .ok()?;
     let mut out = vec![0u8; out_pixels * 4];
     if has_alpha {
         let horiz = resample_axis_x_rgba(work_src, cur_w, cur_h, dst_w);
@@ -292,6 +297,13 @@ mod tests {
                 assert!(px[0] >= 230 && px[1] >= 230 && px[2] >= 230, "unexpected dark halo: {px:?}");
             }
         }
+    }
+
+    #[test]
+    fn 축소_출력_크기가_넘치면_none을_반환한다() {
+        let src = [20, 120, 220, 255];
+        assert!(downsample_bgra_lanczos3(1, 1, &src, 1 << 31, 1 << 31, true).is_none());
+        assert!(downsample_bgra_lanczos3(1, 1, &src, 1 << 30, 1 << 30, false).is_none());
     }
 
     #[test]

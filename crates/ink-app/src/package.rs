@@ -3,18 +3,28 @@
 //! `Ports` 구조체를 늘리지 않고 `InkService::set_*`로 꽂는다(기본 = `UnpackagedRuntime`·`NoopAutostart`·`NoopUpdater`).
 //! 맥·가짜 어댑터는 손대지 않고 그대로 빌드된다.
 
-use crate::ports::{AutostartControl, NoopAutostart, NoopUpdater, PackageRuntime, ReadyUpdate, UnpackagedRuntime, Updater};
+use crate::ports::{AutostartControl, NoopAutostart, NoopUpdater, PackageRuntime, ReadyUpdate, StoreAck, StoreError, UnpackagedRuntime, Updater};
 use crate::service::InkService;
 use ink_domain::package::{AutostartNotice, InstallChannel};
 use serde_json::Value;
 
 /// 사용자 설정과 별개로 업데이터가 기록하는 값.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateRecord {
     Checked { at: u64, release_seq: Option<u64> },
     LastReleaseSeq(u64),
     Snooze(String),
     Inflight(String),
     CoexistenceNotified,
+}
+
+pub struct PendingUpdateRecord {
+    pub(crate) changes: Vec<(String, Value, u64)>,
+}
+
+pub enum UpdateRecordStep {
+    Done,
+    Pending(PendingUpdateRecord),
 }
 
 pub(crate) struct PackageState {
@@ -36,15 +46,19 @@ impl Default for PackageState {
 }
 
 impl InkService {
-    /// 내부 기록을 한 번에 저장한다. 작업 스레드가 서비스 잠금 안에서 트레이·웹뷰 알림을 기다리면
-    /// 메인 스레드가 같은 잠금을 기다리는 동안 다음 업데이트 단계로 넘어갈 수 없다.
-    pub fn save_update_record(&mut self, record: UpdateRecord) -> Result<(), String> {
+    fn stage_update_record(&mut self, record: UpdateRecord) -> Result<Vec<(String, Value, u64)>, String> {
         if self.readonly {
             return Err(self.t("error.settings.readOnlyDir"));
         }
         let mut next = self.settings.clone();
         let lang = self.lang();
-        let mut set = |key, value| next.set_for(key, &value, self.platform, lang).map_err(|e| e.message(lang));
+        let mut touched: Vec<String> = Vec::new();
+        let mut set = |key: &str, value: Value| {
+            next.set_for(key, &value, self.platform, lang)
+                .map_err(|e| e.message(lang))?;
+            touched.push(key.to_string());
+            Ok::<_, String>(())
+        };
         match record {
             UpdateRecord::Checked { at, release_seq } => {
                 set("update.lastCheckAt", Value::String(at.to_string()))?;
@@ -69,12 +83,81 @@ impl InkService {
                 set("update.coexistenceNotified", Value::Bool(true))?;
             }
         }
-        if self.settings != next {
-            self.ports.store.save_section("settings", &next.to_data()).map_err(|e| e.message(lang))?;
-            self.ports.store.flush().map_err(|e| e.message(lang))?;
-            self.settings = next;
+        if self.settings == next {
+            return Ok(Vec::new());
+        }
+        self.settings_revision += 1;
+        let rev = self.settings_revision;
+        let mut rollback_entries = Vec::new();
+        for key in touched {
+            let prev_val = self.settings.get(&key).cloned().unwrap_or(Value::Null);
+            if next.get(&key) != Some(&prev_val) {
+                self.setting_key_rev.insert(key.clone(), rev);
+                rollback_entries.push((key, prev_val, rev));
+            }
+        }
+        self.settings = next;
+        Ok(rollback_entries)
+    }
+
+    /// 내부 기록을 한 번에 저장한다(동기/테스트용). 저장 워커면 디스크 반영(`flush`)까지 기다리고 오류를 돌려준다.
+    pub fn save_update_record(&mut self, record: UpdateRecord) -> Result<(), String> {
+        let lang = self.lang();
+        let prev = self.settings.clone();
+        let changes = self.stage_update_record(record)?;
+        if changes.is_empty() {
+            return Ok(());
+        }
+        if let Err(e) = self.persist_settings_now().and_then(|()| self.ports.store.flush()) {
+            self.settings = prev;
+            // 워커가 실패한 스냅숏을 나중에 다시 쓰지 않게 되돌린 메모리 값으로 바로 덮는다(디스크 = 메모리).
+            self.resave_settings();
+            return Err(e.message(lang));
         }
         Ok(())
+    }
+
+    /// 1단계(잠금 안): 내부 업데이트 기록을 메모리에 반영하고 `StoreWorker`에 직렬 저장을 예약한다.
+    pub fn begin_update_record_with_ack(&mut self, record: UpdateRecord, ack: StoreAck) -> Result<UpdateRecordStep, String> {
+        if self.readonly {
+            // 저장할 수 없으니 메모리에도 올리지 않는다 — 실패 되돌림이 '이번 실행에서 손댄 키'로 남지 않게.
+            let lang = self.lang();
+            drop(ack);
+            return Err(StoreError::Io("read-only".into()).message(lang));
+        }
+        let changes = self.stage_update_record(record)?;
+        if changes.is_empty() {
+            return Ok(UpdateRecordStep::Done);
+        }
+        self.enqueue_settings_save(Some(ack));
+        Ok(UpdateRecordStep::Pending(PendingUpdateRecord { changes }))
+    }
+
+    /// 2단계(잠금 안): 워커 완료 결과를 반영한다. 실패 시 같은 키를 다른 변경이 덮지 않은 경우에만
+    /// 마지막으로 디스크에 성공한 값으로 롤백하고, 조건 없이 지금 메모리를 다시 저장한다.
+    pub fn finish_update_record(&mut self, pending: PendingUpdateRecord, write_res: Result<(), StoreError>) -> Result<(), String> {
+        let revs: Vec<u64> = pending.changes.iter().map(|(_, _, rev)| *rev).collect();
+        let _inflight = self.inflight_guard(&revs);
+        let lang = self.lang();
+        match write_res {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                for (key, prev_val, rev) in pending.changes {
+                    self.restore_failed_keys(std::slice::from_ref(&key), rev, &|_| Some(prev_val.clone()));
+                }
+                self.resave_settings();
+                Err(e.message(lang))
+            }
+        }
+    }
+
+    /// 메인 스레드에서 결과를 기다리지 않고 내부 업데이트 기록을 저장 워커에 적재한다.
+    pub fn enqueue_update_record_detached(&mut self, record: UpdateRecord) {
+        if let Ok(changes) = self.stage_update_record(record) {
+            if !changes.is_empty() {
+                self.enqueue_settings_save(None);
+            }
+        }
     }
 
     /// 패키지 런타임 어댑터를 꽂는다(기본 = `UnpackagedRuntime`).
