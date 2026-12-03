@@ -1518,8 +1518,11 @@ pub struct MosaicRect {
 /// 평균은 **원본**에서 잰다(겹친 모자이크끼리 서로를 다시 흐리지 않음 — 화면 미리보기와 같음).
 /// 사각형 밖 화소는 바꾸지 않는다. 크기가 맞지 않는 버퍼는 그대로 둔다.
 pub fn apply_mosaic(bgra: &mut [u8], w: u32, h: u32, rects: &[MosaicRect]) {
-    let (wi, hi) = (w as i64, h as i64);
-    if rects.is_empty() || bgra.len() as u64 != w as u64 * h as u64 * 4 {
+    let (width, height) = (w as usize, h as usize);
+    let Some(image_pixels) = width.checked_mul(height) else {
+        return;
+    };
+    if rects.is_empty() || image_pixels.checked_mul(4) != Some(bgra.len()) {
         return;
     }
     // 둘 이상이면 원본을 한 번 떠 둔다(하나면 읽고 나서 쓰므로 필요 없음)
@@ -1531,25 +1534,39 @@ pub fn apply_mosaic(bgra: &mut [u8], w: u32, h: u32, rects: &[MosaicRect]) {
         let (rx, ry, rw, rh) = (r.x as i64, r.y as i64, r.w as i64, r.h as i64);
         let x0 = rx.max(0);
         let y0 = ry.max(0);
-        let x1 = (rx + rw).min(wi);
-        let y1 = (ry + rh).min(hi);
+        let x1 = (rx + rw).min(i64::from(w));
+        let y1 = (ry + rh).min(i64::from(h));
         if x1 <= x0 || y1 <= y0 {
             continue;
         }
         let block = i64::from(r.block.clamp(MOSAIC_BLOCK_MIN, MOSAIC_BLOCK_MAX));
-        let cols = ((rw + block - 1) / block).max(1);
-        let rows = ((rh + block - 1) / block).max(1);
-        let col_of = |x: i64| (((x - rx) * cols) / rw).clamp(0, cols - 1) as usize;
-        let row_of = |y: i64| (((y - ry) * rows) / rh).clamp(0, rows - 1) as usize;
-        let mut acc = vec![[0u64; 5]; (cols * rows) as usize];
+        let cols = (rw + block - 1) / block;
+        let rows = (rh + block - 1) / block;
+        // 잘린 좌표의 오프셋과 칸 수는 모두 원본 변 길이(i32) 이하라서 곱은 i64에 들어간다.
+        let col_of = |x: i64| ((x - rx) * cols / rw) as usize;
+        let row_of = |y: i64| ((y - ry) * rows / rh) as usize;
+        let (first_col, first_row) = (col_of(x0), row_of(y0));
+        let clipped_cols = col_of(x1 - 1) - first_col + 1;
+        let clipped_rows = row_of(y1 - 1) - first_row + 1;
+        let Some(cells) = clipped_cols
+            .checked_mul(clipped_rows)
+            .filter(|&n| n <= image_pixels)
+        else {
+            continue;
+        };
+        let mut acc = Vec::new();
+        if acc.try_reserve_exact(cells).is_err() {
+            continue;
+        }
+        acc.resize(cells, [0u64; 5]);
         {
             let src: &[u8] = source.as_deref().unwrap_or(bgra);
             for y in y0..y1 {
-                let row = row_of(y) * cols as usize;
-                let base = (y * wi) as usize * 4;
+                let row = (row_of(y) - first_row) * clipped_cols;
+                let base = y as usize * width * 4;
                 for x in x0..x1 {
                     let i = base + x as usize * 4;
-                    let a = &mut acc[row + col_of(x)];
+                    let a = &mut acc[row + (col_of(x) - first_col)];
                     for (sum, &v) in a.iter_mut().zip(&src[i..i + 4]) {
                         *sum += u64::from(v);
                     }
@@ -1558,10 +1575,10 @@ pub fn apply_mosaic(bgra: &mut [u8], w: u32, h: u32, rects: &[MosaicRect]) {
             }
         }
         for y in y0..y1 {
-            let row = row_of(y) * cols as usize;
-            let base = (y * wi) as usize * 4;
+            let row = (row_of(y) - first_row) * clipped_cols;
+            let base = y as usize * width * 4;
             for x in x0..x1 {
-                let a = &acc[row + col_of(x)];
+                let a = &acc[row + (col_of(x) - first_col)];
                 let n = a[4].max(1);
                 let i = base + x as usize * 4;
                 for (px, &sum) in bgra[i..i + 3].iter_mut().zip(&a[..3]) {
@@ -1760,13 +1777,22 @@ mod tests {
             .flat_map(|y| (0..w).flat_map(move |x| [x as u8 * 10, 0, y as u8 * 20, 0]))
             .collect();
         // 큰 사각형의 원래 격자가 두 축 모두 홀수만큼 잘려 첫 칸에는 한 줄만 들어온다.
-        let rect = MosaicRect { x: -1_000_001, y: -1_000_001, w: i32::MAX, h: i32::MAX, block: 2 };
+        let rect = MosaicRect {
+            x: -1_000_001,
+            y: -1_000_001,
+            w: i32::MAX,
+            h: i32::MAX,
+            block: 2,
+        };
         apply_mosaic(&mut img, w, h, &[rect]);
         let blues = [0, 15, 15, 35, 35, 50];
         let reds = [0, 30, 30, 60];
         for y in 0..h {
             for x in 0..w {
-                assert_eq!(at(&img, w, x, y), [blues[x as usize], 0, reds[y as usize], 255]);
+                assert_eq!(
+                    at(&img, w, x, y),
+                    [blues[x as usize], 0, reds[y as usize], 255]
+                );
             }
         }
     }
@@ -1774,7 +1800,13 @@ mod tests {
     #[test]
     fn 모자이크_이미지_크기가_넘치면_버퍼를_유지한다() {
         let mut img = [10, 20, 30, 0];
-        let rect = MosaicRect { x: 0, y: 0, w: 1, h: 1, block: 1 };
+        let rect = MosaicRect {
+            x: 0,
+            y: 0,
+            w: 1,
+            h: 1,
+            block: 1,
+        };
         apply_mosaic(&mut img, u32::MAX, u32::MAX, &[rect]);
         assert_eq!(img, [10, 20, 30, 0]);
     }

@@ -2956,6 +2956,9 @@ impl InkService {
 
     /// 8방향 드래그 리사이즈 확정 결과를 서비스 상태 원본에 반영한다(`natural_logical`은 불변 유지).
     pub fn pin_resize_commit(&mut self, id: u64, base_logical: (f64, f64)) {
+        if !base_logical.0.is_finite() || !base_logical.1.is_finite() {
+            return;
+        }
         if let Some(rec) = self.cap.pins.get_mut(&id) {
             rec.base_logical = base_logical;
         }
@@ -4808,7 +4811,9 @@ mod tests {
         pin_svc.cap.pins.insert(
             1,
             PinRecord {
-                content: PinContent::Text { full: "test".into() },
+                content: PinContent::Text {
+                    full: "test".into(),
+                },
                 visible: true,
                 deferred_show: false,
                 natural_logical: (100.0, 50.0),
@@ -4823,7 +4828,11 @@ mod tests {
         );
         pin_svc.pin_resize_commit(1, (120.0, 60.0));
         assert_eq!(pin_svc.cap.pins[&1].base_logical, (120.0, 60.0));
-        for size in [(f64::NAN, 60.0), (120.0, f64::INFINITY), (120.0, f64::NEG_INFINITY)] {
+        for size in [
+            (f64::NAN, 60.0),
+            (120.0, f64::INFINITY),
+            (120.0, f64::NEG_INFINITY),
+        ] {
             pin_svc.pin_resize_commit(1, size);
             assert_eq!(pin_svc.cap.pins[&1].base_logical, (120.0, 60.0), "{size:?}");
         }
