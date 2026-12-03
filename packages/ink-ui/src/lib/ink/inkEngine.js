@@ -54,7 +54,7 @@ import {
   matchDrawKey,
   normalizeCombo,
 } from './drawKeys.js';
-import { advanceScale, createWheelReader, wheelTargetScale } from './zoomMotion.js';
+import { advanceScale, createWheelReader, viewportScaleSnap, wheelTargetScale } from './zoomMotion.js';
 
 import { INK_COLORS, INK_COLOR_CODES } from '../models/palette.js';
 import { translate } from '../i18n/core.js';
@@ -827,6 +827,8 @@ export class InkEngine {
     this.widthWheelAcc = 0;
     /** 휠이 정한 목표 배율 — 화면 배율이 다가가는 동안만 숫자(Alt+2 `LiveZoomView.target`), 닿으면 null. @type {number | null} */
     this.zoomTarget = null;
+    /** 유휴 뒤 첫 확대 프레임에 이전 rAF 공백을 몰아 쓰지 않는다. */
+    this.zoomFirstTick = false;
     /** 마지막 휠 자리(화면 CSS) — 커서를 모를 때(창 밖) 확대 고정점. @type {{ x: number, y: number } | null} */
     this.zoomAnchor = null;
     this.edgePushCooldownMs = this.config.zoomLinked ? EDGE_PUSH_SUPPRESS_MS : 0;
@@ -1539,6 +1541,7 @@ export class InkEngine {
   /** 휠 확대 움직임을 그 자리에서 멈춘다(목표를 버린다). */
   cancelZoomMotion() {
     this.zoomTarget = null;
+    this.zoomFirstTick = false;
     this.zoomAnchor = null;
   }
 
@@ -1564,10 +1567,21 @@ export class InkEngine {
   stepZoomMotion(dtSec) {
     const target = this.zoomTarget;
     if (target == null) return false;
-    const next = advanceScale(this.view.s, target, dtSec);
+    // 직전 rAF 이후 쉬었던 시간은 새 휠 모션의 진행 시간이 아니다.
+    const dt = this.zoomFirstTick ? Math.min(dtSec, 1 / 60) : dtSec;
+    this.zoomFirstTick = false;
+    const pivot = this.zoomPivot();
+    const snap = viewportScaleSnap(this.viewport, pivot, this.doc.scale);
+    const next = advanceScale(this.view.s, target, dt, snap);
     const changed =
-      Math.abs(next - this.view.s) >= EPS && this.setView(zoomAt(this.view, next, this.zoomPivot(), this.viewport, this.doc.docSize));
-    if (next === target) this.cancelZoomMotion();
+      Math.abs(next - this.view.s) >= EPS && this.setView(zoomAt(this.view, next, pivot, this.viewport, this.doc.docSize));
+    if (next === target) {
+      this.cancelZoomMotion();
+      // 큰 화면에서는 서브픽셀까지 감쇠하는 동안 기존 쿨다운이 끝날 수 있다.
+      // 확대 마지막 프레임에서 가장자리 자동 이동이 끼어들지 않도록 종료 시점부터 보호한다.
+      this.edgePushCooldownMs = EDGE_PUSH_SUPPRESS_MS;
+      this.cooldownLastTick = this.lastTick;
+    }
     return changed;
   }
 
@@ -2966,6 +2980,7 @@ export class InkEngine {
     const base = this.zoomTarget ?? this.view.s;
     const next = wheelTargetScale(base, w.notches, w.discrete);
     if (Math.abs(next - base) < EPS) return this.takeEffects();
+    if (this.zoomTarget == null) this.zoomFirstTick = true;
     this.zoomTarget = next;
     this.zoomAnchor = { x: e.x, y: e.y };
     this.edgePushCooldownMs = EDGE_PUSH_SUPPRESS_MS;
