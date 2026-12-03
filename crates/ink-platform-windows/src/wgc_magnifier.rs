@@ -3356,6 +3356,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "실제 Windows 화면·GPU 세션 필요"]
     fn dcomp_호스트_창은_noredir_layered_transparent로_windowfrompoint를_통과한다() {
         use windows::Win32::Foundation::POINT;
         use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongW, IsWindowVisible, WindowFromPoint, GWL_EXSTYLE};
@@ -3394,6 +3395,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "실제 Windows 화면·GPU 세션 필요"]
     fn 호스트_창_클래스_기본_커서는_idc_arrow로_등록된다() {
         use windows::Win32::UI::WindowsAndMessaging::{GetClassLongPtrW, GCLP_HCURSOR};
 
@@ -3444,6 +3446,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "실제 Windows 화면·GPU 세션 필요"]
     fn opt2_유휴_버퍼_축소와_전체_해상도_복원_및_타모니터_재구성이_성공한다() {
         let _dpi = DpiContextGuard::enter_pmv2();
         let (dev, ctx) = create_test_d3d11_device().expect("test D3D11 device");
@@ -3485,6 +3488,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "실제 Windows 화면·GPU 세션 필요"]
     fn opt5_share_compat_게이트는_예열을_건너뛰고_활성_세션은_보존한다() {
         let mut z = WinZoomMagnifier::new(|_| {});
         z.set_share_compat(true);
@@ -3507,6 +3511,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "실제 Windows 화면·GPU 세션 필요"]
     fn dcomp_cleanup과_drop은_예외없이_트리를_해제하고_창을_파괴한다() {
         use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 

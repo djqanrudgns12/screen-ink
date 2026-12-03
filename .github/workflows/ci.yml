@@ -101,13 +101,23 @@ jobs:
             echo "$status"
             exit 1
           fi
-      # ink-platform-windows 중 화면을 쓰지 않는 순수 판정만(DPI 보정·MSAA 걸음·확대경·패키지·업데이터)
-      - name: 시험(Windows 어댑터 순수 판정 · Store 및 exe-updater 양쪽)
+      # 실제 화면·GPU·마이크 세션이 필요한 시험만 #[ignore]로 빼고 ink-platform-windows --lib 전체를 돌린다.
+      - name: 시험(Windows 어댑터 전체 단위 시험 · Store 및 exe-updater 양쪽)
         run: |
-          cargo test -p ink-platform-windows --lib -- dpi:: msaa:: magnifier:: package:: time:: events:: zoom_policy::
-          cargo test -p ink-platform-windows --features exe-updater --lib -- dpi:: msaa:: magnifier:: package:: time:: events:: zoom_policy:: updater::
+          cargo test -p ink-platform-windows --lib -- --test-threads=1
+          cargo test -p ink-platform-windows --features exe-updater --lib -- --test-threads=1
           cargo test -p ink-platform-windows --test rb15_16
           cargo test -p tauri-plugin-screen-ink --features exe-updater,telemetry --lib -- --test-threads=1
+      - name: 훅 불변식 전용 검사 (Windows)
+        shell: bash
+        run: |
+          out=$(cargo test -p ink-platform-windows --lib -- win_hook_ 마우스_훅_ --test-threads=1)
+          printf '%s\n' "$out"
+          passed=$(printf '%s\n' "$out" | sed -n 's/.*test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' | tail -1)
+          if [ "${passed:-0}" -lt 6 ]; then
+            echo "::error::Windows 훅 불변식 시험이 6건 미만 실행됐습니다(실행=${passed:-0})."
+            exit 1
+          fi
       # 저장소 작업 공간 밖 시험 도구(RB-04·RB-20 시험 앱, Snipaste 판독)
       - name: clippy(시험 도구)
         run: |
@@ -138,6 +148,16 @@ jobs:
         run: |
           cargo test -p ink-platform-macos --lib -- --test-threads=1
           cargo test -p tauri-plugin-screen-ink --features telemetry --lib -- --test-threads=1
+      - name: 훅 불변식 전용 검사 (macOS)
+        shell: bash
+        run: |
+          out=$(cargo test -p ink-platform-macos --lib -- mac_tap_ 맥_마우스_탭_ sim7_tap_machine_ --test-threads=1)
+          printf '%s\n' "$out"
+          passed=$(printf '%s\n' "$out" | sed -n 's/.*test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' | tail -1)
+          if [ "${passed:-0}" -lt 3 ]; then
+            echo "::error::macOS 훅 불변식 시험이 3건 미만 실행됐습니다(실행=${passed:-0})."
+            exit 1
+          fi
 
   ui:
     runs-on: ubuntu-latest

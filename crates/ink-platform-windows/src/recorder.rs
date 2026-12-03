@@ -1225,6 +1225,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "실제 Windows 화면·GPU 세션 필요"]
     fn 합성_무음과_영상을_같은_mp4에_쓰고_두_트랙을_다시_연다() {
         let gpu = gpu::shared().unwrap();
         let ring = Ring::new(&gpu, 640, 360).unwrap();
@@ -1370,6 +1371,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "실제 Windows 화면·GPU 세션 필요"]
     fn 녹화기_합성_프레임_3초_mp4는_재생되고_비트레이트_근처() {
         let gpu = gpu::shared().expect("d3d11");
         assert!(gpu.video, "VIDEO_SUPPORT 장치");
@@ -1397,6 +1399,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "실제 Windows 화면·GPU 세션 필요"]
     fn 녹화기_한_장만_쓰고_멈춰도_손상_없음() {
         let gpu = gpu::shared().expect("d3d11");
         let ring = Ring::new(&gpu, 640, 360).expect("ring");
