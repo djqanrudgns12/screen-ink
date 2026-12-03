@@ -472,3 +472,119 @@ test('drag_시작_IPC_실패시_dragging이_해제되어_다음_끌기가_가능
 
   unmount();
 });
+
+test('크기_조절_중에는_단계_IPC를_호출하지_않고_앱_진행과_종료_이벤트를_반영한다', async () => {
+  // 1) 이미지 핀: 기본 directResize(true) 경로에서 pointermove 중 pinResizeStep 호출 0회 + 진행/종료 이벤트 반영
+  let imgStartCalls = 0;
+  let imgStepCalls = 0;
+  let imgEndCalls = 0;
+  const { client: imgClient } = createImagePinClient({ zoom: 100, baseW: 300, baseH: 200, w: 300, h: 200 });
+  imgClient.pinResizeStart = async () => {
+    imgStartCalls += 1;
+    return true;
+  };
+  imgClient.pinResizeStep = async () => {
+    imgStepCalls += 1;
+    return { w: 320, h: 213, scalePct: 107, snapped100: false, aspectFree: false };
+  };
+  imgClient.pinResizeEnd = async () => {
+    imgEndCalls += 1;
+    return { w: 380, h: 253, zoom: 100 };
+  };
+
+  const imgView = renderWithClient(PinView, { client: imgClient, props: { pinId: 1 } });
+  await flushClientState();
+  const imgHandle = /** @type {HTMLElement} */ (imgView.container.querySelector('.ink-pin-handle-se'));
+  expect(imgHandle).toBeTruthy();
+
+  imgHandle.dispatchEvent(createPointerEvent('pointerdown', { clientX: 300, clientY: 200 }));
+  await flushClientState();
+  for (let i = 0; i < 5; i += 1) {
+    imgHandle.dispatchEvent(createPointerEvent('pointermove', { clientX: 305 + i * 8, clientY: 204 + i * 5 }));
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  await flushClientState();
+  expect(imgStartCalls).toBe(1);
+  expect(imgStepCalls).toBe(0);
+
+  window.dispatchEvent(
+    new CustomEvent('ink-pin-resize-progress', {
+      detail: { id: 1, w: 360, h: 240, scalePct: 120, snapped100: false, aspectFree: false },
+    }),
+  );
+  await flushClientState();
+  const hud = imgView.container.querySelector('.ink-pin-hud');
+  expect(hud?.textContent?.trim()).toBe('360 × 240 · 120%');
+
+  // 다른 핀 id의 종료 이벤트는 무시한다
+  window.dispatchEvent(
+    new CustomEvent('ink-pin-resize-end', {
+      detail: { id: 99, w: 100, h: 100, zoom: 100 },
+    }),
+  );
+  await flushClientState();
+  expect(imgView.container.querySelector('.ink-pin-hud')).toBeTruthy();
+
+  // 자기 핀 id의 종료 이벤트가 오면 HUD를 닫고 중복 pinResizeEnd IPC를 보내지 않는다
+  window.dispatchEvent(
+    new CustomEvent('ink-pin-resize-end', {
+      detail: { id: 1, w: 380, h: 253, zoom: 100 },
+    }),
+  );
+  await flushClientState();
+  expect(imgView.container.querySelector('.ink-pin-hud')).toBeNull();
+  expect(imgEndCalls).toBe(0);
+
+  imgHandle.dispatchEvent(createPointerEvent('pointerup', { clientX: 380, clientY: 253 }));
+  await flushClientState();
+  expect(imgEndCalls).toBe(0);
+  imgView.unmount();
+
+  // 2) 텍스트 핀 모서리 크기 조절: 진행 이벤트로 글자 크기 비례 반영 + 종료 시 서식 이력 기록
+  let txtStepCalls = 0;
+  let txtEndCalls = 0;
+  const txtHarness = createPinTestClient();
+  txtHarness.client.pinResizeStart = async () => true;
+  txtHarness.client.pinResizeStep = async () => {
+    txtStepCalls += 1;
+    return { w: 400, h: 180, scalePct: 154, snapped100: false, aspectFree: false };
+  };
+  txtHarness.client.pinResizeEnd = async () => {
+    txtEndCalls += 1;
+    return { w: 520, h: 240, zoom: 100 };
+  };
+
+  const txtView = renderWithClient(PinView, { client: txtHarness.client, props: { pinId: 1 } });
+  await flushClientState();
+  const txtHandle = /** @type {HTMLElement} */ (txtView.container.querySelector('.ink-pin-handle-se'));
+  expect(txtHandle).toBeTruthy();
+
+  txtHandle.dispatchEvent(createPointerEvent('pointerdown', { clientX: 260, clientY: 120 }));
+  await flushClientState();
+  txtHandle.dispatchEvent(createPointerEvent('pointermove', { clientX: 400, clientY: 180 }));
+  await new Promise((r) => setTimeout(r, 20));
+  await flushClientState();
+  expect(txtStepCalls).toBe(0);
+
+  window.dispatchEvent(
+    new CustomEvent('ink-pin-resize-progress', {
+      detail: { id: 1, w: 520, h: 240, scalePct: 200, snapped100: false, aspectFree: false },
+    }),
+  );
+  await flushClientState();
+  const textBody = /** @type {HTMLElement} */ (txtView.container.querySelector('.ink-pin-text-body'));
+  expect(textBody.style.fontSize).toBe('26px');
+
+  window.dispatchEvent(
+    new CustomEvent('ink-pin-resize-end', {
+      detail: { id: 1, w: 520, h: 240, zoom: 100 },
+    }),
+  );
+  await flushClientState();
+  expect(txtEndCalls).toBe(0);
+
+  txtHarness.emit({ type: 'pinToolbarCmd', pinId: 1, cmd: { type: 'undo' } });
+  await flushClientState();
+  expect(textBody.style.fontSize).toBe('13px');
+  txtView.unmount();
+});
