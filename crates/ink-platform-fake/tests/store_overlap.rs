@@ -494,6 +494,8 @@ struct RecoverCtl {
     recovered: Option<Loaded>,
     /// 잠긴 채 시작할 때 저장소가 대신 돌려주는 파일(백업 값). 없으면 파일 없이 시작한다.
     start_file: Option<Value>,
+    /// 회복 뒤 다음 N번 쓰기를 실패시킨다.
+    fail_next: usize,
 }
 
 /// 다시 읽기에 성공한 원본 파일.
@@ -539,8 +541,15 @@ impl SettingsStore for RecoveringStore {
     }
 
     fn save_section(&mut self, name: &str, data: &Value) -> Result<(), StoreError> {
-        if self.ctl.lock().unwrap().recovering {
-            return Err(StoreError::Io("read-only".into()));
+        {
+            let mut c = self.ctl.lock().unwrap();
+            if c.recovering {
+                return Err(StoreError::Io("read-only".into()));
+            }
+            if c.fail_next > 0 {
+                c.fail_next -= 1;
+                return Err(StoreError::Io("injected disk failure".into()));
+            }
         }
         self.disk.save_section(name, data)
     }
@@ -743,6 +752,35 @@ impl Lcg {
         self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         self.0 >> 33
     }
+}
+
+#[test]
+#[ignore = "회복 정합 보정 전 — 다음 커밋에서 켠다"]
+fn 회복_뒤_첫_쓰기_실패는_디스크_값으로_되돌린다() {
+    let w = FakeWorld::new();
+    // 잠긴 동안은 백업 값(굵기 4)으로 돌고, 원본은 굵기 7이다.
+    let bak = settings_file(json!({ "onboarding.state": "completed", "onboarding.done": true, "draw.width": 4 }), json!({}));
+    let (mut svc, ctl) = locked_start(&w, Some(bak));
+    assert_eq!(width(&svc), json!(4));
+    recover(&w, &ctl, settings_file(json!({ "onboarding.state": "completed", "onboarding.done": true, "draw.width": 7 }), json!({})));
+    // 회복 직후 다시 저장과 그다음 변경 저장이 모두 실패한다.
+    ctl.lock().unwrap().fail_next = 2;
+    svc.tick_at(0);
+    assert!(!svc.is_readonly());
+    assert_eq!(width(&svc), json!(7));
+
+    let (ack, rx) = ack_pair();
+    let r = match svc.begin_update_setting_with_ack("draw.width", &json!(9), ack) {
+        SettingUpdateStep::Done(r) => *r,
+        SettingUpdateStep::Pending(p) => svc.finish_update_setting(p, recv(&rx)),
+    };
+    assert!(!r.ok, "주입한 쓰기 실패");
+    assert_eq!(width(&svc), json!(7), "시작 때 대체 값(4)이 아니라 디스크 값(7)으로 되돌린다");
+    assert_eq!(
+        w.saved().unwrap()["sections"]["settings"]["data"],
+        svc.settings().to_data(),
+        "실패 뒤 다시 저장으로 디스크 = 메모리"
+    );
 }
 
 #[test]
