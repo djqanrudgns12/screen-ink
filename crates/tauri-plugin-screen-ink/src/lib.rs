@@ -400,7 +400,12 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
                 responder.respond(overlay::serve_async(&app, &req));
             });
         })
-        .setup(|app, _api| setup(app))
+        .setup(|app, _api| {
+            setup(app)?;
+            let thumbs = app.state::<Ink>().lock().recent_thumb_store();
+            app.manage(thumbs);
+            Ok(())
+        })
         .on_event(|_app, event| {
             if matches!(event, RunEvent::ExitRequested { code: Some(_), .. }) {
                 update::begin_shutdown(_app);

@@ -256,6 +256,7 @@ impl MonitorProbe for FakeScreen {
 
 #[derive(Debug, Default)]
 pub struct OverlayLog {
+    pub last_thumbnail: Option<(u32, u32, Vec<u8>)>,
     pub prepared: usize,
     /// 지금 보이는 세션과 쥔 이미지 수
     pub showing: Option<(u64, usize)>,
@@ -309,7 +310,8 @@ impl OverlayHost for FakeOverlay {
         }
     }
 
-    fn thumbnail(&mut self, w: u32, h: u32, _bgra: Vec<u8>) -> Option<String> {
+    fn thumbnail(&mut self, w: u32, h: u32, bgra: Vec<u8>) -> Option<String> {
+        self.0.lock().unwrap().last_thumbnail = Some((w, h, bgra));
         Some(format!("fake://thumb/{w}x{h}"))
     }
 

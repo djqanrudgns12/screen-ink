@@ -765,7 +765,8 @@ pub fn serve_async<R: Runtime>(app: &AppHandle<R>, req: &Request<Vec<u8>>) -> Re
     if matches!(first, Some("thumb" | "recent")) {
         let Some(id) = parts.next().and_then(|s| s.parse::<u64>().ok()) else { return not_found() };
         let bmp = if first == Some("recent") {
-            app.try_state::<crate::Ink>().and_then(|s| s.lock().recent_thumbnail(id))
+            app.try_state::<ink_app::RecentThumbStore>()
+                .and_then(|store| store.bmp(id))
         } else {
             app.try_state::<crate::adapters::ThumbStore>().and_then(|t| t.bmp(id))
         };

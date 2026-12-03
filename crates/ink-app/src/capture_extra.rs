@@ -181,6 +181,7 @@ impl InkService {
             RepeatTarget::QuickScreen => self.capture_quick_screen(),
             RepeatTarget::ActiveWindow { quick_policy } => self.capture_active_window_with(fallback_handle, quick_policy),
             RepeatTarget::Window { handle, pid, quick_policy } => {
+                self.cancel_delay_quiet();
                 self.end_zoom_settled();
                 self.end_capture();
                 self.end_draw_for_switch();
@@ -203,6 +204,7 @@ impl InkService {
                 self.capture_shape_now(rect, current, quick_policy, source, polygon);
             }
             RepeatTarget::Scroll { rect, layout } => {
+                self.cancel_delay_quiet();
                 let current = self.ports.monitors.layout();
                 if layout != current.fingerprint() {
                     self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.displayChanged")));

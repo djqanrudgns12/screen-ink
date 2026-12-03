@@ -526,13 +526,26 @@ pub type ClipboardCompletion = Box<dyn FnOnce(&mut InkService, Result<(), String
 type ClipboardWriter = Box<dyn Fn(ClipboardJob) -> Result<(), ClipboardJob> + Send>;
 
 enum ClipboardContent {
-    Image { w: u32, h: u32, pixels: Arc<Vec<u8>>, alpha: bool },
+    Image {
+        w: u32,
+        h: u32,
+        pixels: Arc<Vec<u8>>,
+        alpha: Option<bool>,
+    },
     Text(String),
 }
 
 impl ClipboardContent {
     fn image(last: &LastCapture) -> Self {
-        Self::Image { w: last.w, h: last.h, pixels: last.bgra.clone(), alpha: last.has_alpha }
+        // 외부 클립보드에서 온 핀은 알파 정보가 없을 수 있다.
+        let alpha =
+            (last.has_alpha || last.source != CaptureToastSource::Pin).then_some(last.has_alpha);
+        Self::Image {
+            w: last.w,
+            h: last.h,
+            pixels: last.bgra.clone(),
+            alpha,
+        }
     }
 }
 
@@ -545,7 +558,7 @@ impl ClipboardJob {
     pub fn execute(self, clipboard: &mut dyn crate::Clipboard) -> (ClipboardCompletion, Result<(), String>) {
         let result = match self.content {
             ClipboardContent::Image { w, h, pixels, alpha } => {
-                if alpha || image::has_any_transparency(&pixels) {
+                if alpha.unwrap_or_else(|| image::has_any_transparency(&pixels)) {
                     clipboard.set_image_preserving_alpha(w, h, &pixels)
                 } else {
                     clipboard.set_image(w, h, &pixels)
@@ -608,7 +621,7 @@ pub struct CaptureState {
     pub(crate) pin_seq: u64,
     pub(crate) pin_epoch: u64,
     pub(crate) pin_read_seq: u64,
-    pub(crate) pin_read_inflight: Option<u64>,
+    pub(crate) pin_read_inflight: Option<PendingOp<()>>,
     pub(crate) pin_theme_picker: pin_math::PinThemePicker,
     /// 캡처 주석(4.9): 오버레이가 알린 주석 개수·결과 부탁·지금 합칠 층
     pub(crate) annot: AnnotState,
@@ -1991,8 +2004,14 @@ impl InkService {
         partial: bool,
     ) {
         let (w, h, px, app) = rendered;
-        let scan = image::scan_bgra(w, h, &px);
-        let hex = scan.uniform_rgb.map(|c| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
+        // crop과 스크롤 프레임은 불투명하다. 자유형 마스크만 알파를 바꾼다.
+        let (uniform_rgb, has_alpha) = if source == CaptureToastSource::Freehand {
+            let scan = image::scan_bgra(w, h, &px);
+            (scan.uniform_rgb, scan.has_alpha)
+        } else {
+            (image::uniform_color(w, h, &px), false)
+        };
+        let hex = uniform_rgb.map(|c| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
 
         let is_overlay_capture = matches!(self.mode, Mode::Capture { .. });
         let was_annotated = self.annotated();
@@ -2008,7 +2027,6 @@ impl InkService {
             feedback_layout.nearest(PhysPoint { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 }).map(|m| m.id)
         });
         let (source_scale, scale_known, spans_mixed_dpi) = Self::capture_scale_for_rect(rect, &feedback_layout);
-        let has_alpha = scan.has_alpha;
         let bgra = Arc::new(px);
         self.cap.capture_seq += 1;
         let cap_id = self.cap.capture_seq;
@@ -2320,7 +2338,13 @@ impl InkService {
             self.emit_pin_limit_island(self.tf("island.pin.limitReached", &[("max", &pin_math::MAX_PINS)]));
             return crate::service::HotkeyOutcome::Pin;
         }
-        if self.cap.pin_read_inflight.is_some() {
+        let pressed_ms = pressed.saturating_duration_since(self.epoch).as_millis() as u64;
+        if self
+            .cap
+            .pin_read_inflight
+            .as_ref()
+            .is_some_and(|op| !op.is_expired(pressed_ms))
+        {
             return crate::service::HotkeyOutcome::Pin;
         }
 
@@ -2333,7 +2357,12 @@ impl InkService {
 
         self.cap.pin_read_seq += 1;
         let seq = self.cap.pin_read_seq;
-        self.cap.pin_read_inflight = Some(seq);
+        self.cap.pin_read_inflight = Some(PendingOp::new(
+            self.cap.pin_epoch,
+            seq,
+            pressed_ms.saturating_add(5_000),
+            (),
+        ));
         crate::service::HotkeyOutcome::PinFromClipboard(PinReadTicket {
             seq,
             epoch: self.cap.pin_epoch,
@@ -2346,12 +2375,14 @@ impl InkService {
 
     /// 비동기 클립보드 워커가 읽은 결과를 메인 스레드에서 검증 후 핀 창으로 생성한다.
     pub fn commit_clipboard_pin(&mut self, ticket: PinReadTicket, result: ClipboardPinRead) -> bool {
-        if self.cap.pin_read_inflight != Some(ticket.seq) {
+        let Some(op) = &self.cap.pin_read_inflight else { return false };
+        if !op.matches_response(ticket.epoch, ticket.seq) {
             return false;
         }
+        let expired = op.is_expired(self.clock_ms());
         self.cap.pin_read_inflight = None;
 
-        if self.cap.pin_epoch != ticket.epoch {
+        if expired || self.cap.pin_epoch != ticket.epoch {
             return false;
         }
         if matches!(self.mode, Mode::Capture { .. } | Mode::Draw { .. }) {

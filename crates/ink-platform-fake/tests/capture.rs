@@ -1293,13 +1293,24 @@ fn 사각형_확정은_4k_원본을_두_번_이내로_훑고_픽셀을_보존한
         screen.layout.monitors.truncate(1);
         screen.layout.monitors[0].bounds = bounds;
         screen.layout.monitors[0].work = bounds;
-        screen.frames = Some(vec![ink_app::Frame { monitor_id: 0, width: w, height: h, bgra: pixels.clone() }]);
+        screen.frames = Some(vec![ink_app::Frame {
+            monitor_id: 0,
+            width: w,
+            height: h,
+            bgra: pixels.clone(),
+        }]);
     }
     let mut app = service(&world);
+    let thumb_store = app.recent_thumb_store();
     app.on_hotkey("region");
     capture_metrics::take_passes();
     app.capture_input(ink_app::CaptureInput::Key {
-        key: "Enter".into(), code: "Enter".into(), ctrl: false, shift: false, alt: false, meta: false,
+        key: "Enter".into(),
+        code: "Enter".into(),
+        ctrl: false,
+        shift: false,
+        alt: false,
+        meta: false,
     });
     let passes = capture_metrics::take_passes();
     let desk = world.desk.0.lock().unwrap();
@@ -1311,24 +1322,52 @@ fn 사각형_확정은_4k_원본을_두_번_이내로_훑고_픽셀을_보존한
     assert!(desk.image_bgra[0] == expected);
     let (pw, ph, preview) = thumbnail(w, h, &expected, 560, 360);
     let (tw, th, tray) = thumbnail(pw, ph, &preview, 96, 96);
+    assert!(world.overlay.0.lock().unwrap().last_thumbnail.take() == Some((pw, ph, preview)));
     let recent = app.state().recent_captures;
     assert_eq!(recent.len(), 1);
-    assert_eq!(recent[0].thumb_url, format!("ink://localhost/recent/{}", recent[0].id));
-    assert!(app.recent_thumbnail(recent[0].id).unwrap() == ink_domain::bmp::encode(tw, th, &tray));
+    assert_eq!(
+        recent[0].thumb_url,
+        format!("ink://localhost/recent/{}", recent[0].id)
+    );
+    assert!(thumb_store.bmp(recent[0].id).unwrap() == ink_domain::bmp::encode(tw, th, &tray));
     assert!(passes <= 2, "4K 원본 순회 {passes}회");
 }
 
 #[test]
 fn 창을_다시_찍으면_대기_중인_지연_촬영을_취소한다() {
     let world = FakeWorld::new();
+    world.screen.0.lock().unwrap().window_shots.insert(
+        1,
+        Ok(ink_app::WindowShot {
+            width: 16,
+            height: 16,
+            bgra: vec![120; 16 * 16 * 4],
+            method: "wgc",
+            corner_radius: 0,
+            effective_scale: None,
+        }),
+    );
     let mut app = service(&world);
     app.start_capture(CaptureKind::Window);
-    app.capture_input(ink_app::CaptureInput::Down { x: 200, y: 200, button: 0 });
-    app.capture_input(ink_app::CaptureInput::Up { x: 200, y: 200, button: 0 });
+    app.capture_input(ink_app::CaptureInput::Down {
+        x: 200,
+        y: 200,
+        button: 0,
+    });
+    app.capture_input(ink_app::CaptureInput::Up {
+        x: 200,
+        y: 200,
+        button: 0,
+    });
+    assert_eq!(
+        world.last_capture_toast().unwrap().source,
+        ink_app::CaptureToastSource::WindowPick
+    );
     app.start_quick("delay");
     assert!(app.delay_pending().is_some());
     app.repeat_capture(None);
     assert!(app.delay_pending().is_none());
+    assert_eq!(world.screen.0.lock().unwrap().window_captures, [1, 1]);
     assert!(!world.is_registered("Escape") && !world.is_registered("Esc"));
 }
 
@@ -1350,9 +1389,16 @@ fn 핀_읽기_응답이_없으면_5초_뒤_새_요청만_받는다() {
     let world = FakeWorld::new();
     let mut app = service(&world);
     let start = Instant::now();
-    let HotkeyOutcome::PinFromClipboard(old) = app.request_clipboard_pin(start) else { panic!("첫 요청") };
-    assert_eq!(app.request_clipboard_pin(start + Duration::from_millis(4999)), HotkeyOutcome::Pin);
-    let HotkeyOutcome::PinFromClipboard(new) = app.request_clipboard_pin(start + Duration::from_secs(5)) else {
+    let HotkeyOutcome::PinFromClipboard(old) = app.request_clipboard_pin(start) else {
+        panic!("첫 요청")
+    };
+    assert_eq!(
+        app.request_clipboard_pin(start + Duration::from_millis(4999)),
+        HotkeyOutcome::Pin
+    );
+    let HotkeyOutcome::PinFromClipboard(new) =
+        app.request_clipboard_pin(start + Duration::from_secs(5))
+    else {
         panic!("만료 뒤 새 요청");
     };
     let color = ink_domain::pin::parse_color("#123456").unwrap();

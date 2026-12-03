@@ -40,32 +40,59 @@ pub fn crop(frames: &[FrameRef], r: PhysRect) -> (u32, u32, Vec<u8>) {
     };
     #[cfg(feature = "capture-metrics")]
     capture_metrics::visit(total_bytes);
-    let mut out = vec![0u8; total_bytes];
-    for px in out.chunks_exact_mut(4) {
-        px[3] = 255;
+    let mut out = Vec::with_capacity(total_bytes);
+    if total_bytes == 0 {
+        return (w as u32, h as u32, out);
     }
-    for f in frames {
-        let Some(part) = f.bounds.intersect(&r) else { continue };
-        let Some(row_len) = (part.w.max(0) as usize).checked_mul(4) else { continue };
-        for y in 0..part.h {
-            let sy = (part.y - f.bounds.y + y) as usize;
-            let sx = (part.x - f.bounds.x) as usize;
-            let Some(src) = sy.checked_mul(f.w as usize).and_then(|v| v.checked_add(sx)).and_then(|v| v.checked_mul(4)) else {
+
+    // 모니터 경계에서만 행을 나눈다. 겹친 곳은 뒤쪽 프레임이 우선이다.
+    let mut edges = vec![r.x, r.right()];
+    let mut parts = Vec::with_capacity(frames.len());
+    for frame in frames {
+        if let Some(part) = frame.bounds.intersect(&r) {
+            edges.extend([part.x, part.right()]);
+            parts.push((frame, part));
+        }
+    }
+    edges.sort_unstable();
+    edges.dedup();
+    let mut rows = Vec::with_capacity(parts.len());
+    for y in r.y..r.bottom() {
+        rows.clear();
+        for &(frame, part) in &parts {
+            if y < part.y || y >= part.bottom() {
+                continue;
+            }
+            let sy = (y - frame.bounds.y) as usize;
+            let sx = (part.x - frame.bounds.x) as usize;
+            let Some(start) = sy
+                .checked_mul(frame.w as usize)
+                .and_then(|i| i.checked_add(sx))
+                .and_then(|i| i.checked_mul(4))
+            else {
                 continue;
             };
-            let dy = (part.y - r.y + y) as usize;
-            let dx = (part.x - r.x) as usize;
-            let Some(dst) = dy.checked_mul(w).and_then(|v| v.checked_add(dx)).and_then(|v| v.checked_mul(4)) else {
-                continue;
-            };
-            if let (Some(s), Some(d)) = (
-                src.checked_add(row_len).and_then(|end| f.bgra.get(src..end)),
-                dst.checked_add(row_len).and_then(|end| out.get_mut(dst..end)),
-            ) {
-                d.copy_from_slice(s);
-                for px in d.chunks_exact_mut(4) {
-                    px[3] = 255;
-                }
+            if let Some(row) = frame
+                .bgra
+                .get(start..)
+                .and_then(|row| row.get(..part.w as usize * 4))
+            {
+                rows.push((part, row));
+            }
+        }
+        for span in edges.windows(2) {
+            let x = span[0];
+            let len = (span[1] - x) as usize;
+            if let Some(&(part, row)) = rows
+                .iter()
+                .rev()
+                .find(|(part, _)| x >= part.x && x < part.right())
+            {
+                let start = (x - part.x) as usize * 4;
+                let pixels = row[start..start + len * 4].chunks_exact(4);
+                out.extend(pixels.flat_map(|p| [p[0], p[1], p[2], 255]));
+            } else {
+                out.extend((0..len).flat_map(|_| [0, 0, 0, 255]));
             }
         }
     }
@@ -1293,13 +1320,22 @@ pub fn scan_bgra(w: u32, h: u32, bgra: &[u8]) -> ImageScan {
     #[cfg(feature = "capture-metrics")]
     capture_metrics::visit(bgra.len());
     let Some(total) = (w as usize).checked_mul(h as usize) else {
-        return ImageScan { uniform_rgb: None, has_alpha: has_any_transparency(bgra) };
+        return ImageScan {
+            uniform_rgb: None,
+            has_alpha: contains_transparency(bgra),
+        };
     };
     let Some(need) = total.checked_mul(4) else {
-        return ImageScan { uniform_rgb: None, has_alpha: has_any_transparency(bgra) };
+        return ImageScan {
+            uniform_rgb: None,
+            has_alpha: contains_transparency(bgra),
+        };
     };
     if total == 0 || bgra.len() < need {
-        return ImageScan { uniform_rgb: None, has_alpha: has_any_transparency(bgra) };
+        return ImageScan {
+            uniform_rgb: None,
+            has_alpha: contains_transparency(bgra),
+        };
     }
     let pixels = &bgra[..need];
     let step = (total / 200_000).max(1);
@@ -1327,7 +1363,7 @@ pub fn scan_bgra(w: u32, h: u32, bgra: &[u8]) -> ImageScan {
                 break;
             }
             if !is_uniform {
-                has_alpha = has_any_transparency(&pixels[(idx + 1) * 4..]);
+                has_alpha = contains_transparency(&pixels[(idx + 1) * 4..]);
                 break;
             }
         }
@@ -1342,7 +1378,7 @@ pub fn scan_bgra(w: u32, h: u32, bgra: &[u8]) -> ImageScan {
                     is_uniform = false;
                 }
             }
-            if !has_alpha && has_any_transparency(&pixels[off..end]) {
+            if !has_alpha && contains_transparency(&pixels[off..end]) {
                 has_alpha = true;
             }
             if !is_uniform && has_alpha {
@@ -1350,7 +1386,7 @@ pub fn scan_bgra(w: u32, h: u32, bgra: &[u8]) -> ImageScan {
             }
             if !is_uniform {
                 if end < need {
-                    has_alpha = has_any_transparency(&pixels[end..]);
+                    has_alpha = contains_transparency(&pixels[end..]);
                 }
                 break;
             }
@@ -1359,7 +1395,7 @@ pub fn scan_bgra(w: u32, h: u32, bgra: &[u8]) -> ImageScan {
     }
 
     if !has_alpha && bgra.len() > need {
-        has_alpha = has_any_transparency(&bgra[need..]);
+        has_alpha = contains_transparency(&bgra[need..]);
     }
 
     ImageScan {
@@ -1531,8 +1567,18 @@ mod tests {
         // 앞쪽 프레임의 둘째 행은 전달되지 않았다.
         let front = solid(2, 1, 40, 50, 60);
         let frames = [
-            FrameRef { bounds: PhysRect::new(-2, 0, 3, 2), w: 3, h: 2, bgra: &back },
-            FrameRef { bounds: PhysRect::new(-1, 0, 2, 2), w: 2, h: 2, bgra: &front },
+            FrameRef {
+                bounds: PhysRect::new(-2, 0, 3, 2),
+                w: 3,
+                h: 2,
+                bgra: &back,
+            },
+            FrameRef {
+                bounds: PhysRect::new(-1, 0, 2, 2),
+                w: 2,
+                h: 2,
+                bgra: &front,
+            },
         ];
         let (_, _, pixels) = crop(&frames, PhysRect::new(-2, 0, 4, 2));
         let (a, b, gap) = ([10, 20, 30, 255], [40, 50, 60, 255], [0, 0, 0, 255]);
@@ -1756,6 +1802,12 @@ pub fn has_mixed_alpha(bgra: &[u8]) -> bool {
 
 /// 1픽셀이라도 알파가 255보다 작은지(전부 반투명 이미지까지 포함해 투명도 보존 여부 판정).
 pub fn has_any_transparency(bgra: &[u8]) -> bool {
+    #[cfg(feature = "capture-metrics")]
+    capture_metrics::visit(bgra.len());
+    contains_transparency(bgra)
+}
+
+fn contains_transparency(bgra: &[u8]) -> bool {
     let chunks = bgra.chunks_exact(32);
     let rem = chunks.remainder();
     for block in chunks {
