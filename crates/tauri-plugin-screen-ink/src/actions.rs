@@ -63,32 +63,53 @@ fn spawn_record_poll<R: Runtime>(app: &AppHandle<R>, waiter: Option<ink_app::rec
     });
 }
 
+/// 종료·재시작 시 단계별 시간 예산. 녹화 마무리가 길어져도 설정 flush 시간을 남긴다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShutdownBudget {
+    pub(crate) total: Duration,
+    pub(crate) record_wait: Duration,
+    pub(crate) store_flush: Duration,
+}
+
+impl Default for ShutdownBudget {
+    fn default() -> Self {
+        Self {
+            total: Duration::from_secs(5),
+            record_wait: Duration::from_millis(3_000),
+            store_flush: Duration::from_millis(1_500),
+        }
+    }
+}
+
 /// 종료·재시작 요청이 겹쳐도 녹화 마무리를 기다리는 시간은 한 번으로 제한한다.
 pub(crate) fn finish_shutdown<R: Runtime>(app: &AppHandle<R>, restart: bool) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        let budget = ShutdownBudget::default();
         let (done, wait) = std::sync::mpsc::channel::<()>();
         let h = app.clone();
         let _ = std::thread::Builder::new().name("shookshok-exit-timeout".into()).spawn(move || {
-            if matches!(wait.recv_timeout(Duration::from_secs(5)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+            if matches!(wait.recv_timeout(budget.total), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
                 log::warn!("종료 정리 제한 시간 초과");
                 if restart { tauri::process::restart(&h.env()); }
                 std::process::exit(0);
             }
         });
         let waiter = app.try_state::<Ink>().and_then(|ink| ink.lock().begin_shutdown());
+        // 녹화 마무리를 기다리는 동안 설정 저장 워커도 병렬로 먼저 플러시한다.
+        capture_and_flush_settings(app);
         if let Some(w) = waiter {
-            w.wait_timeout(Duration::from_millis(4500));
+            w.wait_timeout(budget.record_wait);
         }
         if let Some(ink) = app.try_state::<Ink>() {
             ink.lock().complete_shutdown();
         }
         let _ = app.global_shortcut().unregister_all();
         capture_and_flush_settings(app);
-        // 지금까지의 쓰기를 디스크에 반영한다. 워커는 아직 멈추지 않는다 — 자동 실행 마무리·업데이트 종료 처리가
+        // 지금까지의 쓰기를 제한 시간 안에 디스크에 반영한다. 워커는 아직 멈추지 않는다 — 자동 실행 마무리·업데이트 종료 처리가
         // 뒤따라 기록을 남길 수 있다. 워커 합류는 마지막 종료 사건(`RunEvent::Exit`)에서 한다.
         if let Some(store) = app.try_state::<ink_store::StoreHandle>() {
-            if !store.flush_bounded() {
+            if !(store.flush_timeout(budget.store_flush) && !store.has_unsaved()) {
                 log::warn!("settings flush before exit incomplete");
             }
         }
@@ -895,4 +916,17 @@ pub async fn run<R: Runtime>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 종료_예산은_녹화_대기_상한을_줄여_설정_flush_시간을_보장한다() {
+        let b = ShutdownBudget::default();
+        assert!(b.record_wait <= Duration::from_millis(3_000));
+        assert!(b.store_flush >= Duration::from_millis(1_500));
+        assert!(b.record_wait + b.store_flush <= b.total);
+    }
 }

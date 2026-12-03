@@ -332,7 +332,10 @@ impl<T> Drop for AutostartWorker<T> {
 type AppAutostart<R> = AutostartWorker<(AppHandle<R>, bool)>;
 
 pub(crate) fn drain_autostart<R: Runtime>(app: &AppHandle<R>) {
-    if !app.state::<AppAutostart<R>>().drain(Duration::from_millis(1500)) {
+    let Some(worker) = app.try_state::<AppAutostart<R>>() else {
+        return;
+    };
+    if !worker.drain(Duration::from_millis(1500)) {
         log::warn!("자동 실행 마지막 요청 적용 대기 시간 초과");
     }
 }
@@ -1354,5 +1357,19 @@ mod ticker_tests {
         assert!(!autostart_value_needs_arg_migration("<plist><array><string>/Applications/Shookshok.app/Contents/MacOS/screen-ink</string><string>--autostart</string></array></plist>"));
         assert!(!autostart_value_needs_arg_migration(r#""C:\Program Files\OtherApp\other.exe""#));
         assert!(!autostart_value_needs_arg_migration(""));
+    }
+
+    #[test]
+    fn 자동실행_drain은_진행중인_마지막_요청이_끝날_때까지_기다린다() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let applied = Arc::new(AtomicBool::new(false));
+        let applied_bg = Arc::clone(&applied);
+        let worker = AutostartWorker::new(move |on: bool, _gen| {
+            std::thread::sleep(Duration::from_millis(80));
+            applied_bg.store(on, Ordering::SeqCst);
+        });
+        worker.request(true).unwrap();
+        assert!(worker.drain(Duration::from_millis(1500)));
+        assert!(applied.load(Ordering::SeqCst));
     }
 }

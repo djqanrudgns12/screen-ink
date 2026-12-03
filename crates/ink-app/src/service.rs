@@ -3920,10 +3920,18 @@ impl InkService {
         }
     }
 
+    /// 종료 시 녹화 파일 마무리 대기 상한. 전체 종료 상한(5초) 안에서 설정 flush 시간을 남긴다.
+    pub const SHUTDOWN_RECORD_WAIT: std::time::Duration = std::time::Duration::from_millis(3_000);
+
     /// 녹화 파일부터 닫은 뒤 화면 모드와 임시·전역 단축키를 한 번만 정리한다.
     pub fn shutdown(&mut self) {
+        self.shutdown_with_budget(Self::SHUTDOWN_RECORD_WAIT);
+    }
+
+    /// 지정한 녹화 마무리 대기 상한 안에서 종료 정리를 수행한다.
+    pub fn shutdown_with_budget(&mut self, record_wait: std::time::Duration) {
         if let Some(waiter) = self.begin_shutdown() {
-            waiter.wait_timeout(std::time::Duration::from_millis(4500));
+            waiter.wait_timeout(record_wait);
         }
         self.complete_shutdown();
     }
