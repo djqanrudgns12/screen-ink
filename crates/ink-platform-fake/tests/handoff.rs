@@ -439,3 +439,77 @@ fn 트레이에서_이전_캡처를_고르면_재촬영_없이_판서로_열고_
         assert!(svc.recent_thumbnail(id).is_none());
     }
 }
+
+#[test]
+fn 종료_직후_빠른_캡처는_숨김을_먼저_확인한다() {
+    let w = world();
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    s.on_hotkey("z-exit");
+    assert_eq!(s.mode(), Mode::Idle);
+    w.timeline.clear();
+    s.capture_quick_screen();
+    let events = w.timeline.events();
+    assert_eq!(events.get(..2), Some(&["magnifier.wait_hidden", "screen.capture"][..]));
+}
+
+#[test]
+fn 동결과_일시정지가_실패하면_판서를_찍지_않는다() {
+    let w = world();
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    w.magnifier.0.lock().unwrap().running = None;
+    w.timeline.clear();
+    s.on_hotkey("draw");
+    assert!(!w.timeline.events().contains(&"screen.capture"));
+    assert_eq!(s.mode(), Mode::Idle);
+}
+
+#[test]
+fn 훅이_사라지면_다음_틱에_판서_안내를_한번_갱신한다() {
+    let w = world();
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    let count = w.islands().len();
+    let before = w.last_island().unwrap().detail;
+    w.magnifier.0.lock().unwrap().click_draw_supported = Some(false);
+    s.tick_zoom_with(DT);
+    s.tick_zoom_with(DT);
+    assert_eq!(w.islands().len(), count + 1);
+    assert_ne!(w.last_island().unwrap().detail, before);
+}
+
+#[test]
+fn 숨김_응답이_없으면_트레이_캡처를_취소하고_다음_요청에서_재시도한다() {
+    let w = world();
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    s.on_hotkey("z-exit");
+    w.magnifier.0.lock().unwrap().hide_unconfirmed = true;
+    w.timeline.clear();
+    s.start_capture(ink_domain::snapshot::CaptureKind::Region);
+    assert!(!w.timeline.events().contains(&"screen.capture"));
+    assert_eq!(s.mode(), Mode::Idle);
+    w.magnifier.0.lock().unwrap().hide_unconfirmed = false;
+    w.timeline.clear();
+    s.start_capture(ink_domain::snapshot::CaptureKind::Region);
+    assert_eq!(w.timeline.events(), ["magnifier.wait_hidden", "screen.capture", "overlay.show"]);
+}
+
+#[test]
+fn 이미_숨김을_요청한_판서_배경도_캡처_전에_확인한다() {
+    let w = world();
+    w.magnifier.0.lock().unwrap().original_frame = Some(ink_app::Frame {
+        monitor_id: 0, width: 1920, height: 1080, bgra: std::sync::Arc::new(vec![0; 1920 * 1080 * 4])
+    });
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    s.on_hotkey("draw");
+    let Mode::Draw { session, .. } = s.mode() else { panic!("판서 진입 실패") };
+    s.draw_ready(session, None);
+    w.timeline.clear();
+    s.capture_quick_screen();
+    let events = w.timeline.events();
+    assert!(events.iter().position(|&e| e == "magnifier.wait_hidden")
+        .is_some_and(|wait| events.iter().position(|&e| e == "screen.capture").is_some_and(|cap| wait < cap)));
+}

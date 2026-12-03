@@ -3597,6 +3597,20 @@ mod tests {
     }
 
     #[test]
+    fn 종료가_훅_작업자의_반환을_기다리지_않는다() {
+        let (release, worker) = mpsc::channel::<()>();
+        let mut zoom = WinZoomMagnifier::new(|_| {});
+        zoom.active = WinZoomBackend::Win;
+        zoom.hook = Some(MouseHook::with_worker(std::thread::spawn(move || {
+            let _ = worker.recv_timeout(Duration::from_secs(2));
+        })));
+        let start = Instant::now();
+        zoom.stop();
+        let elapsed = start.elapsed();
+        assert!(release.send(()).is_ok(), "종료 호출이 작업자보다 먼저 반환해야 한다: {elapsed:?}");
+    }
+
+    #[test]
     fn fallback_실패시_훅과_활성_백엔드_정리() {
         let mut z = WinZoomMagnifier::new(|_| {});
         z.active = WinZoomBackend::Dxgi;

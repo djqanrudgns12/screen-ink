@@ -217,6 +217,24 @@ impl FramePacer {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameWaitAction {
+    Dispatch,
+    Control,
+    Frame,
+    Wait,
+}
+
+fn frame_wait_action(remaining: Duration, control: bool, message: bool) -> FrameWaitAction {
+    if control || message {
+        FrameWaitAction::Control
+    } else if remaining.is_zero() {
+        FrameWaitAction::Frame
+    } else {
+        FrameWaitAction::Wait
+    }
+}
+
 pub trait FrameWaiter {
     fn now(&self) -> Instant;
     fn dwm_flush(&mut self) -> (bool, Duration);
@@ -390,6 +408,18 @@ impl CmdLinkState {
             }
             Err(std_mpsc::RecvTimeoutError::Disconnected) => Err(CmdLinkError::Disconnected),
         }
+    }
+
+    fn call_visual<T>(
+        &self, timeout: Duration,
+        send: impl FnOnce(u64, u64, std_mpsc::Sender<T>) -> bool,
+        _hide: impl FnOnce(),
+    ) -> Result<T, CmdLinkError> {
+        self.call_sync(timeout, |seq, tx| send(seq, seq, tx))
+    }
+
+    fn apply_visual<T>(&self, _generation: u64, action: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        action()
     }
 
     pub fn send_async<F>(&self, send_fn: F) -> bool
@@ -1141,6 +1171,26 @@ pub(crate) struct MouseHook {
 }
 
 impl MouseHook {
+    #[cfg(test)]
+    pub(crate) fn with_worker(join: JoinHandle<()>) -> Self {
+        Self {
+            thread_id: 0,
+            aborted: Arc::default(),
+            dead: Arc::default(),
+            draining: Arc::default(),
+            pending_ups: Arc::default(),
+            mode: Arc::default(),
+            host_epoch: Arc::default(),
+            transition_at: Arc::default(),
+            arm_right_up: Arc::default(),
+            right_debounce_until: Arc::default(),
+            buttons_at_pause: Arc::default(),
+            last_hook_ms: Arc::default(),
+            watchdog: HookHealthWatchdog::new(),
+            join: Some(join),
+        }
+    }
+
     pub(crate) fn alive(&self) -> bool {
         hook_alive(self.aborted.load(Ordering::Acquire), self.dead.load(Ordering::Acquire))
     }
@@ -2058,7 +2108,8 @@ impl WaitablePacerTimer {
             if r == WAIT_OBJECT_0 + 1 {
                 // SAFETY: 현재 스레드 메시지 큐 존재 여부만 확인한다.
                 let mut msg: MSG = unsafe { std::mem::zeroed() };
-                if unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE) } != 0 {
+                let available = unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE) } != 0;
+                if frame_wait_action(rem, matches!(msg.message, WM_WAKE | WM_QUIT | WM_EXIT), available) == FrameWaitAction::Control {
                     return;
                 }
                 empty_wakes = empty_wakes.saturating_add(1);
@@ -3057,4 +3108,73 @@ mod tests {
         assert_eq!(external_enum_calls, 0, "진입 경로에서 외부 프로세스 창 열거 0회");
         assert_eq!(reg.len(), 1, "파괴된 창은 검증 중 등록부에서 정리되어야 한다");
     }
+    #[test]
+    fn 이전_완료가_시간초과된_다음_명령을_풀지_않는다() {
+        let link = CmdLinkState::new();
+        let earlier = link.next_seq();
+        let mut held = None;
+        assert_eq!(link.call_sync(Duration::ZERO, |_, tx| { held = Some(tx); true }), Err::<(), _>(CmdLinkError::Timeout));
+        link.mark_done(earlier);
+        assert!(link.is_stalled());
+    }
+
+    #[test]
+    fn 완료가_시간초과_기록보다_앞서도_연결은_복구된다() {
+        let link = CmdLinkState::new();
+        let mut held = None;
+        assert_eq!(link.call_sync(Duration::ZERO, |seq, tx| {
+            link.mark_done(seq);
+            held = Some(tx);
+            true
+        }), Err::<(), _>(CmdLinkError::Timeout));
+        assert!(!link.is_stalled());
+    }
+
+    #[test]
+    fn 재설치_뒤에도_삼킨_버튼의_짝을_처리한다() {
+        let mut machine = MouseHookMachine::new(PhysRect::new(0, 0, 100, 100));
+        assert!(machine.step(MouseHookInput::RightDown { cursor: PhysPoint { x: 1, y: 1 } }, 1, false).0);
+        machine.reset_transient();
+        assert!(machine.step(MouseHookInput::RightUp, 1, false).0);
+        assert!(!machine.step(MouseHookInput::RightUp, 1, false).0);
+    }
+
+    #[test]
+    fn 검사_도중_재등록된_창은_다음_조회에_남는다() {
+        let reg = ExcludedWindowRegistry::new();
+        reg.record(101, true);
+        assert!(reg.snapshot_verified(|h| {
+            reg.record(h, false);
+            reg.record(h, true);
+            false
+        }).is_empty());
+        assert_eq!(reg.snapshot_verified(|_| true), vec![101]);
+    }
+
+    #[test]
+    fn 일반_메시지는_프레임_마감을_당기지_않는다() {
+        let remaining = Duration::from_millis(30);
+        assert_eq!(frame_wait_action(remaining, false, true), FrameWaitAction::Dispatch);
+        assert_eq!(frame_wait_action(remaining, false, false), FrameWaitAction::Wait);
+        assert_eq!(frame_wait_action(Duration::ZERO, false, true), FrameWaitAction::Frame);
+        assert_eq!(frame_wait_action(remaining, true, true), FrameWaitAction::Control);
+    }
+
+    #[test]
+    fn 만료된_표시와_동결은_실행되지_않고_진행중인_표시는_숨긴다() {
+        let link = CmdLinkState::new();
+        let mut queued = None;
+        let mut hide_queued = false;
+        let res = link.call_visual(Duration::ZERO, |_, generation, reply| {
+            queued = Some((generation, reply));
+            true
+        }, || hide_queued = true);
+        assert_eq!(res, Err::<(), _>(CmdLinkError::Timeout));
+        let (generation, _reply) = queued.unwrap();
+        let mut applied = false;
+        let result = link.apply_visual(generation, || { applied = true; Ok(()) });
+        assert!(result.is_err() && !applied);
+        assert!(hide_queued);
+    }
+
 }

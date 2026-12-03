@@ -942,6 +942,15 @@ impl ink_app::Magnifier for TracedMagnifier {
         self.0.wait_hidden();
     }
 
+    fn confirm_hidden(&mut self) -> Result<(), String> {
+        if self.0.0.lock().unwrap().hide_unconfirmed {
+            self.1.push("magnifier.hide_unconfirmed");
+            return Err("hide acknowledgement pending".into());
+        }
+        self.wait_hidden();
+        Ok(())
+    }
+
     fn original_frame(&self) -> Option<Frame> {
         self.0.original_frame()
     }
@@ -1292,6 +1301,7 @@ pub struct MagnifierLog {
     /// 숨겼지만 화면 합성에는 아직 남아 있음(`stop` 뒤 `wait_hidden` 전) — 이때 찍으면 확대 화면이 찍힌다
     pub on_screen: bool,
     pub waits: usize,
+    pub hide_unconfirmed: bool,
     pub paused_view: Option<(PhysRect, PhysRect, f64)>,
     pub pauses: usize,
     pub hide_paused_calls: usize,
