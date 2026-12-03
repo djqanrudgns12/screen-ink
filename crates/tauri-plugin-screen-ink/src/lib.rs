@@ -52,6 +52,7 @@ mod commands;
 mod export;
 mod island;
 mod notifier;
+mod runtime_sync;
 mod settings_window;
 mod setup;
 mod tray;

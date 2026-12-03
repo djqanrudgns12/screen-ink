@@ -569,6 +569,8 @@ pub struct InkService {
     io_fallback_start: bool,
     /// 잠긴 채(읽기 전용으로) 시작했을 때의 설정·범위 기록·창 배치 — 회복 때 이번 실행에서 바뀐 것만 디스크 위에 얹는다.
     recovery_base: Option<RecoveryBase>,
+    /// 저장소 회복 등으로 OS 효과(자동 실행·통계·자동 업데이트 등)를 지금 설정에 다시 맞춰야 함
+    runtime_resync: bool,
     pub(crate) startup_nudge_emitted: bool,
 }
 
@@ -984,6 +986,7 @@ impl InkService {
             wizard_session_active: false,
             io_fallback_start: loaded.outcome == LoadOutcome::IoError,
             recovery_base,
+            runtime_resync: false,
             startup_nudge_emitted: false,
         };
         svc.refresh_environment();
@@ -1113,8 +1116,20 @@ impl InkService {
         }
     }
 
+    /// 설정 파일이 잠겨 백업·처음 값으로 시작해, 아직 그 값을 OS(자동 실행·통계·자동 업데이트)에 반영하지 않는 중인지.
+    /// 저장소가 원본을 다시 읽으면 풀린다.
     pub fn runtime_effects_held(&self) -> bool {
         self.io_fallback_start
+    }
+
+    /// 키 하나의 OS 반영을 보류 중인지 — 잠긴 채 시작했고 이번 실행에서 사용자가 그 키를 직접 바꾸지 않았을 때.
+    pub fn runtime_key_held(&self, key: &str) -> bool {
+        self.io_fallback_start && !self.setting_key_rev.contains_key(key)
+    }
+
+    /// OS 효과를 지금 설정에 다시 맞추라는 신호를 한 번 꺼낸다(저장소 회복 뒤).
+    pub fn take_runtime_resync(&mut self) -> bool {
+        std::mem::take(&mut self.runtime_resync)
     }
 
     pub fn wizard_open_request(&self, requested_step: u8) -> WizardOpenRequest {
@@ -3655,6 +3670,9 @@ impl InkService {
         }
         self.history.clear();
         self.dropped_history.clear();
+        // 이제 디스크 값으로 돈다 — 보류했던 OS 효과를 지금 설정에 맞추게 알린다.
+        self.io_fallback_start = false;
+        self.runtime_resync = true;
         let kenv = self.keyboard_env.clone();
         self.sync_keyboard_from_env(kenv);
         self.reregister_all();

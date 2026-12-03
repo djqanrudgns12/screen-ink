@@ -1375,7 +1375,17 @@ fn finish_settings_build_on_main<R: Runtime>(
             });
 
             let handle = app.clone();
-            let _ = app.run_on_main_thread(move || handle.state::<Ink>().lock().begin_settings_session());
+            let _ = app.run_on_main_thread(move || {
+                let resync = {
+                    let ink = handle.state::<Ink>();
+                    let mut s = ink.lock();
+                    s.begin_settings_session();
+                    s.take_runtime_resync()
+                };
+                if resync {
+                    crate::runtime_sync::reconcile(&handle, false);
+                }
+            });
         }
         Err(e) => {
             if let Some(tracker) = app.try_state::<SettingsTracker>() {

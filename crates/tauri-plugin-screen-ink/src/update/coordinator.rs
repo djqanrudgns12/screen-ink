@@ -97,6 +97,8 @@ pub(super) enum CoordMsg {
         is_unlock: bool,
     },
     AutoEnabled(bool),
+    /// 읽기 전용으로 시작한 설정 저장소가 다시 쓸 수 있게 됨(확인 기록·출시 순번 저장을 다시 한다)
+    StoreWritable,
     ManualCheck(Option<String>),
     CheckFinished {
         check_id: CheckId,
@@ -657,6 +659,9 @@ fn handle_msg<R: Runtime>(
             }
             let eff = reduce(core, Event::ResumeOrUnlock { is_unlock }, now.clone());
             execute_effects(app, probe, core, ctx, eff, now);
+        }
+        CoordMsg::StoreWritable => {
+            ctx.readonly = false;
         }
         CoordMsg::AutoEnabled(enabled) => {
             if !enabled && core.manual_waiters.is_empty() {

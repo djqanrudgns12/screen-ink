@@ -815,7 +815,6 @@ fn 회복_표시와_파일_사이를_보아도_회복을_놓치지_않는다() {
 }
 
 #[test]
-#[ignore = "OS 부수효과 맞추기 보정 전 — 이후 커밋에서 켠다"]
 fn 잠김_시작은_os_부수효과를_보류하고_회복하면_디스크_값으로_맞춘다() {
     let w = FakeWorld::new();
     // 백업에는 예전 값(자동 실행·통계 켬)이 남아 있고, 원본은 둘 다 끈 상태다.
@@ -825,7 +824,9 @@ fn 잠김_시작은_os_부수효과를_보류하고_회복하면_디스크_값�
     );
     let (mut svc, ctl) = locked_start(&w, Some(bak));
     assert!(svc.runtime_effects_held(), "잠긴 채 시작하면 OS 반영을 보류한다");
+    assert!(svc.runtime_key_held("general.autostart") && svc.runtime_key_held("telemetry.enabled"));
     assert_eq!(svc.startup_wizard_trigger(), StartupWizardTrigger::Silent);
+    assert!(!svc.take_runtime_resync());
 
     recover(
         &w,
@@ -838,6 +839,20 @@ fn 잠김_시작은_os_부수효과를_보류하고_회복하면_디스크_값�
     svc.tick_at(0);
     assert!(!svc.is_readonly());
     assert!(!svc.runtime_effects_held(), "회복하면 보류를 푼다");
+    assert!(!svc.runtime_key_held("general.autostart"));
     assert!(!svc.settings().bool("general.autostart"), "디스크 값으로 맞춘다");
     assert!(!svc.settings().bool("telemetry.enabled"));
+    assert!(svc.take_runtime_resync(), "OS 효과를 디스크 값으로 다시 맞추라는 신호");
+    assert!(!svc.take_runtime_resync(), "신호는 한 번만");
+}
+
+#[test]
+fn 잠긴_동안_사용자가_직접_바꾼_키는_보류하지_않는다() {
+    let w = FakeWorld::new();
+    let (mut svc, _ctl) = locked_start(&w, None);
+    assert!(svc.runtime_key_held("telemetry.enabled"));
+    let now = svc.settings().bool("telemetry.enabled");
+    assert!(svc.update_setting("telemetry.enabled", &json!(!now)).ok);
+    assert!(!svc.runtime_key_held("telemetry.enabled"), "사용자가 고른 값은 바로 OS에 반영한다");
+    assert!(svc.runtime_key_held("general.autostart"), "안 바꾼 키는 계속 보류");
 }

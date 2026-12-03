@@ -772,6 +772,12 @@ pub fn set_auto_enabled<R: Runtime>(_app: &AppHandle<R>, enabled: bool) {
     coordinator::push_msg(coordinator::CoordMsg::AutoEnabled(enabled));
 }
 
+/// 설정 파일이 잠겨 읽기 전용으로 시작했다가 다시 쓸 수 있게 되었음을 업데이트 조정자에 알린다(확인 기록 저장 재개).
+pub fn set_store_writable<R: Runtime>(_app: &AppHandle<R>) {
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::push_msg(coordinator::CoordMsg::StoreWritable);
+}
+
 pub fn set_onboarding_open<R: Runtime>(_app: &AppHandle<R>, open: bool) {
     let _ = open;
     #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]

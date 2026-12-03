@@ -686,6 +686,14 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     if service.runtime_effects_held() {
         log::info!("runtime effects held after settings read error");
     }
+    // 시작 때 OS에 반영하는 값(보류한 키는 모름)을 기억해 두고, 이후 명령·회복 때 다른 것만 다시 맞춘다.
+    app.manage(crate::runtime_sync::RuntimeSync::new(
+        crate::runtime_sync::AppliedEffects::at_startup(
+            &crate::runtime_sync::RuntimeSettingsSnapshot::capture(&service),
+            crate::runtime_sync::HeldKeys::of(&service),
+        ),
+        service.is_readonly(),
+    ));
     let ch_label = telemetry::channel_wire_label(channel, portable);
     let telemetry = telemetry::NativeTelemetry::start(
         telemetry_dir,
@@ -1079,9 +1087,14 @@ fn start_ticker<R: Runtime>(app: &AppHandle<R>) {
             let h = handle.clone();
             if handle.run_on_main_thread(move || {
                 let _guard = guard;
-                if let Some(ink) = h.try_state::<Ink>() {
+                let resync = h.try_state::<Ink>().is_some_and(|ink| {
                     let mut service = ink.lock();
                     if service.next_tick_delay().is_some() { service.tick(); }
+                    service.take_runtime_resync()
+                });
+                // 저장소가 회복되면 OS 효과를 디스크 값에 맞춘다(서비스 잠금을 푼 뒤).
+                if resync {
+                    crate::runtime_sync::reconcile(&h, false);
                 }
             }).is_err() { break; }
         }
