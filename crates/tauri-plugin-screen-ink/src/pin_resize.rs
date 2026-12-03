@@ -263,7 +263,16 @@ impl PinResizeSessions {
     }
 
     pub(crate) fn is_resizing(&self, id: u64) -> bool {
-        self.lock().sessions.contains_key(&id)
+        self.is_resizing_at(id, Instant::now())
+    }
+
+    /// 종료 신호를 받지 못한 세션(크기 조절 중 웹뷰 새로고침 등, 틱 스레드가 없는 폴백 세션)이
+    /// 핀 이동 처리를 계속 막지 않도록 상한이 지난 세션은 진행 중으로 보지 않는다.
+    pub(crate) fn is_resizing_at(&self, id: u64, now: Instant) -> bool {
+        self.lock()
+            .sessions
+            .get(&id)
+            .is_some_and(|s| now.saturating_duration_since(s.started) < MAX_RESIZE)
     }
 }
 
@@ -999,6 +1008,15 @@ mod tests {
             snapped_100,
             aspect_free,
         }
+    }
+
+    #[test]
+    fn 종료를_못_받은_세션은_상한이_지나면_진행_중으로_보지_않는다() {
+        let s = PinResizeSessions::default();
+        let t0 = Instant::now();
+        s.begin(9, sample_init(), t0);
+        assert!(s.is_resizing_at(9, t0 + Duration::from_secs(1)));
+        assert!(!s.is_resizing_at(9, t0 + MAX_RESIZE), "상한이 지난 폴백 세션이 핀 이동 처리를 계속 막지 않는다");
     }
 
     #[test]
