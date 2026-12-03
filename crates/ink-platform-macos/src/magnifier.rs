@@ -29,6 +29,7 @@ use objc2_screen_capture_kit::{
 };
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -101,10 +102,57 @@ fn cg(r: RectF) -> CGRect {
     }
 }
 
-/// 스레드 사이로 넘기는 껍데기(SCK 객체·CVPixelBuffer 포인터). 넘긴 뒤에는 받는 쪽만 쓴다.
+/// 스레드 사이로 넘기는 껍데기(SCK 객체). 넘긴 뒤에는 받는 쪽만 쓴다.
 struct Hold<T>(T);
 // SAFETY: 위 규칙.
 unsafe impl<T> Send for Hold<T> {}
+
+/// 소유권이 있는 `CVPixelBuffer` 래퍼 — 소비되지 않고 드롭될 때도 자동으로 `CFRelease`한다.
+struct RetainedPb {
+    raw: NonNull<c_void>,
+    release: unsafe fn(CFTypeRef),
+}
+
+// SAFETY: retain된 `CVPixelBufferRef`를 단일 소유권으로 전달하며, 해제 함수도 스레드 안전하다.
+unsafe impl Send for RetainedPb {}
+
+unsafe fn cf_release(ptr: CFTypeRef) {
+    // SAFETY: `RetainedPb`가 소유권을 쥔 CFTypeRef 해제.
+    unsafe { CFRelease(ptr) };
+}
+
+impl RetainedPb {
+    /// 이미 `CFRetain`된 포인터를 감싼다.
+    unsafe fn from_retained(raw: CFTypeRef) -> Option<Self> {
+        NonNull::new(raw as *mut c_void).map(|raw| Self {
+            raw,
+            release: cf_release,
+        })
+    }
+
+    #[cfg(test)]
+    fn from_raw_with_releaser(raw: CFTypeRef, release: unsafe fn(CFTypeRef)) -> Option<Self> {
+        NonNull::new(raw as *mut c_void).map(|raw| Self { raw, release })
+    }
+
+    fn as_ptr(&self) -> CFTypeRef {
+        self.raw.as_ptr().cast()
+    }
+
+    #[cfg(test)]
+    fn into_raw(self) -> CFTypeRef {
+        let ptr = self.as_ptr();
+        std::mem::forget(self);
+        ptr
+    }
+}
+
+impl Drop for RetainedPb {
+    fn drop(&mut self) {
+        // SAFETY: 생성 시 소유권을 넘겨받은 retain 1회를 해제한다.
+        unsafe { (self.release)(self.raw.as_ptr().cast()) };
+    }
+}
 
 struct Panel {
     window: Retained<NSPanel>,
@@ -112,7 +160,7 @@ struct Panel {
     image: Retained<CALayer>,
     metal: Option<crate::metal_magnifier::MetalRenderer>,
     /// 지금 층에 붙은 프레임(CVPixelBuffer, retain) — 붙어 있는 동안 SCK 풀이 다시 쓰지 않게 쥔다
-    current: Option<CFTypeRef>,
+    current: Option<RetainedPb>,
     /// Metal 재렌더용 마지막 뷰포트·모니터 좌표
     last_vp: Option<(ViewportF, PhysRect)>,
     crisp_text: bool,
@@ -140,7 +188,7 @@ pub fn placed_same_display(a: &Placed, b: &Placed) -> bool {
 impl Panel {
     /// 층의 확대 사각형을 합성하기 전의 BGRA 버퍼를 판서에 넘긴다.
     fn original_frame(&self, screen: &Placed) -> Option<Frame> {
-        let Some(pb) = self.current else {
+        let Some(pb) = self.current.as_ref().map(RetainedPb::as_ptr) else {
             log::debug!("mac zoom original_frame miss: reason=no_pb");
             return None;
         };
@@ -297,7 +345,9 @@ impl Panel {
     }
 
     fn rerender_current_inner(&mut self, sync_first: bool) {
-        if let (Some(pb), Some((vp, mon))) = (self.current, self.last_vp) {
+        if let (Some(pb), Some((vp, mon))) =
+            (self.current.as_ref().map(RetainedPb::as_ptr), self.last_vp)
+        {
             if let Some(m) = self.metal.as_ref() {
                 let key = (pb as usize, vp.ox, vp.oy, vp.scale, self.crisp_text);
                 if !sync_first
@@ -336,22 +386,23 @@ impl Panel {
     }
 
     /// 첫 프레임·재개 직전 동기 프레젠트(실패 시 IOSurface CALayer 동일 트랜잭션 폴백)로 0-Flash를 보장한다(`CORE-03`).
-    fn set_frame_sync(&mut self, pb: CFTypeRef) {
+    fn set_frame_sync(&mut self, pb: RetainedPb) {
         self.set_frame_inner(Some(pb), true);
     }
 
     /// 프레임 하나를 붙이고 지난 것을 놓는다(None = 비우기). 암묵 애니메이션 없이.
-    fn set_frame(&mut self, pb: Option<CFTypeRef>) {
+    fn set_frame(&mut self, pb: Option<RetainedPb>) {
         self.set_frame_inner(pb, false);
     }
 
-    fn set_frame_inner(&mut self, pb: Option<CFTypeRef>, sync_first: bool) {
-        if pb.is_none() {
+    fn set_frame_inner(&mut self, pb: Option<RetainedPb>, sync_first: bool) {
+        let pb_ptr = pb.as_ref().map(RetainedPb::as_ptr);
+        if pb_ptr.is_none() {
             self.last_vp = None;
             self.metal_dirty = false;
             self.last_rendered = None;
         }
-        let handled_by_metal = match (pb, self.metal.as_ref(), self.last_vp) {
+        let handled_by_metal = match (pb_ptr, self.metal.as_ref(), self.last_vp) {
             (Some(p), Some(m), Some((vp, mon))) => {
                 let use_sync = sync_first || m.layer().isHidden();
                 // SAFETY: 호출자가 방금 retain해 넘긴 유효한 `CVPixelBufferRef`.
@@ -378,15 +429,12 @@ impl Panel {
                     !use_sync
                 }
             }
-            _ => self.metal.is_some() && pb.is_none(),
+            _ => self.metal.is_some() && pb_ptr.is_none(),
         };
         if !handled_by_metal {
-            self.apply_iosurface_fallback(pb, self.last_vp);
+            self.apply_iosurface_fallback(pb_ptr, self.last_vp);
         }
-        if let Some(old) = std::mem::replace(&mut self.current, pb) {
-            // SAFETY: 이전에 retain한 것을 놓는다.
-            unsafe { CFRelease(old) };
-        }
+        self.current = pb;
     }
 }
 
@@ -521,17 +569,14 @@ struct Sink {
     mine: u64,
     paused: Arc<AtomicBool>,
     skip_next_frame: Arc<AtomicBool>,
-    first: Mutex<Option<mpsc::Sender<Hold<CFTypeRef>>>>,
-    latest: Arc<Mutex<Option<Hold<CFTypeRef>>>>,
+    first: Mutex<Option<mpsc::Sender<RetainedPb>>>,
+    latest: Arc<Mutex<Option<RetainedPb>>>,
     dispatch_pending: Arc<AtomicBool>,
 }
 
 impl Sink {
     fn clear_latest(&self) {
-        if let Some(old) = self.latest.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            // SAFETY: 잔여 미처리 프레임 retain 해제(DZ-13).
-            unsafe { CFRelease(old.0) };
-        }
+        let _ = self.latest.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 
     fn on_frame(&self, buf: &CMSampleBuffer) {
@@ -540,7 +585,7 @@ impl Sink {
         }
         // SAFETY: SCK가 준 살아 있는 표본. 완전한 프레임만(화면이 그대로면 SCK가 이미지 없는 표본을 준다).
         // DZ-13: 빈/불완전 샘플은 스킵 플래그를 소모하지 않도록 먼저 검증한다.
-        let pb = unsafe {
+        let Some(pb) = (unsafe {
             if !buf.is_valid() || !crate::recorder::frame_complete(buf) {
                 return;
             }
@@ -551,25 +596,20 @@ impl Sink {
             if pb.is_null() || CVPixelBufferGetIOSurface(pb).is_null() {
                 return;
             }
-            Hold(CFRetain(pb))
+            RetainedPb::from_retained(CFRetain(pb))
+        }) else {
+            return;
         };
         if let Some(tx) = self.first.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            if let Err(mpsc::SendError(pb)) = tx.send(pb) {
-                // SAFETY: 받을 쪽이 없다 — retain한 것을 놓는다.
-                unsafe { CFRelease(pb.0) };
-            }
+            let _ = tx.send(pb);
             return;
         }
-        // 단일 슬롯 최신 교체: 아직 메인 스레드가 못 가져간 지난 프레임은 바로 해제해 대기열 적체를 막는다.
-        let prev = self
+        // 단일 슬롯 최신 교체: 이전 미처리 프레임은 drop으로 자동 해제된다.
+        let _ = self
             .latest
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .replace(pb);
-        if let Some(old) = prev {
-            // SAFETY: 덮어쓴 미처리 프레임 retain 해제.
-            unsafe { CFRelease(old.0) };
-        }
         if self.dispatch_pending.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -582,18 +622,15 @@ impl Sink {
                 return;
             };
             // DZ-09: 일시정지 중에는 메인 큐에 늦게 닿은 프레임을 패널에 덮어쓰지 않고 버린다.
-            let used = gen.load(Ordering::SeqCst) == mine
-                && !paused.load(Ordering::SeqCst)
-                && PANEL.with_borrow_mut(|p| match p.as_mut() {
-                    Some(p) => {
-                        p.set_frame(Some(pb.0));
-                        true
+            if gen.load(Ordering::SeqCst) == mine && !paused.load(Ordering::SeqCst) {
+                let mut pb = Some(pb);
+                PANEL.with_borrow_mut(|p| {
+                    if let Some(p) = p.as_mut() {
+                        if let Some(frame) = pb.take() {
+                            p.set_frame(Some(frame));
+                        }
                     }
-                    None => false,
                 });
-            if !used {
-                // SAFETY: 붙이지 않았다 — retain한 것을 놓는다.
-                unsafe { CFRelease(pb.0) };
             }
         });
     }
@@ -601,10 +638,7 @@ impl Sink {
 
 impl Drop for Sink {
     fn drop(&mut self) {
-        if let Some(leftover) = self.latest.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            // SAFETY: 남은 미처리 프레임 해제.
-            unsafe { CFRelease(leftover.0) };
-        }
+        self.clear_latest();
     }
 }
 
@@ -737,14 +771,11 @@ impl MacMagnifier {
         mine: u64,
         paused: Arc<AtomicBool>,
         skip_next_frame: Arc<AtomicBool>,
-        first: mpsc::Sender<Hold<CFTypeRef>>,
+        first: mpsc::Sender<RetainedPb>,
     ) -> Result<(Retained<SCStream>, Retained<ZoomOutput>), String> {
         let display_id = display;
-        let display = crate::capture::shareable_display(display_id)?;
-        // P0-MAC-SELF: 자기 앱 제외 목록 확보 실패 시 빈 필터로 피드백 루프를 열지 않고 실패로 반환한다.
-        let me = crate::capture::shareable_me()
-            .or_else(crate::capture::shareable_me)
-            .ok_or_else(|| "zoom: cannot exclude self application from capture".to_string())?;
+        // 자기 앱 제외 목록 확보 실패 시 빈 필터로 피드백 루프를 열지 않고 즉시 실패로 반환한다.
+        let (display, me) = crate::capture::shareable_display_and_me(display_id)?;
         let hz = crate::display::refresh_hz(display_id)
             .clamp(60.0, 120.0)
             .round() as i32;
@@ -869,13 +900,16 @@ impl ink_app::Magnifier for MacMagnifier {
         let streamed = t.elapsed();
         let hz = crate::display::refresh_hz(placed.display);
         let mut metal_info: Option<(u32, u32)> = None;
+        let mut first = Some(first);
         if crate::guard::objc_guard("magnifier::show_panel", || {
             PANEL.with_borrow_mut(|p| {
                 let p = p.get_or_insert_with(|| make_panel(mtm));
                 p.window.setFrame_display(frame, false);
                 p.configure_layers(&placed, monitor, frame_req.viewport, frame_req.crisp_text);
                 metal_info = p.metal.as_ref().map(|m| m.drawable_size());
-                p.set_frame_sync(first.0);
+                if let Some(pb) = first.take() {
+                    p.set_frame_sync(pb);
+                }
                 p.apply_sharing();
                 CATransaction::flush();
                 p.window.orderFrontRegardless();
@@ -1185,23 +1219,47 @@ mod tests {
         use std::sync::atomic::AtomicUsize;
 
         static DROPS: AtomicUsize = AtomicUsize::new(0);
-        fn fake_release(_ptr: CFTypeRef) {
+        unsafe fn fake_release(_ptr: CFTypeRef) {
             DROPS.fetch_add(1, Ordering::SeqCst);
         }
 
         DROPS.store(0, Ordering::SeqCst);
         let dummy = 1usize as CFTypeRef;
-        let (tx, rx) = mpsc::channel::<Hold<CFTypeRef>>();
-        let pb = Hold(dummy);
+        let (tx, rx) = mpsc::channel::<RetainedPb>();
+        let pb = RetainedPb::from_raw_with_releaser(dummy, fake_release).unwrap();
         tx.send(pb).unwrap();
-        // 수신하지 않고 채널을 버릴 때도 픽셀 버퍼가 자동 해제되어야 한다(Hold는 Drop이 없어 실패).
         drop(tx);
         drop(rx);
-        let _ = fake_release as fn(CFTypeRef);
         assert_eq!(
             DROPS.load(Ordering::SeqCst),
             1,
             "미수신 프레임 버퍼는 채널 드롭 시 1회 해제되어야 한다"
         );
+    }
+
+    #[test]
+    fn 프레임_슬롯_교체와_소유권_이전시_중복_누수없이_해제된다() {
+        use std::sync::atomic::AtomicUsize;
+
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        unsafe fn fake_release(_ptr: CFTypeRef) {
+            DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+
+        DROPS.store(0, Ordering::SeqCst);
+        let a = RetainedPb::from_raw_with_releaser(1usize as CFTypeRef, fake_release).unwrap();
+        let b = RetainedPb::from_raw_with_releaser(2usize as CFTypeRef, fake_release).unwrap();
+        let mut slot = Some(a);
+        // 이전 버퍼는 교체 즉시 해제되어야 한다.
+        let _ = slot.replace(b);
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+
+        // into_raw로 소유권을 넘기면 Drop에서 해제되지 않는다.
+        let raw = slot.take().unwrap().into_raw();
+        assert_eq!(raw, 2usize as CFTypeRef);
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+        // SAFETY: 테스트용 가짜 해제 함수.
+        unsafe { fake_release(raw) };
+        assert_eq!(DROPS.load(Ordering::SeqCst), 2);
     }
 }

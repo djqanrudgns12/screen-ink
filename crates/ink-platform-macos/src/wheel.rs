@@ -700,7 +700,8 @@ fn wait_tap_start<T, F>(
     thread: JoinHandle<()>,
 ) -> Option<(T, JoinHandle<()>)>
 where
-    F: FnOnce(T, &Arc<AtomicBool>),
+    T: Send + 'static,
+    F: FnOnce(T, &Arc<AtomicBool>) + Send + 'static,
 {
     match rx.recv_timeout(timeout) {
         Ok(Some(rl)) => Some((rl, thread)),
@@ -709,14 +710,31 @@ where
             None
         }
         Err(mpsc::RecvTimeoutError::Timeout) => {
-            log::warn!("zoom wheel tap start timed out ({}ms); reclaiming thread and continuing without tap", timeout.as_millis());
+            log::warn!(
+                "zoom wheel tap start timed out ({}ms); reclaiming thread in background and continuing without tap",
+                timeout.as_millis()
+            );
             stop_flag.store(true, Ordering::Release);
-            let got = rx.try_recv().ok().flatten();
-            drop(rx);
-            if let Some(rl) = got {
-                on_late_ready(rl, stop_flag);
+            let mut on_late_ready = Some(on_late_ready);
+            if let Some(rl) = rx.try_recv().ok().flatten() {
+                if let Some(f) = on_late_ready.take() {
+                    f(rl, stop_flag);
+                }
             }
-            let _ = thread.join();
+            let stop_bg = stop_flag.clone();
+            if let Err(e) = std::thread::Builder::new()
+                .name("ink-tap-reap".into())
+                .spawn(move || {
+                    let _ = thread.join();
+                    if let Some(rl) = rx.try_recv().ok().flatten() {
+                        if let Some(f) = on_late_ready.take() {
+                            f(rl, &stop_bg);
+                        }
+                    }
+                })
+            {
+                log::warn!("zoom wheel tap reaper spawn failed ({e}); detaching timed-out thread");
+            }
             None
         }
     }

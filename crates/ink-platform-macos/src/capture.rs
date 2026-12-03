@@ -78,32 +78,68 @@ struct Content {
     own_windows: Vec<(u32, Retained<SCWindow>)>,
 }
 
+struct CacheState<T> {
+    value: Option<T>,
+    fetching: bool,
+    generation: u64,
+}
+
+impl<T> CacheState<T> {
+    const fn new() -> Self {
+        Self {
+            value: None,
+            fetching: false,
+            generation: 0,
+        }
+    }
+}
+
+struct FetchGuard<'a, T> {
+    cache: &'a ContentCache<T>,
+}
+
+impl<T> Drop for FetchGuard<'_, T> {
+    fn drop(&mut self) {
+        let mut g = self.cache.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.fetching = false;
+        self.cache.cv.notify_all();
+    }
+}
+
 /// 공유 콘텐츠 스냅샷 캐시.
-/// 현재 단계에서는 동시 조회 병합 없이 `Mutex<Option<T>>`만 감싸 재현 시험 실패를 먼저 고정한다.
-struct ContentCache<T> {
-    inner: Mutex<Option<T>>,
-    _cv: Condvar,
+/// 외부 조회는 항상 잠금 밖에서 실행하고, 동시 미스는 진행 중인 조회 완료를 기다려 단일 획득으로 병합한다.
+pub(crate) struct ContentCache<T> {
+    inner: Mutex<CacheState<T>>,
+    cv: Condvar,
 }
 
 impl<T> ContentCache<T> {
     const fn new() -> Self {
         Self {
-            inner: Mutex::new(None),
-            _cv: Condvar::new(),
+            inner: Mutex::new(CacheState::new()),
+            cv: Condvar::new(),
         }
     }
 
     fn peek<R>(&self, f: impl FnOnce(Option<&T>) -> R) -> R {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        f(g.as_ref())
+        f(g.value.as_ref())
     }
 
     fn invalidate(&self) {
-        *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.value = None;
+        g.generation = g.generation.wrapping_add(1);
+        self.cv.notify_all();
     }
 
-    fn replace(&self, val: T) {
-        *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = Some(val);
+    fn replace_if(&self, val: T, should_replace: impl FnOnce(Option<&T>) -> bool) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if should_replace(g.value.as_ref()) {
+            g.value = Some(val);
+            g.generation = g.generation.wrapping_add(1);
+            self.cv.notify_all();
+        }
     }
 
     fn get_or_fetch_with<P, E, F, R>(&self, is_fresh: P, extract: E, fetch: F) -> Result<R, String>
@@ -112,15 +148,34 @@ impl<T> ContentCache<T> {
         E: Fn(&T) -> Result<R, String>,
         F: FnOnce() -> Result<T, String>,
     {
-        if let Some(res) = {
-            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            g.as_ref().filter(|v| is_fresh(v)).map(|v| extract(v))
-        } {
-            return res;
-        }
+        let start_gen = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(v) = g.value.as_ref().filter(|v| is_fresh(v)) {
+                    return extract(v);
+                }
+                if !g.fetching {
+                    g.fetching = true;
+                    break g.generation;
+                }
+                let observed_gen = g.generation;
+                g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+                if g.generation != observed_gen {
+                    if let Some(v) = g.value.as_ref().filter(|v| is_fresh(v)) {
+                        return extract(v);
+                    }
+                }
+            }
+        };
+
+        let _guard = FetchGuard { cache: self };
         let fresh = fetch()?;
         let out = extract(&fresh);
-        *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = Some(fresh);
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.generation == start_gen {
+            g.value = Some(fresh);
+            g.generation = g.generation.wrapping_add(1);
+        }
         out
     }
 }
@@ -346,42 +401,61 @@ pub(crate) fn shareable_display(display: u32) -> Result<Retained<SCDisplay>, Str
 }
 
 /// 실시간 확대용 우리 앱(필터에서 뺄 것) — 받아 둔 내용 목록에서(없으면 새로 받는다).
+#[allow(dead_code)]
 pub(crate) fn shareable_me() -> Option<Retained<SCRunningApplication>> {
-    if let Some(me) = CACHE.peek(|c| c.and_then(|c| c.0.me.clone())) {
-        return Some(me);
-    }
-    let fresh = fetch_content().ok()?;
-    let me = fresh.me.clone();
-    CACHE.replace(Shared(fresh));
-    if me.is_none() {
-        log::debug!("mac shareable_me missing after refresh");
-    }
-    me
+    CACHE
+        .get_or_fetch_with(
+            |c| c.0.me.is_some(),
+            |c| match c.0.me.clone() {
+                Some(me) => Ok(me),
+                None => {
+                    log::debug!("mac shareable_me missing after refresh");
+                    Err("mac shareable_me missing".to_string())
+                }
+            },
+            || fetch_content().map(Shared),
+        )
+        .ok()
 }
 
-/// 확대 시작 시 디스플레이와 자사 앱 핸들을 조회한다.
-/// 현재 단계에서는 기존 호출(`shareable_display` + `shareable_me` 최대 2회)과 동일한 횟수로 동작한다.
+/// 확대 시작 시 디스플레이와 자사 앱 핸들을 단일 조회로 가져온다.
+/// 자사 앱이 누락된 경우 추가 재시도 없이 즉시 오류를 반환한다.
 pub(crate) fn resolve_zoom_shareables_with<T, D, M>(
     cache: &ContentCache<T>,
-    has_display: impl Fn(&T) -> bool + Copy,
+    has_display: impl Fn(&T) -> bool,
     extract_display: impl Fn(&T) -> Result<D, String>,
-    extract_me: impl Fn(&T) -> Option<M> + Copy,
-    fetch: impl Fn() -> Result<T, String> + Copy,
+    extract_me: impl Fn(&T) -> Option<M>,
+    fetch: impl FnOnce() -> Result<T, String>,
 ) -> Result<(D, M), String> {
-    let display = cache.get_or_fetch_with(has_display, extract_display, fetch)?;
-    let fetch_me = || -> Option<M> {
-        if let Some(me) = cache.peek(|c| c.and_then(extract_me)) {
-            return Some(me);
-        }
-        let fresh = fetch().ok()?;
-        let me = extract_me(&fresh);
-        cache.replace(fresh);
-        me
-    };
-    let me = fetch_me()
-        .or_else(fetch_me)
-        .ok_or_else(|| "zoom: cannot exclude self application from capture".to_string())?;
-    Ok((display, me))
+    cache.get_or_fetch_with(
+        |c| has_display(c) && extract_me(c).is_some(),
+        |c| {
+            let display = extract_display(c)?;
+            let me = extract_me(c)
+                .ok_or_else(|| "zoom: cannot exclude self application from capture".to_string())?;
+            Ok((display, me))
+        },
+        fetch,
+    )
+}
+
+/// 실시간 확대용 대상 디스플레이와 자사 앱 핸들을 단일 캐시/조회로 함께 확보한다.
+pub(crate) fn shareable_display_and_me(
+    display: u32,
+) -> Result<(Retained<SCDisplay>, Retained<SCRunningApplication>), String> {
+    resolve_zoom_shareables_with(
+        &CACHE,
+        |c| c.0.displays.iter().any(|(id, _)| *id == display),
+        |c| {
+            c.0.displays
+                .iter()
+                .find(|(id, _)| *id == display)
+                .map(|(_, d)| d.clone())
+                .ok_or_else(|| "display not shareable".to_string())
+        },
+        |c| c.0.me.clone(),
+        || fetch_content().map(Shared),
+    )
 }
 
 /// 모니터마다 정지 이미지. 크기가 어긋나면(배율이 그 사이 바뀜) 실패로 알린다.
@@ -465,28 +539,16 @@ pub fn capture(layout: &MonitorLayout, space: &Space) -> Result<Vec<Frame>, Stri
         })
     };
 
-    let cached_hit = CACHE.peek(|c| {
-        c.filter(|c| {
-            can_reuse_cached_content(c.0.me.is_some()) && need_displays(&c.0) && need_pins(&c.0)
-        })
-        .map(|c| extract_snapshot(&c.0))
-    });
-
     let CaptureSnapshot {
         me,
         except_pins,
         fallback_exclude,
         targets,
-    } = match cached_hit {
-        Some(res) => res?,
-        None => {
-            // SCShareableContent 조회는 수십 ms~수 초가 걸리므로 CACHE 락 밖에서 수행한다.
-            let fresh = fetch_content()?;
-            let snap = extract_snapshot(&fresh)?;
-            CACHE.replace(Shared(fresh));
-            snap
-        }
-    };
+    } = CACHE.get_or_fetch_with(
+        |c| can_reuse_cached_content(c.0.me.is_some()) && need_displays(&c.0) && need_pins(&c.0),
+        |c| extract_snapshot(&c.0),
+        || fetch_content().map(Shared),
+    )?;
 
     let jobs: Vec<_> = targets
         .into_iter()
@@ -688,16 +750,11 @@ pub fn capture_region(
             .ok_or("display not shareable")?;
         Ok((c.me.clone(), except_pins, fallback_exclude, d.clone()))
     };
-    let cached = CACHE.peek(|c| c.filter(|c| need_ok(&c.0)).map(|c| extract(&c.0)));
-    let (me, except_pins, fallback_exclude, d) = match cached {
-        Some(res) => res?,
-        None => {
-            let fresh = fetch_content()?;
-            let snap = extract(&fresh)?;
-            CACHE.replace(Shared(fresh));
-            snap
-        }
-    };
+    let (me, except_pins, fallback_exclude, d) = CACHE.get_or_fetch_with(
+        |c| need_ok(&c.0),
+        |c| extract(&c.0),
+        || fetch_content().map(Shared),
+    )?;
 
     if let Some(aligned) = align_region_capture(monitor.bounds, s.scale, rect) {
         let src = CGRect::new(
@@ -778,21 +835,17 @@ pub fn warm() {
         let t = Instant::now();
         match fetch_content() {
             Ok(c) => {
-                let mut g = CACHE.inner.lock().unwrap_or_else(|e| e.into_inner());
-                if !g
-                    .as_ref()
-                    .is_some_and(|old| can_reuse_cached_content(old.0.me.is_some()))
-                    || WARM_DIRTY.load(Ordering::SeqCst)
-                {
-                    *g = Some(Shared(c));
-                }
+                CACHE.replace_if(Shared(c), |old| {
+                    !old.is_some_and(|old| can_reuse_cached_content(old.0.me.is_some()))
+                        || WARM_DIRTY.load(Ordering::SeqCst)
+                });
                 log::debug!("shareable content warmed in {:.0} ms", ms(t.elapsed()));
             }
             Err(e) => log::debug!("shareable content warm failed: {e}"),
         }
         if WARM_DIRTY.swap(false, Ordering::SeqCst) {
             if let Ok(c) = fetch_content() {
-                CACHE.replace(Shared(c));
+                CACHE.replace_if(Shared(c), |_| true);
             }
         }
     });
@@ -827,7 +880,7 @@ fn warm_window_ids(ids: &[u32]) {
         loop {
             WARM_DIRTY.store(false, Ordering::SeqCst);
             if let Ok(c) = fetch_content() {
-                CACHE.replace(Shared(c));
+                CACHE.replace_if(Shared(c), |_| true);
             }
             if !WARM_DIRTY.load(Ordering::SeqCst) {
                 break;
@@ -931,13 +984,11 @@ pub(crate) fn windows_for_ids(ids: &[u32]) -> Result<Vec<Retained<SCWindow>>, St
             .map(|(_, w)| w.clone())
             .collect()
     };
-    if let Some(wins) = CACHE.peek(|c| c.filter(|c| has_all(&c.0)).map(|c| extract(&c.0))) {
-        return Ok(wins);
-    }
-    let fresh = fetch_content()?;
-    let wins = extract(&fresh);
-    CACHE.replace(Shared(fresh));
-    Ok(wins)
+    CACHE.get_or_fetch_with(
+        |c| has_all(&c.0),
+        |c| Ok(extract(&c.0)),
+        || fetch_content().map(Shared),
+    )
 }
 
 #[cfg(test)]
