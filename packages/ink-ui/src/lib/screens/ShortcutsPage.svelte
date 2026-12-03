@@ -47,7 +47,7 @@
    */
   let { client, onRecordingChange = undefined, onTestingChange = undefined } = $props();
 
-  let state = $state(null);
+  let state = $state.raw(null);
   let scopeTab = $state('global');
   let collapsedGroups = $state(/** @type {Record<string, boolean>} */ ({}));
   let recordingId = $state(null);

@@ -34,8 +34,8 @@
     onNavigateTab = undefined,
   } = $props();
 
-  let state = $state(null);
-  let updateState = $state(/** @type {Record<string, any> | null} */ (null));
+  let state = $state.raw(null);
+  let updateState = $state.raw(/** @type {Record<string, any> | null} */ (null));
   let resetSheetOpen = $state(false);
   let importSheetOpen = $state(false);
   let importPreview = $state(null);

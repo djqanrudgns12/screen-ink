@@ -1659,7 +1659,7 @@ test('A-09: tab_key_and_zoom_linked_hidden_regression — Tab 해제·확대 연
   click(b, 50, 50);
   b.textInput('첫 글');
   b.commitText();
-  const tid = b.items[0].id;
+  const tid = b.items.at(-1).id;
   b.editTextItem(tid);
   b.textInput('수정된 글');
   assert.equal(b.hidden.has(tid), true);

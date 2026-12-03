@@ -1399,7 +1399,7 @@ export class InkEngine {
   }
 
   undo() {
-    if (this.gesture) this.cancelGesture();
+    if (this.cancelGesture()) return true;
     if (this.editing) this.commitText();
     this.dropSuggestion();
     const cmd = this.undoStack.pop();
@@ -1626,7 +1626,7 @@ export class InkEngine {
 
   /** @param {InkTool} tool */
   setTool(tool) {
-    if (this.gesture) this.cancelGesture();
+    this.finishStrokeBeforeSwitch();
     if (tool !== 'pan') {
       this.dropSuggestion();
       this.shapeTool = null;
@@ -1801,7 +1801,7 @@ export class InkEngine {
 
   /** 칠판 새 장(R-BOARD-2 · #18) — 현재 페이지 템플릿을 물려받는다. */
   addPage() {
-    if (this.gesture) this.cancelGesture();
+    this.finishStrokeBeforeSwitch();
     const prevBg = this.background;
     if (this.editing) this.commitText();
     this.pageSeq += 1;
@@ -1819,7 +1819,7 @@ export class InkEngine {
   /** @param {number} index */
   gotoPage(index) {
     if (index < 0 || index >= this.doc.pages.length || index === this.doc.activePage) return false;
-    if (this.gesture) this.cancelGesture();
+    this.finishStrokeBeforeSwitch();
     const prevBg = this.background;
     if (this.editing) this.commitText();
     this.dropSuggestion();
@@ -2496,12 +2496,9 @@ export class InkEngine {
   }
 
   /**
-   * @param {PointerSample} e
-   * @returns {InkEffect[]}
-   */
-  /**
-   * @param {PointerSample} e
+   * @param {PointerSample} [e] 전환으로 끝낼 때는 새 포인터 샘플이 없다.
    * @param {{ appendLast?: boolean }} [opts]  appendLast=false면 e 위치를 획에 더하지 않는다(놓친 pointerup 복구)
+   * @returns {InkEffect[]}
    */
   finishGesture(e, opts = {}) {
     const g = this.gesture;
@@ -2515,6 +2512,15 @@ export class InkEngine {
     this.gesture = null;
     this.revs.active++;
     return fx;
+  }
+
+  /** 도구나 쪽을 바꾸기 전에 현재 획을 마지막 샘플까지 확정한다. */
+  finishStrokeBeforeSwitch() {
+    if (this.gesture?.kind === 'draw' && this.doc.mode !== 'capture') {
+      this.outbox.push(...this.finishGesture());
+    } else {
+      this.cancelGesture();
+    }
   }
 
   cancelGesture() {
@@ -2691,13 +2697,15 @@ export class InkEngine {
 
   /**
    * 획 끝: add(손획) → (보정이 있으면) correct(손획, 도형) 2명령(A §2.3).
-   * @param {PointerSample} e
+   * @param {PointerSample} [e]
    * @returns {InkEffect[]}
    */
   finishDraw(e, { appendLast = true } = {}) {
     const g = this.gesture;
-    const d = this.docPoint(e);
-    if (appendLast && Math.hypot(d.x - g.end.x, d.y - g.end.y) > 1e-6) this.addDrawSample(e, d);
+    if (e && appendLast) {
+      const d = this.docPoint(e);
+      if (Math.hypot(d.x - g.end.x, d.y - g.end.y) > 1e-6) this.addDrawSample(e, d);
+    }
     const dashed = this.mods.alt;
     const page = this.doc.activePage;
     /** @type {InkEffect[]} */
@@ -2732,7 +2740,7 @@ export class InkEngine {
         // 바로 바꾸기: add → correct 2명령(A §2.3)
         this.push({ type: 'correct', page, before: stroke, after: shaped });
         fx.push({ type: 'notice', text: this.undoNoticeOf(name) });
-      } else {
+      } else if (e) {
         // 제안형(기본): 손획은 그대로, Enter·섬 클릭으로 수락할 때까지 제안만 띄운다
         const text = this.suggestOf(name);
         this.suggestion = { strokeId: stroke.id, page, shaped, name, text, expiresAt: e.t + SUGGEST_TIMEOUT_MS };
@@ -3118,7 +3126,7 @@ export class InkEngine {
       if (this.doc.mode === 'board') {
         const pageDir = matchBoardPageKey(e, this.keymap, this.platform);
         if (pageDir) {
-          if (e.repeat || this.gesture) return { handled: true, effects };
+          if (e.repeat || (this.gesture && this.gesture.kind !== 'draw')) return { handled: true, effects };
           const changed = pageDir === 'next' ? this.nextBoardPage() : this.prevBoardPage();
           if (changed) this.notify();
           return { handled: true, effects: [...effects, ...this.takeEffects()] };
@@ -3127,7 +3135,11 @@ export class InkEngine {
       return { handled: false, effects };
     }
     if (e.repeat && NO_REPEAT.has(id)) return { handled: true, effects };
-    if (this.gesture && !['d-exit', 'd-undo', 'd-redo'].includes(id)) return { handled: true, effects };
+    const switchesDrawTool =
+      this.gesture?.kind === 'draw' &&
+      this.doc.mode !== 'capture' &&
+      (Object.hasOwn(DRAW_TOOL_KEYS, id) || Object.hasOwn(DRAW_SHAPE_KEYS, id));
+    if (this.gesture && !switchesDrawTool && !['d-exit', 'd-undo', 'd-redo'].includes(id)) return { handled: true, effects };
     const out = this.runAction(id);
     this.notify();
     return { handled: true, effects: [...effects, ...this.takeEffects(), ...out] };
@@ -3189,8 +3201,7 @@ export class InkEngine {
       case 'd-board-picker':
         return [{ type: 'toggleBoardPicker' }];
       case 'd-undo':
-        if (this.gesture) this.cancelGesture();
-        else this.undo();
+        this.undo();
         return [];
       case 'd-redo':
         if (!this.gesture) this.redo();
