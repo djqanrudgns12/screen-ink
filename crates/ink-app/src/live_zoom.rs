@@ -428,13 +428,11 @@ impl InkService {
         // 유휴 모드에서 바로 오버레이를 여는 키도 직전 종료의 숨김을 확인한다.
         if self.zoom.hide_pending
             && self.zoom.suspended.is_none()
-            && (matches!(ink_domain::mode::on_hotkey(&self.mode, slot, self.now_ms()), ink_domain::mode::ModeCommand::Start(_))
-                || slot == "record")
+            && matches!(ink_domain::mode::on_hotkey(&self.mode, slot, self.now_ms()), ink_domain::mode::ModeCommand::Start(_))
             && self.hotkeys_enabled
             && self.registered.contains_key(slot)
-            && !self.confirm_zoom_hidden()
         {
-            return Some(HotkeyOutcome::Ignored);
+            return self.pass_after_zoom_hidden();
         }
         let cmd = zoom::on_hotkey(&self.mode, slot)?;
         // 전역 칸은 서비스가 등록한 것만(단축키를 잠시 껐으면 무시), 확대 안 키는 확대 중 잡은 것만
@@ -461,17 +459,33 @@ impl InkService {
             }
             ZoomCommand::EndThenPass => {
                 // 다음 모드가 곧 화면을 찍는다(F1·F2·F3·직전 판서 열기) — 돋보기가 사라진 뒤에 넘긴다
-                return (!self.end_zoom_settled()).then_some(HotkeyOutcome::Ignored);
+                self.end_zoom_internal(false);
+                if slot == "record" && self.recording_active() {
+                    return None;
+                }
+                return self.pass_after_zoom_hidden();
             }
             ZoomCommand::ToDraw => {
                 if self.zoom.exiting {
-                    return (!self.end_zoom_settled()).then_some(HotkeyOutcome::Ignored);
+                    self.end_zoom_internal(false);
+                    return self.pass_after_zoom_hidden();
                 }
                 self.zoom_to_draw(pressed);
                 return Some(HotkeyOutcome::Draw);
             }
         }
         Some(HotkeyOutcome::Zoom)
+    }
+
+    fn pass_after_zoom_hidden(&mut self) -> Option<HotkeyOutcome> {
+        if self.confirm_zoom_hidden() {
+            return None;
+        }
+        self.island(IslandEvent::new(
+            IslandKind::Problem,
+            self.t("island.capture.screenError"),
+        ));
+        Some(HotkeyOutcome::Ignored)
     }
 
     /// 확대 중 판서는 돋보기를 웜 유지(`pause`)한 채 그 모니터와 배율·원본을 이어받아 `ZoomDraw`로 진입한다.
@@ -659,7 +673,7 @@ impl InkService {
         self.zoom.emit_other = 0;
         self.zoom.exiting = false;
         self.zoom.exiting_since = None;
-        self.zoom.hide_pending = false;
+        self.clear_zoom_hide_pending();
         self.zoom.click_draw_advertised = self.zoom.magnifier.supports_click_draw();
         self.register_zoom_keys();
         self.island(self.zoom_island(sus.view.scale));
@@ -698,16 +712,20 @@ impl InkService {
         self.zoom.hide_pending = true;
     }
 
+    fn clear_zoom_hide_pending(&mut self) {
+        if let Some(screen) = self.zoom.screen_before_timeout.take() {
+            self.ports.screen = screen;
+        }
+        self.zoom.hide_pending = false;
+    }
+
     pub(crate) fn confirm_zoom_hidden(&mut self) -> bool {
         if !self.zoom.hide_pending {
             return true;
         }
         match self.zoom.magnifier.wait_hidden() {
             Ok(()) => {
-                if let Some(screen) = self.zoom.screen_before_timeout.take() {
-                    self.ports.screen = screen;
-                }
-                self.zoom.hide_pending = false;
+                self.clear_zoom_hide_pending();
                 true
             }
             Err(error) => {
@@ -732,10 +750,6 @@ impl InkService {
 
     /// 커서 모니터에 돋보기를 띄운다. 실패하면 모드는 그대로(쉬는 중).
     fn begin_zoom(&mut self, pressed: Instant) {
-        if !self.confirm_zoom_hidden() {
-            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.zoom.startError")));
-            return;
-        }
         self.cancel_delay_quiet();
         if self.ports.probe.secure_desktop() {
             if !self.secure_notified {
@@ -814,7 +828,7 @@ impl InkService {
         self.zoom.lock_used = false;
         self.zoom.exiting = false;
         self.zoom.exiting_since = None;
-        self.zoom.hide_pending = false;
+        self.clear_zoom_hide_pending();
         self.zoom.click_draw_advertised = self.zoom.magnifier.supports_click_draw();
         self.register_zoom_keys();
         self.island(self.zoom_island(view.target));

@@ -512,7 +512,10 @@ fn 숨김_실패_뒤_캡처_단축키는_오류를_알린다() {
             s.on_hotkey(slot);
             assert_eq!(s.mode(), Mode::Idle);
             let island = w.last_island().unwrap();
-            assert_eq!((island.kind, island.text.as_str()), (IslandKind::Problem, "화면을 가져오지 못했어요"));
+            assert_eq!(
+                (island.kind, island.text.as_str()),
+                (IslandKind::Problem, "화면을 가져오지 못했어요")
+            );
         }
     }
 }
@@ -524,8 +527,16 @@ fn 숨김_실패_뒤_녹화_중지_단축키가_작동한다() {
         let mut s = service(&w);
         w.install_recorder(&mut s);
         s.on_hotkey("record");
-        s.capture_input(CaptureInput::Down { x: 400, y: 300, button: 0 });
-        s.capture_input(CaptureInput::Up { x: 400, y: 300, button: 0 });
+        s.capture_input(CaptureInput::Down {
+            x: 400,
+            y: 300,
+            button: 0,
+        });
+        s.capture_input(CaptureInput::Up {
+            x: 400,
+            y: 300,
+            button: 0,
+        });
         assert!(s.recording_active());
         s.on_hotkey("zoom");
         if already_stopped {

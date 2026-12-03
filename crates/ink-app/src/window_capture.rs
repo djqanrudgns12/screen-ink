@@ -145,7 +145,11 @@ impl InkService {
         if self.secure_blocked() {
             return;
         }
-        self.end_zoom_settled();
+        if !self.end_zoom_settled() {
+            self.dismiss_capture_toast();
+            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
+            return;
+        }
         self.end_capture();
         self.end_draw_for_switch();
         self.ports.overlay.cancel_afterimage();

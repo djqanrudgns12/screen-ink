@@ -1610,31 +1610,57 @@ fn is_device_lost(e: &windows::core::Error) -> bool {
 enum GpuHide {
     #[default]
     Done,
-    Waiting { hwnd: isize, reply: mpsc::Receiver<()> },
-    Composing,
+    Waiting { hwnd: isize, reply: mpsc::Receiver<()>, deadline: Instant },
 }
 
 impl GpuHide {
-    fn confirm(&mut self, budget: Duration) -> Result<(), String> {
-        if let Self::Waiting { hwnd, reply } = self {
-            match reply.recv_timeout(budget) {
-                Ok(()) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected)
-                    if unsafe { !windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(HWND(*hwnd as *mut c_void)).as_bool() } => {}
-                Err(e) => return Err(format!("GPU hide unconfirmed: {e}")),
-            }
-            *self = Self::Composing;
+    fn waiting(hwnd: isize, reply: mpsc::Receiver<()>) -> Self {
+        Self::Waiting {
+            hwnd,
+            reply,
+            deadline: Instant::now() + crate::magnifier::SHOW_TIMEOUT,
         }
-        if matches!(self, Self::Composing) {
-            unsafe { DwmFlush() }.map_err(|e| e.to_string())?;
-            *self = Self::Done;
+    }
+
+    fn confirm(&mut self, budget: Duration) -> Result<(), String> {
+        self.confirm_with(budget, || unsafe { DwmFlush() })
+    }
+
+    fn confirm_with(
+        &mut self,
+        budget: Duration,
+        flush: impl FnOnce() -> windows::core::Result<()>,
+    ) -> Result<(), String> {
+        let Self::Waiting {
+            hwnd,
+            reply,
+            deadline,
+        } = self
+        else {
+            return Ok(());
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match reply.recv_timeout(budget.min(remaining)) {
+            Ok(()) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected)
+                if unsafe {
+                    !windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(HWND(
+                        *hwnd as *mut c_void,
+                    ))
+                    .as_bool()
+                } => {}
+            Err(e) => return Err(format!("GPU hide unconfirmed: {e}")),
+        }
+        *self = Self::Done;
+        if let Err(e) = flush() {
+            log::debug!("GPU window hidden, composition wait failed: {e}");
         }
         Ok(())
     }
 
     fn stopping(hwnd: isize, reply: mpsc::Receiver<()>) -> Self {
-        let mut hide = Self::Waiting { hwnd, reply };
-        if hide.confirm(Duration::from_millis(50)).is_err() && matches!(hide, Self::Waiting { .. }) && hwnd != 0 {
+        let mut hide = Self::waiting(hwnd, reply);
+        if hide.confirm(Duration::from_millis(50)).is_err() && hwnd != 0 {
             let _ = unsafe { ShowWindowAsync(HWND(hwnd as *mut c_void), SW_HIDE) };
         }
         hide
@@ -1733,7 +1759,7 @@ impl GpuWorkerLive {
     fn request_hide(&self) -> GpuHide {
         let (tx, rx) = mpsc::channel();
         self.shared.push_cmd(Cmd::HidePaused { reply: tx });
-        GpuHide::Waiting { hwnd: self.hwnd, reply: rx }
+        GpuHide::waiting(self.hwnd, rx)
     }
 
     fn resume_visual(&self, vp: ViewportF, crisp_text: bool, overlay_hwnd: isize) -> Result<(), String> {
@@ -1891,7 +1917,7 @@ impl WgcMagnifier {
 
     pub fn start_with(&mut self, monitor: PhysRect, vp: ViewportF, crisp_text: bool) -> Result<(), String> {
         self.stop();
-        self.hide.confirm(Duration::from_millis(200))?;
+        self.hide.confirm(Duration::from_millis(200)).inspect_err(|e| log::warn!("WGC zoom start: {e}"))?;
         if monitor.is_empty() {
             return Err("empty monitor".into());
         }
@@ -2014,7 +2040,7 @@ impl WgcMagnifier {
         if let Some(live) = &self.live {
             let (tx, rx) = mpsc::channel();
             live.shared.push_cmd(Cmd::HidePaused { reply: tx });
-            self.hide = GpuHide::Waiting { hwnd: live.hwnd, reply: rx };
+            self.hide = GpuHide::waiting(live.hwnd, rx);
         }
     }
 
@@ -2081,7 +2107,7 @@ impl DxgiMagnifier {
 
     pub fn start_with(&mut self, monitor: PhysRect, vp: ViewportF, crisp_text: bool) -> Result<(), String> {
         self.stop();
-        self.hide.confirm(Duration::from_millis(200))?;
+        self.hide.confirm(Duration::from_millis(200)).inspect_err(|e| log::warn!("DXGI zoom start: {e}"))?;
         if monitor.is_empty() {
             return Err("empty monitor".into());
         }
@@ -3351,6 +3377,35 @@ mod tests {
         let ps = compile_shader("ps_main", "ps_5_0").expect("ps_5_0 compile");
         assert!(!blob_bytes(&vs).is_empty());
         assert!(!blob_bytes(&ps).is_empty());
+    }
+
+    #[test]
+    fn 숨김_응답_뒤_합성이_계속_실패해도_다음_요청은_진행한다() {
+        for _ in 0..3 {
+            let (tx, rx) = mpsc::channel();
+            let mut hide = GpuHide::waiting(0, rx);
+            assert!(hide
+                .confirm_with(Duration::ZERO, || panic!("응답 전 합성"))
+                .is_err());
+            tx.send(()).unwrap();
+            hide.confirm_with(Duration::ZERO, || {
+                Err(windows::core::Error::from_hresult(
+                    windows::Win32::Foundation::E_FAIL,
+                ))
+            })
+            .unwrap();
+            hide.confirm_with(Duration::ZERO, || panic!("이미 숨긴 창을 다시 기다림"))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn 작업자가_응답_없이_종료해도_남은_창이_없으면_진행한다() {
+        let (tx, rx) = mpsc::channel();
+        let mut hide = GpuHide::waiting(0, rx);
+        drop(tx);
+        hide.confirm_with(Duration::ZERO, || Ok(())).unwrap();
+        assert!(matches!(hide, GpuHide::Done));
     }
 
     struct DpiContextGuard(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
