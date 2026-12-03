@@ -9,9 +9,13 @@ use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSStatusItem, NSView, NSWorkspace,
-    NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification,
+    NSWorkspaceDidWakeNotification, NSWorkspaceSessionDidBecomeActiveNotification, NSWorkspaceSessionDidResignActiveNotification,
+    NSWorkspaceWillSleepNotification,
 };
-use objc2_foundation::{ns_string, NSArray, NSDictionary, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNumber, NSRect, NSString, NSUserDefaults};
+use objc2_foundation::{
+    ns_string, NSArray, NSDictionary, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNumber, NSOperationQueue, NSRect,
+    NSString, NSUserDefaults,
+};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicI8, AtomicU64, Ordering};
@@ -31,24 +35,29 @@ extern "C" {
 const BEGIN_CONFIGURATION: u32 = 1;
 
 extern "C" fn on_display(_display: u32, flags: u32, _user: *mut c_void) {
-    if flags & BEGIN_CONFIGURATION != 0 {
-        return;
-    }
-    crate::capture::invalidate();
-    let _ = crate::refresh_space();
-    if let Some(cb) = CALLBACK.get() {
-        cb(SystemEvent::DisplayChange);
-    }
+    ffi_guard!("macos_on_display", (), {
+        if flags & BEGIN_CONFIGURATION != 0 {
+            return;
+        }
+        crate::capture::invalidate();
+        let _ = crate::refresh_space();
+        if let Some(cb) = CALLBACK.get() {
+            cb(SystemEvent::DisplayChange);
+        }
+    });
 }
 
 fn observe(center: &NSNotificationCenter, name: &NSString, ev: SystemEvent) {
+    let main_q = NSOperationQueue::mainQueue();
     let block = RcBlock::new(move |_n: NonNull<NSNotification>| {
-        if let Some(cb) = CALLBACK.get() {
-            cb(ev);
-        }
+        ffi_guard!("macos_notification", (), {
+            if let Some(cb) = CALLBACK.get() {
+                cb(ev);
+            }
+        });
     });
     // SAFETY: 블록은 'static이고 센터가 복사해 둔다. 관찰자 표는 앱이 끝날 때까지 둔다(되돌리지 않음).
-    let token = unsafe { center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block) };
+    let token = unsafe { center.addObserverForName_object_queue_usingBlock(Some(name), None, Some(&main_q), &block) };
     std::mem::forget(token);
 }
 
@@ -67,6 +76,8 @@ pub fn listen(cb: impl Fn(SystemEvent) + Send + Sync + 'static) -> bool {
     unsafe {
         observe(&ws, NSWorkspaceWillSleepNotification, SystemEvent::Suspend);
         observe(&ws, NSWorkspaceDidWakeNotification, SystemEvent::Resume);
+        observe(&ws, NSWorkspaceSessionDidResignActiveNotification, SystemEvent::Lock);
+        observe(&ws, NSWorkspaceSessionDidBecomeActiveNotification, SystemEvent::Unlock);
     }
     // 잠금·해제·테마는 분산 알림(문서화된 이름은 없지만 오래 쓰여 온 시스템 알림)
     let dist = NSDistributedNotificationCenter::defaultCenter();
@@ -74,18 +85,21 @@ pub fn listen(cb: impl Fn(SystemEvent) + Send + Sync + 'static) -> bool {
     observe(&dist, &NSString::from_str("com.apple.screenIsUnlocked"), SystemEvent::Unlock);
     LAST_EMITTED_DARK.store(i8::from(system_is_dark()), Ordering::SeqCst);
     let theme_name = NSString::from_str("AppleInterfaceThemeChangedNotification");
+    let main_q = NSOperationQueue::mainQueue();
     let theme_block = RcBlock::new(move |_n: NonNull<NSNotification>| {
-        if !swap_changed(&LAST_EMITTED_DARK, system_is_dark()) {
-            return;
-        }
-        // OS 테마 전환 직후 메뉴바 외관 상태도 함께 동기화해 직후 중복 알림을 억제한다.
-        LAST_EMITTED_LIGHT.store(current_light_flag(), Ordering::SeqCst);
-        if let Some(cb) = CALLBACK.get() {
-            cb(SystemEvent::ThemeChange);
-        }
+        ffi_guard!("macos_theme_notification", (), {
+            if !swap_changed(&LAST_EMITTED_DARK, system_is_dark()) {
+                return;
+            }
+            // OS 테마 전환 직후 메뉴바 외관 상태도 함께 동기화해 직후 중복 알림을 억제한다.
+            LAST_EMITTED_LIGHT.store(current_light_flag(), Ordering::SeqCst);
+            if let Some(cb) = CALLBACK.get() {
+                cb(SystemEvent::ThemeChange);
+            }
+        });
     });
     // SAFETY: 블록은 'static이고 분산 알림 센터가 복사해 보관한다.
-    let theme_token = unsafe { dist.addObserverForName_object_queue_usingBlock(Some(&theme_name), None, None, &theme_block) };
+    let theme_token = unsafe { dist.addObserverForName_object_queue_usingBlock(Some(&theme_name), None, Some(&main_q), &theme_block) };
     std::mem::forget(theme_token);
     true
 }
@@ -229,5 +243,15 @@ mod tests {
         assert!(!super::swap_changed(&light, true));
         assert!(super::swap_changed(&light, false));
         assert!(!super::swap_changed(&dark, false));
+    }
+
+    #[test]
+    fn 사용자_전환_알림_상수가_비어있지_않다() {
+        use objc2_app_kit::{NSWorkspaceSessionDidBecomeActiveNotification, NSWorkspaceSessionDidResignActiveNotification};
+        let resign = unsafe { NSWorkspaceSessionDidResignActiveNotification };
+        let active = unsafe { NSWorkspaceSessionDidBecomeActiveNotification };
+        assert!(!resign.to_string().is_empty());
+        assert!(!active.to_string().is_empty());
+        assert_ne!(resign.to_string(), active.to_string());
     }
 }

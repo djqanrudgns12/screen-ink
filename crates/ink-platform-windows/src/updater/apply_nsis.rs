@@ -5,6 +5,10 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+pub fn sha256_file_io(path: &Path) -> io::Result<String> {
+    hash_file(path)
+}
+
 pub fn sha256_file(path: &Path) -> Result<String, String> {
     hash_file(path).map_err(|e| format!("설치 파일 읽기 실패: {e}"))
 }
@@ -29,13 +33,16 @@ fn hash_file(path: &Path) -> io::Result<String> {
     Ok(hex)
 }
 
+const MAX_STRIPPED_WIN_PATH: usize = 248;
+
 fn strip_unc_prefix(path: &Path) -> PathBuf {
     let raw = path.to_string_lossy();
     if let Some(stripped) = raw.strip_prefix(r"\\?\") {
-        PathBuf::from(stripped)
-    } else {
-        path.to_path_buf()
+        if !stripped.starts_with(r"UNC\") && stripped.encode_utf16().count() < MAX_STRIPPED_WIN_PATH {
+            return PathBuf::from(stripped);
+        }
     }
+    path.to_path_buf()
 }
 
 #[derive(Debug)]
@@ -75,4 +82,23 @@ pub fn launch_nsis_update(staged_path: &Path, expected_sha256: &str) -> Result<(
             _ => LaunchNsisError::Launch(e),
         })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 짧은_경로만_unc_접두어를_제거하고_긴_경로는_보존한다() {
+        let short = Path::new(r"\\?\C:\Users\demo\setup.exe");
+        assert_eq!(strip_unc_prefix(short), PathBuf::from(r"C:\Users\demo\setup.exe"));
+
+        let long_tail = "a".repeat(260);
+        let long_raw = format!(r"\\?\C:\{long_tail}\setup.exe");
+        let long_path = Path::new(&long_raw);
+        assert_eq!(strip_unc_prefix(long_path), long_path.to_path_buf());
+
+        let unc_share = Path::new(r"\\?\UNC\server\share\setup.exe");
+        assert_eq!(strip_unc_prefix(unc_share), unc_share.to_path_buf());
+    }
 }
