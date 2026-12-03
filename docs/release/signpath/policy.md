@@ -5,7 +5,7 @@
 **적용 대상**은 공식 저장소의 GitHub 호스팅 러너에서 빌드한 **Windows 직접 배포용 MSIX(`.msix`)** 및 **Windows NSIS 설치본(`.exe`)** 입니다. Microsoft Store용 MSIX의 배포 서명은 Microsoft Store에서 처리하며, macOS 빌드는 자체 서명(CI에서는 애드혹 서명)을 사용합니다.
 
 - **공식 개발자(Maintainer)**: **찰떡쌤** ([djqanrudgns12](https://github.com/djqanrudgns12)) · **스파크쌤**
-- **홈페이지 정책 주소**: [https://ink.ssamuniverse.com/code-signing/](https://ink.ssamuniverse.com/code-signing/)
+- **홈페이지 정책 주소**: [https://shookshok.link/code-signing/](https://shookshok.link/code-signing/)
 
 | 역할 (Role) | 책임 | 확정 구성원 |
 |---|---|---|
@@ -17,7 +17,7 @@
 
 공식 저장소의 검토된 릴리스 커밋에 대응하는 버전 태그(`v*`)만 서명 요청 대상으로 삼습니다. GitHub 호스팅 러너가 [release-msix.yml](../../../.github/workflows/release-msix.yml)로 해당 커밋을 빌드하고 포장 검사를 통과한 뒤 직접 배포용 산출물(`msix` · `nsis`)의 아티팩트 ID를 SignPath에 제출합니다. 승인자는 요청의 출처 저장소, 태그와 커밋, 워크플로 실행, 패키지 이름·버전·게시자가 릴리스와 일치하는지 대조하고 SignPath 대시보드에서 직접 수동 승인합니다. 등록한 승인자가 직접 승인한 결과만 공식 서명판으로 배포합니다.
 
-개인정보 처리와 운영체제 구성 요소의 동작은 프로젝트 개인정보 처리방침에서 안내합니다. [개인정보 처리방침](https://ink.ssamuniverse.com/privacy/)
+개인정보 처리와 운영체제 구성 요소의 동작은 프로젝트 개인정보 처리방침에서 안내합니다. [개인정보 처리방침](https://shookshok.link/privacy/)
 
 > *(추후 SignPath Foundation 재신청 승인 시 활성화할 예정 문구)* Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 
@@ -39,5 +39,5 @@ This Code Signing Policy governs official Windows release artifacts built from t
 | **Approver** | Verifies tag, commit, and GitHub Actions run provenance before manually approving each SignPath signing request | **찰떡쌤** ([`djqanrudgns12`](https://github.com/djqanrudgns12)) |
 
 - **Build & Signing Governance**: Only tagged releases (`v*`) built from verified commits on GitHub-hosted runners are submitted to SignPath (`artifact-configuration-slug`: `msix` and `nsis`). Every signing request requires explicit manual approval in SignPath by the designated Approver, protected with multi-factor authentication (2FA).
-- **Privacy Policy**: ShookShok collects no personal data; optional opt-out anonymous feature counters (daily ephemeral ID, IP-stripped via first-party proxy) are documented in [https://ink.ssamuniverse.com/privacy/](https://ink.ssamuniverse.com/privacy/).
+- **Privacy Policy**: ShookShok collects no personal data; optional opt-out anonymous feature counters (daily ephemeral ID, IP-stripped via first-party proxy) are documented in [https://shookshok.link/privacy/](https://shookshok.link/privacy/).
 - **Code Signing Credit (pending future reapplication approval)**: Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).

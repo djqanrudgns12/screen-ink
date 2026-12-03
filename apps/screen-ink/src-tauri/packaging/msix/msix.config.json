@@ -10,7 +10,7 @@
     "screen-ink.exe"
   ],
   "appInstallerFileName": "shookshok.appinstaller",
-  "appInstallerUri": "https://ink.ssamuniverse.com/shookshok.appinstaller",
+  "appInstallerUri": "https://shookshok.link/shookshok.appinstaller",
   "releaseBaseUrl": "https://github.com/djqanrudgns12/screen-ink/releases/download",
   "channels": {
     "store": {

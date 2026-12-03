@@ -19,7 +19,7 @@ pub fn is_store_package_family(name: &str) -> bool {
 pub const STARTUP_TASK_ID: &str = "ShookshokStartup";
 
 /// 직접 배포판 `.appinstaller` 고정 주소(D12 확정, 11-distribution §7.1·§10.2).
-pub const APPINSTALLER_URI: &str = "https://ink.ssamuniverse.com/shookshok.appinstaller";
+pub const APPINSTALLER_URI: &str = "https://shookshok.link/shookshok.appinstaller";
 
 /// 설치 경로(채널) — 패키지 여부와 서명·AppInstaller 존재 여부로 나눈다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
