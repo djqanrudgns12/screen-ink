@@ -702,6 +702,106 @@ struct Live {
 
 type InputFn = Arc<dyn Fn(ink_app::ZoomInput) + Send + Sync>;
 
+/// 프레임 도착·틱 박자 조율기(끌어오기 모델 순수 단위).
+/// 커밋 시점 동작을 고정하기 위해 현재는 프레임 도착 시 즉시 그리기를 예약한다.
+#[derive(Default)]
+struct PullRenderState {
+    has_frame: bool,
+    pending_frame: bool,
+    last_key: Option<(usize, f64, f64, f64, bool)>,
+    last_tick_ns: u64,
+    frame_period_ns: u64,
+}
+
+impl PullRenderState {
+    fn new(now_ns: u64, frame_period_ns: u64) -> Self {
+        Self {
+            has_frame: false,
+            pending_frame: false,
+            last_key: None,
+            last_tick_ns: now_ns,
+            frame_period_ns,
+        }
+    }
+
+    /// 스트림에서 새 프레임이 도착했을 때 즉시 폴백 그리기를 예약할지 결정한다.
+    fn on_stream_frame(&mut self, _now_ns: u64) -> bool {
+        self.has_frame = true;
+        self.pending_frame = true;
+        true
+    }
+
+    /// 메인 폴백이 프레임을 소비해 그렸는지 여부(프레임이 있었으면 그린다).
+    fn on_fallback_draw(
+        &mut self,
+        frame_id: usize,
+        ox: f64,
+        oy: f64,
+        scale: f64,
+        crisp_text: bool,
+    ) -> bool {
+        if !self.pending_frame {
+            return false;
+        }
+        self.pending_frame = false;
+        self.last_key = Some((frame_id, ox, oy, scale, crisp_text));
+        true
+    }
+
+    /// 틱에서 새 프레임 또는 뷰포트 변경이 있을 때만 그린다.
+    fn on_tick(
+        &mut self,
+        now_ns: u64,
+        frame_id: usize,
+        ox: f64,
+        oy: f64,
+        scale: f64,
+        crisp_text: bool,
+    ) -> bool {
+        self.last_tick_ns = now_ns;
+        let key = (frame_id, ox, oy, scale, crisp_text);
+        if !self.has_frame {
+            return false;
+        }
+        if !self.pending_frame && self.last_key == Some(key) {
+            return false;
+        }
+        self.pending_frame = false;
+        self.last_key = Some(key);
+        true
+    }
+}
+
+/// 패널 숨김 반영 대기 시간.
+/// 현재 단계에서는 주사율과 무관하게 34 ms 고정을 반환한다.
+fn wait_hidden_duration(_hz: f64) -> Duration {
+    Duration::from_millis(34)
+}
+
+/// 스트림 중지 오류 상태.
+/// 현재 단계에서는 오류를 기록하지 않고 항상 정상을 반환한다.
+struct StreamHealth {
+    _lost: AtomicBool,
+    _reason: Mutex<Option<String>>,
+}
+
+impl StreamHealth {
+    fn new() -> Self {
+        Self {
+            _lost: AtomicBool::new(false),
+            _reason: Mutex::new(None),
+        }
+    }
+
+    fn record_stopped(&self, _gen: &AtomicU64, _mine: u64, _code: Option<isize>) -> Option<String> {
+        None
+    }
+
+    fn check_ok(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 /// `Magnifier`(맥). `on_input`(휠 칸·트랙패드·클릭·Esc)은 가로채기 스레드에서 불린다(잠금 없이 메인 대기열로만 넘길 것).
 pub struct MacMagnifier {
     live: Option<Live>,
@@ -1137,7 +1237,7 @@ impl ink_app::Magnifier for MacMagnifier {
     fn wait_hidden(&mut self) {
         // 패널을 내린 것을 창 서버로 보내고 화면 갱신 한 번(60 Hz ≈ 17 ms)의 두 배를 기다린다
         CATransaction::flush();
-        std::thread::sleep(Duration::from_millis(34));
+        std::thread::sleep(wait_hidden_duration(60.0));
     }
 }
 
@@ -1261,5 +1361,94 @@ mod tests {
         // SAFETY: 테스트용 가짜 해제 함수.
         unsafe { fake_release(raw) };
         assert_eq!(DROPS.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn 패널_그리기는_틱당_최대_1회() {
+        let frame_ns = 16_666_667u64;
+        let mut state = PullRenderState::new(0, frame_ns);
+        let mut draws = 0u32;
+
+        // 한 틱 구간(8 ms~16 ms) 안에 스트림 프레임이 두 번 도착하고 틱이 도는 경우
+        if state.on_stream_frame(8_000_000) && state.on_fallback_draw(1, 10.0, 20.0, 2.0, true) {
+            draws += 1;
+        }
+        if state.on_stream_frame(14_000_000) && state.on_fallback_draw(2, 10.0, 20.0, 2.0, true) {
+            draws += 1;
+        }
+        if state.on_tick(16_000_000, 2, 12.0, 20.0, 2.0, true) {
+            draws += 1;
+        }
+        assert!(
+            draws <= 1,
+            "한 틱 주기 안에서 패널 그리기는 최대 1회여야 한다 (실제: {draws}회)"
+        );
+
+        // 다음 틱에서 새 프레임도 없고 뷰포트 변화도 없으면 0회
+        assert!(!state.on_tick(32_000_000, 2, 12.0, 20.0, 2.0, true));
+    }
+
+    #[test]
+    fn 틱이_2프레임_넘게_늦으면_폴백_그리기를_예약한다() {
+        let frame_ns = 8_333_333u64; // 120 Hz
+        let mut state = PullRenderState::new(100_000_000, frame_ns);
+        assert!(
+            !state.on_stream_frame(108_000_000),
+            "정상 틱 간격 안에서는 폴백 디스패치를 예약하지 않아야 한다"
+        );
+        assert!(
+            !state.on_stream_frame(116_000_000),
+            "2프레임 경계 안에서는 폴백 디스패치를 예약하지 않아야 한다"
+        );
+        assert!(
+            state.on_stream_frame(120_000_000),
+            "2프레임을 넘게 틱이 늦으면 폴백 디스패치를 예약해야 한다"
+        );
+    }
+
+    #[test]
+    fn 숨긴_패널이_없으면_wait_hidden은_기다리지_않는다() {
+        use ink_app::Magnifier;
+
+        let mut mag = MacMagnifier::new(|_| {});
+        let t0 = Instant::now();
+        mag.wait_hidden();
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(10),
+            "표시한 패널이 없으면 wait_hidden은 대기하지 않아야 한다 (실제: {elapsed:?})"
+        );
+    }
+
+    #[test]
+    fn wait_hidden_대기시간은_120hz에서_20ms_이하이다() {
+        assert!(
+            wait_hidden_duration(120.0) <= Duration::from_millis(20),
+            "120 Hz wait_hidden은 20 ms 이하여야 한다 (실제: {:?})",
+            wait_hidden_duration(120.0)
+        );
+        assert!(wait_hidden_duration(144.0) <= Duration::from_millis(20));
+        assert_eq!(wait_hidden_duration(60.0), Duration::from_millis(34));
+        assert_eq!(wait_hidden_duration(30.0), Duration::from_millis(34));
+        assert_eq!(wait_hidden_duration(0.0), Duration::from_millis(34));
+        assert_eq!(wait_hidden_duration(f64::NAN), Duration::from_millis(34));
+    }
+
+    #[test]
+    fn 스트림_중지_오류가_오면_update_frame이_오류를_돌려준다() {
+        let gen = AtomicU64::new(3);
+        let health = StreamHealth::new();
+        // 구세대 스트림 중지는 무시되어야 한다.
+        assert_eq!(health.record_stopped(&gen, 2, Some(-3801)), None);
+        assert!(health.check_ok().is_ok());
+
+        // 현재 세대 스트림이 오류로 멈추면 이후 검사에서 Err를 반환해야 한다.
+        let msg = health.record_stopped(&gen, 3, Some(-3801));
+        assert!(msg.is_some(), "현재 세대 스트림 오류는 기록되어야 한다");
+        let err = health.check_ok().unwrap_err();
+        assert!(
+            err.contains("-3801"),
+            "오류 코드가 메시지에 포함되어야 한다: {err}"
+        );
     }
 }
