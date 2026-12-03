@@ -562,6 +562,10 @@ impl SettingsStore for RecoveringStore {
         self.ctl.lock().unwrap().recovered.take()
     }
 
+    fn has_recovered(&self) -> bool {
+        self.ctl.lock().unwrap().recovered.is_some()
+    }
+
     fn location(&self) -> StoreLocation {
         StoreLocation { path: "memory://settings.json".into(), portable: false, read_only: self.ctl.lock().unwrap().recovering }
     }
@@ -855,4 +859,164 @@ fn 잠긴_동안_사용자가_직접_바꾼_키는_보류하지_않는다() {
     assert!(svc.update_setting("telemetry.enabled", &json!(!now)).ok);
     assert!(!svc.runtime_key_held("telemetry.enabled"), "사용자가 고른 값은 바로 OS에 반영한다");
     assert!(svc.runtime_key_held("general.autostart"), "안 바꾼 키는 계속 보류");
+}
+
+#[test]
+#[ignore = "롤백·재시도 보정 전 — 다음 커밋에서 켠다"]
+fn 단축키_실패_롤백은_다른_칸이_쓰는_키로_되돌리지_않는다() {
+    let mut r = Rig::new();
+    r.set_shortcut_now("region", "Ctrl+Alt+7");
+
+    // A: region을 옮기는 쓰기(나중에 실패) — 그사이 B: 비게 된 원래 키를 window가 가져간다(성공).
+    let base = r.gate.pause();
+    let (ack_a, rx_a) = ack_pair();
+    let SetShortcutStep::Pending(pa) = r.svc.begin_set_shortcut_with_ack("region", "Ctrl+Alt+8", ack_a) else {
+        panic!("A는 저장 대기여야 한다");
+    };
+    r.gate.wait_entered(base + 1);
+    let (ack_b, rx_b) = ack_pair();
+    let SetShortcutStep::Pending(pb) = r.svc.begin_set_shortcut_with_ack("window", "Ctrl+Alt+7", ack_b) else {
+        panic!("B는 저장 대기여야 한다");
+    };
+    r.gate.fail_next(1);
+    r.gate.resume();
+    let (res_a, res_b) = (recv(&rx_a), recv(&rx_b));
+    assert!(res_a.is_err() && res_b.is_ok());
+    let _ = r.svc.finish_set_shortcut(pa, res_a);
+    assert!(r.svc.finish_set_shortcut(pb, res_b).ok);
+
+    let region = r.svc.settings().shortcut("region").to_string();
+    let window = r.svc.settings().shortcut("window").to_string();
+    assert_ne!(region, window, "두 칸이 같은 키를 갖지 않는다");
+    assert_eq!(window, "Ctrl+Alt+7");
+    assert!(r.w.is_registered(&accel("Ctrl+Alt+7")));
+    r.assert_disk_matches_memory();
+
+    // 다음 실행: 같은 키 0, 등록 실패 0
+    let disk = r.w.saved();
+    let w2 = FakeWorld::new();
+    w2.store.0.lock().unwrap().file = disk;
+    let mut next = InkService::new(w2.ports(), Platform::Win, "0.1.0-test");
+    next.start();
+    let rows = next.state().shortcuts;
+    assert_eq!(rows.iter().filter(|row| row.status == RowStatus::Conflict).count(), 0, "다음 실행 충돌 0");
+}
+
+#[test]
+#[ignore = "롤백·재시도 보정 전 — 다음 커밋에서 켠다"]
+fn 중간_실패_기록은_다음_기록으로_이월된다() {
+    let mut r = Rig::new();
+    r.update_now("draw.width", json!(4));
+    r.svc.begin_settings_session();
+
+    // 4 → 5(실패) → 6(성공): 되돌리기 한 번에 실패 전 값 4로 간다.
+    let base = r.gate.pause();
+    let (ack_a, rx_a) = ack_pair();
+    let SettingUpdateStep::Pending(pa) = r.svc.begin_update_setting_with_ack("draw.width", &json!(5), ack_a) else {
+        panic!("A는 저장 대기여야 한다");
+    };
+    r.gate.wait_entered(base + 1);
+    let (ack_b, rx_b) = ack_pair();
+    let SettingUpdateStep::Pending(pb) = r.svc.begin_update_setting_with_ack("draw.width", &json!(6), ack_b) else {
+        panic!("B는 저장 대기여야 한다");
+    };
+    r.gate.fail_next(1);
+    r.gate.resume();
+    let (res_a, res_b) = (recv(&rx_a), recv(&rx_b));
+    assert!(res_a.is_err() && res_b.is_ok());
+    assert!(!r.svc.finish_update_setting(pa, res_a).ok);
+    assert!(r.svc.finish_update_setting(pb, res_b).ok);
+    assert_eq!(width(&r.svc), json!(6));
+
+    let (ack_u, rx_u) = ack_pair();
+    let u = match r.svc.begin_undo_with_ack(ack_u) {
+        UndoStep::Done(u) => *u,
+        UndoStep::Pending(p) => r.svc.finish_undo(p, recv(&rx_u)),
+    };
+    assert!(u.ok);
+    assert_eq!(width(&r.svc), json!(4), "저장된 적 없는 5가 아니라 실패 전 값 4로");
+    r.assert_disk_matches_memory();
+}
+
+#[test]
+#[ignore = "롤백·재시도 보정 전 — 다음 커밋에서 켠다"]
+fn 초기화_실패_복원은_실패한_기록을_되살리지_않는다() {
+    let mut r = Rig::new();
+    r.update_now("draw.width", json!(4));
+    r.svc.begin_settings_session();
+
+    // A(굵기 9) 쓰기가 멈춰 있는 동안 모두 처음으로(R)를 누르고, 둘 다 실패한다.
+    let base = r.gate.pause();
+    let (ack_a, rx_a) = ack_pair();
+    let SettingUpdateStep::Pending(pa) = r.svc.begin_update_setting_with_ack("draw.width", &json!(9), ack_a) else {
+        panic!("A는 저장 대기여야 한다");
+    };
+    r.gate.wait_entered(base + 1);
+    let (ack_r, rx_r) = ack_pair();
+    let ResetAllStep::Pending(pr) = r.svc.begin_reset_all_with_ack(ack_r) else {
+        panic!("R은 저장 대기여야 한다");
+    };
+    r.gate.fail_next(2);
+    r.gate.resume();
+    let (res_a, res_r) = (recv(&rx_a), recv(&rx_r));
+    assert!(res_a.is_err() && res_r.is_err());
+    let _ = r.svc.finish_update_setting(pa, res_a);
+    let _ = r.svc.finish_reset_all(pr, res_r);
+    assert_eq!(width(&r.svc), json!(4));
+
+    // 되돌리기 기록에 실패한 A가 되살아나 있으면 Ctrl+Z가 저장된 적 없는 값을 다룬다.
+    let (ack_u, rx_u) = ack_pair();
+    match r.svc.begin_undo_with_ack(ack_u) {
+        UndoStep::Done(u) => assert!(!u.ok, "되돌릴 기록이 없어야 한다"),
+        UndoStep::Pending(p) => {
+            let u = r.svc.finish_undo(p, recv(&rx_u));
+            panic!("실패한 기록이 되살아났다: {:?}", u.state.settings.get("draw.width"));
+        }
+    }
+    r.assert_disk_matches_memory();
+}
+
+#[test]
+#[ignore = "롤백·재시도 보정 전 — 다음 커밋에서 켠다"]
+fn 저장_대기_중_기록_상한을_줄이다_실패하면_범위기록을_잘라_두지_않는다() {
+    let mut disk = settings_file(json!({ "onboarding.state": "completed", "onboarding.done": true, "capture.historyMax": 20 }), json!({}));
+    let entry = |x: i32| json!({ "rect": { "x": x, "y": 0, "w": 10, "h": 10 }, "layout": "disk", "mode": "drag", "at": 1 });
+    disk["sections"]["history"] = json!({ "revision": 1, "data": { "entries": [entry(1), entry(2), entry(3)] } });
+    let mut r = Rig::with_disk(Some(disk));
+    assert_eq!(r.svc.state().history_count, 3);
+
+    // 상한 1로 줄이는 쓰기가 멈춰 있는 동안 캡처로 범위 기록이 하나 늘고, 그 쓰기는 실패한다.
+    let base = r.gate.pause();
+    let (ack, rx) = ack_pair();
+    let SettingUpdateStep::Pending(p) = r.svc.begin_update_setting_with_ack("capture.historyMax", &json!(1), ack) else {
+        panic!("저장 대기여야 한다");
+    };
+    r.gate.wait_entered(base + 1);
+    r.svc.on_hotkey("region");
+    r.svc.capture_input(ink_app::CaptureInput::Key {
+        key: "Enter".into(),
+        code: "Enter".into(),
+        ctrl: false,
+        shift: false,
+        alt: false,
+        meta: false,
+    });
+    r.gate.fail_next(1);
+    r.gate.resume();
+    assert!(!r.svc.finish_update_setting(p, recv(&rx)).ok);
+    assert_eq!(r.svc.settings().get("capture.historyMax"), Some(&json!(20)), "상한은 되돌아간다");
+    assert_eq!(r.svc.state().history_count, 4, "되돌아간 상한 기준으로 기록이 남아 있어야 한다");
+}
+
+#[test]
+#[ignore = "롤백·재시도 보정 전 — 다음 커밋에서 켠다"]
+fn 회복을_기다리는_동안은_유휴_틱이_돌지_않는다() {
+    let w = FakeWorld::new();
+    let (mut svc, ctl) = locked_start(&w, None);
+    assert_eq!(svc.next_tick_delay(), None, "회복을 기다리는 동안 주기 틱 0");
+    recover(&w, &ctl, settings_file(json!({ "onboarding.state": "completed", "onboarding.done": true }), json!({})));
+    assert_eq!(svc.next_tick_delay(), Some(Duration::ZERO), "다시 읽힌 파일이 있으면 바로 틱");
+    svc.tick_at(0);
+    assert!(!svc.is_readonly());
+    assert_eq!(svc.next_tick_delay(), None);
 }

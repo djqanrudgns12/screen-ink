@@ -522,3 +522,34 @@ fn 첫_설정_저장이_실패하면_창_위치_범위기록도_안_써서_다�
     let next = InkService::new(w.ports(), Platform::Win, "0.1.0-test");
     assert_eq!(next.startup_wizard_trigger(), ink_app::StartupWizardTrigger::FreshInstall, "다음 실행에 마법사가 뜬다");
 }
+
+#[cfg(unix)]
+#[test]
+fn 잠김_시작의_메인_대기는_0_6초_이내다() {
+    let dir = temp_dir("locked-start-wait");
+    let path = dir.join(ink_store::FILE_NAME);
+    fs::write(&path, br#"{"schemaVersion":3,"sections":{"settings":{"revision":1,"data":{"values":{},"shortcuts":{}}}}}"#).unwrap();
+    let mut perms = fs::metadata(&path).unwrap().permissions();
+    perms.set_mode(0o000);
+    fs::set_permissions(&path, perms).unwrap();
+    if fs::read(&path).is_ok() {
+        // 권한을 무시하는 환경(관리자 계정 등)에서는 잠김을 만들 수 없다.
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
+
+    let start = Instant::now();
+    let (worker, handle) = StoreWorker::new(Box::new(JsonFileStore::new(&dir, false)));
+    let w = FakeWorld::new();
+    let svc = InkService::new(w.ports_with_store(Box::new(worker)), Platform::Win, "0.1.0-test");
+    let took = start.elapsed();
+    assert!(svc.is_readonly());
+    eprintln!("locked start main wait: {took:?}");
+    assert!(took <= Duration::from_millis(600), "잠김 시작 메인 대기 {took:?}");
+    handle.flush_and_join();
+
+    let mut restore = fs::metadata(&path).unwrap().permissions();
+    restore.set_mode(0o644);
+    fs::set_permissions(&path, restore).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}

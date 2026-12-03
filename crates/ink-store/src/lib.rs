@@ -913,4 +913,25 @@ mod tests {
         assert!(v["sections"]["history"].is_object());
         let _ = fs::remove_dir_all(&d);
     }
+
+    #[test]
+    fn 시작_읽기_재시도는_한_층이고_0_6초_이내다() {
+        let d = temp_dir("read-retry-one-layer");
+        fs::write(d.join(FILE_NAME), br#"{"schemaVersion":3,"sections":{}}"#).unwrap();
+        let main = d.join(FILE_NAME);
+        let mut main_reads = 0usize;
+        let start = Instant::now();
+        let mut s = JsonFileStore::new(&d, false);
+        let loaded = s.load_with_reader(|p| {
+            if p == main.as_path() {
+                main_reads += 1;
+            }
+            Err(io_err())
+        });
+        let took = start.elapsed();
+        assert_eq!(loaded.outcome, LoadOutcome::IoError);
+        assert_eq!(main_reads, 1 + READ_IO_BACKOFF_MS.len(), "원본 읽기는 처음 한 번 + 물러서기 칸 수만큼");
+        assert!(took <= Duration::from_millis(600), "잠김 시작 대기 {took:?}");
+        let _ = fs::remove_dir_all(&d);
+    }
 }

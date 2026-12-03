@@ -591,6 +591,10 @@ pub trait SettingsStore: Send {
     fn take_recovered(&mut self) -> Option<Loaded> {
         None
     }
+    /// 다시 읽은 파일이 가져가기를 기다리는지(가져가지 않고 본다).
+    fn has_recovered(&self) -> bool {
+        false
+    }
     fn location(&self) -> StoreLocation;
     /// 지금까지 받은 쓰기가 디스크에 반영될 때까지 기다린다(동기 저장소는 이미 반영됐으므로 바로 `Ok`).
     /// 저장 워커는 시간 상한 안에 끝나지 않았거나 실패해 다시 쓰기를 기다리는 섹션이 있으면 오류를 돌려준다.
