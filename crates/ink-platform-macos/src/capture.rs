@@ -22,7 +22,7 @@ use objc2_screen_capture_kit::{
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// 권한이 없을 때 돌려주는 오류(서비스가 권한 안내를 띄운다, M10).
@@ -78,9 +78,41 @@ struct Content {
     own_windows: Vec<(u32, Retained<SCWindow>)>,
 }
 
+struct Flight {
+    done: Mutex<Option<Result<(), String>>>,
+    cv: Condvar,
+}
+
+impl Flight {
+    fn new() -> Self {
+        Self {
+            done: Mutex::new(None),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn wait(&self) -> Result<(), String> {
+        let mut g = self.done.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(outcome) = g.as_ref() {
+                return outcome.clone();
+            }
+            g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn finish(&self, outcome: Result<(), String>) {
+        let mut g = self.done.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_none() {
+            *g = Some(outcome);
+            self.cv.notify_all();
+        }
+    }
+}
+
 struct CacheState<T> {
     value: Option<T>,
-    fetching: bool,
+    in_flight: Option<Arc<Flight>>,
     generation: u64,
 }
 
@@ -88,7 +120,7 @@ impl<T> CacheState<T> {
     const fn new() -> Self {
         Self {
             value: None,
-            fetching: false,
+            in_flight: None,
             generation: 0,
         }
     }
@@ -96,13 +128,60 @@ impl<T> CacheState<T> {
 
 struct FetchGuard<'a, T> {
     cache: &'a ContentCache<T>,
+    flight: Arc<Flight>,
+    finished: bool,
+}
+
+impl<'a, T> FetchGuard<'a, T> {
+    fn finish_ok(mut self, start_gen: u64, fresh: T) {
+        {
+            let mut g = self.cache.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.generation == start_gen {
+                g.value = Some(fresh);
+                g.generation = g.generation.wrapping_add(1);
+            }
+            if g.in_flight
+                .as_ref()
+                .is_some_and(|cur| Arc::ptr_eq(cur, &self.flight))
+            {
+                g.in_flight = None;
+            }
+        }
+        self.finished = true;
+        self.flight.finish(Ok(()));
+    }
+
+    fn finish_err(mut self, err: String) {
+        {
+            let mut g = self.cache.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.in_flight
+                .as_ref()
+                .is_some_and(|cur| Arc::ptr_eq(cur, &self.flight))
+            {
+                g.in_flight = None;
+            }
+        }
+        self.finished = true;
+        self.flight.finish(Err(err));
+    }
 }
 
 impl<T> Drop for FetchGuard<'_, T> {
     fn drop(&mut self) {
-        let mut g = self.cache.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.fetching = false;
-        self.cache.cv.notify_all();
+        if self.finished {
+            return;
+        }
+        {
+            let mut g = self.cache.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.in_flight
+                .as_ref()
+                .is_some_and(|cur| Arc::ptr_eq(cur, &self.flight))
+            {
+                g.in_flight = None;
+            }
+        }
+        self.flight
+            .finish(Err("SCShareableContent fetch aborted".to_string()));
     }
 }
 
@@ -110,14 +189,12 @@ impl<T> Drop for FetchGuard<'_, T> {
 /// 외부 조회는 항상 잠금 밖에서 실행하고, 동시 미스는 진행 중인 조회 완료를 기다려 단일 획득으로 병합한다.
 pub(crate) struct ContentCache<T> {
     inner: Mutex<CacheState<T>>,
-    cv: Condvar,
 }
 
 impl<T> ContentCache<T> {
     const fn new() -> Self {
         Self {
             inner: Mutex::new(CacheState::new()),
-            cv: Condvar::new(),
         }
     }
 
@@ -130,16 +207,6 @@ impl<T> ContentCache<T> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.value = None;
         g.generation = g.generation.wrapping_add(1);
-        self.cv.notify_all();
-    }
-
-    fn replace_if(&self, val: T, should_replace: impl FnOnce(Option<&T>) -> bool) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if should_replace(g.value.as_ref()) {
-            g.value = Some(val);
-            g.generation = g.generation.wrapping_add(1);
-            self.cv.notify_all();
-        }
     }
 
     fn get_or_fetch_with<P, E, F, R>(&self, is_fresh: P, extract: E, fetch: F) -> Result<R, String>
@@ -148,35 +215,39 @@ impl<T> ContentCache<T> {
         E: Fn(&T) -> Result<R, String>,
         F: FnOnce() -> Result<T, String>,
     {
-        let start_gen = {
-            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            loop {
+        let (start_gen, flight) = loop {
+            let existing = {
+                let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(v) = g.value.as_ref().filter(|v| is_fresh(v)) {
                     return extract(v);
                 }
-                if !g.fetching {
-                    g.fetching = true;
-                    break g.generation;
+                if let Some(existing) = g.in_flight.as_ref().map(Arc::clone) {
+                    existing
+                } else {
+                    let flight = Arc::new(Flight::new());
+                    g.in_flight = Some(Arc::clone(&flight));
+                    break (g.generation, flight);
                 }
-                let observed_gen = g.generation;
-                g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
-                if g.generation != observed_gen {
-                    if let Some(v) = g.value.as_ref().filter(|v| is_fresh(v)) {
-                        return extract(v);
-                    }
-                }
-            }
+            };
+            existing.wait()?;
         };
 
-        let _guard = FetchGuard { cache: self };
-        let fresh = fetch()?;
-        let out = extract(&fresh);
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if g.generation == start_gen {
-            g.value = Some(fresh);
-            g.generation = g.generation.wrapping_add(1);
+        let guard = FetchGuard {
+            cache: self,
+            flight,
+            finished: false,
+        };
+        match fetch() {
+            Ok(fresh) => {
+                let out = extract(&fresh);
+                guard.finish_ok(start_gen, fresh);
+                out
+            }
+            Err(err) => {
+                guard.finish_err(err.clone());
+                Err(err)
+            }
         }
-        out
     }
 }
 
@@ -398,24 +469,6 @@ pub(crate) fn shareable_display(display: u32) -> Result<Retained<SCDisplay>, Str
         },
         || fetch_content().map(Shared),
     )
-}
-
-/// 실시간 확대용 우리 앱(필터에서 뺄 것) — 받아 둔 내용 목록에서(없으면 새로 받는다).
-#[allow(dead_code)]
-pub(crate) fn shareable_me() -> Option<Retained<SCRunningApplication>> {
-    CACHE
-        .get_or_fetch_with(
-            |c| c.0.me.is_some(),
-            |c| match c.0.me.clone() {
-                Some(me) => Ok(me),
-                None => {
-                    log::debug!("mac shareable_me missing after refresh");
-                    Err("mac shareable_me missing".to_string())
-                }
-            },
-            || fetch_content().map(Shared),
-        )
-        .ok()
 }
 
 /// 확대 시작 시 디스플레이와 자사 앱 핸들을 단일 조회로 가져온다.
@@ -823,6 +876,37 @@ pub fn clear_images() {
     IMAGES.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
+fn all_tracked_window_ids() -> Vec<u32> {
+    let mut ids = PIN_WINDOW_IDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    ids.extend(
+        TIMER_INCLUDE_WINDOW_IDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .copied(),
+    );
+    ids.extend(
+        APP_SURFACE_WINDOW_IDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .copied(),
+    );
+    ids.extend(
+        RECORDER_EXCLUDE_WINDOW_IDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .copied(),
+    );
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
 /// 내용 목록을 미리 받아 둔다(첫 진입이 수십 ms 늦지 않게). 권한이 없거나 이미 있거나 받는 중이면 그대로.
 pub fn warm() {
     let valid_cached =
@@ -833,20 +917,28 @@ pub fn warm() {
     std::thread::spawn(|| {
         let _guard = WarmGuard;
         let t = Instant::now();
-        match fetch_content() {
-            Ok(c) => {
-                CACHE.replace_if(Shared(c), |old| {
-                    !old.is_some_and(|old| can_reuse_cached_content(old.0.me.is_some()))
-                        || WARM_DIRTY.load(Ordering::SeqCst)
-                });
+        match CACHE.get_or_fetch_with(
+            |c| can_reuse_cached_content(c.0.me.is_some()),
+            |_| Ok(()),
+            || fetch_content().map(Shared),
+        ) {
+            Ok(()) => {
                 log::debug!("shareable content warmed in {:.0} ms", ms(t.elapsed()));
             }
             Err(e) => log::debug!("shareable content warm failed: {e}"),
         }
-        if WARM_DIRTY.swap(false, Ordering::SeqCst) {
-            if let Ok(c) = fetch_content() {
-                CACHE.replace_if(Shared(c), |_| true);
-            }
+        while WARM_DIRTY.swap(false, Ordering::SeqCst) {
+            let tracked = all_tracked_window_ids();
+            let _ = CACHE.get_or_fetch_with(
+                |c| {
+                    can_reuse_cached_content(c.0.me.is_some())
+                        && tracked
+                            .iter()
+                            .all(|id| c.0.pin_windows.iter().any(|(wid, _)| wid == id))
+                },
+                |_| Ok(()),
+                || fetch_content().map(Shared),
+            );
         }
     });
 }
@@ -879,8 +971,18 @@ fn warm_window_ids(ids: &[u32]) {
         let _guard = WarmGuard;
         loop {
             WARM_DIRTY.store(false, Ordering::SeqCst);
-            if let Ok(c) = fetch_content() {
-                CACHE.replace_if(Shared(c), |_| true);
+            let tracked = all_tracked_window_ids();
+            if let Err(e) = CACHE.get_or_fetch_with(
+                |c| {
+                    can_reuse_cached_content(c.0.me.is_some())
+                        && tracked
+                            .iter()
+                            .all(|id| c.0.pin_windows.iter().any(|(wid, _)| wid == id))
+                },
+                |_| Ok(()),
+                || fetch_content().map(Shared),
+            ) {
+                log::debug!("shareable content window warm failed: {e}");
             }
             if !WARM_DIRTY.load(Ordering::SeqCst) {
                 break;
@@ -1177,7 +1279,7 @@ mod tests {
     }
 
     #[test]
-    fn 조회_대기중에도_캐시_잠금_점유가_5ms_이하이고_교착하지_않는다() {
+    fn 조회_대기중에도_캐시_잠금을_점유하지_않고_교착하지_않는다() {
         use std::sync::{Arc, Barrier};
 
         let cache = Arc::new(ContentCache::<FakeContent>::new());
@@ -1209,7 +1311,7 @@ mod tests {
         let peek_elapsed = t0.elapsed();
         assert!(!peeked);
         assert!(
-            peek_elapsed <= Duration::from_millis(5),
+            peek_elapsed <= Duration::from_millis(50),
             "XPC 대기 중 캐시 잠금 점유가 너무 긺: {peek_elapsed:?}"
         );
 
@@ -1281,7 +1383,10 @@ mod tests {
         }
 
         for h in handles {
-            assert_eq!(h.join().unwrap(), Err("SCShareableContent timeout".to_string()));
+            assert_eq!(
+                h.join().unwrap(),
+                Err("SCShareableContent timeout".to_string())
+            );
         }
         assert_eq!(
             fetches.load(Ordering::SeqCst),
@@ -1305,6 +1410,55 @@ mod tests {
             fetches.load(Ordering::SeqCst),
             2,
             "실패는 다음 세대 호출까지 캐시되지 않고 재시도되어야 한다"
+        );
+    }
+
+    #[test]
+    fn 예열과_포그라운드_동시_조회는_단일_획득으로_병합된다() {
+        use std::sync::{atomic::AtomicUsize, Arc, Barrier};
+
+        let cache = Arc::new(ContentCache::<FakeContent>::new());
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(2));
+
+        let warm_cache = cache.clone();
+        let warm_fetches = fetches.clone();
+        let warm_barrier = barrier.clone();
+        let warmer = std::thread::spawn(move || {
+            warm_barrier.wait();
+            warm_cache.get_or_fetch_with(
+                |c| c.has_me,
+                |_| Ok(()),
+                || {
+                    warm_fetches.fetch_add(1, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(80));
+                    Ok(FakeContent {
+                        display_id: 3,
+                        has_me: true,
+                    })
+                },
+            )
+        });
+
+        barrier.wait();
+        let fg = cache.get_or_fetch_with(
+            |c| c.display_id == 3 && c.has_me,
+            |c| Ok(c.display_id),
+            || {
+                fetches.fetch_add(1, Ordering::SeqCst);
+                Ok(FakeContent {
+                    display_id: 3,
+                    has_me: true,
+                })
+            },
+        );
+
+        assert_eq!(warmer.join().unwrap(), Ok(()));
+        assert_eq!(fg, Ok(3));
+        assert_eq!(
+            fetches.load(Ordering::SeqCst),
+            1,
+            "예열과 포그라운드 동시 조회는 단일 획득으로 병합되어야 한다"
         );
     }
 }

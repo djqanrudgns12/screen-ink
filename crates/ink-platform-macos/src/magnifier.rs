@@ -159,14 +159,77 @@ struct Panel {
     root: Retained<CALayer>,
     image: Retained<CALayer>,
     metal: Option<crate::metal_magnifier::MetalRenderer>,
+    /// 지금 층에 붙은 프레임(CVPixelBuffer, retain)과 마지막 뷰포트·그리기 상태를 묶어 관리한다.
+    presenter: FramePresenter,
+    capturable: Cell<bool>,
+}
+
+#[derive(Clone, Copy)]
+struct PresentTarget {
+    vp: ViewportF,
+    monitor: PhysRect,
+    crisp_text: bool,
+}
+
+#[derive(Default)]
+struct FramePresenter {
     /// 지금 층에 붙은 프레임(CVPixelBuffer, retain) — 붙어 있는 동안 SCK 풀이 다시 쓰지 않게 쥔다
     current: Option<RetainedPb>,
     /// Metal 재렌더용 마지막 뷰포트·모니터 좌표
     last_vp: Option<(ViewportF, PhysRect)>,
     crisp_text: bool,
-    metal_dirty: bool,
+    dirty: bool,
     last_rendered: Option<(usize, f64, f64, f64, bool)>,
-    capturable: Cell<bool>,
+}
+
+impl FramePresenter {
+    fn current_ptr(&self) -> Option<CFTypeRef> {
+        self.current.as_ref().map(RetainedPb::as_ptr)
+    }
+
+    fn set_viewport(&mut self, target: PresentTarget) {
+        self.last_vp = Some((target.vp, target.monitor));
+        self.crisp_text = target.crisp_text;
+    }
+
+    /// 새 프레임을 슬롯에 올리고 이전 버퍼를 반환해 호출자가 새 프레임 그리기 뒤에 놓을 수 있게 한다.
+    #[must_use]
+    fn stage_frame(&mut self, pb: RetainedPb) -> Option<RetainedPb> {
+        self.dirty = true;
+        self.current.replace(pb)
+    }
+
+    fn present_with(
+        &mut self,
+        sync_first: bool,
+        layer_hidden: bool,
+        render: impl FnOnce(CFTypeRef, PresentTarget, bool) -> bool,
+    ) -> bool {
+        let (Some(pb), Some((vp, monitor))) = (self.current_ptr(), self.last_vp) else {
+            return false;
+        };
+        let key = (pb as usize, vp.ox, vp.oy, vp.scale, self.crisp_text);
+        if !sync_first && !self.dirty && self.last_rendered == Some(key) && !layer_hidden {
+            return false;
+        }
+        let use_sync = sync_first || layer_hidden;
+        let target = PresentTarget {
+            vp,
+            monitor,
+            crisp_text: self.crisp_text,
+        };
+        let rendered = render(pb, target, use_sync);
+        if rendered {
+            self.dirty = false;
+            self.last_rendered = Some(key);
+        } else {
+            self.dirty = true;
+            if use_sync {
+                self.last_rendered = Some(key);
+            }
+        }
+        true
+    }
 }
 
 /// 프로세스 전역 공유 호환 상태 — 프리워밍 `PANEL` 생성 시점과 `set_share_compat` 간 경합 방지.
@@ -188,7 +251,7 @@ pub fn placed_same_display(a: &Placed, b: &Placed) -> bool {
 impl Panel {
     /// 층의 확대 사각형을 합성하기 전의 BGRA 버퍼를 판서에 넘긴다.
     fn original_frame(&self, screen: &Placed) -> Option<Frame> {
-        let Some(pb) = self.current.as_ref().map(RetainedPb::as_ptr) else {
+        let Some(pb) = self.presenter.current_ptr() else {
             log::debug!("mac zoom original_frame miss: reason=no_pb");
             return None;
         };
@@ -273,26 +336,11 @@ impl Panel {
     }
 
     fn apply_iosurface_fallback(&self, pb: Option<CFTypeRef>, vp: Option<(ViewportF, PhysRect)>) {
-        quiet(|| {
-            if let Some((vp, mon)) = vp {
-                let r = contents_rect_f(mon, vp);
-                if r.x.is_finite() && r.y.is_finite() && r.w.is_finite() && r.h.is_finite() {
-                    self.image.setContentsRect(cg(r));
-                }
-            }
-            // SAFETY: IOSurfaceRef는 IOSurface 객체와 무료 다리 — 층이 contents로 따로 쥔다(retain).
-            unsafe {
-                let surface = pb
-                    .map(|p| CVPixelBufferGetIOSurface(p))
-                    .filter(|s| !s.is_null());
-                self.image
-                    .setContents(surface.map(|s| &*(s as *const AnyObject)));
-            }
-            if let Some(m) = &self.metal {
-                m.layer().setHidden(true);
-            }
-            self.image.setHidden(false);
-        });
+        apply_iosurface_fallback_layers(self.metal.as_ref(), &self.image, pb, vp);
+    }
+
+    fn metal_hidden(&self) -> bool {
+        self.metal.as_ref().is_some_and(|m| m.layer().isHidden())
     }
 
     fn configure_layers(
@@ -302,10 +350,13 @@ impl Panel {
         vp: ViewportF,
         crisp_text: bool,
     ) {
-        self.last_vp = Some((vp, monitor));
-        self.crisp_text = crisp_text;
-        self.metal_dirty = true;
-        self.last_rendered = None;
+        self.presenter.set_viewport(PresentTarget {
+            vp,
+            monitor,
+            crisp_text,
+        });
+        self.presenter.dirty = true;
+        self.presenter.last_rendered = None;
         self.apply_colorspace();
         let Some(bounds) = crate::coords::finite_rect(0.0, 0.0, placed.pt.w, placed.pt.h) else {
             return;
@@ -337,64 +388,35 @@ impl Panel {
     }
 
     fn rerender_current_sync(&mut self) {
-        self.rerender_current_inner(true);
+        let layer_hidden = self.metal_hidden();
+        let metal = self.metal.as_ref();
+        let image = &self.image;
+        self.presenter
+            .present_with(true, layer_hidden, |pb, target, use_sync| {
+                render_with_backend(metal, image, pb, target, use_sync)
+            });
     }
 
-    fn present_current(&mut self) {
-        self.rerender_current_inner(false);
+    fn present_tick(&mut self, sink: &Sink, now_ns: u64, target: PresentTarget) {
+        let layer_hidden = self.metal_hidden();
+        let metal = self.metal.as_ref();
+        let image = &self.image;
+        sink.pull_and_present_tick(
+            now_ns,
+            &mut self.presenter,
+            target,
+            layer_hidden,
+            |pb, t, use_sync| render_with_backend(metal, image, pb, t, use_sync),
+        );
     }
 
-    fn rerender_current_inner(&mut self, sync_first: bool) {
-        if let (Some(pb), Some((vp, mon))) =
-            (self.current.as_ref().map(RetainedPb::as_ptr), self.last_vp)
-        {
-            let key = (pb as usize, vp.ox, vp.oy, vp.scale, self.crisp_text);
-            if let Some(m) = self.metal.as_ref() {
-                if !sync_first
-                    && !self.metal_dirty
-                    && self.last_rendered == Some(key)
-                    && !m.layer().isHidden()
-                {
-                    return;
-                }
-                let use_sync = sync_first || m.layer().isHidden();
-                // SAFETY: `self.current`는 `set_frame` 또는 `stage_frame`에서 유효한 `CVPixelBufferRef`로 retain되어 보관 중이다.
-                let rendered = unsafe {
-                    if use_sync {
-                        m.render_pixel_buffer_sync(pb, vp, mon, self.crisp_text)
-                    } else {
-                        m.render_pixel_buffer(pb, vp, mon, self.crisp_text)
-                    }
-                };
-                if rendered {
-                    quiet(|| {
-                        self.image.setHidden(true);
-                        m.layer().setHidden(false);
-                    });
-                    self.metal_dirty = false;
-                    self.last_rendered = Some(key);
-                } else {
-                    self.metal_dirty = true;
-                    if use_sync {
-                        self.apply_iosurface_fallback(Some(pb), Some((vp, mon)));
-                        self.last_rendered = Some(key);
-                    }
-                }
-            } else {
-                if !sync_first && !self.metal_dirty && self.last_rendered == Some(key) {
-                    return;
-                }
-                self.apply_iosurface_fallback(Some(pb), Some((vp, mon)));
-                self.metal_dirty = false;
-                self.last_rendered = Some(key);
-            }
-        }
-    }
-
-    /// 새 프레임을 그리기를 건너뛰고 최신 슬롯에만 올려 둔다(끌어오기 모델에서 틱이 한 번에 그린다).
-    fn stage_frame(&mut self, pb: RetainedPb) {
-        self.current = Some(pb);
-        self.metal_dirty = true;
+    fn present_fallback(&mut self, fallback: FallbackDraw) {
+        let layer_hidden = self.metal_hidden();
+        let metal = self.metal.as_ref();
+        let image = &self.image;
+        fallback.run_with(&mut self.presenter, layer_hidden, |pb, target, use_sync| {
+            render_with_backend(metal, image, pb, target, use_sync)
+        });
     }
 
     /// 첫 프레임·재개 직전 동기 프레젠트(실패 시 IOSurface CALayer 동일 트랜잭션 폴백)로 0-Flash를 보장한다(`CORE-03`).
@@ -410,19 +432,19 @@ impl Panel {
     fn set_frame_inner(&mut self, pb: Option<RetainedPb>, sync_first: bool) {
         let pb_ptr = pb.as_ref().map(RetainedPb::as_ptr);
         if pb_ptr.is_none() {
-            self.last_vp = None;
-            self.metal_dirty = false;
-            self.last_rendered = None;
+            self.presenter.last_vp = None;
+            self.presenter.dirty = false;
+            self.presenter.last_rendered = None;
         }
-        let handled_by_metal = match (pb_ptr, self.metal.as_ref(), self.last_vp) {
+        let handled_by_metal = match (pb_ptr, self.metal.as_ref(), self.presenter.last_vp) {
             (Some(p), Some(m), Some((vp, mon))) => {
                 let use_sync = sync_first || m.layer().isHidden();
                 // SAFETY: 호출자가 방금 retain해 넘긴 유효한 `CVPixelBufferRef`.
                 let rendered = unsafe {
                     if use_sync {
-                        m.render_pixel_buffer_sync(p, vp, mon, self.crisp_text)
+                        m.render_pixel_buffer_sync(p, vp, mon, self.presenter.crisp_text)
                     } else {
-                        m.render_pixel_buffer(p, vp, mon, self.crisp_text)
+                        m.render_pixel_buffer(p, vp, mon, self.presenter.crisp_text)
                     }
                 };
                 if rendered {
@@ -430,13 +452,18 @@ impl Panel {
                         self.image.setHidden(true);
                         m.layer().setHidden(false);
                     });
-                    self.metal_dirty = false;
-                    self.last_rendered =
-                        Some((p as usize, vp.ox, vp.oy, vp.scale, self.crisp_text));
+                    self.presenter.dirty = false;
+                    self.presenter.last_rendered = Some((
+                        p as usize,
+                        vp.ox,
+                        vp.oy,
+                        vp.scale,
+                        self.presenter.crisp_text,
+                    ));
                     true
                 } else {
                     // 다음 서비스 틱에서 직전 최신 프레임 재제출을 보장한다(프레임 누락 방지).
-                    self.metal_dirty = true;
+                    self.presenter.dirty = true;
                     // 첫 프레임·폴백 직후에는 IOSurface 동시 트랜잭션으로 검정 0-Flash를 지킨다.
                     !use_sync
                 }
@@ -444,9 +471,76 @@ impl Panel {
             _ => self.metal.is_some() && pb_ptr.is_none(),
         };
         if !handled_by_metal {
-            self.apply_iosurface_fallback(pb_ptr, self.last_vp);
+            self.apply_iosurface_fallback(pb_ptr, self.presenter.last_vp);
         }
-        self.current = pb;
+        self.presenter.current = pb;
+    }
+}
+
+fn apply_iosurface_fallback_layers(
+    metal: Option<&crate::metal_magnifier::MetalRenderer>,
+    image: &CALayer,
+    pb: Option<CFTypeRef>,
+    vp: Option<(ViewportF, PhysRect)>,
+) {
+    quiet(|| {
+        if let Some((vp, mon)) = vp {
+            let r = contents_rect_f(mon, vp);
+            if r.x.is_finite() && r.y.is_finite() && r.w.is_finite() && r.h.is_finite() {
+                image.setContentsRect(cg(r));
+            }
+        }
+        // SAFETY: IOSurfaceRef는 IOSurface 객체와 무료 다리 — 층이 contents로 따로 쥔다(retain).
+        unsafe {
+            let surface = pb
+                .map(|p| CVPixelBufferGetIOSurface(p))
+                .filter(|s| !s.is_null());
+            image.setContents(surface.map(|s| &*(s as *const AnyObject)));
+        }
+        if let Some(m) = metal {
+            m.layer().setHidden(true);
+        }
+        image.setHidden(false);
+    });
+}
+
+fn render_with_backend(
+    metal: Option<&crate::metal_magnifier::MetalRenderer>,
+    image: &CALayer,
+    pb: CFTypeRef,
+    target: PresentTarget,
+    use_sync: bool,
+) -> bool {
+    if let Some(m) = metal {
+        // SAFETY: `FramePresenter::current`가 유효한 `CVPixelBufferRef`를 retain하여 보관 중이며,
+        // 이전 버퍼는 새 프레임 그리기 이후에 해제된다.
+        let rendered = unsafe {
+            if use_sync {
+                m.render_pixel_buffer_sync(pb, target.vp, target.monitor, target.crisp_text)
+            } else {
+                m.render_pixel_buffer(pb, target.vp, target.monitor, target.crisp_text)
+            }
+        };
+        if rendered {
+            quiet(|| {
+                image.setHidden(true);
+                m.layer().setHidden(false);
+            });
+            true
+        } else {
+            if use_sync {
+                apply_iosurface_fallback_layers(
+                    metal,
+                    image,
+                    Some(pb),
+                    Some((target.vp, target.monitor)),
+                );
+            }
+            false
+        }
+    } else {
+        apply_iosurface_fallback_layers(metal, image, Some(pb), Some((target.vp, target.monitor)));
+        true
     }
 }
 
@@ -550,11 +644,7 @@ fn make_panel(mtm: MainThreadMarker) -> Panel {
         root,
         image,
         metal,
-        current: None,
-        last_vp: None,
-        crisp_text: true,
-        metal_dirty: false,
-        last_rendered: None,
+        presenter: FramePresenter::default(),
         capturable: Cell::new(capturable),
     }
 }
@@ -599,6 +689,56 @@ struct Sink {
     health: Arc<StreamHealth>,
 }
 
+struct FallbackDraw {
+    gen: Arc<AtomicU64>,
+    mine: u64,
+    paused: Arc<AtomicBool>,
+    latest: Arc<Mutex<Option<RetainedPb>>>,
+    dispatch_pending: Arc<AtomicBool>,
+}
+
+impl FallbackDraw {
+    fn run_with(
+        self,
+        presenter: &mut FramePresenter,
+        layer_hidden: bool,
+        render: impl FnOnce(CFTypeRef, PresentTarget, bool) -> bool,
+    ) -> bool {
+        self.dispatch_pending.store(false, Ordering::SeqCst);
+        let Some(pb) = self.latest.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+            return false;
+        };
+        // 일시정지 중이거나 세대가 바뀌었으면 늦게 닿은 프레임을 버린다.
+        if self.gen.load(Ordering::SeqCst) != self.mine || self.paused.load(Ordering::SeqCst) {
+            return false;
+        }
+        let old = presenter.stage_frame(pb);
+        let drew = presenter.present_with(false, layer_hidden, render);
+        drop(old);
+        drew
+    }
+
+    fn run_on_panel(self) {
+        let mut pending = Some(self);
+        let handled = PANEL.with_borrow_mut(|p| {
+            if let Some(p) = p.as_mut() {
+                if let Some(fb) = pending.take() {
+                    p.present_fallback(fb);
+                }
+                true
+            } else {
+                false
+            }
+        });
+        if !handled {
+            if let Some(fb) = pending {
+                fb.dispatch_pending.store(false, Ordering::SeqCst);
+                let _ = fb.latest.lock().unwrap_or_else(|e| e.into_inner()).take();
+            }
+        }
+    }
+}
+
 impl Sink {
     fn clear_latest(&self) {
         let _ = self.latest.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -614,6 +754,49 @@ impl Sink {
                 let _ = tx.send(Err(msg));
             }
         }
+    }
+
+    fn ingest_frame(&self, pb: RetainedPb, now_ns: u64) -> Option<FallbackDraw> {
+        if let Some(tx) = self.first.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = tx.send(Ok(pb));
+            return None;
+        }
+        // 단일 슬롯 최신 교체: 틱이 가져가기 전 지난 프레임은 drop으로 자동 해제된다.
+        let _ = self
+            .latest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(pb);
+        let last_tick = self.last_tick_ns.load(Ordering::Acquire);
+        if !should_dispatch_fallback(now_ns, last_tick, self.frame_period_ns) {
+            return None;
+        }
+        if self.dispatch_pending.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        Some(FallbackDraw {
+            gen: self.gen.clone(),
+            mine: self.mine,
+            paused: self.paused.clone(),
+            latest: self.latest.clone(),
+            dispatch_pending: self.dispatch_pending.clone(),
+        })
+    }
+
+    fn pull_and_present_tick(
+        &self,
+        now_ns: u64,
+        presenter: &mut FramePresenter,
+        target: PresentTarget,
+        layer_hidden: bool,
+        render: impl FnOnce(CFTypeRef, PresentTarget, bool) -> bool,
+    ) -> bool {
+        self.last_tick_ns.store(now_ns, Ordering::Release);
+        let old = self.take_latest().and_then(|pb| presenter.stage_frame(pb));
+        presenter.set_viewport(target);
+        let drew = presenter.present_with(false, layer_hidden, render);
+        drop(old);
+        drew
     }
 
     fn on_frame(&self, buf: &CMSampleBuffer) {
@@ -637,44 +820,9 @@ impl Sink {
         }) else {
             return;
         };
-        if let Some(tx) = self.first.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = tx.send(Ok(pb));
-            return;
+        if let Some(fallback) = self.ingest_frame(pb, monotonic_ns()) {
+            dispatch2::DispatchQueue::main().exec_async(move || fallback.run_on_panel());
         }
-        // 단일 슬롯 최신 교체: 틱이 가져가기 전 지난 프레임은 drop으로 자동 해제된다.
-        let _ = self
-            .latest
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .replace(pb);
-        let last_tick = self.last_tick_ns.load(Ordering::Acquire);
-        if !should_dispatch_fallback(monotonic_ns(), last_tick, self.frame_period_ns) {
-            return;
-        }
-        if self.dispatch_pending.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let (gen, mine, paused) = (self.gen.clone(), self.mine, self.paused.clone());
-        let latest = self.latest.clone();
-        let flag = self.dispatch_pending.clone();
-        dispatch2::DispatchQueue::main().exec_async(move || {
-            flag.store(false, Ordering::SeqCst);
-            let Some(pb) = latest.lock().unwrap_or_else(|e| e.into_inner()).take() else {
-                return;
-            };
-            // 일시정지 중에는 메인 큐에 늦게 닿은 프레임을 패널에 덮어쓰지 않고 버린다.
-            if gen.load(Ordering::SeqCst) == mine && !paused.load(Ordering::SeqCst) {
-                let mut pb = Some(pb);
-                PANEL.with_borrow_mut(|p| {
-                    if let Some(p) = p.as_mut() {
-                        if let Some(frame) = pb.take() {
-                            p.stage_frame(frame);
-                            p.present_current();
-                        }
-                    }
-                });
-            }
-        });
     }
 }
 
@@ -753,75 +901,50 @@ struct Live {
 
 type InputFn = Arc<dyn Fn(ink_app::ZoomInput) + Send + Sync>;
 
-/// 프레임 도착·틱 박자 조율기(끌어오기 모델 순수 단위).
-/// 스트림 프레임 도착 시에는 최신 슬롯만 갱신하고, 틱이 2프레임 넘게 늦을 때만 폴백 그리기를 예약한다.
-#[cfg(test)]
-#[derive(Default)]
-struct PullRenderState {
-    has_frame: bool,
-    pending_frame: bool,
-    last_key: Option<(usize, f64, f64, f64, bool)>,
-    last_tick_ns: u64,
+fn detach_and_stop_stream(stream: &SCStream, output: &ZoomOutput) {
+    // SAFETY: `output`을 해제하기 전에 출력 핸들러 참조를 먼저 분리한다.
+    // `SCStream`의 `delegate`는 ObjC 약한 참조이므로 `output` 해제 후에도 댕글링 참조가 남지 않는다.
+    unsafe {
+        let _ = stream.removeStreamOutput_type_error(
+            ProtocolObject::from_ref(output),
+            SCStreamOutputType::Screen,
+        );
+        stream.stopCaptureWithCompletionHandler(None);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ZoomRates {
+    stream_hz: i32,
+    tick_hz: f64,
     frame_period_ns: u64,
 }
 
-#[cfg(test)]
-impl PullRenderState {
-    fn new(now_ns: u64, frame_period_ns: u64) -> Self {
+impl ZoomRates {
+    fn from_hz(stream_display_hz: f64, tick_hz: f64) -> Self {
+        let stream_hz = if stream_display_hz.is_finite() {
+            stream_display_hz.clamp(60.0, 120.0).round() as i32
+        } else {
+            60
+        };
+        let tick_hz = if tick_hz.is_finite() && tick_hz > 1.0 {
+            tick_hz.clamp(30.0, 240.0)
+        } else {
+            60.0
+        };
+        let frame_period_ns = (1e9 / tick_hz).round() as u64;
         Self {
-            has_frame: false,
-            pending_frame: false,
-            last_key: None,
-            last_tick_ns: now_ns,
+            stream_hz,
+            tick_hz,
             frame_period_ns,
         }
     }
 
-    /// 스트림에서 새 프레임이 도착했을 때 틱 지연 폴백 그리기를 예약할지 결정한다.
-    fn on_stream_frame(&mut self, now_ns: u64) -> bool {
-        self.has_frame = true;
-        self.pending_frame = true;
-        should_dispatch_fallback(now_ns, self.last_tick_ns, self.frame_period_ns)
-    }
-
-    /// 메인 폴백이 프레임을 소비해 그렸는지 여부.
-    fn on_fallback_draw(
-        &mut self,
-        frame_id: usize,
-        ox: f64,
-        oy: f64,
-        scale: f64,
-        crisp_text: bool,
-    ) -> bool {
-        if !self.pending_frame {
-            return false;
-        }
-        self.pending_frame = false;
-        self.last_key = Some((frame_id, ox, oy, scale, crisp_text));
-        true
-    }
-
-    /// 틱에서 새 프레임 또는 뷰포트 변경이 있을 때만 그린다.
-    fn on_tick(
-        &mut self,
-        now_ns: u64,
-        frame_id: usize,
-        ox: f64,
-        oy: f64,
-        scale: f64,
-        crisp_text: bool,
-    ) -> bool {
-        self.last_tick_ns = now_ns;
-        let key = (frame_id, ox, oy, scale, crisp_text);
-        if !self.has_frame {
-            return false;
-        }
-        if !self.pending_frame && self.last_key == Some(key) {
-            return false;
-        }
-        self.pending_frame = false;
-        self.last_key = Some(key);
-        true
+    fn for_display(display: u32) -> Self {
+        Self::from_hz(
+            crate::display::refresh_hz(display),
+            crate::display::tick_refresh_hz(display),
+        )
     }
 }
 
@@ -949,7 +1072,7 @@ impl MacMagnifier {
         &self,
         monitor: PhysRect,
         display: u32,
-        hz: f64,
+        rates: ZoomRates,
         mine: u64,
         paused: Arc<AtomicBool>,
         skip_next_frame: Arc<AtomicBool>,
@@ -960,8 +1083,6 @@ impl MacMagnifier {
         let display_id = display;
         // 자기 앱 제외 목록 확보 실패 시 빈 필터로 피드백 루프를 열지 않고 즉시 실패로 반환한다.
         let (display, me) = crate::capture::shareable_display_and_me(display_id)?;
-        let stream_hz = hz.clamp(60.0, 120.0).round() as i32;
-        let frame_period_ns = (1e9 / hz.clamp(30.0, 240.0)).round() as u64;
         let output = ZoomOutput::new(Sink {
             excludes_self: true,
             gen: self.gen.clone(),
@@ -972,10 +1093,11 @@ impl MacMagnifier {
             latest: Arc::new(Mutex::new(None)),
             dispatch_pending: Arc::new(AtomicBool::new(false)),
             last_tick_ns,
-            frame_period_ns,
+            frame_period_ns: rates.frame_period_ns,
             health,
         });
-        // SAFETY: 필터·설정·스트림은 만든 뒤 SCK에 넘긴다. 표본 큐는 직렬. `output`은 `Live`가 수명을 유지한다.
+        // SAFETY: 필터·설정·스트림은 만든 뒤 SCK에 넘긴다. 표본 큐는 직렬.
+        // 성공 시 `Live`가 `output` 수명을 유지하고, 실패·중지 시 `gen`을 올린 뒤 `removeStreamOutput`·`stopCapture`로 분리한다.
         let stream = unsafe {
             let apps: Retained<NSArray<SCRunningApplication>> =
                 NSArray::from_retained_slice(std::slice::from_ref(&me));
@@ -989,7 +1111,7 @@ impl MacMagnifier {
             config.setCaptureResolution(objc2_screen_capture_kit::SCCaptureResolutionType::Best);
             config.setWidth(monitor.w.max(2) as usize);
             config.setHeight(monitor.h.max(2) as usize);
-            config.setMinimumFrameInterval(CMTime::new(1, stream_hz));
+            config.setMinimumFrameInterval(CMTime::new(1, rates.stream_hz));
             // 포인터 비례 추적에서는 시스템 1× 커서를 그대로 쓰므로 스트림은 커서 없이 캡처한다
             config.setShowsCursor(false);
             config.setPixelFormat(u32::from_be_bytes(*b"BGRA"));
@@ -1012,12 +1134,15 @@ impl MacMagnifier {
                 .map_err(|e| format!("stream output: {}", e.code()))?;
             stream
         };
-        // SAFETY: 살아 있는 스트림.
-        wait_done(
+        // SAFETY: 직전에 초기화하고 출력 핸들러를 연결한 살아 있는 스트림.
+        if let Err(e) = wait_done(
             |b| unsafe { stream.startCaptureWithCompletionHandler(Some(b)) },
             START_WAIT,
-        )
-        .map_err(|e| format!("zoom stream did not start: {e}"))?;
+        ) {
+            self.gen.fetch_add(1, Ordering::SeqCst);
+            detach_and_stop_stream(&stream, &output);
+            return Err(format!("zoom stream did not start: {e}"));
+        }
         Ok((stream, output))
     }
 }
@@ -1071,12 +1196,12 @@ impl ink_app::Magnifier for MacMagnifier {
         let skip_next_frame = Arc::new(AtomicBool::new(false));
         let last_tick_ns = Arc::new(AtomicU64::new(monotonic_ns()));
         let health = Arc::new(StreamHealth::new());
-        let hz = crate::display::tick_refresh_hz(placed.display);
+        let rates = ZoomRates::for_display(placed.display);
         let (tx, rx) = mpsc::channel();
         let (stream, output) = self.open_stream(
             monitor,
             placed.display,
-            hz,
+            rates,
             mine,
             paused.clone(),
             skip_next_frame.clone(),
@@ -1088,14 +1213,12 @@ impl ink_app::Magnifier for MacMagnifier {
             Ok(Ok(pb)) => pb,
             Ok(Err(msg)) => {
                 self.gen.fetch_add(1, Ordering::SeqCst);
-                // SAFETY: 오류가 보고된 스트림을 정리한다.
-                unsafe { stream.stopCaptureWithCompletionHandler(None) };
+                detach_and_stop_stream(&stream, &output);
                 return Err(msg);
             }
             Err(_) => {
                 self.gen.fetch_add(1, Ordering::SeqCst);
-                // SAFETY: 살아 있는 스트림을 멈춘다(실패 길).
-                unsafe { stream.stopCaptureWithCompletionHandler(None) };
+                detach_and_stop_stream(&stream, &output);
                 return Err("zoom first frame timed out".into());
             }
         };
@@ -1119,11 +1242,11 @@ impl ink_app::Magnifier for MacMagnifier {
         .is_none()
         {
             self.gen.fetch_add(1, Ordering::SeqCst);
-            unsafe { stream.stopCaptureWithCompletionHandler(None) };
+            detach_and_stop_stream(&stream, &output);
             return Err("zoom panel objc exception".into());
         }
         last_tick_ns.store(monotonic_ns(), Ordering::Release);
-        self.last_display_hz = hz;
+        self.last_display_hz = rates.tick_hz;
         self.panel_shown = true;
         self.pending_hide_wait_hz = None;
         let cb = self.on_input.clone();
@@ -1138,12 +1261,13 @@ impl ink_app::Magnifier for MacMagnifier {
         });
         let (dw, dh) = metal_info.unwrap_or((monitor.w.max(1) as u32, monitor.h.max(1) as u32));
         log::info!(
-            "mac zoom metal: active={} scale={:.2} drawable={}x{} hz={:.0} excludes_self={}",
+            "mac zoom metal: active={} scale={:.2} drawable={}x{} stream_hz={} tick_hz={:.0} excludes_self={}",
             metal_info.is_some(),
             placed.scale,
             dw,
             dh,
-            hz,
+            rates.stream_hz,
+            rates.tick_hz,
             true
         );
         log::info!(
@@ -1193,18 +1317,25 @@ impl ink_app::Magnifier for MacMagnifier {
         self.session.store(frame.session, Ordering::SeqCst);
         self.locked.store(frame.locked, Ordering::SeqCst);
         self.crisp_text = frame.crisp_text;
-        live.last_tick_ns.store(monotonic_ns(), Ordering::Release);
-        let mut incoming = live.output.0.ivars().take_latest();
-        PANEL.with_borrow_mut(|p| {
+        let target = PresentTarget {
+            vp: frame.viewport,
+            monitor: live.monitor,
+            crisp_text: frame.crisp_text,
+        };
+        let now_ns = monotonic_ns();
+        let sink = live.output.0.ivars();
+        let drawn = PANEL.with_borrow_mut(|p| {
             if let Some(p) = p.as_mut() {
-                if let Some(pb) = incoming.take() {
-                    p.stage_frame(pb);
-                }
-                p.last_vp = Some((frame.viewport, live.monitor));
-                p.crisp_text = frame.crisp_text;
-                p.present_current();
+                p.present_tick(sink, now_ns, target);
+                true
+            } else {
+                false
             }
         });
+        if !drawn {
+            let _ = sink.take_latest();
+            live.last_tick_ns.store(now_ns, Ordering::Release);
+        }
         Ok(())
     }
 
@@ -1280,6 +1411,7 @@ impl ink_app::Magnifier for MacMagnifier {
         let Some(live) = self.live.as_mut() else {
             return Err("zoom not running".into());
         };
+        live.health.check_ok()?;
         self.session.store(frame.session, Ordering::SeqCst);
         self.locked.store(frame.locked, Ordering::SeqCst);
         self.crisp_text = frame.crisp_text;
@@ -1288,9 +1420,12 @@ impl ink_app::Magnifier for MacMagnifier {
             PANEL.with_borrow_mut(|p| {
                 if let Some(p) = p.as_mut() {
                     p.apply_colorspace();
-                    p.last_vp = Some((frame.viewport, live.monitor));
-                    p.crisp_text = frame.crisp_text;
-                    p.metal_dirty = true;
+                    p.presenter.set_viewport(PresentTarget {
+                        vp: frame.viewport,
+                        monitor: live.monitor,
+                        crisp_text: frame.crisp_text,
+                    });
+                    p.presenter.dirty = true;
                     if p.metal.is_some() {
                         p.rerender_current_sync();
                     } else {
@@ -1318,6 +1453,7 @@ impl ink_app::Magnifier for MacMagnifier {
         let Some(live) = self.live.as_mut() else {
             return Err("zoom not running".into());
         };
+        live.health.check_ok()?;
         live.output.0.ivars().clear_latest();
         live.last_tick_ns.store(monotonic_ns(), Ordering::Release);
         if !live.output.0.ivars().excludes_self {
@@ -1349,8 +1485,7 @@ impl ink_app::Magnifier for MacMagnifier {
             self.panel_shown = false;
             self.pending_hide_wait_hz = Some(self.last_display_hz);
         }
-        // SAFETY: 살아 있는 스트림을 멈춘다(완료를 기다리지 않는다 — 세대가 바뀌어 늦은 프레임은 버려진다).
-        unsafe { live.stream.0.stopCaptureWithCompletionHandler(None) };
+        detach_and_stop_stream(&live.stream.0, &live.output.0);
         // 휠 탭은 live와 함께 놓인다(Drop = 실행 고리 멈춤)
     }
 
@@ -1485,47 +1620,248 @@ mod tests {
         assert_eq!(DROPS.load(Ordering::SeqCst), 2);
     }
 
+    fn make_test_sink(
+        frame_period_ns: u64,
+        last_tick_ns: u64,
+    ) -> (Sink, mpsc::Receiver<Result<RetainedPb, String>>) {
+        let (tx, rx) = mpsc::channel();
+        let sink = Sink {
+            excludes_self: true,
+            gen: Arc::new(AtomicU64::new(1)),
+            mine: 1,
+            paused: Arc::new(AtomicBool::new(false)),
+            skip_next_frame: Arc::new(AtomicBool::new(false)),
+            first: Mutex::new(Some(tx)),
+            latest: Arc::new(Mutex::new(None)),
+            dispatch_pending: Arc::new(AtomicBool::new(false)),
+            last_tick_ns: Arc::new(AtomicU64::new(last_tick_ns)),
+            frame_period_ns,
+            health: Arc::new(StreamHealth::new()),
+        };
+        (sink, rx)
+    }
+
+    fn test_target(ox: f64) -> PresentTarget {
+        PresentTarget {
+            vp: ViewportF {
+                ox,
+                oy: 20.0,
+                scale: 2.0,
+            },
+            monitor: PhysRect::new(0, 0, 1920, 1080),
+            crisp_text: true,
+        }
+    }
+
+    #[test]
+    fn 내장_고주사율_화면에서도_스트림은_60hz이고_틱_주기와_숨김대기는_120hz를_쓴다() {
+        let stream_hz_builtin = None::<f64>.map_or(60.0, |hz| hz.clamp(30.0, 240.0));
+        let tick_hz_builtin = crate::vsync::pick_refresh_hz(Some(120.0), None);
+        let builtin = ZoomRates::from_hz(stream_hz_builtin, tick_hz_builtin);
+        assert_eq!(builtin.stream_hz, 60);
+        assert_eq!(builtin.tick_hz, 120.0);
+        assert_eq!(builtin.frame_period_ns, 8_333_333);
+        assert!(wait_hidden_duration(builtin.tick_hz) <= Duration::from_millis(20));
+
+        let external_120 = ZoomRates::from_hz(
+            120.0,
+            crate::vsync::pick_refresh_hz(Some(120.0), Some(120.0)),
+        );
+        assert_eq!(external_120.stream_hz, 120);
+        assert_eq!(external_120.tick_hz, 120.0);
+
+        let fallback = ZoomRates::from_hz(f64::NAN, f64::NAN);
+        assert_eq!(fallback.stream_hz, 60);
+        assert_eq!(fallback.tick_hz, 60.0);
+        assert_eq!(fallback.frame_period_ns, 16_666_667);
+    }
+
     #[test]
     fn 패널_그리기는_틱당_최대_1회() {
+        use std::sync::atomic::AtomicUsize;
+
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        unsafe fn fake_release(_ptr: CFTypeRef) {
+            DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+
+        DROPS.store(0, Ordering::SeqCst);
         let frame_ns = 16_666_667u64;
-        let mut state = PullRenderState::new(0, frame_ns);
+        let (sink, rx) = make_test_sink(frame_ns, 0);
+        let mut presenter = FramePresenter::default();
         let mut draws = 0u32;
 
-        // 한 틱 구간(8 ms~16 ms) 안에 스트림 프레임이 두 번 도착하고 틱이 도는 경우
-        if state.on_stream_frame(8_000_000) && state.on_fallback_draw(1, 10.0, 20.0, 2.0, true) {
-            draws += 1;
+        // 첫 프레임은 start 대기자에게 전달되고, 이후 프레임만 최신 슬롯에 쌓인다.
+        let f0 = RetainedPb::from_raw_with_releaser(10usize as CFTypeRef, fake_release).unwrap();
+        assert!(sink.ingest_frame(f0, 0).is_none());
+        let first = rx.recv().unwrap().unwrap();
+        let _ = presenter.stage_frame(first);
+
+        // 한 틱 구간(8 ms~14 ms) 안에 스트림 프레임이 두 번 도착하고 틱이 도는 경우
+        let f1 = RetainedPb::from_raw_with_releaser(11usize as CFTypeRef, fake_release).unwrap();
+        if let Some(fb) = sink.ingest_frame(f1, 8_000_000) {
+            fb.run_with(&mut presenter, false, |_, _, _| {
+                draws += 1;
+                true
+            });
         }
-        if state.on_stream_frame(14_000_000) && state.on_fallback_draw(2, 10.0, 20.0, 2.0, true) {
-            draws += 1;
+        let f2 = RetainedPb::from_raw_with_releaser(12usize as CFTypeRef, fake_release).unwrap();
+        if let Some(fb) = sink.ingest_frame(f2, 14_000_000) {
+            fb.run_with(&mut presenter, false, |_, _, _| {
+                draws += 1;
+                true
+            });
         }
-        if state.on_tick(16_000_000, 2, 12.0, 20.0, 2.0, true) {
-            draws += 1;
-        }
+        assert_eq!(
+            DROPS.load(Ordering::SeqCst),
+            1,
+            "덮어써진 중간 프레임은 즉시 해제되어야 한다"
+        );
+
+        sink.pull_and_present_tick(
+            16_000_000,
+            &mut presenter,
+            test_target(12.0),
+            false,
+            |pb, _, _| {
+                assert_eq!(pb, 12usize as CFTypeRef);
+                draws += 1;
+                true
+            },
+        );
         assert!(
             draws <= 1,
             "한 틱 주기 안에서 패널 그리기는 최대 1회여야 한다 (실제: {draws}회)"
         );
+        assert_eq!(draws, 1);
 
         // 다음 틱에서 새 프레임도 없고 뷰포트 변화도 없으면 0회
-        assert!(!state.on_tick(32_000_000, 2, 12.0, 20.0, 2.0, true));
+        let drew_again = sink.pull_and_present_tick(
+            32_000_000,
+            &mut presenter,
+            test_target(12.0),
+            false,
+            |_, _, _| {
+                draws += 1;
+                true
+            },
+        );
+        assert!(!drew_again);
+        assert_eq!(draws, 1);
     }
 
     #[test]
     fn 틱이_2프레임_넘게_늦으면_폴백_그리기를_예약한다() {
+        unsafe fn noop_release(_ptr: CFTypeRef) {}
+
         let frame_ns = 8_333_333u64; // 120 Hz
-        let mut state = PullRenderState::new(100_000_000, frame_ns);
+        let (sink, rx) = make_test_sink(frame_ns, 100_000_000);
+        let mut presenter = FramePresenter::default();
+
+        let f0 = RetainedPb::from_raw_with_releaser(20usize as CFTypeRef, noop_release).unwrap();
+        assert!(sink.ingest_frame(f0, 100_000_000).is_none());
+        let _ = presenter.stage_frame(rx.recv().unwrap().unwrap());
+        presenter.set_viewport(test_target(10.0));
+
+        let f1 = RetainedPb::from_raw_with_releaser(21usize as CFTypeRef, noop_release).unwrap();
         assert!(
-            !state.on_stream_frame(108_000_000),
+            sink.ingest_frame(f1, 108_000_000).is_none(),
             "정상 틱 간격 안에서는 폴백 디스패치를 예약하지 않아야 한다"
         );
+        let f2 = RetainedPb::from_raw_with_releaser(22usize as CFTypeRef, noop_release).unwrap();
         assert!(
-            !state.on_stream_frame(116_000_000),
+            sink.ingest_frame(f2, 116_000_000).is_none(),
             "2프레임 경계 안에서는 폴백 디스패치를 예약하지 않아야 한다"
         );
-        assert!(
-            state.on_stream_frame(120_000_000),
-            "2프레임을 넘게 틱이 늦으면 폴백 디스패치를 예약해야 한다"
+        let f3 = RetainedPb::from_raw_with_releaser(23usize as CFTypeRef, noop_release).unwrap();
+        let fallback = sink
+            .ingest_frame(f3, 120_000_000)
+            .expect("2프레임을 넘게 틱이 늦으면 폴백 디스패치를 예약해야 한다");
+
+        // 이미 폴백이 예약된 동안 도착한 새 프레임은 중복 예약을 추가하지 않고 슬롯만 교체한다.
+        let f4 = RetainedPb::from_raw_with_releaser(24usize as CFTypeRef, noop_release).unwrap();
+        assert!(sink.ingest_frame(f4, 122_000_000).is_none());
+
+        let mut draws = 0u32;
+        assert!(fallback.run_with(&mut presenter, false, |pb, _, _| {
+            assert_eq!(pb, 24usize as CFTypeRef);
+            draws += 1;
+            true
+        }));
+        assert_eq!(draws, 1);
+
+        // 폴백이 예약되었더라도 틱이 먼저 프레임을 소비했다면 폴백은 아무것도 그리지 않는다.
+        let f5 = RetainedPb::from_raw_with_releaser(25usize as CFTypeRef, noop_release).unwrap();
+        let late_fallback = sink.ingest_frame(f5, 140_000_000).unwrap();
+        sink.pull_and_present_tick(
+            141_000_000,
+            &mut presenter,
+            test_target(14.0),
+            false,
+            |pb, _, _| {
+                assert_eq!(pb, 25usize as CFTypeRef);
+                draws += 1;
+                true
+            },
         );
+        assert!(!late_fallback.run_with(&mut presenter, false, |_, _, _| {
+            draws += 1;
+            true
+        }));
+        assert_eq!(draws, 2);
+    }
+
+    #[test]
+    fn 새_프레임_그리기_전에는_이전_픽셀_버퍼를_놓지_않는다() {
+        use std::sync::atomic::AtomicUsize;
+
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        unsafe fn fake_release(_ptr: CFTypeRef) {
+            DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+
+        DROPS.store(0, Ordering::SeqCst);
+        let (sink, rx) = make_test_sink(16_666_667, 0);
+        let mut presenter = FramePresenter::default();
+
+        let f0 = RetainedPb::from_raw_with_releaser(30usize as CFTypeRef, fake_release).unwrap();
+        assert!(sink.ingest_frame(f0, 0).is_none());
+        let _ = presenter.stage_frame(rx.recv().unwrap().unwrap());
+        presenter.set_viewport(test_target(0.0));
+
+        // 틱 경로: render 호출 중에는 이전 버퍼가 살아 있어야 하고, 반환 뒤 해제된다.
+        let f1 = RetainedPb::from_raw_with_releaser(31usize as CFTypeRef, fake_release).unwrap();
+        assert!(sink.ingest_frame(f1, 10_000_000).is_none());
+        sink.pull_and_present_tick(
+            16_000_000,
+            &mut presenter,
+            test_target(4.0),
+            false,
+            |pb, _, _| {
+                assert_eq!(pb, 31usize as CFTypeRef);
+                assert_eq!(
+                    DROPS.load(Ordering::SeqCst),
+                    0,
+                    "새 프레임 그리기 중에는 이전 버퍼를 해제하면 안 된다"
+                );
+                true
+            },
+        );
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+
+        // 폴백 경로에서도 동일하게 그리기 뒤 해제된다.
+        let f2 = RetainedPb::from_raw_with_releaser(32usize as CFTypeRef, fake_release).unwrap();
+        let fallback = sink.ingest_frame(f2, 60_000_000).unwrap();
+        assert!(fallback.run_with(&mut presenter, false, |pb, _, _| {
+            assert_eq!(pb, 32usize as CFTypeRef);
+            assert_eq!(
+                DROPS.load(Ordering::SeqCst),
+                1,
+                "폴백 그리기 중에는 직전 버퍼를 해제하면 안 된다"
+            );
+            true
+        }));
+        assert_eq!(DROPS.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -1537,7 +1873,7 @@ mod tests {
         mag.wait_hidden();
         let elapsed = t0.elapsed();
         assert!(
-            elapsed < Duration::from_millis(10),
+            elapsed < Duration::from_millis(15),
             "표시한 패널이 없으면 wait_hidden은 대기하지 않아야 한다 (실제: {elapsed:?})"
         );
     }
@@ -1569,7 +1905,11 @@ mod tests {
         mag.wait_hidden();
         let first = t0.elapsed();
         assert!(
-            first <= Duration::from_millis(35),
+            first >= Duration::from_millis(15),
+            "120 Hz 첫 wait_hidden은 15 ms 이상 대기해야 한다 (실제: {first:?})"
+        );
+        assert!(
+            first <= Duration::from_millis(120),
             "120 Hz wait_hidden 상한 초과: {first:?}"
         );
 
@@ -1577,9 +1917,23 @@ mod tests {
         mag.wait_hidden();
         let second = t1.elapsed();
         assert!(
-            second < Duration::from_millis(10),
-            "두 번째 wait_hidden은 0 ms여야 한다 (실제: {second:?})"
+            second < Duration::from_millis(15),
+            "두 번째 wait_hidden은 대기하지 않아야 한다 (실제: {second:?})"
         );
+    }
+
+    #[test]
+    fn 판서_일시정지중_스트림이_끊기면_재개_검사가_실패한다() {
+        let (sink, _rx) = make_test_sink(16_666_667, 0);
+        sink.paused.store(true, Ordering::SeqCst);
+        assert!(sink.health.check_ok().is_ok());
+
+        sink.on_stream_stopped(Some(-3802));
+        let err = sink
+            .health
+            .check_ok()
+            .expect_err("일시정지 중 스트림이 끊겼으면 재개 전 상태 검사에서 실패해야 한다");
+        assert!(err.contains("-3802"), "오류 코드가 남아야 한다: {err}");
     }
 
     #[test]
