@@ -375,6 +375,50 @@ fn normalize_onboarding_from_disk(data: &Value, s: &mut Settings, platform: Plat
     }
 }
 
+/// 되돌리기 기록이 바꾼 키(값 경로·`shortcuts.<id>`)와 원래 값. `Whole`은 키를 특정하지 않는다.
+fn undo_prevs(entry: &Undo) -> Vec<(String, Value)> {
+    match entry {
+        Undo::Setting { path, prev } => vec![(path.clone(), prev.clone())],
+        Undo::Shortcut { id, prev } => vec![(shortcut_key(id), Value::String(prev.clone()))],
+        Undo::Batch(list) => list.iter().flat_map(undo_prevs).collect(),
+        Undo::Whole(_) => Vec::new(),
+    }
+}
+
+/// 기록이 키를 되돌리는지(`Whole`은 모든 키).
+fn undo_touches(entry: &Undo, key: &str) -> bool {
+    match entry {
+        Undo::Setting { path, .. } => path == key,
+        Undo::Shortcut { id, .. } => key.strip_prefix("shortcuts.") == Some(id.as_str()),
+        Undo::Batch(list) => list.iter().any(|e| undo_touches(e, key)),
+        Undo::Whole(_) => true,
+    }
+}
+
+/// 기록이 키를 되돌릴 때 갈 값을 바꾼다.
+fn set_undo_prev(entry: &mut Undo, key: &str, value: &Value) {
+    match entry {
+        Undo::Setting { path, prev } if path == key => *prev = value.clone(),
+        Undo::Shortcut { id, prev } if key.strip_prefix("shortcuts.") == Some(id.as_str()) => {
+            *prev = value.as_str().unwrap_or_default().to_string();
+        }
+        Undo::Batch(list) => {
+            for e in list.iter_mut() {
+                set_undo_prev(e, key, value);
+            }
+        }
+        Undo::Whole(prev) => match key.strip_prefix("shortcuts.") {
+            Some(id) => {
+                prev.shortcuts.insert(id.to_string(), value.as_str().unwrap_or_default().to_string());
+            }
+            None => {
+                prev.values.insert(key.to_string(), value.clone());
+            }
+        },
+        _ => {}
+    }
+}
+
 fn shortcut_key(id: &str) -> String {
     format!("shortcuts.{id}")
 }
@@ -1118,6 +1162,19 @@ impl InkService {
 
     /// 설정 파일이 잠겨 백업·처음 값으로 시작해, 아직 그 값을 OS(자동 실행·통계·자동 업데이트)에 반영하지 않는 중인지.
     /// 저장소가 원본을 다시 읽으면 풀린다.
+    /// 범위 기록을 자를 상한. 상한을 줄이는 저장이 아직 끝나지 않았으면(실패하면 되돌아간다) 마지막으로 디스크에
+    /// 저장된 값과 지금 값 가운데 큰 쪽을 쓴다 — 실패로 되돌아간 뒤 이미 잘린 기록을 되살릴 수 없으므로.
+    pub(crate) fn history_max_for_trim(&self) -> usize {
+        let now = self.settings.get("capture.historyMax").and_then(Value::as_u64).unwrap_or(20);
+        let durable = lock_durable(&self.durable)
+            .snapshots
+            .values()
+            .next_back()
+            .and_then(|s| s.get("capture.historyMax").and_then(Value::as_u64))
+            .unwrap_or(now);
+        now.max(durable) as usize
+    }
+
     pub fn runtime_effects_held(&self) -> bool {
         self.io_fallback_start
     }
@@ -3021,6 +3078,7 @@ impl InkService {
     pub fn begin_settings_session(&mut self) {
         self.poll_store_recovery();
         self.history.clear();
+        self.dropped_history.clear();
         self.offered.clear();
         self.refresh_environment();
         self.emit_state();
@@ -3370,7 +3428,11 @@ impl InkService {
             let prev = &pending.prev_settings;
             let restored = self.restore_failed_keys(&pending.changed, pending.rev, &|k| settings_key_value(prev, k));
             self.after_bulk_restore(&restored);
-            let newer = std::mem::replace(&mut self.history, pending.stashed_history);
+            let mut stashed = pending.stashed_history;
+            let dropped = std::mem::take(&mut self.dropped_history);
+            stashed.retain(|(rev, _)| !dropped.contains(rev));
+            self.dropped_history = dropped.into_iter().filter(|rev| !stashed.iter().any(|(r, _)| r == rev)).collect();
+            let newer = std::mem::replace(&mut self.history, stashed);
             for (rev, entry) in newer {
                 self.push_history(rev, entry);
             }
@@ -3531,7 +3593,11 @@ impl InkService {
             restored.push(key.clone());
         }
         if !shortcut_targets.is_empty() {
-            self.restore_shortcut_set(&shortcut_targets);
+            let kept = self.restore_shortcut_set(&shortcut_targets);
+            if !kept.is_empty() {
+                restored.retain(|k| !kept.iter().any(|id| k.strip_prefix("shortcuts.") == Some(id.as_str())));
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.settings.shortcutKeptOnConflict")));
+            }
         }
         if !restored.is_empty() {
             self.settings_revision += 1;
@@ -3544,10 +3610,23 @@ impl InkService {
     }
 
     /// 여러 단축키를 한꺼번에 되돌린다 — 바뀌는 칸의 등록을 먼저 모두 풀고 다시 등록해 맞바꾼 키도 서로 막지 않는다.
-    /// 이미 같은 키로 등록돼 있는 칸은 건드리지 않는다.
-    fn restore_shortcut_set(&mut self, targets: &[(String, String)]) {
+    /// 이미 같은 키로 등록돼 있는 칸은 건드리지 않는다. 되돌릴 키를 그사이 다른 칸(함께 되돌리는 칸 제외)이 쓰고 있으면
+    /// 되돌리지 않고 지금 값을 둔다 — 두 칸이 같은 키를 가지면 다음 실행에서 둘 다 등록에 실패한다. 그런 칸 목록을 돌려준다.
+    fn restore_shortcut_set(&mut self, targets: &[(String, String)]) -> Vec<String> {
+        let restoring: BTreeSet<&str> = targets.iter().map(|(id, _)| id.as_str()).collect();
+        let mut kept = Vec::new();
         let mut need = Vec::new();
         for (id, combo) in targets {
+            let taken = !combo.is_empty()
+                && self
+                    .settings
+                    .shortcuts
+                    .iter()
+                    .any(|(other, c)| other != id && !restoring.contains(other.as_str()) && c == combo);
+            if taken {
+                kept.push(id.clone());
+                continue;
+            }
             self.settings.shortcuts.insert(id.clone(), combo.clone());
             self.offered.remove(id);
             let want = if combo.is_empty() { None } else { to_accelerator(combo, self.platform) };
@@ -3562,6 +3641,7 @@ impl InkService {
         for (id, combo) in need {
             let _ = self.register_slot(&id, &combo);
         }
+        kept
     }
 
     /// 키 여러 개를 되돌린 뒤 메모리 효과(테두리·고정 스타일·확대·언어·기능 키)와 단축키 섬을 다시 맞춘다.
@@ -3589,7 +3669,13 @@ impl InkService {
     /// 다시 넣지 않게 표시해 둔다(M1).
     fn drop_history(&mut self, rev: u64) {
         if let Some(pos) = self.history.iter().position(|(r, _)| *r == rev) {
-            self.history.remove(pos);
+            let (_, dropped) = self.history.remove(pos);
+            // 실패한 변경이 바꾼 키의 원래 값을 같은 키의 다음 기록으로 넘긴다 — 그 기록을 되돌리면 실패 전 값으로 간다.
+            for (key, prev) in undo_prevs(&dropped) {
+                if let Some((_, later)) = self.history[pos..].iter_mut().find(|(_, e)| undo_touches(e, &key)) {
+                    set_undo_prev(later, &key, &prev);
+                }
+            }
         } else {
             self.dropped_history.insert(rev);
         }

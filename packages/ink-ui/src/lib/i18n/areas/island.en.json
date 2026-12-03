@@ -177,6 +177,7 @@
   "island.settings.shortcutsRestored": "Restored defaults",
   "island.settings.shortcutsRestoredPartial.one": "Defaults restored · 1 conflict",
   "island.settings.shortcutsRestoredPartial.other": "Defaults restored · {n} conflicts",
+  "island.settings.shortcutKeptOnConflict": "Couldn't save the shortcut · kept the current key because the previous one is now used by another action",
   "island.settings.storeRecovered": "Settings file readable again · saving resumed",
   "island.window.noActive": "No current window",
   "island.window.none": "No window to capture",

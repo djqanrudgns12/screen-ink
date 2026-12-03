@@ -583,7 +583,7 @@ fn m3_읽기_io_오류는_권한_없음과_다른_알림이고_원본이_다시_
     let notices = svc.state().notices;
     assert!(notices.contains(&tr(Lang::Ko, "store.notice.readIoError")), "{notices:?}");
     assert!(!notices.contains(&tr(Lang::Ko, "error.settings.readOnlyDir")), "권한 없음으로 알리지 않는다");
-    assert!(svc.next_tick_delay().is_some(), "회복을 살피는 틱이 돈다");
+    assert_eq!(svc.next_tick_delay(), None, "회복을 기다리는 동안은 주기 틱 없이 저장소가 깨운다");
 
     // 원본이 다시 읽힘
     let file = json!({
@@ -862,7 +862,6 @@ fn 잠긴_동안_사용자가_직접_바꾼_키는_보류하지_않는다() {
 }
 
 #[test]
-#[ignore = "롤백·재시도 보정 전 — 다음 커밋에서 켠다"]
 fn 단축키_실패_롤백은_다른_칸이_쓰는_키로_되돌리지_않는다() {
     let mut r = Rig::new();
     r.set_shortcut_now("region", "Ctrl+Alt+7");
@@ -903,7 +902,6 @@ fn 단축키_실패_롤백은_다른_칸이_쓰는_키로_되돌리지_않는다
 }
 
 #[test]
-#[ignore = "롤백·재시도 보정 전 — 다음 커밋에서 켠다"]
 fn 중간_실패_기록은_다음_기록으로_이월된다() {
     let mut r = Rig::new();
     r.update_now("draw.width", json!(4));
@@ -939,7 +937,6 @@ fn 중간_실패_기록은_다음_기록으로_이월된다() {
 }
 
 #[test]
-#[ignore = "롤백·재시도 보정 전 — 다음 커밋에서 켠다"]
 fn 초기화_실패_복원은_실패한_기록을_되살리지_않는다() {
     let mut r = Rig::new();
     r.update_now("draw.width", json!(4));
@@ -977,7 +974,6 @@ fn 초기화_실패_복원은_실패한_기록을_되살리지_않는다() {
 }
 
 #[test]
-#[ignore = "롤백·재시도 보정 전 — 다음 커밋에서 켠다"]
 fn 저장_대기_중_기록_상한을_줄이다_실패하면_범위기록을_잘라_두지_않는다() {
     let mut disk = settings_file(json!({ "onboarding.state": "completed", "onboarding.done": true, "capture.historyMax": 20 }), json!({}));
     let entry = |x: i32| json!({ "rect": { "x": x, "y": 0, "w": 10, "h": 10 }, "layout": "disk", "mode": "drag", "at": 1 });
@@ -1009,7 +1005,6 @@ fn 저장_대기_중_기록_상한을_줄이다_실패하면_범위기록을_잘
 }
 
 #[test]
-#[ignore = "롤백·재시도 보정 전 — 다음 커밋에서 켠다"]
 fn 회복을_기다리는_동안은_유휴_틱이_돌지_않는다() {
     let w = FakeWorld::new();
     let (mut svc, ctl) = locked_start(&w, None);

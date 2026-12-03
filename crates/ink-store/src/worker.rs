@@ -15,8 +15,13 @@ use std::time::{Duration, Instant};
 
 /// 실패한 섹션 쓰기를 다시 시도하는 간격(연속 실패마다 다음 칸, 마지막 칸에서 멈춤).
 const RETRY_BACKOFF_MS: [u64; 7] = [250, 500, 1_000, 2_000, 4_000, 8_000, 15_000];
-/// 시작 때 I/O 오류로 읽기 전용이 된 저장소를 백그라운드에서 다시 읽어 보는 간격.
-const RECOVER_EVERY: Duration = Duration::from_secs(3);
+/// 시작 때 I/O 오류로 읽기 전용이 된 저장소를 백그라운드에서 다시 읽어 보는 간격(실패할수록 물러서고 마지막 칸에서 멈춤).
+const RECOVER_BACKOFF_SECS: [u64; 5] = [3, 6, 12, 24, 60];
+
+/// `attempt`번째(0부터) 다시 읽기 전 기다릴 시간.
+pub(crate) fn recover_delay(attempt: usize) -> Duration {
+    Duration::from_secs(RECOVER_BACKOFF_SECS[attempt.min(RECOVER_BACKOFF_SECS.len() - 1)])
+}
 /// `flush()`가 줄에 쌓인 쓰기를 기다리는 최대 시간(창을 만들기 전 기록처럼 디스크에 먼저 있어야 하는 쓰기용).
 const FLUSH_WAIT: Duration = Duration::from_millis(500);
 
@@ -43,6 +48,8 @@ struct QueueInner {
     recover_at: Option<Instant>,
     /// 다시 읽기에 성공해 서비스가 가져가기를 기다리는 파일
     recovered: Option<Loaded>,
+    /// 지금까지 실패한 다시 읽기 횟수(물러서기 칸)
+    recover_step: usize,
 }
 
 impl QueueInner {
@@ -81,6 +88,8 @@ struct WorkerShared {
     /// 시작 읽기 I/O 오류로 읽기 전용이 되었고 아직 회복하지 못함
     recovering: AtomicBool,
     location: Mutex<StoreLocation>,
+    /// 다시 읽기에 성공하면 부르는 깨우기(서비스 틱을 돌린다)
+    recovered_waker: Mutex<Option<RecoveredWaker>>,
     worker_thread_id: Mutex<Option<ThreadId>>,
     join: Mutex<Option<JoinHandle<()>>>,
 }
@@ -116,6 +125,8 @@ impl Drop for PanicGuard {
         }
     }
 }
+
+type RecoveredWaker = Box<dyn Fn() + Send + Sync>;
 
 /// Tauri managed state 등으로 공유해 종료 시 `flush_and_join()`을 호출할 수 있는 핸들.
 #[derive(Clone)]
@@ -182,6 +193,11 @@ impl StoreHandle {
         if let Some(h) = handle {
             let _ = h.join();
         }
+    }
+
+    /// 다시 읽기에 성공했을 때 부를 깨우기를 단다(서비스가 주기 틱 없이 회복을 알게).
+    pub fn set_recovered_waker(&self, waker: impl Fn() + Send + Sync + 'static) {
+        *self.shared.recovered_waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(waker));
     }
 
     /// 아직 디스크에 반영하지 못한(실패 뒤 재시도 대기) 섹션이 있는지.
@@ -282,6 +298,7 @@ impl StoreWorker {
             read_only: AtomicBool::new(read_only),
             recovering: AtomicBool::new(false),
             location: Mutex::new(initial_loc),
+            recovered_waker: Mutex::new(None),
             worker_thread_id: Mutex::new(None),
             join: Mutex::new(None),
         });
@@ -303,7 +320,9 @@ impl StoreWorker {
                             let recovering = inner.recovering();
                             worker_shared.recovering.store(recovering, Ordering::Release);
                             if recovering {
-                                worker_shared.lock_queue().recover_at = Some(Instant::now() + RECOVER_EVERY);
+                                let mut q = worker_shared.lock_queue();
+                                q.recover_step = 0;
+                                q.recover_at = Some(Instant::now() + recover_delay(0));
                             }
                             let _ = tx.send(loaded);
                         }
@@ -340,8 +359,13 @@ impl StoreWorker {
                                 // 파일을 먼저 내려놓고 회복 표시를 끈다 — 서비스가 둘 사이를 보고 놓치지 않게.
                                 worker_shared.lock_queue().recovered = Some(loaded);
                                 worker_shared.recovering.store(false, Ordering::Release);
+                                if let Some(wake) = worker_shared.recovered_waker.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                                    wake();
+                                }
                             } else if inner.recovering() {
-                                worker_shared.lock_queue().recover_at = Some(Instant::now() + RECOVER_EVERY);
+                                let mut q = worker_shared.lock_queue();
+                                q.recover_step = q.recover_step.saturating_add(1);
+                                q.recover_at = Some(Instant::now() + recover_delay(q.recover_step));
                             } else {
                                 worker_shared.recovering.store(false, Ordering::Release);
                             }
@@ -490,6 +514,10 @@ impl SettingsStore for StoreWorker {
         self.shared.lock_queue().recovered.take()
     }
 
+    fn has_recovered(&self) -> bool {
+        self.shared.lock_queue().recovered.is_some()
+    }
+
     fn location(&self) -> StoreLocation {
         self.shared
             .location
@@ -596,6 +624,22 @@ mod tests {
             }),
             rx,
         )
+    }
+
+    #[test]
+    fn 회복_재읽기는_물러선다() {
+        let delays: Vec<u64> = (0..6).map(|n| recover_delay(n).as_secs()).collect();
+        assert_eq!(delays, vec![3, 6, 12, 24, 60, 60]);
+        // 잠긴 채 10분이 지나도 다시 읽기는 15회 이하
+        let (mut elapsed, mut reads) = (0u64, 0usize);
+        loop {
+            elapsed += recover_delay(reads).as_secs();
+            if elapsed > 600 {
+                break;
+            }
+            reads += 1;
+        }
+        assert!(reads <= 15, "10분 동안 다시 읽기 {reads}회");
     }
 
     #[test]

@@ -1060,6 +1060,13 @@ fn start_ticker<R: Runtime>(app: &AppHandle<R>) {
     use std::sync::{atomic::Ordering, mpsc, Arc};
     let (wake, rx) = mpsc::sync_channel(1);
     app.state::<Ink>().lock().set_tick_waker(wake.clone());
+    // 잠긴 설정 파일을 저장 워커가 다시 읽으면 틱을 깨워 회복을 반영한다(기다리는 동안은 주기 틱 없음).
+    if let Some(store) = app.try_state::<ink_store::StoreHandle>() {
+        let store_wake = wake.clone();
+        store.set_recovered_waker(move || {
+            let _ = store_wake.try_send(());
+        });
+    }
     let handle = app.clone();
     let _ = std::thread::Builder::new().name("shookshok-tick".into()).spawn(move || {
         let pending = Arc::new(AtomicBool::new(false));
