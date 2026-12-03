@@ -1183,3 +1183,51 @@ fn 회복_읽기의_손상_복구_안내를_버리지_않는다() {
     assert!(svc.state().notices.contains(&text), "알림 목록에 싣는다: {:?}", svc.state().notices);
     assert!(w.notifier.0.lock().unwrap().islands.iter().any(|e| e.text == text), "안내 섬으로도 알린다");
 }
+
+fn completed(values: Value) -> Value {
+    let mut v = values;
+    v["onboarding.state"] = json!("completed");
+    v["onboarding.done"] = json!(true);
+    settings_file(v, json!({}))
+}
+
+#[test]
+#[ignore = "명령 대상 키 기록 보정 전 — 다음 커밋에서 켠다"]
+fn 회복_때_잠긴_동안_한_모두_처음으로는_디스크_값보다_앞선다() {
+    let w = FakeWorld::new();
+    let default = ink_domain::settings::Settings::defaults(Platform::Win).get("draw.width").cloned().unwrap();
+    // 백업 굵기는 이미 처음 값, 디스크는 다른 값
+    let (mut svc, ctl) = locked_start(&w, Some(completed(json!({ "draw.width": default.clone() }))));
+    let _ = svc.reset_all();
+    recover(&w, &ctl, completed(json!({ "draw.width": 9 })));
+    svc.tick_at(0);
+    assert_eq!(width(&svc), default, "사용자가 고른 '모두 처음으로'가 이긴다");
+    assert_eq!(w.saved().unwrap()["sections"]["settings"]["data"]["values"]["draw.width"], default);
+}
+
+#[test]
+#[ignore = "명령 대상 키 기록 보정 전 — 다음 커밋에서 켠다"]
+fn 회복_때_잠긴_동안_한_가져오기는_디스크_값보다_앞선다() {
+    let w = FakeWorld::new();
+    let (mut svc, ctl) = locked_start(&w, Some(completed(json!({ "draw.width": 4 }))));
+    let import = json!({ "schemaVersion": 3, "app": "shookshok", "settings": { "values": { "draw.width": 4 }, "shortcuts": {} } });
+    assert!(svc.apply_import(&import).ok);
+    recover(&w, &ctl, completed(json!({ "draw.width": 9 })));
+    svc.tick_at(0);
+    assert_eq!(width(&svc), json!(4), "가져온 값이 이긴다(백업 값과 같아도)");
+    assert_eq!(w.saved().unwrap()["sections"]["settings"]["data"]["values"]["draw.width"], json!(4));
+}
+
+#[test]
+#[ignore = "명령 대상 키 기록 보정 전 — 다음 커밋에서 켠다"]
+fn 회복_때_잠긴_동안_한_f키_검증을_잃지_않는다() {
+    let w = FakeWorld::new();
+    let (mut svc, ctl) = locked_start(&w, Some(completed(json!({}))));
+    let _ = svc.mark_fkey_verified();
+    let verified = svc.settings().str("keyboard.fkeyVerified").to_string();
+    assert!(!verified.is_empty());
+    recover(&w, &ctl, completed(json!({ "draw.width": 9 })));
+    svc.tick_at(0);
+    assert_eq!(svc.settings().str("keyboard.fkeyVerified"), verified, "잠긴 동안 한 F키 확인이 남는다");
+    assert_eq!(svc.settings().get("draw.width"), Some(&json!(9)), "손대지 않은 키는 디스크 값");
+}
