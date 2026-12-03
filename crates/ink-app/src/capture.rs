@@ -591,7 +591,17 @@ impl PreparedRect {
 }
 
 /// 정지 프레임을 잠금 밖에서 렌더한 뒤 메인 루프에서 결과를 반영한다.
-pub type RectRenderJob = Box<dyn FnOnce() -> RectRenderCommit + Send>;
+pub struct RectRenderJob {
+    pub request_id: u64,
+    render: Box<dyn FnOnce() -> RectRenderCommit + Send>,
+}
+
+impl RectRenderJob {
+    pub fn render(self) -> RectRenderCommit {
+        (self.render)()
+    }
+}
+
 pub type RectRenderCommit = Box<dyn FnOnce(&mut InkService) + Send>;
 
 /// 작업 스레드는 바이트를 기록하고 메인 루프는 결과에 따른 상태 변경을 맡는다.
@@ -647,6 +657,7 @@ impl ClipboardJob {
 pub struct CaptureState {
     clipboard_writer: Option<ClipboardWriter>,
     rect_request: u64,
+    pending_rect: Option<u64>,
     /// 첫 입력 전에는 네이티브 커서로 웹뷰에 아직 전달되지 않은 이동을 확인한다.
     #[cfg(windows)]
     native_move_pending: bool,
@@ -1014,6 +1025,7 @@ impl InkService {
 
     /// 모드 끝: 색인·전처리·이미지를 버린다.
     pub(crate) fn end_selection(&mut self) {
+        self.cap.pending_rect = None;
         if let Some(line) = self.cap.probe.line() {
             log::info!("{line}");
         }
@@ -1382,6 +1394,10 @@ impl InkService {
                     summary.channel_events
                 );
             }
+            return;
+        }
+        // 이미 확정한 선택은 결과가 도착할 때까지 추가 오버레이 입력으로 바꾸지 않는다.
+        if self.cap.pending_rect.is_some() {
             return;
         }
         #[cfg(windows)]
@@ -2051,28 +2067,33 @@ impl InkService {
                 let Some(input) = self.rect_source(rect) else {
                     return;
                 };
-                let request = self.cap.rect_request;
-                let job: RectRenderJob = Box::new(move || {
-                    let prepared = PreparedRect::new(input.render(rect, None), false);
-                    Box::new(move |service| {
-                        if service.session() == Some(session)
-                            && service.cap.rect_request == request
-                            && !service.annotated()
-                        {
-                            service.finish_rendered_rect(
-                                rect,
-                                prepared,
-                                save,
-                                quick_policy,
-                                source,
-                                save_opts,
-                                None,
-                            );
-                        }
-                    })
-                });
+                self.cap.rect_request += 1;
+                let request_id = self.cap.rect_request;
+                self.cap.pending_rect = Some(request_id);
+                let job = RectRenderJob {
+                    request_id,
+                    render: Box::new(move || {
+                        let prepared = PreparedRect::new(input.render(rect, None), false);
+                        Box::new(move |service| {
+                            if service.session() == Some(session)
+                                && service.cap.pending_rect == Some(request_id)
+                            {
+                                service.cap.pending_rect = None;
+                                service.finish_rendered_rect(
+                                    rect,
+                                    prepared,
+                                    save,
+                                    quick_policy,
+                                    source,
+                                    save_opts,
+                                    None,
+                                );
+                            }
+                        })
+                    }),
+                };
                 if let Err(job) = self.ports.notifier.spawn_rect_render(job) {
-                    job()(self);
+                    job.render()(self);
                 }
                 return;
             }
@@ -2097,6 +2118,17 @@ impl InkService {
             save_opts,
             polygon,
         );
+    }
+
+    /// 종료하거나 다른 선택으로 넘어간 뒤 도착한 실패는 현재 캡처에 영향을 주지 않는다.
+    pub fn fail_rect_render(&mut self, request_id: u64) {
+        if self.cap.pending_rect == Some(request_id) {
+            self.end_capture();
+            self.island(IslandEvent::new(
+                IslandKind::Problem,
+                self.t("island.capture.screenError"),
+            ));
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4116,6 +4148,10 @@ impl InkService {
         if self.session() != Some(session) {
             return;
         }
+        if items > 0 {
+            // 결과에는 뒤늦게 도착한 주석이 없으므로 원본 렌더 요청을 폐기한다.
+            self.cap.pending_rect = None;
+        }
         let a = self.ensure_annot_session(session);
         if items == 0 {
             a.items.remove(&monitor);
@@ -4324,7 +4360,6 @@ impl InkService {
 
     fn commit_with_opts(&mut self, action: CommitAction, rect: PhysRect, save_opts: Option<SaveImageOverride>) {
         let Some(session) = self.session() else { return };
-        self.cap.rect_request += 1;
         // 판정 계측(R2-CAP-6): 숫자만 — 근거 종류 비트·가림 비율·고른 단계/사슬 길이(창 제목 없음)
         if let Some(m) = self.picked_metrics() {
             log::info!(

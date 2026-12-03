@@ -623,23 +623,20 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
     }
 
     fn capture_toast(&self, event: Option<&ink_app::CaptureToastEvent>) {
-        adapters::display_capture(&self.app, &event.cloned(), |app, event| match event {
-            Some(ev) => {
+        adapters::display_capture(&self.app, &event.cloned(), |app, event| {
+            if let Some(ev) = event {
                 if ev.can_draw {
                     release_capture_frame_later(app);
                 }
                 let target = resolve_capture_toast_placement(app, ev.monitor_id);
                 show_capture_toast(app, target, &ev.duration, ev.morphed, ev.id);
-                let _ = app.emit(EVT_CAPTURE_TOAST, Some(ev));
+            } else if let Some(st) = app.try_state::<CaptureToastState>() {
+                st.active_id.store(0, Ordering::SeqCst);
+                let generation = st.gen.fetch_add(1, Ordering::SeqCst) + 1;
+                st.paused.store(false, Ordering::SeqCst);
+                hide_capture_toast_at(app, generation, None);
             }
-            None => {
-                if let Some(st) = app.try_state::<CaptureToastState>() {
-                    st.active_id.store(0, Ordering::SeqCst);
-                    let generation = st.gen.fetch_add(1, Ordering::SeqCst) + 1;
-                    st.paused.store(false, Ordering::SeqCst);
-                    hide_capture_toast_at(app, generation, None);
-                }
-            }
+            let _ = app.emit(EVT_CAPTURE_TOAST, event);
         });
     }
 

@@ -695,7 +695,7 @@ struct RectRenders {
     next: Option<ink_app::capture::RectRenderJob>,
 }
 
-/// 빠른 재확정은 대기 요청 하나를 교체한다. 앞 결과까지 반영한 뒤 다음 큰 버퍼를 만든다.
+/// 새 캡처는 대기 요청 하나를 교체한다. 앞 결과까지 반영한 뒤 다음 큰 버퍼를 만든다.
 pub(crate) fn render_rect<R: Runtime>(app: &AppHandle<R>, job: ink_app::capture::RectRenderJob) {
     if app.try_state::<Mutex<RectRenders>>().is_none() {
         app.manage(Mutex::new(RectRenders::default()));
@@ -721,22 +721,34 @@ pub(crate) fn render_rect<R: Runtime>(app: &AppHandle<R>, job: ink_app::capture:
                 };
                 job
             };
-            match tauri::async_runtime::spawn_blocking(job).await {
-                Ok(commit) => {
-                    if let Err(e) = crate::export::on_main_thread(&app, move |h| {
-                        if let Some(ink) = h.try_state::<crate::Ink>() {
-                            commit_capture(|| commit(&mut ink.lock()));
-                        }
-                    })
-                    .await
-                    {
-                        log::error!("영역 렌더 결과 전달 실패: {e}");
-                    }
-                }
+            let request_id = job.request_id;
+            match tauri::async_runtime::spawn_blocking(move || job.render()).await {
+                Ok(commit) => match apply_rect_render(&app, commit).await {
+                    Ok(()) => continue,
+                    Err(e) => log::error!("영역 렌더 결과 전달 실패: {e}"),
+                },
                 Err(e) => log::error!("영역 렌더 실패: {e}"),
+            }
+            let fail = Box::new(move |service: &mut ink_app::InkService| {
+                service.fail_rect_render(request_id)
+            });
+            if let Err(e) = apply_rect_render(&app, fail).await {
+                log::error!("영역 렌더 실패 알림 전달 실패: {e}");
             }
         }
     });
+}
+
+async fn apply_rect_render<R: Runtime>(
+    app: &AppHandle<R>,
+    commit: ink_app::capture::RectRenderCommit,
+) -> Result<(), String> {
+    crate::export::on_main_thread(app, move |h| {
+        if let Some(ink) = h.try_state::<crate::Ink>() {
+            commit_capture(|| commit(&mut ink.lock()));
+        }
+    })
+    .await
 }
 
 type DisplayAction = Box<dyn FnOnce()>;
