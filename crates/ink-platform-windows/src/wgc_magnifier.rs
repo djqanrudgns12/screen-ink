@@ -668,9 +668,21 @@ fn find_hmonitor(target: PhysRect) -> Option<HMONITOR> {
 }
 
 pub use crate::magnifier::{
-    clamp_refresh_hz, refresh_period_from_hz, refresh_period_from_rational, swapchain_wait_budget_ms, RefreshSource, RefreshTiming,
-    REFRESH_MAX_HZ, REFRESH_MIN_HZ,
+    clamp_refresh_hz, refresh_period_from_hz, refresh_period_from_rational, swapchain_wait_budget_ms, RefreshCache, RefreshSource,
+    RefreshTiming, REFRESH_MAX_HZ, REFRESH_MIN_HZ,
 };
+
+static REFRESH_CACHE: RefreshCache = RefreshCache::new();
+
+/// 디스플레이 세대가 유지되는 동안 캐시된 모니터 정밀 주사 주기를 반환한다.
+pub fn cached_refresh_period(monitor: PhysRect) -> RefreshTiming {
+    REFRESH_CACHE.get_or_query(monitor, monitor_refresh_period)
+}
+
+/// 디스플레이 구성 변경이나 절전 복귀 시 주사율 캐시를 무효화한다.
+pub fn invalidate_refresh_cache() {
+    REFRESH_CACHE.invalidate();
+}
 
 fn wide_z_eq(a: &[u16], b: &[u16]) -> bool {
     let al = a.iter().position(|&c| c == 0).unwrap_or(a.len());
@@ -833,6 +845,7 @@ impl Drop for HostInitGuard {
             }
         }
         if let Some(hwnd) = self.hwnd.take() {
+            crate::events::record_capture_excluded(hwnd.0 as isize, false);
             unsafe {
                 let _ = DestroyWindow(hwnd);
             }
@@ -918,6 +931,7 @@ impl GpuPresenter {
 
         // 무한 거울 방지: 창을 보이기 전에 반드시 WDA_EXCLUDEFROMCAPTURE 검증
         unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) }.map_err(hr("WDA_EXCLUDEFROMCAPTURE failed"))?;
+        crate::events::record_capture_excluded(hwnd.0 as isize, true);
 
         let adapter_luid = adapter_luid_of_device(&device);
         let dxgi_dev: IDXGIDevice = device.cast().map_err(hr("IDXGIDevice"))?;
@@ -1278,6 +1292,7 @@ impl GpuPresenter {
                 self.waitable = HANDLE::default();
             }
             if !self.hwnd.is_invalid() && !self.hwnd.0.is_null() {
+                crate::events::record_capture_excluded(self.hwnd.0 as isize, false);
                 let _ = DestroyWindow(self.hwnd);
                 self.hwnd = HWND::default();
             }
@@ -2347,7 +2362,7 @@ fn run_wgc_session(
 
     let out_w = monitor.w.max(1) as u32;
     let out_h = monitor.h.max(1) as u32;
-    let swapchain_wait_ms = swapchain_wait_budget_ms(monitor_refresh_period(monitor).period);
+    let swapchain_wait_ms = swapchain_wait_budget_ms(cached_refresh_period(monitor).period);
     let t_present = Instant::now();
     if !presenter.wait_swapchain(swapchain_wait_ms) {
         presenter.hide();
@@ -2623,7 +2638,7 @@ fn run_dxgi_worker(
 
     let out_w = monitor.w.max(1) as u32;
     let out_h = monitor.h.max(1) as u32;
-    let swapchain_wait_ms = swapchain_wait_budget_ms(monitor_refresh_period(monitor).period);
+    let swapchain_wait_ms = swapchain_wait_budget_ms(cached_refresh_period(monitor).period);
     if !pipe.presenter.wait_swapchain(swapchain_wait_ms) {
         pipe.hide_and_close();
         let _ = init_tx.send(Err("dxgi swapchain wait timed out".into()));
@@ -3228,6 +3243,10 @@ impl Magnifier for WinZoomMagnifier {
 
     fn supports_click_draw(&self) -> bool {
         self.active == WinZoomBackend::None || self.hook.as_ref().is_some_and(MouseHook::alive)
+    }
+
+    fn refresh_display_profile(&mut self) {
+        invalidate_refresh_cache();
     }
 }
 

@@ -248,10 +248,21 @@ impl ForegroundWindow {
     }
 }
 
+static OWN_EXCLUDED: crate::magnifier::ExcludedWindowRegistry = crate::magnifier::ExcludedWindowRegistry::new();
+
+/// 직접 `SetWindowDisplayAffinity`를 다루는 모듈에서 캡처 제외 창 등록 상태를 동기화한다.
+pub fn record_capture_excluded(hwnd: isize, exclude: bool) {
+    OWN_EXCLUDED.record(hwnd, exclude);
+}
+
 /// 창을 화면 캡처·녹화에서 뺀다(Windows 10 2004+). 섬·팝오버·녹화 테두리·고정 테두리에 쓴다.
 pub fn exclude_from_capture(hwnd: isize, exclude: bool) -> bool {
     // SAFETY: 창 핸들 하나에 표시 속성만 바꾼다.
-    unsafe { SetWindowDisplayAffinity(hwnd as HWND, if exclude { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) != 0 }
+    let ok = unsafe { SetWindowDisplayAffinity(hwnd as HWND, if exclude { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) != 0 };
+    if ok {
+        OWN_EXCLUDED.record(hwnd, exclude);
+    }
+    ok
 }
 
 /// Phase 0 실측용 Win32 커서·히트 창 진단 표본(핫패스 외 진입/종료/1Hz 샘플링에만 사용).
@@ -320,8 +331,29 @@ pub fn cursor_probe() -> CursorProbe {
     }
 }
 
+fn is_own_excluded_window(hwnd: isize, my_pid: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowDisplayAffinity, GetWindowThreadProcessId, IsWindow};
+    if hwnd == 0 {
+        return false;
+    }
+    // SAFETY: 단일 창 핸들의 생존 여부·소유 PID·표시 제외 속성만 읽기 전용으로 확인한다.
+    unsafe {
+        let h = hwnd as HWND;
+        if IsWindow(h) == 0 {
+            return false;
+        }
+        let mut pid = 0u32;
+        let _ = GetWindowThreadProcessId(h, &mut pid);
+        if pid != my_pid {
+            return false;
+        }
+        let mut aff = WDA_NONE;
+        GetWindowDisplayAffinity(h, &mut aff) != 0 && aff != WDA_NONE
+    }
+}
+
 /// 현재 프로세스의 모든 최상위 창 중 `GetWindowDisplayAffinity != WDA_NONE`인 창(캡처 제외 창)을 OS 열거로 수집한다.
-#[cfg(any(test, debug_assertions))]
+#[cfg(test)]
 pub(crate) fn enum_own_capture_excluded_hwnds_via_os() -> Vec<isize> {
     use windows_sys::Win32::Foundation::BOOL;
     use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowDisplayAffinity, GetWindowThreadProcessId};
@@ -352,10 +384,11 @@ pub(crate) fn enum_own_capture_excluded_hwnds_via_os() -> Vec<isize> {
     ctx.out
 }
 
-/// 현재 프로세스의 모든 최상위 창 중 `GetWindowDisplayAffinity != WDA_NONE`인 창(캡처 제외 창)을 수집한다.
+/// 현재 프로세스의 캡처 제외 등록 창 중 지금도 유효한 핸들을 수집한다(외부 프로세스 창 열거 0회).
 /// `WC_MAGNIFIER`가 WDA 우회 확대를 하지 않도록 `MagSetWindowFilterList` 동적 제외 목록에 넣는다.
 pub fn own_capture_excluded_hwnds() -> Vec<isize> {
-    enum_own_capture_excluded_hwnds_via_os()
+    let me = std::process::id();
+    OWN_EXCLUDED.snapshot_verified(|h| is_own_excluded_window(h, me))
 }
 
 /// 핀 창을 Alt+Tab 전환 목록에서 제외한다(`WS_EX_TOOLWINDOW`, macOS `IgnoresCycle` 대칭).

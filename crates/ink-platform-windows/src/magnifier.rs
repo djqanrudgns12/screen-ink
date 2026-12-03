@@ -500,8 +500,30 @@ impl RefreshCache {
     where
         F: FnOnce(PhysRect) -> RefreshTiming,
     {
-        let _ = &self.state;
-        query(monitor)
+        let gen_before = self.gen.load(StdOrdering::Acquire);
+        {
+            let g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if g.gen == gen_before {
+                if let Some(&(_, timing)) = g.entries.iter().find(|(m, _)| *m == monitor) {
+                    return timing;
+                }
+            }
+        }
+        let timing = query(monitor);
+        let gen_after = self.gen.load(StdOrdering::Acquire);
+        if gen_after == gen_before {
+            let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if g.gen != gen_before {
+                g.entries.clear();
+                g.gen = gen_before;
+            }
+            if let Some(slot) = g.entries.iter_mut().find(|(m, _)| *m == monitor) {
+                slot.1 = timing;
+            } else {
+                g.entries.push((monitor, timing));
+            }
+        }
+        timing
     }
 }
 
@@ -551,14 +573,26 @@ impl ExcludedWindowRegistry {
         self.snapshot_verified_with_probe(is_valid_excluded, || {})
     }
 
-    pub fn snapshot_verified_with_probe<F, E>(&self, mut is_valid_excluded: F, mut on_external_enum: E) -> Vec<isize>
+    pub fn snapshot_verified_with_probe<F, E>(&self, mut is_valid_excluded: F, _on_external_enum: E) -> Vec<isize>
     where
         F: FnMut(isize) -> bool,
         E: FnMut(),
     {
-        on_external_enum();
-        let snapshot = self.hwnds.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        snapshot.into_iter().filter(|&h| is_valid_excluded(h)).collect()
+        let candidates = self.hwnds.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut valid = Vec::with_capacity(candidates.len());
+        let mut stale = Vec::new();
+        for h in candidates {
+            if is_valid_excluded(h) {
+                valid.push(h);
+            } else {
+                stale.push(h);
+            }
+        }
+        if !stale.is_empty() {
+            let mut g = self.hwnds.lock().unwrap_or_else(|e| e.into_inner());
+            g.retain(|h| !stale.contains(h));
+        }
+        valid
     }
 }
 
@@ -1001,6 +1035,7 @@ struct Shared {
     latest: Mutex<Latest>,
     cmds: Mutex<VecDeque<Cmd>>,
     link: CmdLinkState,
+    last_period_ns: AtomicU64,
     /// 보이는 중 멈춤 감시가 숨김 — 서비스가 확대를 끝내야 한다
     lost: AtomicBool,
     /// 돋보기 스레드가 끝남(초기화 실패 포함) — 다음 시작 때 다시 만든다
@@ -1016,6 +1051,10 @@ struct Shared {
 impl Shared {
     fn latest(&self) -> Latest {
         *self.latest.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn last_period(&self) -> Duration {
+        Duration::from_nanos(self.last_period_ns.load(Ordering::Acquire).max(1))
     }
 
     fn set_latest(&self, source: PhysRect, scale: f64) {
@@ -1221,7 +1260,6 @@ pub struct WinMagnifier {
     filter_applied: bool,
     last_monitor: Option<PhysRect>,
     settle: HideSettleState,
-    last_period: Duration,
     hook_recreate_tried: bool,
 }
 
@@ -1245,7 +1283,6 @@ impl WinMagnifier {
             filter_applied: false,
             last_monitor: None,
             settle: HideSettleState::new(),
-            last_period: DEFAULT_REFRESH_PERIOD,
             hook_recreate_tried: false,
         }
     }
@@ -1264,7 +1301,6 @@ impl WinMagnifier {
             filter_applied: false,
             last_monitor: None,
             settle: HideSettleState::new(),
-            last_period: DEFAULT_REFRESH_PERIOD,
             hook_recreate_tried: false,
         }
     }
@@ -1282,6 +1318,7 @@ impl WinMagnifier {
             }),
             cmds: Mutex::new(VecDeque::new()),
             link: CmdLinkState::new(),
+            last_period_ns: AtomicU64::new(DEFAULT_REFRESH_PERIOD.as_nanos() as u64),
             lost: AtomicBool::new(false),
             dead: AtomicBool::new(false),
             cancel: AtomicBool::new(false),
@@ -1362,7 +1399,7 @@ impl WinMagnifier {
         if !self.showing {
             return Err("magnifier not showing".into());
         }
-        let budget = frame_cmd_budget(self.last_period);
+        let budget = frame_cmd_budget(shared.last_period());
         match shared
             .link
             .call_sync(budget, |seq, tx| Self::send(&shared, hwnd, Cmd::Freeze { seq, exclude, reply: tx }))
@@ -1398,7 +1435,7 @@ impl WinMagnifier {
                 .send_async(|seq| Self::send(&shared, hwnd, Cmd::SetExcludeAffinity { seq, exclude: false, reply: None }));
             return;
         }
-        let budget = frame_cmd_budget(self.last_period);
+        let budget = frame_cmd_budget(shared.last_period());
         let _ = shared.link.call_sync(budget, |seq, tx| {
             Self::send(&shared, hwnd, Cmd::SetExcludeAffinity { seq, exclude: true, reply: Some(tx) })
         });
@@ -1554,7 +1591,7 @@ impl ink_app::Magnifier for WinMagnifier {
         }
         if self.showing || self.paused_visible {
             if let Some((shared, hwnd)) = self.host.as_ref().and_then(|h| h.hwnd.map(|w| (h.shared.clone(), w))) {
-                let budget = frame_cmd_budget(self.last_period);
+                let budget = frame_cmd_budget(shared.last_period());
                 match shared.link.call_sync(budget, |seq, tx| {
                     Self::send(&shared, hwnd, Cmd::Hide { seq, settle: true, reply: Some(tx) })
                 }) {
@@ -1679,7 +1716,7 @@ impl ink_app::Magnifier for WinMagnifier {
             return;
         }
         let Some((shared, hwnd)) = self.host.as_ref().and_then(|h| h.hwnd.map(|w| (h.shared.clone(), w))) else { return };
-        let budget = frame_cmd_budget(self.last_period);
+        let budget = frame_cmd_budget(shared.last_period());
         if shared
             .link
             .call_sync(budget, |seq, tx| Self::send(&shared, hwnd, Cmd::Settle { seq, reply: tx }))
@@ -2286,7 +2323,10 @@ unsafe fn handle(shared: &Shared, host: HWND, mag: HWND, msg: &MSG, showing: &mu
                         let ok = r.is_ok();
                         let _ = reply.send(r);
                         if ok {
-                            let period = crate::wgc_magnifier::monitor_refresh_period(monitor).period;
+                            let period = crate::wgc_magnifier::cached_refresh_period(monitor).period;
+                            shared
+                                .last_period_ns
+                                .store(period.as_nanos().min(u64::MAX as u128) as u64, Ordering::Release);
                             if let Some(s) = showing.as_mut() {
                                 s.pacer.set_period(period);
                             }

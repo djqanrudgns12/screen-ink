@@ -340,17 +340,16 @@ mod win {
 
         fn spawn_ticks(&self) {
             let gen = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
-            let (g, app) = (self.gen.clone(), self.app.clone());
-            let timing = self
-                .last_monitor
-                .map(ink_platform_windows::wgc_magnifier::monitor_refresh_period);
-            let (tick, refresh_source) = match timing {
-                Some(t) => (t.period, Some(t.source)),
-                None => (TICK, None),
-            };
-            let first_lead = (tick / 3).max(Duration::from_millis(2));
+            let (g, app, monitor) = (self.gen.clone(), self.app.clone(), self.last_monitor);
             let pending = Arc::new(AtomicBool::new(false));
             let spawned = std::thread::Builder::new().name("ink-zoom-tick".into()).spawn(move || {
+                // 주사 주기 조회는 잠금 밖 틱 스레드에서 캐시로 읽어 진입 경로 정지를 막는다.
+                let timing = monitor.map(ink_platform_windows::wgc_magnifier::cached_refresh_period);
+                let (tick, refresh_source) = match timing {
+                    Some(t) => (t.period, Some(t.source)),
+                    None => (TICK, None),
+                };
+                let first_lead = (tick / 3).max(Duration::from_millis(2));
                 let mut next = Instant::now() + first_lead;
                 let mut gaps_us = [0u32; 512];
                 let mut gap_len = 0usize;
