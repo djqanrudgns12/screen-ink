@@ -490,12 +490,79 @@ fn 숨김_응답이_없으면_트레이_캡처를_취소하고_다음_요청에�
     w.magnifier.0.lock().unwrap().hide_unconfirmed = true;
     w.timeline.clear();
     s.start_capture(ink_domain::snapshot::CaptureKind::Region);
-    assert!(!w.timeline.events().contains(&"screen.capture"));
+    assert_eq!(w.last_island().unwrap().text, "화면을 가져오지 못했어요");
     assert_eq!(s.mode(), Mode::Idle);
     w.magnifier.0.lock().unwrap().hide_unconfirmed = false;
     w.timeline.clear();
     s.start_capture(ink_domain::snapshot::CaptureKind::Region);
     assert_eq!(w.timeline.events(), ["magnifier.wait_hidden", "screen.capture", "overlay.show"]);
+}
+
+#[test]
+fn 숨김_실패_뒤_캡처_단축키는_오류를_알린다() {
+    for slot in ["region", "window"] {
+        for already_stopped in [false, true] {
+            let w = world();
+            let mut s = service(&w);
+            s.on_hotkey("zoom");
+            if already_stopped {
+                s.end_zoom();
+            }
+            w.magnifier.0.lock().unwrap().hide_unconfirmed = true;
+            s.on_hotkey(slot);
+            assert_eq!(s.mode(), Mode::Idle);
+            let island = w.last_island().unwrap();
+            assert_eq!((island.kind, island.text.as_str()), (IslandKind::Problem, "화면을 가져오지 못했어요"));
+        }
+    }
+}
+
+#[test]
+fn 숨김_실패_뒤_녹화_중지_단축키가_작동한다() {
+    for already_stopped in [true, false] {
+        let w = world();
+        let mut s = service(&w);
+        w.install_recorder(&mut s);
+        s.on_hotkey("record");
+        s.capture_input(CaptureInput::Down { x: 400, y: 300, button: 0 });
+        s.capture_input(CaptureInput::Up { x: 400, y: 300, button: 0 });
+        assert!(s.recording_active());
+        s.on_hotkey("zoom");
+        if already_stopped {
+            s.end_zoom();
+        }
+        w.magnifier.0.lock().unwrap().hide_unconfirmed = true;
+        assert_eq!(s.on_hotkey("record"), HotkeyOutcome::Captured);
+        assert!(!s.recording_active());
+        assert_eq!(w.recorder.0.lock().unwrap().stopped, 1);
+    }
+}
+
+#[test]
+fn 숨김_실패_뒤_확대를_다시_열고_다음_캡처를_복구한다() {
+    let w = world();
+    let mut s = service(&w);
+    s.start_zoom();
+    s.end_zoom();
+    w.magnifier.0.lock().unwrap().hide_unconfirmed = true;
+    s.on_hotkey("region");
+    w.timeline.clear();
+    s.on_hotkey("zoom");
+    assert!(matches!(s.mode(), Mode::LiveZoom { .. }));
+    assert!(!w.timeline.events().contains(&"magnifier.wait_hidden"));
+    w.magnifier.0.lock().unwrap().hide_unconfirmed = false;
+    s.on_hotkey("region");
+    assert!(matches!(s.mode(), Mode::Capture { .. }));
+}
+
+#[test]
+fn 숨김_실패_뒤_활성_창_캡처는_화면_오류를_알린다() {
+    let w = world();
+    let mut s = service(&w);
+    s.start_zoom();
+    w.magnifier.0.lock().unwrap().hide_unconfirmed = true;
+    s.capture_active_window_with(Some(1), true);
+    assert_eq!(w.last_island().unwrap().text, "화면을 가져오지 못했어요");
 }
 
 #[test]
