@@ -2,6 +2,7 @@
  * PRD 12 §7 8대 릴리스 검증 스크립트.
  *
  * 모드:
+ *   --check-version [--tag vX.Y.Z]       앱 소스·잠금 파일 버전과 선택한 태그가 일치하는지 검사
  *   --check-store-pe <exe-or-msix>       Store PE/MSIX 내 외부 업데이터 문자열 0건 검사
  *   --local <dir> --tag vX.Y.Z           스테이징된 로컬 산출물 전체 검증
  *   --draft <tag>                        GitHub Draft 릴리스 다운로드 후 전체 검증
@@ -14,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
+import { checkVersions } from './bump-version.mjs';
 import { verifySignature } from './lib/minisign.mjs';
 import { extractRustPubkeys } from './sign-release-feeds.mjs';
 
@@ -296,19 +298,11 @@ export function verifyLocalStage({
   pubkeys = null,
   allowLocalUrls = false,
   now = new Date(),
-  tauriConfPath = null,
 }) {
   const version = String(tag ?? '').trim().replace(/^[vV]/, '');
   if (!/^\d+\.\d+\.\d+$/.test(version)) {
     throw new Error(`버전 태그 형식이 올바르지 않습니다(vX.Y.Z 필요): ${tag}`);
   }
-  if (tauriConfPath && fs.existsSync(tauriConfPath)) {
-    const conf = JSON.parse(fs.readFileSync(tauriConfPath, 'utf8'));
-    if (conf.version !== version) {
-      throw new Error(`tauri.conf.json 버전(${conf.version})과 태그(${version})가 다릅니다.`);
-    }
-  }
-
   const files = fs.readdirSync(dir);
   for (const f of files) {
     if (FORBIDDEN_PUBLIC_ASSET_PATTERNS.some((re) => re.test(f))) {
@@ -558,13 +552,15 @@ async function runLiveCheck(tag, opts) {
 
 function parseCli(argv) {
   const flags = {};
-  const bools = new Set(['require-mac', 'expect-signed', 'expect-unsigned', 'allow-local-urls']);
+  const bools = new Set(['check-version', 'require-mac', 'expect-signed', 'expect-unsigned', 'allow-local-urls']);
   for (let i = 0; i < argv.length; i += 1) {
     const k = argv[i];
     if (!k.startsWith('--')) continue;
     const key = k.slice(2);
     if (bools.has(key)) {
       flags[key] = true;
+    } else if (key === 'tag' && (!argv[i + 1] || argv[i + 1].startsWith('--'))) {
+      flags.tag = '';
     } else if (i + 1 < argv.length) {
       flags[key] = argv[++i];
     }
@@ -586,6 +582,11 @@ if (isMain) {
   };
 
   (async () => {
+    if (flags['check-version']) {
+      const version = checkVersions({ tag: flags.tag });
+      console.log(`[release:verify] 소스 버전 v${version} 일치`);
+      return;
+    }
     if (flags['check-store-pe']) {
       const r = checkStorePe(flags['check-store-pe']);
       console.log(`[release:verify] Store 격리 검사 통과 (${flags['check-store-pe']}, ${r.sizeBytes} bytes)`);
@@ -606,8 +607,8 @@ if (isMain) {
       return;
     }
     if (flags.local) {
-      const tauriConf = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'apps', 'screen-ink', 'src-tauri', 'tauri.conf.json');
-      const r = verifyLocalStage({ dir: flags.local, tag: flags.tag, tauriConfPath: tauriConf, ...opts });
+      checkVersions({ tag: flags.tag ?? '' });
+      const r = verifyLocalStage({ dir: flags.local, tag: flags.tag, ...opts });
       console.log(`[release:verify] --local v${r.version} (seq=${r.releaseSeq}) 전체 통과`);
       return;
     }
@@ -622,7 +623,7 @@ if (isMain) {
       return;
     }
     console.error(
-      '사용법: --check-store-pe <path> | --check-release-binary <path> | --check-telemetry-binary <path> [--telemetry-endpoint <url>] | --local <dir> --tag vX.Y.Z | --draft vX.Y.Z | --live vX.Y.Z',
+      '사용법: --check-version [--tag vX.Y.Z] | --check-store-pe <path> | --check-release-binary <path> | --check-telemetry-binary <path> [--telemetry-endpoint <url>] | --local <dir> --tag vX.Y.Z | --draft vX.Y.Z | --live vX.Y.Z',
     );
     process.exit(1);
   })().catch((err) => {

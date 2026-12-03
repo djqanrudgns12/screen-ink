@@ -54,6 +54,19 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
 
+      - name: 소스와 릴리스 버전 일치 검사
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          $versionArgs = @('--check-version')
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            $versionArgs += @('--tag', $env:GITHUB_REF_NAME)
+          } elseif ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:INPUT_TAG) {
+            $versionArgs += @('--tag', $env:INPUT_TAG)
+          }
+          node scripts/release-verify.mjs @versionArgs
+
       - name: Rust 도구 판 읽기(rust-toolchain.toml)
         shell: bash
         run: echo "RUST_TOOLCHAIN=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_ENV"
@@ -67,22 +80,54 @@ jobs:
       - name: 프런트엔드 의존성 설치
         run: npm ci
       - name: 프런트엔드 시험·타입·i18n 검사
+        shell: pwsh
         run: |
           npm run i18n:check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --test infra/telemetry-worker/test/worker.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Windows 운영 프런트엔드 한 번 빌드 및 검사
+        shell: pwsh
+        run: |
+          npm.cmd run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm.cmd run check:dist
+
+      - name: 검사한 프런트엔드 SHA-256 기록
+        id: frontend
+        shell: pwsh
+        env:
+          FRONTEND_SHA256: ${{ hashFiles('apps/screen-ink/dist/**') }}
+        run: |
+          if (-not $env:FRONTEND_SHA256) { throw '프런트엔드 산출물이 없습니다.' }
+          "sha256=$env:FRONTEND_SHA256" >> $env:GITHUB_OUTPUT
+          Write-Host "프런트엔드 SHA-256 $env:FRONTEND_SHA256"
+          $config = Join-Path $env:RUNNER_TEMP 'tauri-release-dist.json'
+          Set-Content -LiteralPath $config -Value '{"build":{"beforeBuildCommand":null}}' -Encoding utf8NoBOM
 
       # 1. Microsoft Store 전용 격리 빌드 (exe-updater 미포함, 별도 CARGO_TARGET_DIR)
       - name: Store 전용 바이너리 빌드 (--no-bundle --features store-build,telemetry)
         if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'store' || inputs.channel == 'direct' }}
+        shell: pwsh
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}\target-store
           TELEMETRY_REQUIRE_CONFIG: '1'
           SHOOKSHOK_TELEMETRY_ENV: production
           TELEMETRY_ENDPOINT: ${{ vars.TELEMETRY_ENDPOINT || 'https://telemetry.ssamuniverse.com/v1/batch' }}
           SHOOKSHOK_STORE_TELEMETRY_DEFAULT: ${{ vars.SHOOKSHOK_STORE_TELEMETRY_DEFAULT || 'true' }}
-        run: npm.cmd run tauri -w @screen-ink/app -- build --no-bundle --features store-build,telemetry
+          FRONTEND_SHA256: ${{ hashFiles('apps/screen-ink/dist/**') }}
+          EXPECTED_FRONTEND_SHA256: ${{ steps.frontend.outputs.sha256 }}
+        run: |
+          if (-not $env:EXPECTED_FRONTEND_SHA256 -or $env:FRONTEND_SHA256 -cne $env:EXPECTED_FRONTEND_SHA256) {
+            throw 'Store 빌드 전 프런트엔드 SHA-256 불일치'
+          }
+          $config = Join-Path $env:RUNNER_TEMP 'tauri-release-dist.json'
+          npm.cmd run tauri -w @screen-ink/app -- build --no-bundle --features store-build,telemetry --config "$config"
 
       - name: Store PE 격리 및 텔레메트리 바이너리 검사
         if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'store' || inputs.channel == 'direct' }}
@@ -91,6 +136,7 @@ jobs:
           TELEMETRY_ENDPOINT: ${{ vars.TELEMETRY_ENDPOINT || 'https://telemetry.ssamuniverse.com/v1/batch' }}
         run: |
           node scripts/release-verify.mjs --check-store-pe target-store/release/screen-ink.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/release-verify.mjs --check-telemetry-binary target-store/release/screen-ink.exe --telemetry-endpoint "$env:TELEMETRY_ENDPOINT"
 
       - name: Microsoft Store용 무서명 MSIX 포장 및 검증
@@ -124,6 +170,7 @@ jobs:
           $msix = Get-ChildItem -Path dist/msix/store -Filter '*.msix' -File | Select-Object -First 1
           if (-not $msix) { throw 'Store MSIX 산출물이 없습니다.' }
           node scripts/release-verify.mjs --check-store-pe $msix.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/release-verify.mjs --check-telemetry-binary $msix.FullName --telemetry-endpoint "$env:TELEMETRY_ENDPOINT"
 
       - name: 스토어용 MSIX 아티팩트 업로드
@@ -192,9 +239,15 @@ jobs:
           TELEMETRY_REQUIRE_CONFIG: '1'
           SHOOKSHOK_TELEMETRY_ENV: production
           TELEMETRY_ENDPOINT: ${{ vars.TELEMETRY_ENDPOINT || 'https://telemetry.ssamuniverse.com/v1/batch' }}
+          FRONTEND_SHA256: ${{ hashFiles('apps/screen-ink/dist/**') }}
+          EXPECTED_FRONTEND_SHA256: ${{ steps.frontend.outputs.sha256 }}
         run: |
+          if (-not $env:EXPECTED_FRONTEND_SHA256 -or $env:FRONTEND_SHA256 -cne $env:EXPECTED_FRONTEND_SHA256) {
+            throw 'Direct 빌드 전 프런트엔드 SHA-256 불일치'
+          }
+          $config = Join-Path $env:RUNNER_TEMP 'tauri-release-dist.json'
           $features = if ($env:SIGNPATH_ENABLED -eq 'true') { 'exe-updater,require-authenticode,telemetry' } else { 'exe-updater,telemetry' }
-          npm.cmd run tauri -w @screen-ink/app -- build --no-bundle --features $features
+          npm.cmd run tauri -w @screen-ink/app -- build --no-bundle --features $features --config "$config"
           if ($LASTEXITCODE -ne 0) { throw "exe-updater 빌드 실패 ($LASTEXITCODE)" }
           node scripts/release-verify.mjs --check-telemetry-binary target/release/screen-ink.exe --telemetry-endpoint "$env:TELEMETRY_ENDPOINT"
 

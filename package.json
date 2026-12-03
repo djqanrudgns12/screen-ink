@@ -21,6 +21,8 @@
     "app:build": "node scripts/tauri.mjs build",
     "app:build:store": "node scripts/tauri.mjs build --no-bundle --features store-build,telemetry",
     "app:build:exe": "node scripts/tauri.mjs build --bundles nsis --features exe-updater,telemetry",
+    "release:bump": "node scripts/bump-version.mjs",
+    "release:check-version": "node scripts/bump-version.mjs --check",
     "release:feeds": "node scripts/sign-release-feeds.mjs",
     "release:verify": "node scripts/release-verify.mjs",
     "shortcuts:data": "node scripts/extract-shortcut-data.mjs",
