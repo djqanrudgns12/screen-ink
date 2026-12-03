@@ -97,6 +97,8 @@ pub(super) enum CoordMsg {
         is_unlock: bool,
     },
     AutoEnabled(bool),
+    /// 읽기 전용으로 시작한 설정 저장소가 다시 쓸 수 있게 됨(확인 기록·출시 순번 저장을 다시 한다)
+    StoreWritable,
     ManualCheck(Option<String>),
     CheckFinished {
         check_id: CheckId,
@@ -658,6 +660,9 @@ fn handle_msg<R: Runtime>(
             let eff = reduce(core, Event::ResumeOrUnlock { is_unlock }, now.clone());
             execute_effects(app, probe, core, ctx, eff, now);
         }
+        CoordMsg::StoreWritable => {
+            ctx.readonly = false;
+        }
         CoordMsg::AutoEnabled(enabled) => {
             if !enabled && core.manual_waiters.is_empty() {
                 ctx.check_cancel.store(true, Ordering::Release);
@@ -697,7 +702,7 @@ fn handle_msg<R: Runtime>(
                     _ => 0,
                 };
                 if incoming_seq > ctx.persisted_release_seq {
-                    let save_res = app.state::<Ink>().lock().save_update_record(ink_app::package::UpdateRecord::LastReleaseSeq(incoming_seq));
+                    let save_res = super::save_update_record_off_lock(app, ink_app::package::UpdateRecord::LastReleaseSeq(incoming_seq));
                     if save_res.is_ok() {
                         ctx.persisted_release_seq = incoming_seq;
                     } else {
@@ -1196,13 +1201,13 @@ fn execute_effects<R: Runtime>(
             Effect::SaveReleaseSeq(seq) => {
                 if !ctx.readonly
                     && seq > ctx.persisted_release_seq
-                    && app.state::<Ink>().lock().save_update_record(ink_app::package::UpdateRecord::LastReleaseSeq(seq)).is_ok()
+                    && super::save_update_record_off_lock(app, ink_app::package::UpdateRecord::LastReleaseSeq(seq)).is_ok()
                 {
                     ctx.persisted_release_seq = seq;
                 }
             }
             Effect::SaveSnoozeDate(date) => {
-                let _ = app.state::<Ink>().lock().save_update_record(ink_app::package::UpdateRecord::Snooze(date));
+                let _ = super::save_update_record_off_lock(app, ink_app::package::UpdateRecord::Snooze(date));
             }
             Effect::ProbePresentation => {
                 let next_gate = GateSnapshot {
@@ -1617,10 +1622,7 @@ fn run_apply_worker<R: Runtime>(
                         super::windows::PreApplyCheck::Valid { release_seq } => {
                             let mut saved_seq = None;
                             if !readonly && release_seq > last_release_seq {
-                                if app_bg
-                                    .state::<Ink>()
-                                    .lock()
-                                    .save_update_record(ink_app::package::UpdateRecord::LastReleaseSeq(release_seq))
+                                if super::save_update_record_off_lock(&app_bg, ink_app::package::UpdateRecord::LastReleaseSeq(release_seq))
                                     .is_err()
                                 {
                                     push_msg(CoordMsg::ApplyFinished {
@@ -1642,10 +1644,7 @@ fn run_apply_worker<R: Runtime>(
                             let mut saved_seq = None;
                             if !readonly
                                 && release_seq > last_release_seq
-                                && app_bg
-                                    .state::<Ink>()
-                                    .lock()
-                                    .save_update_record(ink_app::package::UpdateRecord::LastReleaseSeq(release_seq))
+                                && super::save_update_record_off_lock(&app_bg, ink_app::package::UpdateRecord::LastReleaseSeq(release_seq))
                                     .is_ok()
                             {
                                 saved_seq = Some(release_seq);
@@ -1663,10 +1662,7 @@ fn run_apply_worker<R: Runtime>(
                         super::windows::PreApplyCheck::Superseded { release_seq, offer: new_off } => {
                             let mut saved_seq = None;
                             if !readonly && release_seq > last_release_seq {
-                                if app_bg
-                                    .state::<Ink>()
-                                    .lock()
-                                    .save_update_record(ink_app::package::UpdateRecord::LastReleaseSeq(release_seq))
+                                if super::save_update_record_off_lock(&app_bg, ink_app::package::UpdateRecord::LastReleaseSeq(release_seq))
                                     .is_err()
                                 {
                                     push_msg(CoordMsg::ApplyFinished {

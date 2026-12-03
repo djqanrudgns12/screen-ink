@@ -65,6 +65,32 @@ pub mod state_file;
 #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
 pub(crate) mod coordinator;
 
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+pub(super) fn save_update_record_off_lock<R: Runtime>(
+    app: &AppHandle<R>,
+    record: ink_app::package::UpdateRecord,
+) -> Result<(), String> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let step = app.state::<Ink>().lock().begin_update_record_with_ack(
+        record,
+        Box::new(move |res| {
+            let _ = tx.send(res);
+        }),
+    )?;
+    match step {
+        ink_app::UpdateRecordStep::Done => Ok(()),
+        ink_app::UpdateRecordStep::Pending(pending) => {
+            let write_res = rx
+                .recv()
+                .map_err(|_| ink_app::StoreError::Io("store worker closed".into()))
+                .and_then(|r| r);
+            app.state::<Ink>()
+                .lock()
+                .finish_update_record(pending, write_res)
+        }
+    }
+}
+
 #[cfg(all(windows, feature = "exe-updater"))]
 mod windows;
 
@@ -745,6 +771,12 @@ pub fn set_auto_enabled<R: Runtime>(_app: &AppHandle<R>, enabled: bool) {
     let _ = enabled;
     #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
     coordinator::push_msg(coordinator::CoordMsg::AutoEnabled(enabled));
+}
+
+/// 설정 파일이 잠겨 읽기 전용으로 시작했다가 다시 쓸 수 있게 되었음을 업데이트 조정자에 알린다(확인 기록 저장 재개).
+pub fn set_store_writable<R: Runtime>(_app: &AppHandle<R>) {
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::push_msg(coordinator::CoordMsg::StoreWritable);
 }
 
 pub fn set_onboarding_open<R: Runtime>(_app: &AppHandle<R>, open: bool) {

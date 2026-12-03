@@ -1,14 +1,14 @@
-use crate::export::output_folder;
-use crate::setup::sync_autostart;
-#[cfg(any(windows, target_os = "macos"))]
-use crate::setup::LAST_THEME_DARK;
-use crate::{adapters, lang_of, telemetry, timer, tr_for, update, Ink};
-#[cfg(any(windows, target_os = "macos"))]
-use crate::chrome;
-use ink_app::{ImportPreview, InkState, PreviewResult, SetShortcutResult, UpdateResult};
+use crate::export::{on_main_thread, output_folder};
+use crate::runtime_sync::reconcile;
+use crate::{adapters, lang_of, tr_for, update, Ink};
+use ink_app::{
+    ApplyImportStep, ImportPreview, InkState, PreviewResult, ResetAllStep, ResetShortcutGroupStep,
+    SetShortcutResult, SetShortcutStep, SettingUpdateStep, StoreError, UndoStep, UpdateResult,
+};
 use ink_domain::i18n::Lang;
 use serde_json::Value;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Manager, Runtime, State};
 
@@ -17,67 +17,31 @@ pub fn get_state(ink: State<'_, Ink>) -> InkState {
     ink.lock().state()
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RuntimeSettingsSnapshot {
-    pub(crate) update_auto: bool,
-    pub(crate) telemetry_enabled: bool,
-    pub(crate) autostart: bool,
-    pub(crate) timer_exclude: bool,
-    pub(crate) theme: String,
+static LAST_PREVIEWED_IMPORT_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn normalize_import_path(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
-impl RuntimeSettingsSnapshot {
-    pub(crate) fn capture(svc: &ink_app::InkService) -> Self {
-        let s = svc.settings();
-        Self {
-            update_auto: s.bool("update.auto"),
-            telemetry_enabled: s.bool("telemetry.enabled"),
-            autostart: s.bool("general.autostart"),
-            timer_exclude: s.bool("timer.excludeFromCapture"),
-            theme: s.str("general.theme").to_string(),
-        }
-    }
+fn record_approved_import_path_in(slot: &Mutex<Option<PathBuf>>, path: &Path) {
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(normalize_import_path(path));
+}
 
-    /// 서비스 잠금 안에서 수집 동의를 반영해 이전 명령이 새 선택을 덮지 않게 한다.
-    pub(crate) fn after_edit<R: Runtime>(&self, app: &AppHandle<R>, svc: &ink_app::InkService, ok: bool, explicit_telemetry: bool) -> Self {
-        let after = Self::capture(svc);
-        if ok && (explicit_telemetry || self.telemetry_enabled != after.telemetry_enabled) {
-            if let Some(t) = app.try_state::<Arc<telemetry::NativeTelemetry>>() {
-                t.set_enabled(after.telemetry_enabled);
-            }
-        }
-        after
+pub(crate) fn verify_approved_import_path_in(slot: &Mutex<Option<PathBuf>>, raw_path: &str, lang: Lang) -> Result<PathBuf, String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err(tr_for(lang, "plugin.settings.readError"));
+    }
+    let req = normalize_import_path(Path::new(trimmed));
+    let approved = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match approved {
+        Some(expected) if expected == req => Ok(req),
+        _ => Err(tr_for(lang, "plugin.settings.readError")),
     }
 }
 
-/// 설정 변경(`update_setting`, `undo`, `reset_all`, `apply_import`) 전후 스냅샷을 비교해
-/// OS 자동 실행·타이머 캡처 제외·테마 캐시·자동 업데이트를 반영한다.
-/// 반환값이 `true`이면 `sync_autostart`가 실행되어 `autostart_notice`가 갱신됐을 수 있다.
-pub(crate) fn sync_runtime_toggles<R: Runtime>(
-    app: &AppHandle<R>,
-    before: &RuntimeSettingsSnapshot,
-    after: &RuntimeSettingsSnapshot,
-    force_autostart: bool,
-) -> bool {
-    let mut autostart_synced = false;
-    if force_autostart || before.autostart != after.autostart {
-        sync_autostart(app, false);
-        autostart_synced = true;
-    }
-    if before.timer_exclude != after.timer_exclude {
-        timer::apply_capture_exclude_all(app, after.timer_exclude);
-    }
-    if before.theme != after.theme {
-        #[cfg(any(windows, target_os = "macos"))]
-        LAST_THEME_DARK.store(
-            i8::from(chrome::resolve_dark(&after.theme)),
-            std::sync::atomic::Ordering::SeqCst,
-        );
-    }
-    if before.update_auto != after.update_auto {
-        update::set_auto_enabled(app, after.update_auto);
-    }
-    autostart_synced
+fn clear_approved_import_path_in(slot: &Mutex<Option<PathBuf>>) {
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 #[tauri::command]
@@ -88,26 +52,53 @@ pub async fn get_storage_stats<R: Runtime>(app: AppHandle<R>) -> adapters::Stora
         .unwrap_or_default()
 }
 
-#[tauri::command]
-pub fn update_setting<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, path: String, value: Value) -> UpdateResult {
+/// OS 효과를 지금 설정에 맞춘다(서비스 잠금 밖, 비동기 일꾼에서). 자동 실행을 다시 요청했으면 `true`.
+async fn settle_runtime_effects<R: Runtime>(app: &AppHandle<R>, force_autostart: bool) -> bool {
+    let h = app.clone();
+    tauri::async_runtime::spawn_blocking(move || reconcile(&h, force_autostart)).await.unwrap_or(false)
+}
+
+pub(crate) async fn wait_store_ack(mut rx: tauri::async_runtime::Receiver<Result<(), StoreError>>) -> Result<(), StoreError> {
+    rx.recv()
+        .await
+        .unwrap_or_else(|| Err(StoreError::Io("store worker closed".into())))
+}
+
+pub(crate) async fn update_setting_async<R: Runtime>(app: &AppHandle<R>, path: String, value: Value) -> Result<UpdateResult, String> {
     if ink_domain::settings::is_internal_runtime_key(&path) {
-        return UpdateResult {
+        let state = on_main_thread(app, |h| h.state::<Ink>().lock().state()).await?;
+        return Ok(UpdateResult {
             ok: false,
             error: Some("내부 업데이트 운영 설정은 직접 수정할 수 없어요".into()),
-            state: ink.lock().state(),
-        };
+            state,
+        });
     }
-    let (before, mut r, after) = {
-        let mut s = ink.lock();
-        let before = RuntimeSettingsSnapshot::capture(&s);
-        let r = s.update_setting(&path, &value);
-        let after = before.after_edit(&app, &s, r.ok, path == "telemetry.enabled");
-        (before, r, after)
+    let (tx, rx) = tauri::async_runtime::channel(1);
+    let path_begin = path.clone();
+    let step = on_main_thread(app, move |h| {
+        h.state::<Ink>().lock().begin_update_setting_with_ack(&path_begin, &value, Box::new(move |res| {
+            let _ = tx.try_send(res);
+        }))
+    })
+    .await?;
+    let mut r = match step {
+        SettingUpdateStep::Done(r) => *r,
+        SettingUpdateStep::Pending(pending) => {
+            let write_res = wait_store_ack(rx).await;
+            on_main_thread(app, move |h| h.state::<Ink>().lock().finish_update_setting(pending, write_res)).await?
+        }
     };
-    if r.ok && sync_runtime_toggles(&app, &before, &after, path == "general.autostart") {
-        r.state = ink.lock().state();
+    // 성공·실패(롤백) 모두 지금 설정에 OS 효과를 맞춘다. 자동 실행 스위치를 직접 눌렀으면 OS 상태도 다시 확인한다.
+    let force_autostart = r.ok && path == "general.autostart";
+    if settle_runtime_effects(app, force_autostart).await {
+        r.state = on_main_thread(app, |h| h.state::<Ink>().lock().state()).await?;
     }
-    r
+    Ok(r)
+}
+
+#[tauri::command]
+pub async fn update_setting<R: Runtime>(app: AppHandle<R>, path: String, value: Value) -> Result<UpdateResult, String> {
+    update_setting_async(&app, path, value).await
 }
 
 #[tauri::command]
@@ -116,28 +107,65 @@ pub fn preview_shortcut(ink: State<'_, Ink>, id: String, combo: String) -> Previ
 }
 
 #[tauri::command]
-pub fn set_shortcut(ink: State<'_, Ink>, id: String, combo: String) -> SetShortcutResult {
-    ink.lock().set_shortcut(&id, &combo)
-}
-
-#[tauri::command]
-pub fn reset_shortcut_group(ink: State<'_, Ink>, group: String) -> InkState {
-    ink.lock().reset_shortcut_group(&group)
-}
-
-#[tauri::command]
-pub fn undo<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>) -> UpdateResult {
-    let (before, mut r, after) = {
-        let mut s = ink.lock();
-        let before = RuntimeSettingsSnapshot::capture(&s);
-        let r = s.undo();
-        let after = before.after_edit(&app, &s, r.ok, false);
-        (before, r, after)
-    };
-    if r.ok && sync_runtime_toggles(&app, &before, &after, false) {
-        r.state = ink.lock().state();
+pub async fn set_shortcut<R: Runtime>(app: AppHandle<R>, id: String, combo: String) -> Result<SetShortcutResult, String> {
+    let (tx, rx) = tauri::async_runtime::channel(1);
+    let step = on_main_thread(&app, move |h| {
+        h.state::<Ink>().lock().begin_set_shortcut_with_ack(&id, &combo, Box::new(move |res| {
+            let _ = tx.try_send(res);
+        }))
+    })
+    .await?;
+    match step {
+        SetShortcutStep::Done(r) => Ok(r),
+        SetShortcutStep::Pending(pending) => {
+            let write_res = wait_store_ack(rx).await;
+            on_main_thread(&app, move |h| h.state::<Ink>().lock().finish_set_shortcut(pending, write_res)).await
+        }
     }
-    r
+}
+
+#[tauri::command]
+pub async fn reset_shortcut_group<R: Runtime>(app: AppHandle<R>, group: String) -> Result<InkState, String> {
+    let (tx, rx) = tauri::async_runtime::channel(1);
+    let step = on_main_thread(&app, move |h| {
+        h.state::<Ink>().lock().begin_reset_shortcut_group_with_ack(&group, Box::new(move |res| {
+            let _ = tx.try_send(res);
+        }))
+    })
+    .await?;
+    match step {
+        ResetShortcutGroupStep::Done(s) => Ok(*s),
+        ResetShortcutGroupStep::Pending(pending) => {
+            let write_res = wait_store_ack(rx).await;
+            on_main_thread(&app, move |h| h.state::<Ink>().lock().finish_reset_shortcut_group(pending, write_res)).await
+        }
+    }
+}
+
+pub(crate) async fn undo_async<R: Runtime>(app: &AppHandle<R>) -> Result<UpdateResult, String> {
+    let (tx, rx) = tauri::async_runtime::channel(1);
+    let step = on_main_thread(app, move |h| {
+        h.state::<Ink>().lock().begin_undo_with_ack(Box::new(move |res| {
+            let _ = tx.try_send(res);
+        }))
+    })
+    .await?;
+    let mut r = match step {
+        UndoStep::Done(r) => *r,
+        UndoStep::Pending(pending) => {
+            let write_res = wait_store_ack(rx).await;
+            on_main_thread(app, move |h| h.state::<Ink>().lock().finish_undo(pending, write_res)).await?
+        }
+    };
+    if settle_runtime_effects(app, false).await {
+        r.state = on_main_thread(app, |h| h.state::<Ink>().lock().state()).await?;
+    }
+    Ok(r)
+}
+
+#[tauri::command]
+pub async fn undo<R: Runtime>(app: AppHandle<R>) -> Result<UpdateResult, String> {
+    undo_async(&app).await
 }
 
 #[tauri::command]
@@ -189,18 +217,25 @@ pub fn shortcut_capture<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, acti
 }
 
 #[tauri::command]
-pub fn reset_all<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>) -> InkState {
-    let (before, mut state, after) = {
-        let mut s = ink.lock();
-        let before = RuntimeSettingsSnapshot::capture(&s);
-        let state = s.reset_all();
-        let after = before.after_edit(&app, &s, true, false);
-        (before, state, after)
+pub async fn reset_all<R: Runtime>(app: AppHandle<R>) -> Result<InkState, String> {
+    let (tx, rx) = tauri::async_runtime::channel(1);
+    let step = on_main_thread(&app, move |h| {
+        h.state::<Ink>().lock().begin_reset_all_with_ack(Box::new(move |res| {
+            let _ = tx.try_send(res);
+        }))
+    })
+    .await?;
+    let mut state = match step {
+        ResetAllStep::Done(state) => *state,
+        ResetAllStep::Pending(pending) => {
+            let write_res = wait_store_ack(rx).await;
+            on_main_thread(&app, move |h| h.state::<Ink>().lock().finish_reset_all(pending, write_res)).await?
+        }
     };
-    if sync_runtime_toggles(&app, &before, &after, false) {
-        state = ink.lock().state();
+    if settle_runtime_effects(&app, false).await {
+        state = on_main_thread(&app, |h| h.state::<Ink>().lock().state()).await?;
     }
-    state
+    Ok(state)
 }
 
 /// 이 컴퓨터 글꼴 집 이름(글자 도구 글꼴 고르기 R2-TXT-4) — 이름만, 화면에만(로그·파일에 쓰지 않는다).
@@ -340,30 +375,90 @@ pub async fn preview_import<R: Runtime>(app: AppHandle<R>) -> Result<ImportPick,
         .await
         .map_err(|e| e.to_string())?;
     let preview = match read_res {
-        Ok(file) => app.state::<Ink>().lock().preview_import(&file),
-        Err(e) => ImportPreview { ok: false, error: Some(e), changes: vec![], warnings: vec![] },
+        Ok(file) => {
+            let p = app.state::<Ink>().lock().preview_import(&file);
+            if p.ok {
+                record_approved_import_path_in(&LAST_PREVIEWED_IMPORT_PATH, &path);
+            } else {
+                clear_approved_import_path_in(&LAST_PREVIEWED_IMPORT_PATH);
+            }
+            p
+        }
+        Err(e) => {
+            clear_approved_import_path_in(&LAST_PREVIEWED_IMPORT_PATH);
+            ImportPreview { ok: false, error: Some(e), changes: vec![], warnings: vec![] }
+        }
     };
     Ok(ImportPick { cancelled: false, path: Some(path.to_string_lossy().into_owned()), preview: Some(preview) })
 }
 
 /// 가져오기 2단계: 시트에서 [가져오기]를 눌렀을 때.
 #[tauri::command]
-pub fn apply_import<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, path: String) -> UpdateResult {
-    let lang = ink.lock().lang();
-    match read_json_file(std::path::Path::new(&path), lang) {
-        Ok(file) => {
-            let (before, mut r, after) = {
-                let mut s = ink.lock();
-                let before = RuntimeSettingsSnapshot::capture(&s);
-                let r = s.apply_import(&file);
-                let after = before.after_edit(&app, &s, r.ok, false);
-                (before, r, after)
-            };
-            if r.ok && sync_runtime_toggles(&app, &before, &after, false) {
-                r.state = ink.lock().state();
-            }
-            r
+pub async fn apply_import<R: Runtime>(app: AppHandle<R>, path: String) -> Result<UpdateResult, String> {
+    let lang = on_main_thread(&app, |h| h.state::<Ink>().lock().lang()).await?;
+    let path_buf = match verify_approved_import_path_in(&LAST_PREVIEWED_IMPORT_PATH, &path, lang) {
+        Ok(p) => p,
+        Err(e) => {
+            let state = on_main_thread(&app, |h| h.state::<Ink>().lock().state()).await?;
+            return Ok(UpdateResult { ok: false, error: Some(e), state });
         }
-        Err(e) => UpdateResult { ok: false, error: Some(e), state: ink.lock().state() },
+    };
+    let read_res = tauri::async_runtime::spawn_blocking(move || read_json_file(&path_buf, lang))
+        .await
+        .map_err(|e| e.to_string())?;
+    let file = match read_res {
+        Ok(file) => file,
+        Err(e) => {
+            let state = on_main_thread(&app, |h| h.state::<Ink>().lock().state()).await?;
+            return Ok(UpdateResult { ok: false, error: Some(e), state });
+        }
+    };
+    let (tx, rx) = tauri::async_runtime::channel(1);
+    let step = on_main_thread(&app, move |h| {
+        h.state::<Ink>().lock().begin_apply_import_with_ack(&file, Box::new(move |res| {
+            let _ = tx.try_send(res);
+        }))
+    })
+    .await?;
+    let mut r = match step {
+        ApplyImportStep::Done(r) => *r,
+        ApplyImportStep::Pending(pending) => {
+            let write_res = wait_store_ack(rx).await;
+            on_main_thread(&app, move |h| h.state::<Ink>().lock().finish_apply_import(pending, write_res)).await?
+        }
+    };
+    if r.ok {
+        clear_approved_import_path_in(&LAST_PREVIEWED_IMPORT_PATH);
+    }
+    if settle_runtime_effects(&app, false).await {
+        r.state = on_main_thread(&app, |h| h.state::<Ink>().lock().state()).await?;
+    }
+    Ok(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 미승인_import_경로는_거부하고_승인된_경로만_허용한다() {
+        let slot: Mutex<Option<PathBuf>> = Mutex::new(None);
+        let dir = std::env::temp_dir();
+        let allowed = dir.join("shookshok-import-allowed.json");
+        let denied = dir.join("shookshok-import-denied.json");
+        let _ = std::fs::write(&allowed, b"{}");
+        let _ = std::fs::write(&denied, b"{}");
+
+        assert!(verify_approved_import_path_in(&slot, &allowed.to_string_lossy(), Lang::Ko).is_err());
+
+        record_approved_import_path_in(&slot, &allowed);
+        assert!(verify_approved_import_path_in(&slot, &denied.to_string_lossy(), Lang::Ko).is_err());
+        assert!(verify_approved_import_path_in(&slot, &allowed.to_string_lossy(), Lang::Ko).is_ok());
+
+        clear_approved_import_path_in(&slot);
+        assert!(verify_approved_import_path_in(&slot, &allowed.to_string_lossy(), Lang::Ko).is_err());
+
+        let _ = std::fs::remove_file(&allowed);
+        let _ = std::fs::remove_file(&denied);
     }
 }

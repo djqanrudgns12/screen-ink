@@ -104,7 +104,7 @@ fn write_inflight<R: Runtime>(app: &AppHandle<R>, journal: Option<&InflightJourn
         .map(|j| j.to_compact_json_capped(2000))
         .transpose()?
         .unwrap_or_default();
-    app.state::<Ink>().lock().save_update_record(UpdateRecord::Inflight(compact))
+    super::save_update_record_off_lock(app, UpdateRecord::Inflight(compact))
 }
 
 /// 앱 시작 시 직전 업데이트 적용 결과(`update.inflight`)와 Store↔NSIS 이중 설치 흔적을 한 번 점검하고
@@ -154,7 +154,7 @@ pub(super) fn startup_housekeeping<R: Runtime>(app: &AppHandle<R>) -> Option<Str
             let mut service = state_ref.lock();
             if !service.settings().bool("update.coexistenceNotified") {
                 service.island(IslandEvent::new(IslandKind::Info, msg));
-                let _ = service.save_update_record(UpdateRecord::CoexistenceNotified);
+                service.enqueue_update_record_detached(UpdateRecord::CoexistenceNotified);
             }
         });
     }
@@ -427,8 +427,11 @@ pub(super) fn apply_ready_on_main<R: Runtime>(app: &AppHandle<R>, offered: Arc<O
                 return outcome;
             }
 
-            if let Some(ink) = app.try_state::<crate::Ink>() {
-                ink.lock().flush_store();
+            // 백업이 최신 설정을 담도록 밀린 쓰기를 먼저 반영한다(서비스 잠금 밖). 못 끝내도 종료 때 한 번 더 쓰므로 경고만 남긴다.
+            if let Some(store) = app.try_state::<ink_store::StoreHandle>() {
+                if !store.flush_bounded() {
+                    log::warn!("event=apply_prepared settings_flush=incomplete");
+                }
             }
             let current_clean = app.package_info().version.to_string().trim_start_matches(['v', 'V']).to_string();
             if let Err(e) = ink_store::backup_pre_update(&settings_path, &current_clean) {

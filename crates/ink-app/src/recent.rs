@@ -26,7 +26,7 @@ struct RecentThumb {
     expires: Instant,
     w: u32,
     h: u32,
-    pixels: Vec<u8>,
+    pixels: Arc<Vec<u8>>,
 }
 
 /// 프로토콜 워커에서 서비스 잠금 없이 읽는 최근 썸네일 목록.
@@ -121,6 +121,7 @@ impl InkService {
         let id = recent.seq;
         let thumb_url = self.ports.overlay.recent_thumbnail_url(id);
         let expires_ms = now + TTL_MS;
+        let px = Arc::new(px);
         recent.entries.push_front(RecentCapture {
             view: RecentCaptureView { id, captured_at, thumb_url: thumb_url.clone() },
             expires_ms,
@@ -132,11 +133,14 @@ impl InkService {
                 expires: self.epoch + Duration::from_millis(expires_ms),
                 w,
                 h,
-                pixels: px,
+                pixels: Arc::clone(&px),
             }),
         });
         recent.entries.truncate(LIMIT);
         recent.publish_thumbnails();
+        let active_ids: Vec<u64> = self.cap.recent.entries.iter().map(|e| e.view.id).collect();
+        self.ports.overlay.put_recent_thumbnail(id, w, h, px);
+        self.ports.overlay.retain_recent_thumbnails(&active_ids);
         self.release_unlisted_result();
         thumb_url
     }
@@ -177,6 +181,8 @@ impl InkService {
         if self.cap.recent.entries.back().is_some_and(|e| now >= e.expires_ms) {
             self.cap.recent.entries.retain(|e| now < e.expires_ms);
             self.cap.recent.publish_thumbnails();
+            let active_ids: Vec<u64> = self.cap.recent.entries.iter().map(|e| e.view.id).collect();
+            self.ports.overlay.retain_recent_thumbnails(&active_ids);
             self.release_unlisted_result();
             self.emit_state();
         }
@@ -186,6 +192,7 @@ impl InkService {
         if !self.cap.recent.entries.is_empty() {
             self.cap.recent.entries.clear();
             self.cap.recent.publish_thumbnails();
+            self.ports.overlay.retain_recent_thumbnails(&[]);
             self.cap.last = None;
             self.emit_state();
         }

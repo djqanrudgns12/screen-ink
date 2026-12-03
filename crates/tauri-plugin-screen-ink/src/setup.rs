@@ -356,6 +356,17 @@ pub(crate) fn sync_autostart<R: Runtime>(app: &AppHandle<R>, startup: bool) {
     }
 }
 
+/// 정해 둔 값으로 OS 자동 실행을 요청한다. 서비스를 다시 읽지 않는다 — OS 효과 맞추기가 기록한 값과
+/// 실제로 요청한 값이 늘 같게(다시 읽으면 그사이 다른 명령의 미확정 값이 나갈 수 있다).
+pub(crate) fn request_autostart<R: Runtime>(app: &AppHandle<R>, on: bool) {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    if let Err(e) = app.state::<AppAutostart<R>>().request((app.clone(), on)) {
+        log::warn!("autostart worker spawn failed: {e}");
+    }
+}
+
 #[cfg(any(windows, test))]
 fn retry_startup_task(
     mut apply: impl FnMut() -> Result<ink_domain::package::AutostartNotice, String>,
@@ -578,6 +589,12 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
         store_to_nsis,
         policy_disabled,
     };
+    // 모든 설정 쓰기는 저장 워커 한 줄로 직렬화한다(잠금 안에서 디스크를 건드리지 않게). 옛 폴더 흔적 표시를 넘겨
+    // 본 파일이 없어도 이전 사용자를 처음 설치로 보지 않게 한다.
+    let (store_worker, store_handle) = ink_store::StoreWorker::new(Box::new(
+        ink_store::JsonFileStore::new(dir, portable).with_external_legacy_artifact(legacy_dir_existed),
+    ));
+    app.manage(store_handle);
     let (screen, raw_windows, monitors) = screen_ports();
     let self_layout = surfaces::SelfLayoutStore::default();
     app.manage(self_layout.clone());
@@ -587,11 +604,7 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     let ports = Ports {
         hotkeys: Box::new(TauriHotkeys { app: app.clone() }),
         probe: probe(),
-        store: Box::new(
-            // 비동기 병합 저장(`with_async_flush`)은 쓰기 실패를 성공으로 바꾸고 마법사 기록·업데이트 사전 백업이
-            // 디스크보다 먼저 확정되는 문제가 있어 켜지 않는다. 저장 지연은 단일 저장 워커(R1)에서 결과 통지와 함께 푼다.
-            ink_store::JsonFileStore::new(dir, portable).with_external_legacy_artifact(legacy_dir_existed),
-        ),
+        store: Box::new(store_worker),
         notifier: Box::new(TauriNotifier {
             app: app.clone(),
             tray_mode: Mutex::new(None),
@@ -684,6 +697,14 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     if service.runtime_effects_held() {
         log::info!("runtime effects held after settings read error");
     }
+    // 시작 때 OS에 반영하는 값(보류한 키는 모름)을 기억해 두고, 이후 명령·회복 때 다른 것만 다시 맞춘다.
+    app.manage(crate::runtime_sync::RuntimeSync::new(
+        crate::runtime_sync::AppliedEffects::at_startup(
+            &crate::runtime_sync::RuntimeSettingsSnapshot::capture(&service),
+            crate::runtime_sync::HeldKeys::of(&service),
+        ),
+        service.is_readonly(),
+    ));
     let ch_label = telemetry::channel_wire_label(channel, portable);
     let telemetry = telemetry::NativeTelemetry::start(
         telemetry_dir,
@@ -1050,6 +1071,13 @@ fn start_ticker<R: Runtime>(app: &AppHandle<R>) {
     use std::sync::{atomic::Ordering, mpsc, Arc};
     let (wake, rx) = mpsc::sync_channel(1);
     app.state::<Ink>().lock().set_tick_waker(wake.clone());
+    // 잠긴 설정 파일을 저장 워커가 다시 읽으면 틱을 깨워 회복을 반영한다(기다리는 동안은 주기 틱 없음).
+    if let Some(store) = app.try_state::<ink_store::StoreHandle>() {
+        let store_wake = wake.clone();
+        store.set_recovered_waker(move || {
+            let _ = store_wake.try_send(());
+        });
+    }
     let handle = app.clone();
     let _ = std::thread::Builder::new().name("shookshok-tick".into()).spawn(move || {
         let pending = Arc::new(AtomicBool::new(false));
@@ -1077,9 +1105,14 @@ fn start_ticker<R: Runtime>(app: &AppHandle<R>) {
             let h = handle.clone();
             if handle.run_on_main_thread(move || {
                 let _guard = guard;
-                if let Some(ink) = h.try_state::<Ink>() {
+                let resync = h.try_state::<Ink>().is_some_and(|ink| {
                     let mut service = ink.lock();
                     if service.next_tick_delay().is_some() { service.tick(); }
+                    service.take_runtime_resync()
+                });
+                // 저장소가 회복되면 OS 효과를 디스크 값에 맞춘다(서비스 잠금을 푼 뒤).
+                if resync {
+                    crate::runtime_sync::reconcile(&h, false);
                 }
             }).is_err() { break; }
         }

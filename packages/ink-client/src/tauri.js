@@ -73,6 +73,9 @@ export function createTauriClient(opts = {}) {
   }
   /** @type {Promise<import('./index.js').InkState> | null} */
   let inflightState = null;
+  let latestSettingsRevision = 0;
+  /** @type {import('./index.js').InkState | null} */
+  let latestState = null;
   let islandBoundsInFlight = false;
   let hasPendingIslandBounds = false;
   /** @type {any} */
@@ -80,8 +83,23 @@ export function createTauriClient(opts = {}) {
   let toastBoundsDelivery = Promise.resolve();
   let pinToolbarBoundsDelivery = Promise.resolve();
 
+  /** @param {import('./index.js').InkState | null | undefined} state */
+  function observeState(state) {
+    if (!state || typeof state !== 'object') return;
+    const rev = Number(state.settingsRevision ?? 0);
+    if (rev >= latestSettingsRevision) {
+      latestSettingsRevision = rev;
+      latestState = state;
+    }
+  }
+
   function ensureHub() {
-    hub ??= createEventHub(listenFn, allowedEvents);
+    if (!hub) {
+      hub = createEventHub(listenFn, allowedEvents);
+      hub.add((ev) => {
+        if (ev?.type === 'state') observeState(ev.state);
+      });
+    }
     return hub;
   }
 
@@ -106,14 +124,29 @@ export function createTauriClient(opts = {}) {
   return {
     getState: () => {
       if (!inflightState) {
-        inflightState = callCmd('get_state').finally(() => {
-          inflightState = null;
-        });
+        inflightState = callCmd('get_state')
+          .then((state) => {
+            observeState(state);
+            return state;
+          })
+          .finally(() => {
+            inflightState = null;
+          });
       }
       return inflightState;
     },
     getStorageStats: () => callCmd('get_storage_stats'),
-    updateSetting: (path, value) => callCmd('update_setting', { path, value }),
+    updateSetting: async (path, value) => {
+      const res = await callCmd('update_setting', { path, value });
+      if (res?.state) {
+        const rev = Number(res.state.settingsRevision ?? 0);
+        if (rev > 0 && rev < latestSettingsRevision) {
+          return { ...res, stale: true, state: latestState ?? res.state };
+        }
+        observeState(res.state);
+      }
+      return res;
+    },
     previewShortcut: (id, combo) => callCmd('preview_shortcut', { id, combo }),
     setShortcut: (id, combo) => callCmd('set_shortcut', { id, combo }),
     resetShortcutGroup: (group) => callCmd('reset_shortcut_group', { group }),

@@ -177,6 +177,8 @@
   "island.settings.shortcutsRestored": "기본값으로 되돌렸어요",
   "island.settings.shortcutsRestoredPartial.one": "기본값 복원 · 1개 겹침",
   "island.settings.shortcutsRestoredPartial.other": "기본값 복원 · {n}개 겹침",
+  "island.settings.shortcutKeptOnConflict": "단축키를 저장하지 못했어요 · 원래 키를 다른 기능이 쓰고 있어 지금 키를 그대로 두었어요",
+  "island.settings.storeRecovered": "설정 파일을 다시 읽어 저장을 이어 가요",
   "island.window.noActive": "지금 창이 없어요",
   "island.window.none": "찍을 창이 없어요",
   "island.window.pathWindow": "창",
