@@ -1545,6 +1545,7 @@ impl InkService {
             history_count: self.cap.ranges.entries.len(),
             channel,
             autostart_notice: self.pkg.autostart_notice.as_ref().and_then(|n| n.guidance(self.lang())),
+            desktop_shortcut: self.pkg.desktop_shortcut,
             notices: self.notices.iter().map(|n| n.render(self.lang())).collect(),
             mode: self.mode,
             permissions: self.permissions,

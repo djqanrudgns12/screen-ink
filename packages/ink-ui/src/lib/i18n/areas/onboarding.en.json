@@ -141,6 +141,8 @@
   "onboarding.wiz.s1.autostartSub": "Stay ready in the background",
   "onboarding.wiz.s1.autostartSub~mac": "Stay ready in the menu bar",
   "onboarding.wiz.s1.autostartSub~win": "Stay ready in the taskbar",
+  "onboarding.wiz.s1.desktopShortcut": "Desktop shortcut",
+  "onboarding.wiz.s1.desktopShortcutSub": "Open from an icon on your desktop",
   "onboarding.wiz.s2.title": "Snap what you need or record video",
   "onboarding.wiz.s2.sub": "Auto-detected UI bounds, quick markup & mosaic, and distraction-free MP4 capture",
   "onboarding.wiz.s2.tabCapture": "Smart Capture",

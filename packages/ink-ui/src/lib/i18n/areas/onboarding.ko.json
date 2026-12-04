@@ -141,6 +141,8 @@
   "onboarding.wiz.s1.autostartSub": "켜 두면 백그라운드에서 바로 대기해요",
   "onboarding.wiz.s1.autostartSub~mac": "켜 두면 메뉴 막대에서 바로 대기해요",
   "onboarding.wiz.s1.autostartSub~win": "켜 두면 작업 표시줄에서 바로 대기해요",
+  "onboarding.wiz.s1.desktopShortcut": "바탕화면 바로가기",
+  "onboarding.wiz.s1.desktopShortcutSub": "바탕화면 아이콘으로 바로 열어요",
   "onboarding.wiz.s2.title": "필요한 곳만 빠르게 찍고 기록해요",
   "onboarding.wiz.s2.sub": "UI 요소 자동 인식부터 도형·모자이크 표시, 깔끔한 영상 녹화까지",
   "onboarding.wiz.s2.tabCapture": "스마트 캡처",
