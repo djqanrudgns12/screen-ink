@@ -2,7 +2,7 @@
 
 - **작성 기준**: Windows `v1.7.0` (`643fd98`) / macOS 직전 실빌드 `v1.5.0` (`cbf0175`) → `main` (`v1.8.0`, 2026-12-01)
 - **상태**: 전역 `1.8.0` Windows·macOS 공식 통합 정식 릴리스용. Windows(`release-msix.yml` NSIS·Portable·`minisign` 피드 및 Store MSIX 격리 빌드)와 macOS(`Shookshok Self Sign` 고정 DR `.dmg`·`.app.zip`·`latest-mac.json`) 자산을 `release:verify --draft v1.8.0 --require-mac`로 검증한 뒤 공개한다.
-- **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md) · [notes-1.7.0.md](notes-1.7.0.md) · [notes-1.5.1.md](notes-1.5.1.md) · [notes-1.5.0.md](notes-1.5.0.md)
+- **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md) · 이전 판 노트는 GitHub Releases
 
 ---
 
