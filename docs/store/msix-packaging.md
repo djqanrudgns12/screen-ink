@@ -82,10 +82,10 @@ Remove-Item Env:MSIX_TEST_CERT_PW
 | `Shookshok.portable` · `screen-ink.portable` | 있으면 `exe_dir\data` 사용 | **무시**(설치 폴더 읽기 전용) | **무시**(설치 폴더 읽기 전용) |
 | 설정·로그 저장 위치 | 포터블(`data`) 또는 `%APPDATA%`·`%LOCALAPPDATA%` | 패키지 가상화 경로(제거 시 함께 정리) | 패키지 가상화 경로(제거 시 함께 정리) |
 | 업데이트 경로 | `win-exe` 인앱 업데이터 (`latest-win-exe.json`, `exe-updater` 피처) | `StoreContext` (외부 업데이터 0바이트) | `.appinstaller` + `PackageManager` |
-| 바탕화면 바로가기 | NSIS 설치 프로그램이 `Shookshok.lnk` 생성 | 앱이 첫 실행에 `슉쇽 (ShookShok).lnk` 생성 → 마법사 첫 장·설정 › 일반 스위치로 끄고 켬 | 스토어판과 같음 |
+| 바탕화면 바로가기 | NSIS 설치 프로그램이 `Shookshok.lnk` 생성 | 마법사 첫 장에서 `슉쇽 (ShookShok).lnk`를 제안(기본 켜짐)·설정 › 일반 스위치 | 스토어판과 같음 |
 
 - 바로가기는 `shell:AppsFolder\<AUMID>`를 가리킨다(늘 패키지로 실행). 매니페스트 `desktop7:Shortcut`은 exe를 직접 가리켜 정체성 없이 뜰 수 있고 Windows 10 22H2에서 생기지 않아 쓰지 않는다.
-- 자동 생성은 새 설치 첫 실행(`FreshInstall`) 한 번뿐이다. 한 번 다뤘거나 스위치를 고르면 패키지 LocalAppData에 `desktop-shortcut.offered`를 남겨, 마법사를 닫았다 다시 열어도 끄거나 지운 바로가기를 되살리지 않는다(제거 때 함께 지워짐). 기존 설정(온보딩 완료)을 읽는 PC는 만들지 않는다.
+- 새 설치(마법사 미완료)면 마법사 첫 장에서 기본 켜짐으로 제안하고, 첫 장을 떠날 때(다음·닫기) 고른 값을 적용한다. 적용하면 패키지 LocalAppData에 `desktop-shortcut.offered`를 남겨 다시 제안하지 않는다(제거 때 함께 지워짐). 온보딩을 마친 설정을 읽는 PC는 제안하지 않는다.
 - 제거해도 바로가기 파일은 남는다(MSIX는 제거 때 앱 코드를 돌리지 않음, 시작 메뉴에서 끌어다 만든 바로가기와 같음).
 
 ## CI 릴리스(3차)

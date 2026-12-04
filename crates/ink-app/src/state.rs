@@ -109,6 +109,9 @@ pub struct InkState {
     /// MSIX판 바탕화면 바로가기가 있는지. 앱이 바로가기를 다루지 않는 판(비패키지·맥)·아직 확인 전이면 없음
     #[serde(skip_serializing_if = "Option::is_none")]
     pub desktop_shortcut: Option<bool>,
+    /// 새 설치 마법사 첫 장에서 바로가기를 기본 켜짐으로 제안 중인지(사용자가 '다음'을 누를 때 적용)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub desktop_shortcut_offer: bool,
     /// 시작할 때 한 번 알려 줄 문구(손상 복구·읽을 수 없던 값)
     pub notices: Vec<String>,
     /// 지금 모드(`{mode:'idle'}` · `{mode:'capture', session, kind, startedMs}`)

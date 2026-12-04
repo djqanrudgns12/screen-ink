@@ -60,6 +60,7 @@
  * @property {'unpackaged'|'msix-store'|'msix-direct'} [channel]  설치 채널(MSIX 패키지/설치/포터블 구분)
  * @property {string} [autostartNotice]  MSIX StartupTask 차단(DisabledByUser·정책) 시 설정 화면 한 줄 안내
  * @property {boolean} [desktopShortcut]  MSIX판 바탕화면 바로가기 유무(앱이 만든다). 비패키지·맥은 없음 → 스위치 숨김
+ * @property {boolean} [desktopShortcutOffer]  새 설치 마법사 첫 장에서 바로가기를 기본 켜짐으로 제안 중(첫 장을 떠날 때 적용)
  * @property {string[]} notices      시작할 때 한 번 알려 줄 문구(손상 복구 등)
  * @property {Mode} [mode]          지금 모드(오버레이 창이 캡처·판서 화면을 고른다)
  * @property {Permissions} [permissions]  맥 화면 기록·손쉬운 사용 권한(M10). Windows는 없음

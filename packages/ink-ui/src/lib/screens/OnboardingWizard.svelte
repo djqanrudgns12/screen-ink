@@ -106,6 +106,9 @@
   let textScale = $derived(settings['general.textScale'] ?? 'normal');
   // MSIX판에서만 실린다(앱이 바탕화면 바로가기를 만든다). 없으면 줄을 숨긴다.
   let desktopShortcut = $derived(state?.desktopShortcut ?? null);
+  // 새 설치면 첫 장에서 기본 켜짐으로 제안하고, 첫 장을 떠날 때('다음'·닫기) 고른 값을 적용한다.
+  let desktopShortcutOffer = $derived(Boolean(state?.desktopShortcutOffer));
+  let shortcutChoice = $state(true);
   let systemDark = $state(
     typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches),
   );
@@ -290,7 +293,19 @@
 
   function setDesktopShortcut(enabled) {
     if (!state) return;
+    if (desktopShortcutOffer) {
+      shortcutChoice = enabled;
+      return;
+    }
     state = { ...state, desktopShortcut: enabled };
+    void client.run('desktopShortcut.set', enabled ? 1 : 0).catch((error) => console.warn('desktopShortcut.set', error));
+  }
+
+  /** 첫 장 제안을 적용한다(첫 장을 떠날 때 한 번). */
+  function applyShortcutChoice() {
+    if (!state || !desktopShortcutOffer) return;
+    const enabled = shortcutChoice;
+    state = { ...state, desktopShortcutOffer: false, desktopShortcut: enabled };
     void client.run('desktopShortcut.set', enabled ? 1 : 0).catch((error) => console.warn('desktopShortcut.set', error));
   }
 
@@ -320,6 +335,7 @@
     const clamped = Math.max(0, Math.min(WIZARD_STEP_COUNT - 1, Math.trunc(next)));
     if (clamped === step) return;
     cancelRecording();
+    if (step === 0 && clamped > 0) applyShortcutChoice();
     slideDir = clamped > step ? 'next' : 'prev';
     step = clamped;
     if (!replay) {
@@ -358,6 +374,7 @@
 
   function handleClose() {
     cancelRecording();
+    applyShortcutChoice();
     void client.run('wizard.close');
     onClose?.();
   }
@@ -674,7 +691,7 @@
                       <span class="wiz-row-sub">{t('onboarding.wiz.s1.desktopShortcutSub')}</span>
                     </div>
                     <Switch
-                      checked={desktopShortcut}
+                      checked={desktopShortcutOffer ? shortcutChoice : desktopShortcut}
                       label={t('onboarding.wiz.s1.desktopShortcut')}
                       onCheckedChange={setDesktopShortcut}
                     />

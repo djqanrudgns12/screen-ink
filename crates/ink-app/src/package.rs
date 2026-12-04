@@ -36,6 +36,8 @@ pub(crate) struct PackageState {
     pub(crate) autostart_notice: Option<AutostartNotice>,
     /// MSIX판 바탕화면 바로가기 유무(작업 스레드가 확인해 알려 준 값). 다루지 않는 판이면 `None`.
     pub(crate) desktop_shortcut: Option<bool>,
+    /// 새 설치 마법사 첫 장에서 바로가기를 제안 중인지(기본 켜짐, 사용자가 '다음'을 누를 때 적용).
+    pub(crate) desktop_shortcut_offer: bool,
 }
 
 impl Default for PackageState {
@@ -47,6 +49,7 @@ impl Default for PackageState {
             updater: Box::new(NoopUpdater),
             autostart_notice: None,
             desktop_shortcut: None,
+            desktop_shortcut_offer: false,
         }
     }
 }
@@ -212,6 +215,21 @@ impl InkService {
         let next = present.filter(|_| self.is_packaged());
         if self.pkg.desktop_shortcut != next {
             self.pkg.desktop_shortcut = next;
+            self.emit_state();
+        }
+    }
+
+    /// 작업 스레드가 바로가기를 다룬 결과를 반영한다. `force_emit`이면 값이 같아도 다시 알린다 —
+    /// 화면이 스위치를 먼저 바꿔 두었는데 만들기가 막힌 경우(폴더 접근 제어 등) 실제 값으로 되돌리게 한다.
+    /// `offer`가 `None`이면 첫 장 제안 상태를 그대로 둔다(다시 확인만 한 경우).
+    pub fn report_desktop_shortcut(&mut self, present: Option<bool>, offer: Option<bool>, force_emit: bool) {
+        let packaged = self.is_packaged();
+        let next = present.filter(|_| packaged);
+        let next_offer = offer.unwrap_or(self.pkg.desktop_shortcut_offer) && packaged;
+        let changed = self.pkg.desktop_shortcut != next || self.pkg.desktop_shortcut_offer != next_offer;
+        self.pkg.desktop_shortcut = next;
+        self.pkg.desktop_shortcut_offer = next_offer;
+        if changed || force_emit {
             self.emit_state();
         }
     }
@@ -450,6 +468,23 @@ mod tests {
         assert_eq!(svc.state().desktop_shortcut, Some(false));
         let json = serde_json::to_value(svc.state()).unwrap();
         assert_eq!(json["desktopShortcut"], Value::Bool(false));
+        assert!(json.get("desktopShortcutOffer").is_none(), "제안 중이 아니면 싣지 않는다");
+
+        svc.report_desktop_shortcut(Some(false), Some(true), false);
+        assert_eq!(serde_json::to_value(svc.state()).unwrap()["desktopShortcutOffer"], Value::Bool(true));
+        let before = *notifier.0.lock().unwrap();
+        svc.report_desktop_shortcut(Some(false), None, true);
+        assert_eq!(serde_json::to_value(svc.state()).unwrap()["desktopShortcutOffer"], Value::Bool(true), "None은 제안 상태를 그대로 둔다");
+        assert!(*notifier.0.lock().unwrap() > before, "만들기가 막혀 값이 같아도 화면을 실제 값으로 되돌린다");
+    }
+
+    #[test]
+    fn 비패키지는_바로가기_제안을_싣지_않는다() {
+        let (mut svc, _notifier) = make_service(false);
+        svc.report_desktop_shortcut(Some(true), Some(true), true);
+        let json = serde_json::to_value(svc.state()).unwrap();
+        assert!(json.get("desktopShortcut").is_none());
+        assert!(json.get("desktopShortcutOffer").is_none());
     }
 
     #[test]
