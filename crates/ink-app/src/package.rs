@@ -232,7 +232,8 @@ impl InkService {
         }
         let event = IslandEvent::new(IslandKind::Info, self.t("island.desktopShortcut.created"))
             .detail(self.t("island.desktopShortcut.detail"))
-            .button(&self.t("island.desktopShortcut.remove"), "desktopShortcut.remove", None);
+            .button(&self.t("island.desktopShortcut.remove"), "desktopShortcut.remove", None)
+            .duration_ms(12_000);
         self.island(event);
     }
 
