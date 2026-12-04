@@ -293,17 +293,19 @@
 
   function setDesktopShortcut(enabled) {
     if (!state) return;
-    if (desktopShortcutOffer) {
-      shortcutChoice = enabled;
+    // 첫 장 제안 중 켜기는 첫 장을 떠날 때 적용한다. 끄기는 바로 적용해 창을 어떻게 닫아도 다시 켜지지 않게 한다.
+    if (desktopShortcutOffer && enabled) {
+      shortcutChoice = true;
       return;
     }
-    state = { ...state, desktopShortcut: enabled };
+    shortcutChoice = enabled;
+    state = { ...state, desktopShortcutOffer: false, desktopShortcut: enabled };
     void client.run('desktopShortcut.set', enabled ? 1 : 0).catch((error) => console.warn('desktopShortcut.set', error));
   }
 
-  /** 첫 장 제안을 적용한다(첫 장을 떠날 때 한 번). */
+  /** 첫 장 제안을 적용한다(첫 장을 떠날 때 한 번). 첫 장에서 실제로 보여 준 제안만 — 늦게 도착한 제안은 적용하지 않는다. */
   function applyShortcutChoice() {
-    if (!state || !desktopShortcutOffer) return;
+    if (!state || !desktopShortcutOffer || step !== 0) return;
     const enabled = shortcutChoice;
     state = { ...state, desktopShortcutOffer: false, desktopShortcut: enabled };
     void client.run('desktopShortcut.set', enabled ? 1 : 0).catch((error) => console.warn('desktopShortcut.set', error));
