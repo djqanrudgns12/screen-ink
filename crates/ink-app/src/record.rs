@@ -95,6 +95,8 @@ enum RecJob {
         folder: String,
         mic_wanted: bool,
         mic_supported: bool,
+        /// 탐지 일꾼이 읽어 둔 마이크 권한(UI 쪽에서 정함). 워커는 OS 권한 서비스를 다시 묻지 않는다.
+        mic_access: MicAccess,
         rec_quality: RecordQuality,
         rec_max_res: RecordMaxResolution,
         w: u32,
@@ -274,6 +276,7 @@ fn execute_rec_job(recorder: &SharedRecorder, job: RecJob) -> RecDone {
             folder,
             mic_wanted,
             mic_supported,
+            mut mic_access,
             rec_quality,
             rec_max_res,
             w,
@@ -286,15 +289,9 @@ fn execute_rec_job(recorder: &SharedRecorder, job: RecJob) -> RecDone {
             }
             let mut rec = recorder.lock().unwrap_or_else(|e| e.into_inner());
             let warn = recording::space_warning_for(rec.free_bytes(&folder), w, h, fps, rec_quality);
-            let mut mic_access = if mic_wanted && mic_supported {
-                let access = rec.mic_access();
-                if access == MicAccess::NotDetermined {
-                    rec.request_mic_access();
-                }
-                access
-            } else {
-                MicAccess::Granted
-            };
+            if mic_wanted && mic_supported && mic_access == MicAccess::NotDetermined {
+                rec.request_mic_access();
+            }
             let mic_on = mic_wanted && mic_supported && mic_access == MicAccess::Granted;
             if !mic_on {
                 opts.mic_device = None;
@@ -697,6 +694,21 @@ impl InkService {
         }
     }
 
+    /// 녹화 시작에 쓸 마이크 권한. 탐지 일꾼이 읽어 둔 값을 쓰고, 아직 한 번도 못 읽었을 때만 직접 읽는다
+    /// (OS 권한 서비스가 멈추면 UI 스레드까지 멈추던 1.8.6 문제).
+    fn cached_mic_access(&mut self) -> MicAccess {
+        use crate::state::MicStatus;
+        let status = match self.microphone {
+            Some(s @ (MicStatus::Granted | MicStatus::NotDetermined | MicStatus::Denied)) => s,
+            None | Some(MicStatus::Unsupported) => self.refresh_microphone(),
+        };
+        match status {
+            MicStatus::Granted | MicStatus::Unsupported => MicAccess::Granted,
+            MicStatus::NotDetermined => MicAccess::NotDetermined,
+            MicStatus::Denied => MicAccess::Denied,
+        }
+    }
+
     /// 서비스 단조 시계(ms) — 틱·카운트다운 시험이 같은 시계로 시간을 앞당긴다.
     pub fn clock_ms(&self) -> u64 {
         self.epoch.elapsed().as_millis() as u64
@@ -761,6 +773,10 @@ impl InkService {
                     self.rec.enqueue(RecJob::Prepare);
                 } else {
                     self.rec.recorder.lock().unwrap_or_else(|e| e.into_inner()).prepare();
+                }
+                // 고르는 동안 탐지 일꾼이 마이크 권한을 새로 읽어 둔다(시작 때 UI 스레드에서 묻지 않게).
+                if self.settings.bool("record.mic") {
+                    self.request_env_refresh(crate::ports::EnvRefresh::Permissions);
                 }
             }
             CaptureKind::Region | CaptureKind::Fixed | CaptureKind::Freehand | CaptureKind::Scroll => {}
@@ -864,6 +880,8 @@ impl InkService {
 
         if self.rec.async_mode {
             let mic_supported = self.rec.cached_mic_supported;
+            // 녹화 시작은 탐지 일꾼이 읽어 둔 마이크 권한을 쓴다(OS 권한 서비스를 기다리지 않게).
+            let mic_access = if mic_wanted && mic_supported { self.cached_mic_access() } else { MicAccess::Granted };
             let cancel = Arc::new(AtomicBool::new(false));
             let opts = RecStartOpts {
                 target: target.clone(),
@@ -897,6 +915,7 @@ impl InkService {
                 folder,
                 mic_wanted,
                 mic_supported,
+                mic_access,
                 rec_quality,
                 rec_max_res,
                 w,
@@ -907,19 +926,15 @@ impl InkService {
         }
 
         // 동기 경로(기존 `FakeWorld` 동기 시험 호환)
+        let mic_supported = self.rec.recorder_mic_supported();
+        // 녹화 시작은 탐지 일꾼이 읽어 둔 마이크 권한을 쓴다(OS 권한 서비스를 기다리지 않게).
+        let mic_access = if mic_wanted && mic_supported { self.cached_mic_access() } else { MicAccess::Granted };
         let (warn, mic_supported, mic_access, start_res, actual_mic, window_rect) = {
             let mut rec = self.rec.recorder.lock().unwrap_or_else(|e| e.into_inner());
             let warn = recording::space_warning_for(rec.free_bytes(&folder), w, h, fps, rec_quality);
-            let mic_supported = rec.mic_supported();
-            let mic_access = if mic_wanted && mic_supported {
-                let access = rec.mic_access();
-                if access == MicAccess::NotDetermined {
-                    rec.request_mic_access();
-                }
-                access
-            } else {
-                MicAccess::Granted
-            };
+            if mic_wanted && mic_supported && mic_access == MicAccess::NotDetermined {
+                rec.request_mic_access();
+            }
             let mic_on = mic_wanted && mic_supported && mic_access == MicAccess::Granted;
             let opts = RecStartOpts {
                 target: target.clone(),

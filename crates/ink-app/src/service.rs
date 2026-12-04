@@ -658,6 +658,8 @@ pub struct InkService {
     // ── 맥 권한(M10) ──
     pub(crate) permissions: Option<crate::state::Permissions>,
     pub(crate) microphone: Option<crate::state::MicStatus>,
+    /// 이 PC 사정을 잠금 밖에서 다시 모아 달라고 부탁하는 곳(어댑터의 탐지 일꾼)
+    pub(crate) env_refresher: Box<dyn crate::ports::EnvRefresher>,
     /// 손쉬운 사용 칩을 이번 실행에 보였음(캡처 모드 섬에 한 번만)
     pub(crate) ax_chip_shown: bool,
     /// 설정 창 배치(`sections["window"]`) — 일반 설정·undo·내보내기와 독립
@@ -1086,6 +1088,7 @@ impl InkService {
             rec: Default::default(),
             permissions: None,
             microphone: None,
+            env_refresher: Box::new(crate::ports::NoEnvRefresher),
             ax_chip_shown: false,
             window_layout,
             window_persist: Arc::new(Mutex::new(window_persist)),
@@ -1106,7 +1109,9 @@ impl InkService {
             kept_conflict_island: false,
             startup_nudge_emitted: false,
         };
-        svc.refresh_environment();
+        // 시작 때는 마이크를 묻지 않는다(다른 프로세스를 거치는 호출). 어댑터의 탐지 일꾼이 곧 채운다.
+        let startup_env = crate::ports::EnvSnapshot::collect(&*svc.ports.probe, crate::ports::EnvRefresh::Full);
+        svc.apply_environment_quiet(startup_env);
         svc.prepare_overlays();
         if (migrated_pin_shortcut || migrated_share_compat || save_onboarding_heal) && !svc.readonly {
             if let Err(e) = svc.save() {
@@ -1539,7 +1544,7 @@ impl InkService {
             [Some(o)] => Some((*o).clone()),
             _ => None,
         };
-        let channel = self.pkg.runtime.channel();
+        let channel = self.pkg.channel;
         let mut location = self.ports.store.location();
         location.portable = ink_domain::package::resolve_storage_policy(channel, location.portable).use_portable_dir;
         InkState {
@@ -1656,7 +1661,21 @@ impl InkService {
     /// (Snipaste를 끄고 설정 창을 열면 F1이 저절로 살아난다).
     /// 맥 권한을 다시 확인한다(M10). 있으면 "전에 있었음"을 기록하고, 전에 있었는데 지금 없으면 풀림으로 표시.
     pub fn refresh_permissions(&mut self) -> Option<Permissions> {
-        let (screen, accessibility) = self.ports.probe.permissions()?;
+        let pair = self.ports.probe.permissions()?;
+        Some(self.apply_permissions(pair))
+    }
+
+    /// 탐지 일꾼을 끼운다(어댑터). 끼우기 전에는 부탁이 아무 일도 하지 않는다.
+    pub fn set_env_refresher(&mut self, refresher: Box<dyn crate::ports::EnvRefresher>) {
+        self.env_refresher = refresher;
+    }
+
+    /// 이 PC 사정을 잠금 밖에서 다시 모아 달라고 부탁한다. 결과는 나중에 [`Self::apply_environment`]로 들어온다.
+    pub fn request_env_refresh(&self, scope: crate::ports::EnvRefresh) {
+        self.env_refresher.request(scope);
+    }
+
+    fn apply_permissions(&mut self, (screen, accessibility): (bool, bool)) -> Permissions {
         let had_screen = self.settings.bool("mac.hadScreenPerm");
         let had_ax = self.settings.bool("mac.hadAxPerm");
         let defer_save = self.is_onboarding_save_deferred();
@@ -1669,23 +1688,32 @@ impl InkService {
         }
         let p = Permissions { screen, accessibility, screen_revoked: had_screen && !screen, accessibility_revoked: had_ax && !accessibility };
         self.permissions = Some(p);
-        Some(p)
+        p
     }
 
-    /// 녹화 마이크 권한을 다시 읽는다(맥·Windows 공통, 권한 점검 마이크 줄).
+    /// 녹화 마이크 권한을 지금 바로 읽는다(맥·Windows 공통). OS 권한 서비스를 거치므로 UI 스레드에서는
+    /// 부르지 않는다 — 평소에는 탐지 일꾼이 읽은 값([`Self::apply_environment`])을 쓴다.
     pub fn refresh_microphone(&mut self) -> crate::state::MicStatus {
+        let access = self.rec.recorder_mic_supported().then(|| self.rec.recorder_mic_access());
+        self.apply_microphone(access).unwrap_or(crate::state::MicStatus::Unsupported)
+    }
+
+    /// 마이크 값을 반영한다. `None`은 "이번에는 못 읽음" — 앞 값을 그대로 둔다.
+    fn apply_microphone(&mut self, access: Option<crate::ports::MicAccess>) -> Option<crate::state::MicStatus> {
         use crate::state::MicStatus;
-        let status = if !self.rec.recorder_mic_supported() {
-            MicStatus::Unsupported
-        } else {
-            match self.rec.recorder_mic_access() {
+        if !self.rec.recorder_mic_supported() {
+            self.microphone = Some(MicStatus::Unsupported);
+        } else if let Some(access) = access {
+            self.microphone = Some(match access {
                 crate::ports::MicAccess::Granted => MicStatus::Granted,
                 crate::ports::MicAccess::NotDetermined => MicStatus::NotDetermined,
                 crate::ports::MicAccess::Denied => MicStatus::Denied,
-            }
-        };
-        self.microphone = Some(status);
-        status
+            });
+        } else if self.microphone == Some(MicStatus::Unsupported) {
+            // 녹화기를 끼우기 전에 남은 "지원 안 함"은 틀린 값이다. 다음 탐지까지 모름으로 둔다.
+            self.microphone = None;
+        }
+        self.microphone
     }
 
     /// 잠금 밖에서 조회한 마이크 권한 상태를 서비스 상태에 반영한다.
@@ -1708,16 +1736,52 @@ impl InkService {
 
     /// 권한을 다시 읽고 **바뀌었으면** 상태를 보낸다(R2-ONB-2). 켜지는 순간 카드에 체크가 뜨게 하는 감시용. 바뀌었으면 true.
     /// 화면 기록·손쉬운 사용은 맥만, 마이크는 두 OS 모두. 키보드·표준 기능 키 상태 변화도 함께 감지한다.
+    /// 이 호출은 OS 권한 서비스를 직접 거친다(시험·동기 경로용). 앱은 탐지 일꾼이 같은 일을 잠금 밖에서 한다.
     pub fn poll_permissions(&mut self) -> bool {
-        let before = (self.permissions, self.microphone);
-        let now = self.refresh_permissions();
-        let mic = self.refresh_microphone();
-        let kb_changed = self.refresh_keyboard();
-        let changed = (now.is_some() && now != before.0) || Some(mic) != before.1 || kb_changed;
+        let snap = self.collect_env_now(crate::ports::EnvRefresh::Permissions);
+        self.apply_environment(snap)
+    }
+
+    /// 지금 이 스레드에서 이 PC 사정을 모은다(마이크 포함). 시험과 동기 래퍼만 쓴다.
+    fn collect_env_now(&mut self, scope: crate::ports::EnvRefresh) -> crate::ports::EnvSnapshot {
+        let mut snap = crate::ports::EnvSnapshot::collect(&*self.ports.probe, scope);
+        snap.mic = self.rec.recorder_mic_supported().then(|| self.rec.recorder_mic_access());
+        snap
+    }
+
+    /// 탐지 일꾼이 잠금 밖에서 모은 이 PC 사정을 반영한다. 다른 프로세스를 부르지 않는다.
+    /// 바뀐 게 있으면 상태를 보내고 true(권한이 켜지는 순간 카드에 체크가 뜨게).
+    pub fn apply_environment(&mut self, snap: crate::ports::EnvSnapshot) -> bool {
+        let changed = self.apply_environment_quiet(snap);
         if changed {
             self.emit_state();
         }
         changed
+    }
+
+    /// [`Self::apply_environment`]에서 상태 보내기만 뺀 것(시작 때·동기 래퍼).
+    pub(crate) fn apply_environment_quiet(&mut self, snap: crate::ports::EnvSnapshot) -> bool {
+        let failed_before: Vec<String> = self.failures.keys().cloned().collect();
+        let before = (self.permissions, self.microphone, self.env.clone(), self.keyboard_state.clone());
+        if let Some(pair) = snap.permissions {
+            self.apply_permissions(pair);
+        }
+        self.apply_microphone(snap.mic);
+        let apps_read = snap.apps.is_some();
+        if let Some((running_list, live)) = snap.apps {
+            self.apply_running_apps(&running_list, live);
+        }
+        // 기능 키 칸(env.fkey_status 등)은 앱 목록을 다시 만든 뒤에 채운다.
+        self.sync_keyboard_from_env(snap.keyboard);
+        if apps_read && self.hotkeys_enabled && !self.capturing_keys {
+            let failed: Vec<String> = self.failures.keys().cloned().collect();
+            for id in failed {
+                let combo = self.settings.shortcut(&id).to_string();
+                let _ = self.register_slot(&id, &combo);
+            }
+        }
+        let failed_after: Vec<String> = self.failures.keys().cloned().collect();
+        before != (self.permissions, self.microphone, self.env.clone(), self.keyboard_state.clone()) || failed_before != failed_after
     }
 
     fn sync_keyboard_from_env(&mut self, kenv: KeyboardEnv) -> bool {
@@ -1814,10 +1878,15 @@ impl InkService {
             .duration_ms(PERMISSION_ISLAND_MS)
     }
 
+    /// 지금 이 스레드에서 이 PC 사정을 다시 읽어 반영한다(상태는 보내지 않음). OS 권한 서비스를 거치므로
+    /// 앱은 [`Self::request_env_refresh`]를 쓰고, 이 함수는 시험·동기 경로만 쓴다.
     pub fn refresh_environment(&mut self) {
-        self.refresh_permissions();
-        self.refresh_microphone();
-        let running_list = self.ports.probe.running_apps();
+        let snap = self.collect_env_now(crate::ports::EnvRefresh::Full);
+        self.apply_environment_quiet(snap);
+    }
+
+    /// 실행 중인 대체 앱과 설정 파일의 키로 `env`를 새로 만든다.
+    fn apply_running_apps(&mut self, running_list: &[String], live: Option<Vec<ink_domain::shortcuts::LiveBinding>>) {
         let running: BTreeSet<String> = running_list.iter().map(|s| s.to_lowercase()).collect();
         let mut env = catalog().default_environment();
         for v in env.keep.values_mut() {
@@ -1828,7 +1897,7 @@ impl InkService {
                 env.keep.insert(key.to_string(), true);
             }
         }
-        match self.ports.probe.live_bindings_with(&running_list) {
+        match live {
             // 설정 파일에서 정확한 키를 읽었으면 카탈로그 추정(PowerToys 기본 키)은 버린다
             Some(live) => {
                 env.keep.insert("powertoys".into(), false);
@@ -1842,15 +1911,6 @@ impl InkService {
             }
         }
         self.env = env;
-        let kenv = self.ports.probe.keyboard_env_with(&running_list);
-        self.sync_keyboard_from_env(kenv);
-        if self.hotkeys_enabled && !self.capturing_keys {
-            let failed: Vec<String> = self.failures.keys().cloned().collect();
-            for id in failed {
-                let combo = self.settings.shortcut(&id).to_string();
-                let _ = self.register_slot(&id, &combo);
-            }
-        }
     }
 
     pub fn environment(&self) -> &Environment {
@@ -3195,7 +3255,8 @@ impl InkService {
         self.history.clear();
         self.dropped_history.clear();
         self.offered.clear();
-        self.refresh_environment();
+        // 대체 앱·권한·마이크는 탐지 일꾼이 잠금 밖에서 다시 읽고, 바뀌면 상태를 다시 보낸다.
+        self.request_env_refresh(crate::ports::EnvRefresh::Full);
         self.emit_state();
     }
 

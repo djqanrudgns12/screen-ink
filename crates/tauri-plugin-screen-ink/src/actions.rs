@@ -773,12 +773,11 @@ pub async fn run<R: Runtime>(
             timer::close_all(&app);
         }
         // 첫 실행 카드·설정 점검이 1초마다(R2-ONB-2): 권한을 다시 읽고 바뀌었을 때만 상태를 보낸다(두 OS — Windows는 아무 일도 없음)
+        // 읽기는 탐지 일꾼이 잠금 밖에서 한다(OS 권한 서비스가 멈춰도 UI는 멈추지 않는다).
         ink_app::ACTION_PERM_REFRESH => {
-            let h = app.clone();
-            app.run_on_main_thread(move || {
-                h.state::<Ink>().lock().poll_permissions();
-            })
-            .map_err(|e| e.to_string())?;
+            if let Some(env_probe) = app.try_state::<crate::env_probe::EnvProbeWorker>() {
+                env_probe.request(ink_app::EnvRefresh::Permissions);
+            }
         }
         // 맥 권한(M10): 단추 하나로 요청 + 정확한 설정 칸 열기. 켜는 것은 사용자가 한다
         #[cfg(target_os = "macos")]

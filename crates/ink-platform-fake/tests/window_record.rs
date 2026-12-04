@@ -529,7 +529,9 @@ fn 마이크_켬_권한없음_장치없음_흐름() {
     s.stop_recording();
 
     // 2) 미결정(NotDetermined) → 권한 요청 한 번 + 영상만 녹화 계속 + 안내 섬
+    // 녹화 시작은 탐지 일꾼이 읽어 둔 값을 쓴다 — 시험에서는 그 읽기를 poll_permissions로 대신한다.
     w.recorder.0.lock().unwrap().mic_access = MicAccess::NotDetermined;
+    s.poll_permissions();
     s.on_hotkey("record");
     click(&mut s, 400, 300);
     assert_eq!(w.recorder.0.lock().unwrap().mic_requests, 1);
@@ -544,6 +546,7 @@ fn 마이크_켬_권한없음_장치없음_흐름() {
 
     // 3) 거부(Denied) → 요청 없이 바로 안내 섬 + 영상만 녹화 계속
     w.recorder.0.lock().unwrap().mic_access = MicAccess::Denied;
+    s.poll_permissions();
     s.on_hotkey("record");
     click(&mut s, 400, 300);
     assert_eq!(w.recorder.0.lock().unwrap().mic_requests, 1, "거부 상태에서는 다시 요청하지 않음");
@@ -558,6 +561,7 @@ fn 마이크_켬_권한없음_장치없음_흐름() {
         r.mic_access = MicAccess::Granted;
         r.mic_active_override = Some(false);
     }
+    s.poll_permissions();
     s.on_hotkey("record");
     click(&mut s, 400, 300);
     assert!(!s.state().recording.mic_on);

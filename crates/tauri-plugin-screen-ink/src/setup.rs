@@ -647,6 +647,10 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     }
     service.set_clipboard_writer(app.state::<adapters::ClipboardWorker>().writer());
     service.set_package_runtime(pkg_runtime);
+    // 권한·마이크·대체 앱 탐지는 잠금 밖 전용 스레드에서(1.8.6 스토어판 응답 없음). 서비스와 별도 탐지기를 쓴다.
+    let env_probe = crate::env_probe::EnvProbeWorker::start(app.clone(), probe());
+    service.set_env_refresher(Box::new(env_probe.clone()));
+    app.manage(env_probe.clone());
     #[cfg(windows)]
     if channel.is_packaged() {
         service.set_autostart(Box::new(ink_platform_windows::package::WindowsStartupTaskAutostart::default()));
@@ -762,6 +766,8 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     app.manage(overlay::CaptureChannels::default());
     app.manage(overlay::LastOutsideCursor::default());
     app.manage(Ink(Mutex::new(service)));
+    // 시작 때 건너뛴 마이크 권한을 채운다(반영은 이벤트 루프가 돌기 시작한 뒤).
+    env_probe.request(ink_app::EnvRefresh::Full);
 
     // 창·트레이는 플러그인 초기화가 끝난 뒤 이벤트 루프에서 만든다. 플러그인 setup은 플러그인 목록
     // 잠금을 쥔 채 돌고, 창을 만들면 창 생성 훅이 같은 잠금을 잡아 교착된다. 다른 스레드에서

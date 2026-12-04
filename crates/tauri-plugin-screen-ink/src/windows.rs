@@ -266,8 +266,9 @@ pub(crate) fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
     }
     let dark = {
         let ink = app.state::<Ink>();
-        let mut s = ink.lock();
-        s.refresh_environment();
+        let s = ink.lock();
+        // 지금 가진 값으로 바로 그리고, 탐지 일꾼이 다시 읽어 바뀌었으면 상태를 한 번 더 보낸다.
+        s.request_env_refresh(ink_app::EnvRefresh::Full);
         let st = s.state();
         let dark = chrome::resolve_dark(&st.theme);
         let _ = app.emit_to(POPOVER, EVT_STATE, &st);

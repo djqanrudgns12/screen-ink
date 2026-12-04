@@ -984,17 +984,11 @@ fn finish_wizard_build_on_main<R: Runtime>(
             }
             bring_wizard_front(app, &win, dark);
 
-            // 첫 페인트 직후 짧은 지연을 두어 초기 기동 시 `refresh_environment`가 마법사 렌더링과 경합하지 않게 한다.
-            let handle = app.clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(350)).await;
-                let h_env = handle.clone();
-                let _ = handle.run_on_main_thread(move || {
-                    if let Some(ink) = h_env.try_state::<Ink>() {
-                        ink.lock().refresh_environment();
-                    }
-                });
-            });
+            // 권한·마이크·대체 앱은 탐지 일꾼이 잠금 밖에서 다시 읽는다. 바뀌면 그때 상태를 보낸다.
+            // (1.8.6: 여기서 UI 스레드가 마이크 권한 서비스를 기다리다 마법사가 "응답 없음"이 됐다)
+            if let Some(env_probe) = app.try_state::<crate::env_probe::EnvProbeWorker>() {
+                env_probe.request(ink_app::EnvRefresh::Full);
+            }
         }
         Err(e) => {
             abandon_wizard_build(app);

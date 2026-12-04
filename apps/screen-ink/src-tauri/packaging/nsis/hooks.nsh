@@ -1,11 +1,21 @@
 ; ShookShok NSIS uninstaller hooks (Tauri 2.10.1+ template verified)
-; Only deletes user app data when the user explicitly opts in during a clean uninstall
-; ($DeleteAppDataCheckboxState = 1 AND $UpdateMode <> 1). Upgrades leave all settings intact.
+; Upgrades ($UpdateMode = 1) leave everything intact.
+; Every other uninstall (Windows Settings, Control Panel, uninstall.exe, "uninstall first" from a newer setup):
+;   - always removes regenerable data: WebView2 cache, logs, update state ($LOCALAPPDATA\${BUNDLEID})
+;     and the folders left by the pre-rebrand identifier (kr.screenink.desktop)
+;   - removes user data only when "Delete the application data" is checked:
+;     settings ($APPDATA\Shookshok, legacy $APPDATA\screen-ink) and unfinished recordings ($TEMP\Shookshok)
 
 !macro NSIS_HOOK_POSTUNINSTALL
-  ${If} $DeleteAppDataCheckboxState = 1
-  ${AndIf} $UpdateMode <> 1
-    RMDir /r "$APPDATA\Shookshok"
-    RMDir /r "$APPDATA\screen-ink"
+  ${If} $UpdateMode <> 1
+    SetShellVarContext current
+    RMDir /r "$LOCALAPPDATA\${BUNDLEID}"
+    RMDir /r "$LOCALAPPDATA\kr.screenink.desktop"
+    RMDir /r "$APPDATA\kr.screenink.desktop"
+    ${If} $DeleteAppDataCheckboxState = 1
+      RMDir /r "$APPDATA\Shookshok"
+      RMDir /r "$APPDATA\screen-ink"
+      RMDir /r "$TEMP\Shookshok"
+    ${EndIf}
   ${EndIf}
 !macroend

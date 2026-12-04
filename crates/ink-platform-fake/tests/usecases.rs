@@ -390,6 +390,8 @@ fn snipaste를_끄고_다시_보면_실패했던_줄이_살아난다() {
     assert_eq!(s.state().conflicts.count, 3);
     w.running(&[]).taken(&[]);
     s.begin_settings_session();
+    // 설정 창은 탐지 일꾼에게 다시 읽기를 맡긴다 — 일꾼이 잠금 밖에서 모아 온 값을 반영한다.
+    assert!(s.apply_environment(ink_app::EnvSnapshot::collect(&w.probe, ink_app::EnvRefresh::Full)));
     assert_eq!(s.state().conflicts.count, 0);
     assert!(w.is_registered("F1"));
 }

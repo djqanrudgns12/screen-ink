@@ -52,6 +52,8 @@ pub enum UpdateRecordStep {
 
 pub(crate) struct PackageState {
     pub(crate) runtime: Box<dyn PackageRuntime>,
+    /// 런타임을 꽂을 때 한 번 판정한 설치 채널. 상태를 보낼 때마다 OS 패키지 정보를 다시 묻지 않는다.
+    pub(crate) channel: InstallChannel,
     pub(crate) autostart: SharedAutostart,
     pub(crate) autostart_seq: Arc<AtomicU64>,
     pub(crate) updater: Box<dyn Updater>,
@@ -62,6 +64,7 @@ impl Default for PackageState {
     fn default() -> Self {
         Self {
             runtime: Box::new(UnpackagedRuntime),
+            channel: InstallChannel::Unpackaged,
             autostart: Arc::new(Mutex::new(Box::new(NoopAutostart))),
             autostart_seq: Arc::new(AtomicU64::new(0)),
             updater: Box::new(NoopUpdater),
@@ -187,6 +190,7 @@ impl InkService {
 
     /// 패키지 런타임 어댑터를 꽂는다(기본 = `UnpackagedRuntime`).
     pub fn set_package_runtime(&mut self, runtime: Box<dyn PackageRuntime>) {
+        self.pkg.channel = runtime.channel();
         self.pkg.runtime = runtime;
     }
 
@@ -202,7 +206,7 @@ impl InkService {
 
     /// 현재 설치 채널(`Unpackaged` | `MsixStore` | `MsixDirect`).
     pub fn install_channel(&self) -> InstallChannel {
-        self.pkg.runtime.channel()
+        self.pkg.channel
     }
 
     /// MSIX 패키지 모드 여부.
