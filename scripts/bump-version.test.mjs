@@ -122,6 +122,7 @@ test('버전 자리가 빠졌거나 입력 형식이 틀리면 파일을 쓰기 
 
   assert.throws(() => bumpVersion('1.2', { root: fixture }), /X\.Y\.Z/);
   fs.unlinkSync(path.join(fixture, pdfModel));
-  assert.throws(() => bumpVersion(next, { root: fixture }), (error) => error.message.includes(pdfModel));
+  // Windows는 오류 문구의 경로 구분자가 `\\`라 슬래시로 맞춰 비교한다.
+  assert.throws(() => bumpVersion(next, { root: fixture }), (error) => error.message.replaceAll('\\', '/').includes(pdfModel));
   assert.equal(fs.readFileSync(manifest, 'utf8'), before);
 });
