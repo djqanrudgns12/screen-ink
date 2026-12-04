@@ -37,10 +37,14 @@ impl Drop for Apartment {
     }
 }
 
-pub(crate) fn access() -> MicAccess {
+/// 마이크 권한(묻지 않음). camsvc를 거치는 교차 프로세스 호출이라 몇 초씩 멈출 수 있다 —
+/// UI 스레드·`Ink` 잠금 안에서 부르지 말고 탐지 일꾼에서 시간 제한을 두고 부른다.
+pub fn access() -> MicAccess {
     let _apartment = Apartment::enter();
     let status = DeviceAccessInformation::CreateFromDeviceClass(DeviceClass::AudioCapture).and_then(|info| info.CurrentStatus());
-    if matches!(status, Ok(DeviceAccessStatus::DeniedByUser | DeviceAccessStatus::DeniedBySystem)) || desktop_access_denied() {
+    if matches!(status, Ok(DeviceAccessStatus::DeniedByUser | DeviceAccessStatus::DeniedBySystem))
+        || desktop_access_denied(crate::package::is_packaged())
+    {
         MicAccess::Denied
     } else {
         MicAccess::Granted
@@ -48,11 +52,15 @@ pub(crate) fn access() -> MicAccess {
 }
 
 // 데스크톱 앱 전체에 적용되는 별도 스위치도 확인한다. 설정을 쓰거나 장치 기록을 열거하지 않는다.
-fn desktop_access_denied() -> bool {
+// MSIX로 실행 중이면 "데스크톱 앱" 스위치(NonPackaged)는 이 앱과 상관없다 — 앱별 허용은
+// 매니페스트의 microphone 장치 기능을 보고 위 DeviceAccessInformation이 판정한다.
+fn desktop_access_denied(packaged: bool) -> bool {
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
     let microphone = w!(r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone");
     let desktop = w!(r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged");
-    [(HKEY_LOCAL_MACHINE, microphone), (HKEY_CURRENT_USER, desktop)].into_iter().any(|(root, key)| {
+    let keys = [(HKEY_LOCAL_MACHINE, microphone), (HKEY_CURRENT_USER, desktop)];
+    let keys = if packaged { &keys[..1] } else { &keys[..] };
+    keys.iter().copied().any(|(root, key)| {
         let mut value = [0u16; 16];
         let mut bytes = std::mem::size_of_val(&value) as u32;
         let status = unsafe {

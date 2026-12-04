@@ -50,6 +50,7 @@ mod update;
 mod telemetry;
 mod actions;
 mod commands;
+mod env_probe;
 mod export;
 mod island;
 mod notifier;

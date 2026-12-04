@@ -74,6 +74,57 @@ pub trait SystemProbe: Send {
     }
 }
 
+/// 이 PC 사정을 다시 모을 범위. `Full`이 `Permissions`를 포함한다(요청을 합칠 때 큰 쪽이 남는다).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum EnvRefresh {
+    /// OS 권한·마이크·키보드만(권한 점검 화면의 주기 확인)
+    Permissions,
+    /// 실행 중인 앱·다른 앱의 전역 키까지(설정 창·트레이·마법사를 열 때)
+    Full,
+}
+
+/// 서비스 잠금과 UI 스레드 밖에서 모은 이 PC 사정. 서비스는 `apply_*`로 반영만 하고 운영체제에 묻지 않는다.
+/// OS 권한 조회는 다른 프로세스(camsvc·tccd 등)를 거치므로 UI 스레드에서 부르면 창 전체가 멈출 수 있다.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EnvSnapshot {
+    /// 맥 `(화면 기록, 손쉬운 사용)`. 권한 개념이 없는 플랫폼은 None
+    pub permissions: Option<(bool, bool)>,
+    /// 마이크 권한. None = 이번에는 읽지 않음(전에 읽은 값을 그대로 둔다)
+    pub mic: Option<MicAccess>,
+    pub keyboard: ink_domain::shortcuts::KeyboardEnv,
+    /// `Full`일 때만: 실행 중인 앱(소문자 실행 파일 이름)과 다른 앱 설정 파일의 전역 키
+    pub apps: Option<(Vec<String>, Option<Vec<LiveBinding>>)>,
+}
+
+impl EnvSnapshot {
+    /// 탐지 포트로 모은다. 마이크는 읽지 않는다(어댑터가 시간 제한을 두고 따로 채운다).
+    pub fn collect(probe: &dyn SystemProbe, scope: EnvRefresh) -> Self {
+        let permissions = probe.permissions();
+        match scope {
+            EnvRefresh::Permissions => Self { permissions, mic: None, keyboard: probe.keyboard_env(), apps: None },
+            EnvRefresh::Full => {
+                let running = probe.running_apps();
+                let live = probe.live_bindings_with(&running);
+                let keyboard = probe.keyboard_env_with(&running);
+                Self { permissions, mic: None, keyboard, apps: Some((running, live)) }
+            }
+        }
+    }
+}
+
+/// 잠금 밖 탐지 일꾼에게 다시 모으기를 부탁한다. 결과는 어댑터가 `InkService::apply_*`로 돌려준다.
+/// 서비스 잠금을 쥔 채 불려도 되도록, 구현은 기다리지 않고 바로 돌아와야 한다.
+pub trait EnvRefresher: Send {
+    fn request(&self, scope: EnvRefresh);
+}
+
+/// 일꾼이 없는 곳(시험·초기화 전): 아무것도 하지 않는다.
+pub struct NoEnvRefresher;
+
+impl EnvRefresher for NoEnvRefresher {
+    fn request(&self, _scope: EnvRefresh) {}
+}
+
 /// 모니터별 정지 이미지 한 장. `bgra` = 헤더 없는 BGRA(위→아래, 물리 px). 여러 곳(정지 화면 창·
 /// `ink://frame/…`·자르기)이 복사 없이 함께 쓰도록 `Arc`. base64로 바꾸지 않는다(03 §4 프레임 전송).
 #[derive(Clone, Debug)]

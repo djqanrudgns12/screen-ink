@@ -480,6 +480,7 @@ try {
       foreach ($capture in 'graphicsCaptureWithoutBorder', 'graphicsCaptureProgrammatic') {
         if (-not $doc.SelectSingleNode("//uap11:Capability[@Name='$capture']", $ns)) { throw "캡처 기능 누락 ($capture)" }
       }
+      if (-not $doc.SelectSingleNode("/m:Package/m:Capabilities/m:DeviceCapability[@Name='microphone']", $ns)) { throw "매니페스트 마이크 장치 기능 누락" }
 
       if ($appInstallerOut) {
         [xml]$aiDoc = Get-Content -Path $appInstallerOut -Raw -Encoding UTF8
