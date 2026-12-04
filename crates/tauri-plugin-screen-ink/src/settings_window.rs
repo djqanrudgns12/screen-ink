@@ -965,6 +965,8 @@ fn finish_wizard_build_on_main<R: Runtime>(
                     WindowEvent::Destroyed => {
                         h.state::<WizardRuntimeState>().mark_ended();
                         h.state::<Ink>().lock().end_wizard_session();
+                        // 첫 장에서 창을 그냥 닫았으면(Alt+F4 등) 바탕화면 바로가기 기본값(켜짐)을 적용한다(작업 스레드).
+                        crate::desktop_shortcut::apply_pending_offer(&h);
                         update::set_onboarding_open(&h, false);
                         if let Some(gate) = h.try_state::<crate::overlay::OverlayPrewarmGate>() {
                             gate.release(&h);

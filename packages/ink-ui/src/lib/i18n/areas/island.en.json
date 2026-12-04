@@ -239,5 +239,8 @@
   "island.onboarding.legacyNudge": "Your existing settings are ready",
   "island.onboarding.legacyNudgeDetail": "Open to view the quick setup guide",
   "island.onboarding.autostartDeferred": "Started silently at login",
-  "island.onboarding.autostartDeferredDetail": "Open the first-run guide anytime"
+  "island.onboarding.autostartDeferredDetail": "Open the first-run guide anytime",
+  "island.desktopShortcut.created": "Added a ShookShok shortcut to your desktop",
+  "island.desktopShortcut.detail": "Turn it off in Settings › General",
+  "island.desktopShortcut.remove": "Remove"
 }

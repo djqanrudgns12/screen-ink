@@ -786,7 +786,7 @@ fn is_autostart_launch() -> bool {
     }
 }
 
-fn presentation_probe() -> std::sync::Arc<dyn ink_app::ports::PresentationProbe> {
+pub(crate) fn presentation_probe() -> std::sync::Arc<dyn ink_app::ports::PresentationProbe> {
     #[cfg(windows)]
     {
         std::sync::Arc::new(ink_platform_windows::package::WindowsPresentationProbe)
