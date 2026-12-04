@@ -7,6 +7,8 @@
   - `shookshok.appinstaller.template.xml`: 직접 배포판 2021 스키마 `.appinstaller` 템플릿 (`https://shookshok.link/shookshok.appinstaller`).
   - `msix.config.json`: 앱 표시 이름(`슉쇽 (ShookShok)`), Identity Name(`com.ssamuniverse.shookshok`, 스토어판은 `-PackageName` / `vars.STORE_PACKAGE_NAME`으로 Partner Center 예약값 덮어쓰기 가능), 게시자 표시 이름(`찰떡쌤` — Partner Center 게시자 표시 이름과 글자까지 같아야 Store 제출 검증을 통과한다. 공동 개발자 표기는 앱 정보 화면·LICENSE와 Store 목록의 개발자(Developed by) 칸에 둔다), `StartupTask` ID(`ShookshokStartup`), 산출물 접두어(`shookshok`), 실행 파일 후보(`shookshok.exe`·`screen-ink.exe`), `.appinstaller` 주소 단일 원본.
 - 아이콘: `apps/screen-ink/src-tauri/icons/`의 기존 PNG(`StoreLogo.png`, `Square44x44Logo.png`, `Square71x71Logo.png`, `Square150x150Logo.png`)를 스테이징 폴더로 **읽어서 복사만** 한다.
+  - 작업표시줄·시작 메뉴용 판 없는 변형 `Square44x44Logo.targetsize-{16,24,32,48,256}_altform-{unplated,lightunplated}.png`는 `icon.ico`의 같은 크기 PNG 프레임을 그대로 꺼내 만든다(NSIS판 exe 아이콘과 같은 픽셀).
+  - 이 변형은 `makepri`로 만든 `resources.pri`가 있어야 Windows가 고른다. 둘 중 하나라도 빠지면 작업표시줄 아이콘 뒤에 `BackgroundColor`(#141416) 사각 판이 깔린다. `-Verify`가 파일과 PRI 후보를 함께 확인한다.
 - 포장 스크립트: `scripts/package-msix.ps1`
   - 릴리스 실행 파일(`shookshok.exe` 또는 `screen-ink.exe`)을 찾아 실제 파일 이름으로 매니페스트 `Executable`을 채운다.
   - 산출물: `shookshok_<버전>_x64_<채널>.msix`, `shookshok.appinstaller`.
@@ -15,7 +17,7 @@
 
 ### Windows SDK 요구 사항
 
-`makeappx.exe`(및 시험 서명 시 `signtool.exe`)가 필요하다. 스크립트는 `PATH`와 `C:\Program Files (x86)\Windows Kits\10\bin\<최신>\<arch>\`를 자동 탐색한다.
+`makeappx.exe`·`makepri.exe`(및 시험 서명 시 `signtool.exe`)가 필요하다. 스크립트는 `PATH`와 `C:\Program Files (x86)\Windows Kits\10\bin\<최신>\<arch>\`를 자동 탐색한다.
 
 없을 때 설치 방법:
 
