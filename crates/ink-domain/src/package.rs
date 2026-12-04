@@ -214,10 +214,11 @@ pub fn resolve_log_policy(channel: InstallChannel, has_portable_marker: bool) ->
             removed_on_uninstall: false,
         }
     } else {
+        // NSIS 제거기가 업데이트가 아닌 제거 때 `%LOCALAPPDATA%\<id>` 전체를 지운다(packaging/nsis/hooks.nsh).
         LogPolicy {
             location: LogLocation::OsLogDir,
             virtualized_by_package: false,
-            removed_on_uninstall: false,
+            removed_on_uninstall: true,
         }
     }
 }
@@ -504,7 +505,11 @@ mod tests {
         assert!(!installed.use_portable_dir);
         assert_eq!(installed.label_ko, "설치판");
         assert_eq!(installed.label(Lang::En), "Installed");
-        assert_eq!(resolve_log_policy(InstallChannel::Unpackaged, false).location, LogLocation::OsLogDir);
+        let installed_log = resolve_log_policy(InstallChannel::Unpackaged, false);
+        assert_eq!(installed_log.location, LogLocation::OsLogDir);
+        assert!(installed_log.removed_on_uninstall, "NSIS 제거기가 업데이트가 아닌 제거 때 로그 폴더를 지운다");
+        assert!(!installed.removed_on_uninstall, "설정은 '앱 데이터 삭제'를 고를 때만 지운다");
+        assert!(!resolve_log_policy(InstallChannel::Unpackaged, true).removed_on_uninstall, "포터블 로그는 직접 지운다");
 
         // MSIX 스토어/직접 배포: 포터블 표시 파일이 있어도 무시하고 가상화 경로 + StartupTask 사용
         for ch in [InstallChannel::MsixStore, InstallChannel::MsixDirect] {
