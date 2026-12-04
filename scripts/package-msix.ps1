@@ -4,7 +4,8 @@
 
 .DESCRIPTION
   1. `npm run tauri -w @screen-ink/app -- build --no-bundle`로 release exe를 빌드하거나(-SkipBuild로 기존 exe 재사용)
-  2. `apps/screen-ink/src-tauri/icons/`의 기존 아이콘을 읽기 전용으로 복사하고
+  2. `apps/screen-ink/src-tauri/icons/`의 기존 아이콘을 읽기 전용으로 복사하고,
+     `icon.ico`의 PNG 프레임으로 작업표시줄용 판 없는 44x44 변형과 `resources.pri`(makepri)를 만들고
   3. `apps/screen-ink/src-tauri/packaging/msix/msix.config.json`에서 이름·ID·주소를 읽어 `AppxManifest.template.xml`을 치환한 뒤
   4. Windows SDK `makeappx.exe pack`(의미 검사 활성, `/nv` 미사용)으로 `.msix`를 만든다.
 
@@ -168,6 +169,39 @@ function Resolve-ReleaseExe {
   return $null
 }
 
+# Tauri가 만든 icon.ico의 PNG 프레임을 크기별로 꺼낸다(바이트 복사만, 재샘플링 없음).
+# 같은 프레임이 NSIS판 exe 아이콘이므로 MSIX 작업표시줄 아이콘도 픽셀 단위로 같아진다.
+function Get-IcoPngFrames {
+  param(
+    [Parameter(Mandatory)][string]$IcoPath,
+    [Parameter(Mandatory)][int[]]$Sizes
+  )
+  $bytes = [System.IO.File]::ReadAllBytes($IcoPath)
+  if ($bytes.Length -lt 6 -or [BitConverter]::ToUInt16($bytes, 2) -ne 1) {
+    throw "ICO 형식이 아닙니다: $IcoPath"
+  }
+  $count = [BitConverter]::ToUInt16($bytes, 4)
+  $frames = @{}
+  for ($i = 0; $i -lt $count; $i++) {
+    $entry = 6 + 16 * $i
+    $width = if ($bytes[$entry] -eq 0) { 256 } else { [int]$bytes[$entry] }
+    $length = [int][BitConverter]::ToUInt32($bytes, $entry + 8)
+    $offset = [int][BitConverter]::ToUInt32($bytes, $entry + 12)
+    $isPng = $bytes[$offset] -eq 0x89 -and $bytes[$offset + 1] -eq 0x50 -and $bytes[$offset + 2] -eq 0x4E -and $bytes[$offset + 3] -eq 0x47
+    if ($isPng -and -not $frames.ContainsKey($width)) {
+      $frame = New-Object byte[] $length
+      [Array]::Copy($bytes, $offset, $frame, 0, $length)
+      $frames[$width] = $frame
+    }
+  }
+  foreach ($size in $Sizes) {
+    if (-not $frames.ContainsKey($size)) {
+      throw "icon.ico에 ${size}px PNG 프레임이 없습니다. 'npm run tauri icon'으로 아이콘을 다시 만드세요."
+    }
+  }
+  return $frames
+}
+
 function Escape-Xml {
   param([Parameter(Mandatory)][string]$Text)
   return [System.Security.SecurityElement]::Escape($Text)
@@ -257,6 +291,12 @@ Windows SDK makeappx.exe를 찾을 수 없습니다.
   exit 2
 }
 
+$makepri = Find-WindowsSdkTool -ToolName 'makepri.exe' -PreferredArch $Arch
+if (-not $makepri) {
+  Write-Error "Windows SDK makepri.exe를 찾을 수 없습니다. makeappx.exe와 같은 SDK 폴더에 있어야 합니다."
+  exit 2
+}
+
 $signtool = Find-WindowsSdkTool -ToolName 'signtool.exe' -PreferredArch $Arch
 if ($SelfSign -and -not $signtool) {
   Write-Error "시험용 자체 서명(-SelfSign)을 요청했지만 signtool.exe를 찾을 수 없습니다."
@@ -264,6 +304,7 @@ if ($SelfSign -and -not $signtool) {
 }
 
 Write-Host "[msix] makeappx: $makeappx"
+Write-Host "[msix] makepri: $makepri"
 if ($signtool) {
   Write-Host "[msix] signtool: $signtool"
 } else {
@@ -325,14 +366,34 @@ foreach ($icon in $requiredIcons) {
   }
 }
 
+# 작업표시줄·시작 메뉴용 "판 없는" 44x44 변형. 이 파일과 resources.pri가 없으면 Windows가
+# 아이콘 뒤에 VisualElements.BackgroundColor(#141416)로 칠한 사각 판을 깐다.
+$unplatedSizes = @(16, 24, 32, 48, 256)
+$unplatedForms = @('altform-unplated', 'altform-lightunplated')
+$unplatedIcons = @()
+foreach ($size in $unplatedSizes) {
+  foreach ($form in $unplatedForms) {
+    $unplatedIcons += "Square44x44Logo.targetsize-${size}_$form.png"
+  }
+}
+$icoFrames = Get-IcoPngFrames -IcoPath (Join-Path $IconsDir 'icon.ico') -Sizes $unplatedSizes
+
 $stagingRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("shookshok-msix-stage-" + [System.Guid]::NewGuid().ToString('N'))
 $assetsDir = Join-Path $stagingRoot 'Assets'
 New-Item -ItemType Directory -Path $assetsDir -Force | Out-Null
+# makepri 설정 파일은 패키지에 들어가지 않도록 스테이징 밖에 둔다.
+$priWorkDir = Join-Path ([System.IO.Path]::GetTempPath()) ("shookshok-msix-pri-" + [System.Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $priWorkDir -Force | Out-Null
 
 try {
   Copy-Item -Path $resolvedExe -Destination (Join-Path $stagingRoot $actualExeName) -Force
   foreach ($icon in $requiredIcons) {
     Copy-Item -Path (Join-Path $IconsDir $icon) -Destination (Join-Path $assetsDir $icon) -Force
+  }
+  foreach ($size in $unplatedSizes) {
+    foreach ($form in $unplatedForms) {
+      [System.IO.File]::WriteAllBytes((Join-Path $assetsDir "Square44x44Logo.targetsize-${size}_$form.png"), $icoFrames[$size])
+    }
   }
 
   $manifestXml = Expand-Template -TemplatePath $ManifestTemplatePath -Tokens @{
@@ -349,6 +410,18 @@ try {
   $manifestOut = Join-Path $stagingRoot 'AppxManifest.xml'
   $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
   [System.IO.File]::WriteAllText($manifestOut, $manifestXml, $utf8NoBom)
+
+  # ── 4b. resources.pri — 크기·판 없는 변형(targetsize/altform)은 PRI 색인이 있어야 Windows가 고른다 ──
+  # 기본 언어는 매니페스트 <Resources>의 첫 언어(ko-KR)와 맞춘다.
+  $priConfig = Join-Path $priWorkDir 'priconfig.xml'
+  & $makepri createconfig /cf $priConfig /dq ko-KR /pv 10.0.0 /o | Out-Null
+  if ($LASTEXITCODE -ne 0) {
+    throw "makepri createconfig 실패 (종료 코드 $LASTEXITCODE)"
+  }
+  & $makepri new /pr $stagingRoot /cf $priConfig /mn $manifestOut /of (Join-Path $stagingRoot 'resources.pri') /o | Out-Null
+  if ($LASTEXITCODE -ne 0) {
+    throw "makepri new 실패 (종료 코드 $LASTEXITCODE)"
+  }
 
   # ── 5. makeappx pack (의미 검사 활성 — /nv 사용 안 함) ──
   New-Item -ItemType Directory -Path $resolvedOutDir -Force | Out-Null
@@ -445,9 +518,22 @@ try {
       if ((Get-FileHash -LiteralPath $unpackedExe).Hash -ne (Get-FileHash -LiteralPath $resolvedExe).Hash) {
         throw "압축을 푼 실행 파일의 SHA-256이 입력 파일과 다릅니다."
       }
-      foreach ($icon in $requiredIcons) {
+      foreach ($icon in ($requiredIcons + $unplatedIcons)) {
         if (-not (Test-Path (Join-Path $unpackDir "Assets\$icon"))) {
           throw "검증 실패: Assets\$icon 누락"
+        }
+      }
+      $unpackedPri = Join-Path $unpackDir 'resources.pri'
+      if (-not (Test-Path $unpackedPri)) { throw "검증 실패: resources.pri 누락" }
+      $priDump = Join-Path $priWorkDir 'resources-dump.xml'
+      & $makepri dump /if $unpackedPri /of $priDump /dt detailed /o | Out-Null
+      if ($LASTEXITCODE -ne 0) {
+        throw "makepri dump 실패 (종료 코드 $LASTEXITCODE)"
+      }
+      $priText = Get-Content -Path $priDump -Raw
+      foreach ($icon in $unplatedIcons) {
+        if (-not $priText.Contains("<Value>Assets\$icon</Value>")) {
+          throw "검증 실패: resources.pri에 Assets\$icon 후보가 없습니다."
         }
       }
 
@@ -516,7 +602,9 @@ try {
     Write-Host "[msix] 완료: $appInstallerOut"
   }
 } finally {
-  if (Test-Path $stagingRoot) {
-    Remove-Item -Path $stagingRoot -Recurse -Force -ErrorAction SilentlyContinue
+  foreach ($tempDir in $stagingRoot, $priWorkDir) {
+    if (Test-Path $tempDir) {
+      Remove-Item -Path $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
   }
 }
