@@ -989,6 +989,7 @@ fn finish_wizard_build_on_main<R: Runtime>(
             if let Some(env_probe) = app.try_state::<crate::env_probe::EnvProbeWorker>() {
                 env_probe.request(ink_app::EnvRefresh::Full);
             }
+            crate::desktop_shortcut::refresh(app);
         }
         Err(e) => {
             abandon_wizard_build(app);
@@ -1305,6 +1306,8 @@ fn finish_settings_build_on_main<R: Runtime>(
                             update::set_onboarding_open(&h, false);
                         }
                     }
+                    // 설정 창이 앞으로 올 때마다 바탕화면 바로가기가 아직 있는지 다시 본다(창을 연 채 바탕화면에서 지운 경우).
+                    WindowEvent::Focused(true) => crate::desktop_shortcut::refresh(&h),
                     _ => {}
                 }
             });
@@ -1380,6 +1383,7 @@ fn finish_settings_build_on_main<R: Runtime>(
                     crate::runtime_sync::reconcile(&handle, false);
                 }
             });
+            crate::desktop_shortcut::refresh(app);
         }
         Err(e) => {
             if let Some(tracker) = app.try_state::<SettingsTracker>() {

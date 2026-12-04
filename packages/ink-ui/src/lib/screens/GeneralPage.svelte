@@ -183,6 +183,8 @@
   let platform = $derived(state?.platform ?? 'windows');
   let readonly = $derived(Boolean(state?.readonly));
   let autostartNotice = $derived(state?.autostartNotice ?? '');
+  // MSIX판에서만 실린다(앱이 바탕화면 바로가기를 만든다). 없으면 줄을 숨긴다.
+  let desktopShortcut = $derived(state?.desktopShortcut ?? null);
   let hasPendingUpdate = $derived(
     Boolean(
       updateState &&
@@ -229,6 +231,12 @@
       }
       return r.ok;
     });
+  }
+
+  function setDesktopShortcut(enabled) {
+    if (!state) return;
+    state = { ...state, desktopShortcut: enabled };
+    fireAndLog(client, 'general.desktopShortcut', () => client.run('desktopShortcut.set', enabled ? 1 : 0));
   }
 
   async function handleResetAll() {
@@ -618,6 +626,15 @@
             onCheckedChange={(v) => setSetting('general.autostart', v)}
           />
         </Row>
+        {#if desktopShortcut != null}
+          <Row label={t('general.startup.desktopShortcut')} sub={t('general.startup.desktopShortcutSub')}>
+            <Switch
+              checked={desktopShortcut}
+              label={t('general.startup.desktopShortcut')}
+              onCheckedChange={setDesktopShortcut}
+            />
+          </Row>
+        {/if}
       </Group>
     </section>
 

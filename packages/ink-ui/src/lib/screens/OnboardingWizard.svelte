@@ -104,6 +104,8 @@
   let lang = $derived(settings['general.lang'] ?? locale.lang ?? 'ko');
   let themePref = $derived(settings['general.theme'] ?? 'system');
   let textScale = $derived(settings['general.textScale'] ?? 'normal');
+  // MSIX판에서만 실린다(앱이 바탕화면 바로가기를 만든다). 없으면 줄을 숨긴다.
+  let desktopShortcut = $derived(state?.desktopShortcut ?? null);
   let systemDark = $state(
     typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches),
   );
@@ -284,6 +286,12 @@
       },
     };
     void client.updateSetting(path, value);
+  }
+
+  function setDesktopShortcut(enabled) {
+    if (!state) return;
+    state = { ...state, desktopShortcut: enabled };
+    void client.run('desktopShortcut.set', enabled ? 1 : 0).catch((error) => console.warn('desktopShortcut.set', error));
   }
 
   function updatePinTheme(themeId) {
@@ -659,6 +667,19 @@
                     onCheckedChange={(v) => setSetting('general.autostart', v)}
                   />
                 </div>
+                {#if desktopShortcut != null}
+                  <div class="wiz-row">
+                    <div class="wiz-row-copy">
+                      <span class="wiz-row-label">{t('onboarding.wiz.s1.desktopShortcut')}</span>
+                      <span class="wiz-row-sub">{t('onboarding.wiz.s1.desktopShortcutSub')}</span>
+                    </div>
+                    <Switch
+                      checked={desktopShortcut}
+                      label={t('onboarding.wiz.s1.desktopShortcut')}
+                      onCheckedChange={setDesktopShortcut}
+                    />
+                  </div>
+                {/if}
               </div>
             </section>
           </div>

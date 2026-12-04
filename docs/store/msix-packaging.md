@@ -82,6 +82,13 @@ Remove-Item Env:MSIX_TEST_CERT_PW
 | `Shookshok.portable` · `screen-ink.portable` | 있으면 `exe_dir\data` 사용 | **무시**(설치 폴더 읽기 전용) | **무시**(설치 폴더 읽기 전용) |
 | 설정·로그 저장 위치 | 포터블(`data`) 또는 `%APPDATA%`·`%LOCALAPPDATA%` | 패키지 가상화 경로(제거 시 함께 정리) | 패키지 가상화 경로(제거 시 함께 정리) |
 | 업데이트 경로 | `win-exe` 인앱 업데이터 (`latest-win-exe.json`, `exe-updater` 피처) | `StoreContext` (외부 업데이터 0바이트) | `.appinstaller` + `PackageManager` |
+| 바탕화면 바로가기 | NSIS 설치 프로그램이 `Shookshok.lnk` 생성 | 앱이 첫 실행에 `슉쇽 (ShookShok).lnk` 생성 → 마법사 첫 장·설정 › 일반 스위치로 끄고 켬 | 스토어판과 같음 |
+
+- MSIX 바탕화면 바로가기는 `shell:AppsFolder\<AUMID>`를 가리킨다(`crates/ink-platform-windows/src/desktop_shortcut.rs`, `crates/tauri-plugin-screen-ink/src/desktop_shortcut.rs`). 매니페스트 `desktop7:Shortcut`은 설치 폴더 exe를 직접 가리켜 패키지 정체성 없이 실행될 수 있고(개발자 모드 등록 시험에서 확인) Windows 10 22H2에서는 생성되지 않아 쓰지 않는다.
+- "첫 실행"은 시작 마법사가 새 설치로 열릴 때(`FreshInstall`)다. 기존 `%APPDATA%\Shookshok` 설정(온보딩 완료)이 있는 PC에서 스토어판으로 옮기면 MSIX도 그 설정을 읽어 만들지 않는다. 이때는 설정 › 일반에서 켠다.
+- 사용자가 지운 바로가기는 다시 만들지 않는다(첫 실행 때만 자동). 설정 창을 열거나 앞으로 가져올 때 실제 파일 유무를 다시 읽어 스위치에 반영한다.
+- 앱을 제거해도 바로가기 파일은 남는다(MSIX는 제거 때 앱 코드를 돌리지 않는다. 2026-12-04 개발자 모드 등록·제거로 확인).
+
 ## CI 릴리스(3차)
 
 `v0.2.0`부터 `v0.3.2`까지 네 번 모두 Store MSIX 포장 단계에서 중단됐다. PowerShell 배열의 첫 문자열 `-Channel`이 위치 인자로 바인딩되어 `ValidateSet('store','direct')`에서 거부됐다. 두 채널 모두 해시 테이블로 이름과 값을 전달한다. 실행 파일 빌드는 `npm.cmd`를 사용해 PowerShell에서 `--no-bundle` 인자를 보존한다. [v0.3.2 실패 로그](https://github.com/djqanrudgns12/screen-ink/actions/runs/46131617616)
