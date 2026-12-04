@@ -617,6 +617,8 @@ code { font: 500 0.88em var(--f-mono); padding: 2px 6px; border-radius: 6px; bac
 .download__cta .btn--lg { --h: 64px; padding: 0 28px; }
 .download__alt { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 26px; margin: 28px 0 0; font-size: 15px; color: var(--text-2); }
 .download__meta { margin: 22px 0 0; font-size: 14px; color: var(--text-3); }
+.dl-note:not(:empty) { margin-left: 0.45em; font-size: 0.86em; color: var(--text-3); }
+.dl-note:not(:empty)::before { content: '· '; }
 
 .footer { border-top: 1px solid var(--line); padding: 48px 0 calc(48px + env(safe-area-inset-bottom)); color: var(--text-3); font-size: 14px; }
 .footer__inner { display: grid; grid-template-columns: 1fr auto; gap: 28px 40px; align-items: center; }
