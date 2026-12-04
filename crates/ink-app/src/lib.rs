@@ -31,6 +31,7 @@ pub use ports::{
     Notifier, OverlayHost, PackageRuntime, PinHost, PinOpenKind, PinOpenSpec, PinReadTicket, Ports, PersistHook, ReadyUpdate, SaveRequest, SavedFile, ScreenSource, SettingsStore, StoreAck, StoreError, StoreLocation, SystemEvent, STORE_NOTICE_READ_IO,
     SystemProbe, UnpackagedRuntime, Updater, VisionSource, WindowCatalog, NO_ACCESSIBILITY_PERMISSION, NO_SCREEN_PERMISSION,
 };
+pub use ports::{EnvRefresh, EnvRefresher, EnvSnapshot, NoEnvRefresher};
 pub use ports::{MicAccess, NoRecorder, RecStartOpts, RecStats, Recorder, WindowShot, REC_ENCODER_FAILED, REC_UNSUPPORTED, REC_WINDOW_CLOSED, WINDOW_PROTECTED};
 pub use quick::Delay;
 pub use recent::RecentThumbStore;

@@ -69,6 +69,12 @@ mod mac {
     /// 마지막으로 읽은 배치. 세 포트(캡처·창 목록·모니터)와 오버레이 창 놓기가 모두 같은 변환을 쓴다.
     static SPACE: Mutex<Option<Space>> = Mutex::new(None);
 
+    /// 메인 스레드가 아닌 일꾼 스레드에서 AppKit·AVFoundation을 되풀이해 부를 때 감싼다.
+    /// 스레드가 끝나지 않으면 자동 해제 객체가 풀리지 않고 쌓이므로 한 번 돌 때마다 비운다.
+    pub fn autoreleased<T>(f: impl FnOnce() -> T) -> T {
+        objc2::rc::autoreleasepool(|_| f())
+    }
+
     /// 지금 배치(아직 안 읽었으면 새로 읽음).
     pub fn space() -> Space {
         with_space(|s| s.clone())

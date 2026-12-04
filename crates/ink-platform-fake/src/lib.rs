@@ -54,6 +54,8 @@ pub struct ProbeScene {
     pub permissions: Option<(bool, bool)>,
     /// 키보드·표준 기능 키 환경(None이면 기본값)
     pub keyboard: Option<KeyboardEnv>,
+    /// 이 PC 사정 읽기 횟수(실행 중 앱·설정 파일 키·권한·키보드). 잠금 안에서 OS를 부르지 않는지 시험한다.
+    pub env_reads: usize,
 }
 
 #[derive(Clone, Default)]
@@ -61,11 +63,15 @@ pub struct FakeProbe(pub Arc<Mutex<ProbeScene>>);
 
 impl SystemProbe for FakeProbe {
     fn running_apps(&self) -> Vec<String> {
-        self.0.lock().unwrap().running.clone()
+        let mut scene = self.0.lock().unwrap();
+        scene.env_reads += 1;
+        scene.running.clone()
     }
 
     fn live_bindings(&self) -> Option<Vec<LiveBinding>> {
-        self.0.lock().unwrap().live.clone()
+        let mut scene = self.0.lock().unwrap();
+        scene.env_reads += 1;
+        scene.live.clone()
     }
 
     fn secure_desktop(&self) -> bool {
@@ -77,11 +83,15 @@ impl SystemProbe for FakeProbe {
     }
 
     fn permissions(&self) -> Option<(bool, bool)> {
-        self.0.lock().unwrap().permissions
+        let mut scene = self.0.lock().unwrap();
+        scene.env_reads += 1;
+        scene.permissions
     }
 
     fn keyboard_env(&self) -> KeyboardEnv {
-        self.0.lock().unwrap().keyboard.clone().unwrap_or_default()
+        let mut scene = self.0.lock().unwrap();
+        scene.env_reads += 1;
+        scene.keyboard.clone().unwrap_or_default()
     }
 }
 
@@ -1152,6 +1162,8 @@ pub struct RecBook {
     pub mic: bool,
     pub mic_access: ink_app::MicAccess,
     pub mic_requests: usize,
+    /// `mic_access` 읽기 횟수(실기기에서는 OS 권한 서비스를 거치는 호출)
+    pub mic_reads: usize,
     pub mic_active_override: Option<bool>,
     pub audio_inputs: Vec<(String, String)>,
     pub window_rect: Option<Option<PhysRect>>,
@@ -1181,6 +1193,7 @@ impl Default for RecBook {
             mic: false,
             mic_access: ink_app::MicAccess::Granted,
             mic_requests: 0,
+            mic_reads: 0,
             mic_active_override: None,
             audio_inputs: Vec::new(),
             window_rect: None,
@@ -1257,7 +1270,9 @@ impl ink_app::Recorder for FakeRecorder {
     }
 
     fn mic_access(&self) -> ink_app::MicAccess {
-        self.0.lock().unwrap().mic_access
+        let mut book = self.0.lock().unwrap();
+        book.mic_reads += 1;
+        book.mic_access
     }
 
     fn request_mic_access(&mut self) {
