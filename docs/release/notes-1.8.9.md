@@ -1,7 +1,7 @@
-# 슉쇽(ShookShok) 1.8.8 릴리스 노트
+# 슉쇽(ShookShok) 1.8.9 릴리스 노트
 
-- **작성 기준**: `v1.8.7` → `main` (`v1.8.8`, 2026-12-04)
-- **상태**: 첫 실행 마법사·설정 창 멈춤 수정, Store판 바탕화면 바로가기, 설정 저장 안정화, 영역 캡처 확정·판서·핀 크기 조절 개선, 맥 화면 확대 정리, Windows 제거 정리를 담은 패치 릴리스. Windows(`release-msix.yml` NSIS·Portable·`minisign` 피드 및 Store MSIX 격리 빌드)와 macOS(로컬 고정 자체 서명) 자산을 함께 낸다. macOS는 1.8.6에서 바로 1.8.8로 올라간다(1.8.7은 Windows 전용 핫픽스).
+- **작성 기준**: `v1.8.7` → `main` (`v1.8.9`, 2026-12-04). `v1.8.8`은 릴리스 빌드 시험에서 멈춰 공개하지 않았다(같은 내용 + 시험 수정).
+- **상태**: 첫 실행 마법사·설정 창 멈춤 수정, Store판 바탕화면 바로가기, 설정 저장 안정화, 영역 캡처 확정·판서·핀 크기 조절 개선, 맥 화면 확대 정리, Windows 제거 정리를 담은 패치 릴리스. Windows(NSIS·Portable·서명 피드·Store MSIX)와 macOS 자산을 함께 낸다. macOS는 1.8.6에서 바로 1.8.9로 올라간다(1.8.7은 Windows 전용 핫픽스).
 - **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md) · [notes-1.8.7.md](notes-1.8.7.md) · [notes-1.8.6.md](notes-1.8.6.md)
 
 ---
@@ -22,7 +22,7 @@
 
 ## 2. 릴리스 노트 (한국어 · GitHub Releases용)
 
-### 바뀐 점 (v1.8.7 → 1.8.8)
+### 바뀐 점 (v1.8.7 → 1.8.9)
 
 - **첫 실행 마법사·설정 창 멈춤 수정**: 권한·마이크·실행 중인 앱을 확인하는 동안 화면이 '응답 없음'으로 멈추던 문제를 고쳤습니다(특히 Microsoft Store판 첫 실행). 이런 확인은 이제 따로 돌고, 화면은 이미 아는 값으로 바로 그립니다.
 - **설정 저장 안정화**: 설정 저장을 한곳에서 차례대로 처리합니다. 설정 파일 일부가 깨지면 정상 백업에서 되살리고, 다른 프로그램이 설정 파일을 잠근 동안에는 읽기 전용으로 열었다가 풀리면 그 사이 바꾼 값과 맞춥니다. 저장에 실패한 설정 단추는 원래 값으로 돌아갑니다.
@@ -38,14 +38,14 @@
 ### 설치 · 업데이트 채널 안내
 
 - **Windows (Microsoft Store · 1순위)**: Microsoft Store에서 자동 업데이트됩니다(Store 심사 뒤 반영, 외부 업데이터 통신 0건 · 선택적 익명 통계만 프록시 전송).
-- **Windows (직접 설치본 / 포터블)**: `Shookshok_1.8.8_x64-setup.exe` 또는 `Shookshok_1.8.8_x64-portable.zip` (인앱 자동 업데이트 및 `minisign` 서명·SHA-256 무결성 검증 지원).
-- **macOS (Apple Silicon)**: `Shookshok_1.8.8_aarch64.dmg` 또는 `Shookshok_1.8.8_aarch64.app.zip` (기존 `Shookshok Self Sign` 사용자는 앱 내 업데이트 시 동일 DR 검증으로 화면 기록·손쉬운 사용 권한이 그대로 유지됩니다).
+- **Windows (직접 설치본 / 포터블)**: `Shookshok_1.8.9_x64-setup.exe` 또는 `Shookshok_1.8.9_x64-portable.zip` (인앱 자동 업데이트 및 `minisign` 서명·SHA-256 무결성 검증 지원).
+- **macOS (Apple Silicon)**: `Shookshok_1.8.9_aarch64.dmg` 또는 `Shookshok_1.8.9_aarch64.app.zip` (앱 내 업데이트 뒤에도 화면 기록·손쉬운 사용 권한 유지).
 
 ---
 
 ## 3. English Release Notes
 
-### What's Changed (v1.8.7 → 1.8.8)
+### What's Changed (v1.8.7 → 1.8.9)
 
 - **First-run wizard and settings no longer freeze**: Fixed the "Not Responding" freeze while checking permissions, the microphone and running apps (notably on the first run of the Microsoft Store build). These checks now run separately and the window draws right away with known values.
 - **Settings recover from a damaged file**: Settings are saved in one place, in order. A damaged part of the settings file is restored from a healthy backup, and while another program locks the file the app opens read-only and reconciles your changes once it is released.
@@ -63,5 +63,5 @@
 ### Install & Update Channels
 
 - **Windows (Microsoft Store · recommended)**: Updates automatically through the Microsoft Store after certification.
-- **Windows (direct installer / portable)**: `Shookshok_1.8.8_x64-setup.exe` or `Shookshok_1.8.8_x64-portable.zip` (in-app updates with `minisign` signature and SHA-256 verification).
-- **macOS (Apple Silicon)**: `Shookshok_1.8.8_aarch64.dmg` or `Shookshok_1.8.8_aarch64.app.zip` (existing `Shookshok Self Sign` users keep Screen Recording and Accessibility permissions through in-app updates thanks to the same designated requirement).
+- **Windows (direct installer / portable)**: `Shookshok_1.8.9_x64-setup.exe` or `Shookshok_1.8.9_x64-portable.zip` (in-app updates with `minisign` signature and SHA-256 verification).
+- **macOS (Apple Silicon)**: `Shookshok_1.8.9_aarch64.dmg` or `Shookshok_1.8.9_aarch64.app.zip` (Screen Recording and Accessibility permissions persist through in-app updates).
