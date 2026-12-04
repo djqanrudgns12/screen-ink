@@ -1,0 +1,22 @@
+# 공식 안내 사이트 https://shookshok.link — Cloudflare 정적 Worker(서버 코드 없음, 저장소의 site/ 폴더를 그대로 올림).
+# 배포: .github/workflows/site-deploy.yml(main의 site/ 변경 시 자동) 또는 `npx wrangler@4.170.0 deploy --config infra/site/wrangler.toml`.
+# 지금 올라가 있는 Worker 설정(이름·연결 도메인·compatibility_date·주소 처리)과 맞춘 값이다 — infra/site/README.md.
+name = "shookshok-site"
+compatibility_date = "2026-11-01"
+# 공식 주소만 쓴다(workers.dev·미리보기 주소 끔).
+workers_dev = false
+preview_urls = false
+
+[assets]
+directory = "../../site"
+# /privacy → /privacy/ 처럼 폴더 주소로 맞추고, 없는 주소는 404 그대로 둔다(기본값이지만 명시해 바뀌지 않게 한다).
+html_handling = "auto-trailing-slash"
+not_found_handling = "none"
+
+[[routes]]
+pattern = "shookshok.link"
+custom_domain = true
+
+[[routes]]
+pattern = "www.shookshok.link"
+custom_domain = true
