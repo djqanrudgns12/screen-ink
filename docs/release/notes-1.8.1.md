@@ -2,7 +2,7 @@
 
 - **작성 기준**: `v1.8.0` (`af5ddf2`) → `main` (`v1.8.1`, 2026-12-01)
 - **상태**: 전역 `1.8.1` 전수 최적화·코어/확대/판서/타이머 안정화·텔레메트리 보강 정식 패치 릴리스. Windows(`release-msix.yml` NSIS·Portable·`minisign` 피드 및 Store MSIX 격리 빌드)와 macOS(`Shookshok Self Sign` 고정 DR `.dmg`·`.app.zip`·`latest-mac.json`) 자산을 `release:verify --draft v1.8.1 --require-mac`로 검증한 뒤 공개한다.
-- **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md) · [notes-1.8.0.md](notes-1.8.0.md) · [notes-1.7.0.md](notes-1.7.0.md) · [notes-1.5.1.md](notes-1.5.1.md) · [notes-1.5.0.md](notes-1.5.0.md)
+- **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md) · [notes-1.8.0.md](notes-1.8.0.md) · 이전 판 노트는 GitHub Releases
 
 ---
 

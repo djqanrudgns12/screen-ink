@@ -1264,6 +1264,12 @@ impl InkService {
         self.startup_wizard
     }
 
+    /// 아직 시작 마법사를 마치지 않은 새 설치인지(발표 중이라 마법사가 미뤄진 경우 포함).
+    /// MSIX판 바탕화면 바로가기를 첫 장에서 제안할지 정할 때 쓴다.
+    pub fn is_onboarding_pending(&self) -> bool {
+        self.settings.str("onboarding.state") == "pending" && !self.settings.bool("onboarding.done")
+    }
+
     pub fn is_first_run(&self) -> bool {
         self.startup_wizard == StartupWizardTrigger::FreshInstall
             && self.settings.str("onboarding.state") == "pending"
@@ -1545,6 +1551,8 @@ impl InkService {
             history_count: self.cap.ranges.entries.len(),
             channel,
             autostart_notice: self.pkg.autostart_notice.as_ref().and_then(|n| n.guidance(self.lang())),
+            desktop_shortcut: self.pkg.desktop_shortcut,
+            desktop_shortcut_offer: self.pkg.desktop_shortcut_offer,
             notices: self.notices.iter().map(|n| n.render(self.lang())).collect(),
             mode: self.mode,
             permissions: self.permissions,

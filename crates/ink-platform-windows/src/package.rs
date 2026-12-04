@@ -146,6 +146,11 @@ pub fn current_package_family_name() -> Option<String> {
     query_package_name(b"GetCurrentPackageFamilyName\0")
 }
 
+/// 패키지 모드일 때 현재 앱의 사용자 모델 ID(`PackageFamilyName!AppId`).
+pub fn current_application_user_model_id() -> Option<String> {
+    query_package_name(b"GetCurrentApplicationUserModelId\0")
+}
+
 /// 현재 실행 중인 설치 채널(`Unpackaged` / `MsixStore` / `MsixDirect`)을 판정한다.
 /// 실행 중에는 바뀌지 않으므로 한 번만 판정한다(`Package.Current`는 다른 프로세스를 거친다).
 pub fn detect_channel() -> InstallChannel {

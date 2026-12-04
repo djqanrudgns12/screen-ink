@@ -494,7 +494,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       platform, theme: settings['general.theme'], hotkeysEnabled, pinnedCount: 2, pins: pins.size, hiddenPins, recording: { active: false, elapsedMs: 0, micSupported: isMac },
       recentCaptures: recent.filter((entry) => Date.now() - entry.at < recentTtl)
         .map(({ id, at, thumbUrl }) => ({ id, capturedAt: Math.floor(at / 1000), thumbUrl })),
-      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.8.7',
+      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.8.8',
       conflicts: { count: bad.length, app: owners.length === 1 && owners[0] !== '슉쇽' ? owners[0] : undefined, combos: bad.map((x) => x.combo) },
       readonly: false,
       location: {
@@ -653,24 +653,25 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   /** @type {import('./index.js').UpdateState} */
   let updateState = {
     revision: 1,
-    offerId: `fake:1:1.8.7:${defaultUpdateChannel}`,
+    offerId: `fake:1:1.8.8:${defaultUpdateChannel}`,
     actionKind: defaultUpdateChannel === 'win-portable' ? 'downloadPortable' : 'install',
     status: 'available',
     channel: defaultUpdateChannel,
-    currentVersion: '1.8.7',
-    nextVersion: '1.8.7',
-    releaseDate: '2026-12-03',
+    currentVersion: '1.8.8',
+    nextVersion: '1.8.8',
+    releaseDate: '2026-12-04',
     sizeBytes: defaultTotalBytes,
     signatureState: 'trusted',
-    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.8.7',
+    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.8.8',
     notes: {
       highlights: [
-        '화면 확대 중 휠로 배율을 바꿀 때 화면이 튀던 문제를 고쳤어요',
-        '판서에서 휠로 확대·축소를 시작하고 멈출 때 튀던 화면을 고쳤어요',
+        '첫 실행 마법사와 설정 창이 응답 없음으로 멈추던 문제를 고쳤어요',
+        '설정 파일이 깨져도 정상 백업에서 되살려 설정을 지켜요',
       ],
       changes: [
-        '보조 모니터에서도 확대 배율이 커서 위치에 정확히 고정돼요',
-        '확대 화면을 더 부드럽게 다시 그려요',
+        '큰 화면에서 영역을 확정한 직후의 반응이 빨라졌어요',
+        '판서 중 도구·쪽을 바꿔도 긋던 획과 실행 취소가 정확해요',
+        '핀 크기 조절이 마우스를 더 부드럽게 따라와요',
       ],
     },
     progress: {

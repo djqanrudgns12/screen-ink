@@ -104,6 +104,11 @@
   let lang = $derived(settings['general.lang'] ?? locale.lang ?? 'ko');
   let themePref = $derived(settings['general.theme'] ?? 'system');
   let textScale = $derived(settings['general.textScale'] ?? 'normal');
+  // MSIX판에서만 실린다(앱이 바탕화면 바로가기를 만든다). 없으면 줄을 숨긴다.
+  let desktopShortcut = $derived(state?.desktopShortcut ?? null);
+  // 새 설치면 첫 장에서 기본 켜짐으로 제안하고, 첫 장을 떠날 때('다음'·닫기) 고른 값을 적용한다.
+  let desktopShortcutOffer = $derived(Boolean(state?.desktopShortcutOffer));
+  let shortcutChoice = $state(true);
   let systemDark = $state(
     typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches),
   );
@@ -286,6 +291,26 @@
     void client.updateSetting(path, value);
   }
 
+  function setDesktopShortcut(enabled) {
+    if (!state) return;
+    // 첫 장 제안 중 켜기는 첫 장을 떠날 때 적용한다. 끄기는 바로 적용해 창을 어떻게 닫아도 다시 켜지지 않게 한다.
+    if (desktopShortcutOffer && enabled) {
+      shortcutChoice = true;
+      return;
+    }
+    shortcutChoice = enabled;
+    state = { ...state, desktopShortcutOffer: false, desktopShortcut: enabled };
+    void client.run('desktopShortcut.set', enabled ? 1 : 0).catch((error) => console.warn('desktopShortcut.set', error));
+  }
+
+  /** 첫 장 제안을 적용한다(첫 장을 떠날 때 한 번). 첫 장에서 실제로 보여 준 제안만 — 늦게 도착한 제안은 적용하지 않는다. */
+  function applyShortcutChoice() {
+    if (!state || !desktopShortcutOffer || step !== 0) return;
+    const enabled = shortcutChoice;
+    state = { ...state, desktopShortcutOffer: false, desktopShortcut: enabled };
+    void client.run('desktopShortcut.set', enabled ? 1 : 0).catch((error) => console.warn('desktopShortcut.set', error));
+  }
+
   function updatePinTheme(themeId) {
     setSetting('pin.themeMode', 'single');
     setSetting('pin.theme', themeId);
@@ -312,6 +337,7 @@
     const clamped = Math.max(0, Math.min(WIZARD_STEP_COUNT - 1, Math.trunc(next)));
     if (clamped === step) return;
     cancelRecording();
+    if (step === 0 && clamped > 0) applyShortcutChoice();
     slideDir = clamped > step ? 'next' : 'prev';
     step = clamped;
     if (!replay) {
@@ -350,6 +376,7 @@
 
   function handleClose() {
     cancelRecording();
+    applyShortcutChoice();
     void client.run('wizard.close');
     onClose?.();
   }
@@ -659,6 +686,19 @@
                     onCheckedChange={(v) => setSetting('general.autostart', v)}
                   />
                 </div>
+                {#if desktopShortcut != null}
+                  <div class="wiz-row">
+                    <div class="wiz-row-copy">
+                      <span class="wiz-row-label">{t('onboarding.wiz.s1.desktopShortcut')}</span>
+                      <span class="wiz-row-sub">{t('onboarding.wiz.s1.desktopShortcutSub')}</span>
+                    </div>
+                    <Switch
+                      checked={desktopShortcutOffer ? shortcutChoice : desktopShortcut}
+                      label={t('onboarding.wiz.s1.desktopShortcut')}
+                      onCheckedChange={setDesktopShortcut}
+                    />
+                  </div>
+                {/if}
               </div>
             </section>
           </div>

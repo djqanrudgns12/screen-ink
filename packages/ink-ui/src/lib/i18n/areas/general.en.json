@@ -43,6 +43,8 @@
   "general.startup.autostartSub": "Starts quietly in the background",
   "general.startup.autostartSub~mac": "Quietly in the menu bar",
   "general.startup.autostartSub~win": "Quietly in the taskbar",
+  "general.startup.desktopShortcut": "Desktop shortcut",
+  "general.startup.desktopShortcutSub": "Keep a ShookShok icon on your desktop",
   "general.startup.firstRun": "First-run guide",
   "general.pin.title": "Paste clipboard",
   "general.pin.desc": "Choose macOS-inspired card designs for pasted text, images, and colors",
