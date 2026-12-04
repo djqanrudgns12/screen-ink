@@ -1,7 +1,10 @@
-//! MSIX판 바탕화면 바로가기.
+//! MSIX판 바탕화면 바로가기 — **기본은 바탕화면에 있다**(사용자 결정, 2026-12-04).
 //!
-//! MSIX는 설치할 때 앱 코드를 돌릴 수 없어, 스토어에서 설치한 뒤 **새 설치의 시작 마법사 첫 장**에서 기본 켜짐으로
-//! 제안하고, 사용자가 '다음'을 누를 때 만든다(설치 프로그램의 "바탕화면 아이콘 만들기" 체크 상자와 같은 동의 방식).
+//! MSIX는 설치할 때 앱 코드를 돌릴 수 없어 앱이 직접 만든다.
+//! - 새 설치: 시작 마법사 첫 장에서 기본 켜짐으로 보여 주고, 첫 장을 떠날 때('다음'·'나중에 설정'·닫기) 만든다.
+//!   첫 장에서 창을 그냥 닫아도(Alt+F4) 창이 사라질 때 기본값을 적용한다.
+//! - 기존 사용자(마법사를 이미 마친 업데이트): 다음 실행에 한 번 만들고, 무엇을 했는지·끄는 곳·[지우기] 단추를 안내한다.
+//!
 //! 설정 › 일반 스위치로도 끄고 켠다. 끄거나 지운 뒤에는 되살리지 않는다.
 //! 셸 이름 공간을 거치는 일이라 UI 스레드·`Ink` 잠금 밖의 작업 스레드에서 하고, 결과만 메인 스레드에서 짧게 반영한다.
 //!
@@ -32,15 +35,18 @@ enum StartupDecision {
     Offer,
     /// 바로가기가 이미 있다(예: 제거 뒤 남은 파일, 같은 AUMID라 그대로 열린다) — 표시만 남기고 제안하지 않는다.
     MarkOnly,
+    /// 마법사를 이미 마친 사용자(업데이트) — 한 번 만들고 안내한다.
+    AutoCreate,
 }
 
 /// 시작할 때 판단(순수 함수). 사용자가 이미 고른 적이 있으면(`offered`) 새 설치처럼 보여도 손대지 않는다.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn startup_decision(onboarding_pending: bool, offered: bool, exists: bool) -> StartupDecision {
     match (onboarding_pending, offered, exists) {
-        (false, _, _) | (true, true, _) => StartupDecision::Skip,
-        (true, false, true) => StartupDecision::MarkOnly,
+        (_, true, _) => StartupDecision::Skip,
+        (_, false, true) => StartupDecision::MarkOnly,
         (true, false, false) => StartupDecision::Offer,
+        (false, false, false) => StartupDecision::AutoCreate,
     }
 }
 
@@ -54,6 +60,8 @@ enum Op {
     Startup { onboarding_pending: bool },
     /// 스위치 값대로 만들거나 지운다(`seq`가 가장 최근일 때만 파일에 적용).
     Set { enabled: bool, seq: u64 },
+    /// 마법사 창이 사라질 때: 첫 장 제안이 아직 적용되지 않았으면 기본값(켜짐)을 적용한다.
+    ApplyPendingOffer,
 }
 
 /// 앱 시작 때: 패키지판이면 상태를 채우고, 새 설치면 마법사 첫 장에서 바로가기를 제안한다.
@@ -70,10 +78,15 @@ pub(crate) fn refresh<R: Runtime>(app: &AppHandle<R>) {
     run(app, Op::Refresh);
 }
 
-/// 마법사(첫 장 '다음')·설정 스위치(`desktopShortcut.set`).
+/// 마법사(첫 장 '다음')·설정 스위치(`desktopShortcut.set`)·안내의 [지우기](`desktopShortcut.remove`).
 pub(crate) fn set<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
     let seq = SET_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
     run(app, Op::Set { enabled, seq });
+}
+
+/// 마법사 창이 사라질 때(`WindowEvent::Destroyed`). 창 이벤트 콜백에서 부르므로 여기서는 잠금도 셸 호출도 하지 않는다.
+pub(crate) fn apply_pending_offer<R: Runtime>(app: &AppHandle<R>) {
+    run(app, Op::ApplyPendingOffer);
 }
 
 #[cfg(windows)]
@@ -95,13 +108,16 @@ fn run<R: Runtime>(app: &AppHandle<R>, op: Op) {
     let handle = app.clone();
     let spawned = std::thread::Builder::new().name("screen-ink-desktop-shortcut".into()).spawn(move || {
         use ink_platform_windows::desktop_shortcut as shortcut;
-        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         if op == Op::Refresh {
             REFRESH_PENDING.store(false, Ordering::Release);
         }
         // 창 이벤트 콜백·메인 스레드가 이미 `Ink`를 쥐고 있을 수 있어, 상태 읽기도 이 작업 스레드에서 한다.
-        let packaged = match handle.try_state::<Ink>() {
-            Some(ink) => ink.lock().is_packaged(),
+        let (packaged, offer_pending) = match handle.try_state::<Ink>() {
+            Some(ink) => {
+                let ink = ink.lock();
+                (ink.is_packaged(), ink.desktop_shortcut_offer())
+            }
             None => return,
         };
         if !packaged {
@@ -112,6 +128,7 @@ fn run<R: Runtime>(app: &AppHandle<R>, op: Op) {
         // `Some`이면 첫 장 제안 상태를 그 값으로 바꾸고, `None`이면 그대로 둔다.
         let mut offer = None;
         let mut force_emit = false;
+        let mut announce = false;
         match op {
             Op::Refresh => {}
             Op::Startup { onboarding_pending } => {
@@ -123,7 +140,30 @@ fn run<R: Runtime>(app: &AppHandle<R>, op: Op) {
                         false
                     }
                     StartupDecision::Offer => true,
+                    StartupDecision::AutoCreate => {
+                        match create() {
+                            Ok(()) => {
+                                mark_offered(marker.as_deref());
+                                announce = true;
+                            }
+                            // 실패하면(폴더 접근 제어 등) 표시를 남기지 않는다 — 다음 실행에서 한 번 더 시도한다.
+                            Err(e) => log::warn!("desktop shortcut auto-create failed: {e}"),
+                        }
+                        false
+                    }
                 });
+            }
+            Op::ApplyPendingOffer => {
+                let offered = marker.as_deref().is_some_and(std::path::Path::is_file);
+                // 이번 실행에서 스위치를 한 번이라도 골랐으면(끄기 포함) 그 요청이 맡는다.
+                if offer_pending && !offered && SET_SEQ.load(Ordering::Acquire) == 0 {
+                    match create() {
+                        Ok(()) => mark_offered(marker.as_deref()),
+                        Err(e) => log::warn!("desktop shortcut default apply failed: {e}"),
+                    }
+                    offer = Some(false);
+                    force_emit = true;
+                }
             }
             Op::Set { enabled, seq } => {
                 // 사용자가 고른 값이 이긴다: 표시를 먼저 남겨 다음 시작에서 다시 제안하지 않는다.
@@ -146,6 +186,17 @@ fn run<R: Runtime>(app: &AppHandle<R>, op: Op) {
                 ink.lock().report_desktop_shortcut(Some(present), offer, force_emit);
             }
         });
+        if announce && present {
+            // 시작 직후에는 안내 창이 아직 준비되지 않았을 수 있어 잠시 뒤에 알린다(이 작업 스레드에서 기다림).
+            drop(serial);
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            let h = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                if let Some(ink) = h.try_state::<Ink>() {
+                    ink.lock().notify_desktop_shortcut_created();
+                }
+            });
+        }
     });
     if let Err(e) = spawned {
         if op == Op::Refresh {
@@ -182,11 +233,12 @@ mod tests {
     use super::{startup_decision, StartupDecision};
 
     #[test]
-    fn 새_설치에만_첫_장에서_제안하고_사용자가_고른_뒤에는_손대지_않는다() {
-        assert_eq!(startup_decision(true, false, false), StartupDecision::Offer);
+    fn 기본은_바탕화면에_있고_사용자가_고른_뒤에는_손대지_않는다() {
+        assert_eq!(startup_decision(true, false, false), StartupDecision::Offer, "새 설치는 마법사 첫 장에서 켜짐으로 보여 준다");
+        assert_eq!(startup_decision(false, false, false), StartupDecision::AutoCreate, "마법사를 이미 마친 업데이트도 한 번 만든다");
         assert_eq!(startup_decision(true, false, true), StartupDecision::MarkOnly, "남아 있던 바로가기는 그대로 쓴다");
-        assert_eq!(startup_decision(true, true, false), StartupDecision::Skip, "끄거나 지운 뒤 마법사를 다시 열어도 다시 제안하지 않는다");
-        assert_eq!(startup_decision(false, false, false), StartupDecision::Skip, "마법사를 마친 사용자의 업데이트는 손대지 않는다");
-        assert_eq!(startup_decision(false, true, true), StartupDecision::Skip);
+        assert_eq!(startup_decision(false, false, true), StartupDecision::MarkOnly);
+        assert_eq!(startup_decision(true, true, false), StartupDecision::Skip, "끄거나 지운 뒤에는 마법사를 다시 열어도 되살리지 않는다");
+        assert_eq!(startup_decision(false, true, false), StartupDecision::Skip, "끄거나 지운 뒤에는 업데이트해도 되살리지 않는다");
     }
 }

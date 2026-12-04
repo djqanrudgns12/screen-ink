@@ -239,5 +239,8 @@
   "island.onboarding.legacyNudge": "기존 설정이 확인됐어요",
   "island.onboarding.legacyNudgeDetail": "새 시작 안내를 보려면 눌러 주세요",
   "island.onboarding.autostartDeferred": "자동 실행으로 조용히 시작했어요",
-  "island.onboarding.autostartDeferredDetail": "처음 안내를 보려면 눌러 주세요"
+  "island.onboarding.autostartDeferredDetail": "처음 안내를 보려면 눌러 주세요",
+  "island.desktopShortcut.created": "바탕화면에 슉쇽 바로가기를 만들었어요",
+  "island.desktopShortcut.detail": "설정 › 일반에서 끌 수 있어요",
+  "island.desktopShortcut.remove": "지우기"
 }

@@ -5,6 +5,7 @@
 
 use crate::ports::{AutostartControl, NoopAutostart, NoopUpdater, PackageRuntime, ReadyUpdate, StoreAck, StoreError, UnpackagedRuntime, Updater};
 use crate::service::InkService;
+use crate::state::{IslandEvent, IslandKind};
 use ink_domain::package::{AutostartNotice, InstallChannel};
 use serde_json::Value;
 
@@ -217,6 +218,22 @@ impl InkService {
             self.pkg.desktop_shortcut = next;
             self.emit_state();
         }
+    }
+
+    /// 새 설치 마법사 첫 장 제안이 아직 적용되지 않았는지(마법사 창이 그냥 닫힐 때 기본값을 적용할지 정한다).
+    pub fn desktop_shortcut_offer(&self) -> bool {
+        self.pkg.desktop_shortcut_offer
+    }
+
+    /// 기존 사용자에게 바로가기를 자동으로 만든 뒤 한 번 알린다(무엇을 했는지와 끄는 곳, 바로 지우는 단추).
+    pub fn notify_desktop_shortcut_created(&self) {
+        if !self.is_packaged() {
+            return;
+        }
+        let event = IslandEvent::new(IslandKind::Info, self.t("island.desktopShortcut.created"))
+            .detail(self.t("island.desktopShortcut.detail"))
+            .button(&self.t("island.desktopShortcut.remove"), "desktopShortcut.remove", None);
+        self.island(event);
     }
 
     /// 작업 스레드가 바로가기를 다룬 결과를 반영한다. `force_emit`이면 값이 같아도 다시 알린다 —

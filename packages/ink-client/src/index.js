@@ -105,7 +105,7 @@
  *   |'perm.refresh'|'settings.reveal'|'capture.active'|'capture.copyLast'|'capture.saveLastAs'|'capture.openLastSaved'|'capture.reopen'
  *   |'captureToast.hidden'|'captureToast.pause'|'captureToast.resume'|'folder.pickQuick'|'folder.openQuick'|'folder.resetQuick'
  *   |'wizard.open'|'wizard.rendered'|'wizard.step'|'wizard.complete'|'wizard.close'|'wizard.openSettings'|'wizard.relaunchForPerm'
- *   |'desktopShortcut.set'
+ *   |'desktopShortcut.set'|'desktopShortcut.remove'
  *   |'update.check'|'update.open'|'update.install'|'update.relaunch'|'update.retry'|'update.cancel'|'update.snooze'|'update.hide'|'update.openReleaseNotes'
  *   |'pdf.open'|'diag.openFolder'
  *   |'timer.open'|'timer.new'|'timer.closeAll'
