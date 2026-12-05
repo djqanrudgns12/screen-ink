@@ -6,7 +6,7 @@
     <atom:link href="https://shookshok.link/feed.xml" rel="self" type="application/rss+xml"/>
     <description>무료 화면 판서·캡처·확대·녹화 프로그램 슉쇽의 사용 안내와 소식.</description>
     <language>ko</language>
-    <lastBuildDate>Sat, 05 Dec 2026 14:34:21 GMT</lastBuildDate>
+    <lastBuildDate>Sat, 05 Dec 2026 14:43:33 GMT</lastBuildDate>
     <item>
       <title>슉쇽 사용 안내 — 화면 판서·캡처·확대·녹화 따라 하기</title>
       <link>https://shookshok.link/guides/</link>
@@ -64,10 +64,17 @@
       <pubDate>Sat, 05 Dec 2026 14:34:21 GMT</pubDate>
     </item>
     <item>
+      <title>PPT 발표 화면 판서·확대 무료 프로그램 — 화상회의 화면 공유 도구</title>
+      <link>https://shookshok.link/guides/presentation/</link>
+      <guid isPermaLink="true">https://shookshok.link/guides/presentation/</guid>
+      <description>PPT 발표 중 화면 판서, 엑셀·대시보드 실시간 확대, 화상회의 화면 공유 그리기, 보고서용 모자이크 캡처까지. 가입·광고 없는 무료 프레젠테이션 도구 슉쇽(Windows·Mac).</description>
+      <pubDate>Sat, 05 Dec 2026 15:50:10 GMT</pubDate>
+    </item>
+    <item>
       <title>슉쇽 ShookShok — 무료 화면 판서·캡처·확대 프로그램 (Windows·Mac)</title>
       <link>https://shookshok.link/</link>
       <guid isPermaLink="true">https://shookshok.link/</guid>
-      <description>초등교사 찰떡쌤×스파크쌤이 만든 무료 화면 판서·캡처·확대 프로그램. 화면 위 판서, 스마트 화면 캡처, 실시간 화면 확대, 화면 녹화, 칠판·수업 타이머를 단축키 하나로. Windows·Mac, 가입·광고 없음.</description>
+      <description>수업하는 선생님부터 발표·회의하는 직장인까지. 화면 위 판서, 스마트 화면 캡처, 실시간 화면 확대, 화면 녹화를 단축키 하나로 쓰는 무료 프로그램. 초등교사 찰떡쌤×스파크쌤 제작, Windows·Mac, 가입·광고 없음.</description>
       <pubDate>Thu, 26 Nov 2026 01:30:57 GMT</pubDate>
     </item>
   </channel>
