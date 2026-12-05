@@ -475,7 +475,8 @@ pub(crate) fn run_image_save_blocking(pictures: &Path, ticket: &mut ImageSaveTic
     let t = Instant::now();
     let encoded = encode_image(ticket.w, ticket.h, &ticket.bgra, &ticket.opts, true)?;
     let _name_guard = SAVE_NAME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if ticket.seq.is_some() {
+    if let Some(spec) = ticket.seq.as_mut() {
+        spec.ext = encoded.format.ext().to_string();
         let base = if ticket.folder.trim().is_empty() { pictures.to_path_buf() } else { PathBuf::from(&ticket.folder) };
         let dir = resolve_save_dir(&base, ticket.date_dir.as_deref());
         ticket.resolve_seq(|name| dir.join(name).exists());
@@ -510,7 +511,8 @@ pub(crate) fn save_draw_export_blocking(
 ) -> Result<SavedFile, String> {
     let encoded = encode_image(w, h, bgra, &target.opts, true)?;
     let _name_guard = SAVE_NAME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if target.seq.is_some() {
+    if let Some(spec) = target.seq.as_mut() {
+        spec.ext = encoded.format.ext().to_string();
         let base = if target.folder.trim().is_empty() { pictures.to_path_buf() } else { PathBuf::from(&target.folder) };
         let dir = resolve_save_dir(&base, target.date_dir.as_deref());
         target.resolve_seq(|name| dir.join(name).exists());
@@ -1329,6 +1331,46 @@ mod tests {
         let stats = scan_storage_stats(&base);
         assert!(stats.exists);
         assert_eq!(stats.image_count, 4);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn save_draw_export_blocking은_잠금밖에서_기존파일을_건너뛰고_순번을_갱신한다() {
+        let base = std::env::temp_dir().join(format!("screen-ink-draw-export-seq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let pictures = base.join("pictures");
+        std::fs::create_dir_all(&pictures).unwrap();
+        for n in 1..=3 {
+            std::fs::write(pictures.join(format!("shot-{n}.png")), b"existing").unwrap();
+        }
+        let spec = ink_app::SaveSeqSpec {
+            template: "shot-{n}".into(),
+            base: ink_domain::naming::NameContext {
+                year: 2026,
+                month: 12,
+                day: 5,
+                hour: 14,
+                minute: 0,
+                second: 0,
+                app: None,
+                n: 1,
+            },
+            start_n: 1,
+            ext: "png".into(),
+        };
+        let mut target = ink_app::DrawSaveTarget {
+            folder: pictures.to_string_lossy().into_owned(),
+            stem: "shot-1".into(),
+            opts: ink_domain::output::SaveImageOpts::default(),
+            date_dir: None,
+            seq: Some(spec),
+        };
+        let bgra = vec![255u8; 4 * 4 * 4];
+        let saved = save_draw_export_blocking(&pictures, &mut target, 4, 4, &bgra).unwrap();
+        assert_eq!(saved.name, "shot-4.png");
+        assert_eq!(target.stem, "shot-4");
+        assert_eq!(target.seq.as_ref().map(|s| s.start_n), Some(4));
+        assert!(pictures.join("shot-4.png").is_file());
         let _ = std::fs::remove_dir_all(&base);
     }
 

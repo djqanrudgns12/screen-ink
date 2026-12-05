@@ -377,22 +377,28 @@ pub(crate) async fn save_last_as<R: Runtime>(
     let ticket_opt = on_main_thread(app, move |h| h.state::<Ink>().lock().begin_save_last_as(toast_id, opts)).await;
     let res = match ticket_opt {
         Ok(Some((mut ticket, folder, mut file_name))) => {
-            let dir_path = if !folder.trim().is_empty() && std::path::Path::new(&folder).is_dir() {
-                Some(std::path::PathBuf::from(&folder))
-            } else {
-                output_folder(app).filter(|p| p.is_dir())
-            };
-            if let (Some(spec), Some(dir)) = (ticket.seq.take(), dir_path.as_ref()) {
-                let dir_for_worker = dir.clone();
-                let ext = ticket.opts.format.ext().to_string();
-                if let Ok(stem) = tauri::async_runtime::spawn_blocking(move || {
-                    let (stem, _) = spec.resolve(|name| dir_for_worker.join(name).exists());
-                    stem
-                })
-                .await
-                {
-                    file_name = format!("{stem}.{ext}");
-                }
+            let pic_fallback = app.path().picture_dir().ok().map(|p| p.join(APP_DIR));
+            let spec_opt = ticket.seq.take();
+            let ext = ticket.opts.format.ext().to_string();
+            let (dir_path, resolved_name) = tauri::async_runtime::spawn_blocking(move || {
+                let dir_path = if !folder.trim().is_empty() && std::path::Path::new(&folder).is_dir() {
+                    Some(std::path::PathBuf::from(&folder))
+                } else {
+                    pic_fallback.filter(|p| p.is_dir())
+                };
+                let resolved_name = match (spec_opt, dir_path.as_ref()) {
+                    (Some(spec), Some(dir)) => {
+                        let (stem, _) = spec.resolve(|name| dir.join(name).exists());
+                        Some(format!("{stem}.{ext}"))
+                    }
+                    _ => None,
+                };
+                (dir_path, resolved_name)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            if let Some(name) = resolved_name {
+                file_name = name;
             }
             let mut dialog = app.dialog().file().set_file_name(&file_name);
             #[cfg(windows)]

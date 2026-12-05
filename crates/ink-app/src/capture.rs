@@ -3478,10 +3478,13 @@ impl InkService {
 
     /// 비동기 저장 워커 완료 반영(메인 스레드, `B-08`, `B-15`, `SIM-6`, `SIM-10`).
     pub fn complete_image_save(&mut self, ticket: ImageSaveTicket, result: Result<crate::ports::SavedFile, String>) {
-        // 워커가 같은 이름 파일을 건너뛰어 고른 번호를 오늘 순번에 반영한다(다음 저장이 그 뒤에서 시작하게)
-        if let Some(spec) = &ticket.seq {
-            if self.cap.save_day == spec.day() {
-                self.cap.save_seq = self.cap.save_seq.max(spec.start_n);
+        // 워커가 같은 이름 파일을 건너뛰어 고른 번호를 오늘 순번에 반영한다(다음 저장이 그 뒤에서 시작하게).
+        // 단, 일회성 [다른 위치…] 저장이나 저장 실패는 오늘 자동 저장 순번을 소모하지 않는다.
+        if result.is_ok() && ticket.kind != SaveTicketKind::SaveAs {
+            if let Some(spec) = &ticket.seq {
+                if self.cap.save_day == spec.day() {
+                    self.cap.save_seq = self.cap.save_seq.max(spec.start_n);
+                }
             }
         }
         if self.cap.inflight_save.as_ref().is_some_and(|(seq, _, _)| *seq == ticket.req_seq) {
@@ -3737,10 +3740,11 @@ impl InkService {
 
     /// 일회성 [다른 위치…] 저장(동기/시험 호환 경로) — 티켓 스냅숏 후 지정 경로에 저장한다.
     pub fn save_last_to_path(&mut self, path: &str) {
-        let Some((ticket, _, _)) = self.begin_save_last_as(None, None) else {
+        let Some((mut ticket, _, _)) = self.begin_save_last_as(None, None) else {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.nothingToSave")));
             return;
         };
+        ticket.seq = None;
         let res = self.ports.files.save_image_to_path(path, ticket.w, ticket.h, &ticket.bgra, &ticket.opts);
         self.complete_image_save(ticket, res);
     }

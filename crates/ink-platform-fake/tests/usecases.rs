@@ -1583,11 +1583,33 @@ fn 판서_저장_예약과_다른위치_제안은_잠금_안에서_file_exists�
 
     // 1) [다른 위치…] 저장 티켓 예약
     let res = measure_lock(&svc, &mut max_hold, "begin_save_last_as", |s| s.begin_save_last_as(None, None));
-    assert!(res.is_some());
+    let (mut save_as_ticket, _, _) = res.expect("Save As 티켓이 발급되어야 한다");
     assert_eq!(
         w.desk.0.lock().unwrap().exists_checks,
         0,
         "begin_save_last_as는 잠금 안에서 file_exists를 부르면 안 된다"
+    );
+    // 잠금 밖에서 파일 존재 조회를 돌리면 기존 shot-1..3을 건너뛰어 shot-4를 제안한다.
+    let save_as_spec = save_as_ticket.seq.clone().expect("Save As 티켓에 순번 사양이 있어야 한다");
+    let (suggested_stem, suggested_n) = save_as_spec.resolve(|name| w.desk.0.lock().unwrap().existing_names.contains(name));
+    assert_eq!((suggested_stem.as_str(), suggested_n), ("shot-4", 4));
+    // 다른 위치 저장은 자동 저장 오늘 순번을 소모하지 않아야 한다.
+    w.desk.0.lock().unwrap().exists_checks = 0;
+    svc.lock().unwrap().save_last_to_path("T:/custom/picked.png");
+    assert_eq!(
+        w.desk.0.lock().unwrap().exists_checks,
+        0,
+        "save_last_to_path는 잠금 안에서 file_exists를 부르면 안 된다"
+    );
+    save_as_ticket.seq = Some(save_as_spec);
+    svc.lock().unwrap().complete_image_save(
+        save_as_ticket,
+        Ok(ink_app::SavedFile {
+            name: "picked.png".into(),
+            path: "T:/custom/picked.png".into(),
+            fell_back: false,
+            bytes: 128,
+        }),
     );
 
     // 2) 판서 내보내기 저장 예약(reserve_draw_export + begin_draw_export)
@@ -1600,6 +1622,12 @@ fn 판서_저장_예약과_다른위치_제안은_잠금_안에서_file_exists�
         0,
         "reserve_draw_export는 잠금 안에서 file_exists를 부르면 안 된다"
     );
+    // 앞선 두 번의 다른 위치 저장은 각각 save_seq를 +1만 하며(건너뛴 4로 점프하지 않음) 다음 판서 저장 예약은 start_n == 3이다.
+    assert_eq!(
+        ticket.save_target.as_ref().and_then(|t| t.seq.as_ref()).map(|s| s.start_n),
+        Some(3),
+        "다른 위치 저장이 건너뛴 제안 순번으로 오늘 자동 저장 순번을 점프시키면 안 된다"
+    );
 
     let meta = DrawExportMeta {
         action: ExportAction::Save,
@@ -1610,7 +1638,7 @@ fn 판서_저장_예약과_다른위치_제안은_잠금_안에서_file_exists�
         ticket: None,
     };
     let byte_len = 1920 * 1080 * 4;
-    let direct_ticket = measure_lock(&svc, &mut max_hold, "begin_draw_export", |s| {
+    let mut direct_ticket = measure_lock(&svc, &mut max_hold, "begin_draw_export", |s| {
         s.begin_draw_export(meta, byte_len).unwrap()
     });
     assert!(direct_ticket.save_target.is_some());
@@ -1618,6 +1646,57 @@ fn 판서_저장_예약과_다른위치_제안은_잠금_안에서_file_exists�
         w.desk.0.lock().unwrap().exists_checks,
         0,
         "begin_draw_export는 잠금 안에서 file_exists를 부르면 안 된다"
+    );
+    // 잠금 밖에서 이름을 풀고 실패 시에는 건너뛴 순번(7)을 확정하지 않으며, 성공 시에는 다음 저장이 8번부터 시작한다.
+    w.desk.0.lock().unwrap().existing_names.extend([
+        "shot-4.png".into(),
+        "shot-5.png".into(),
+        "shot-6.png".into(),
+    ]);
+    direct_ticket
+        .save_target
+        .as_mut()
+        .unwrap()
+        .resolve_seq(|name| w.desk.0.lock().unwrap().existing_names.contains(name));
+    assert_eq!(direct_ticket.save_target.as_ref().unwrap().stem, "shot-7");
+    svc.lock()
+        .unwrap()
+        .complete_draw_export_save(&direct_ticket, (0, 0, Vec::new()), Err("disk full".into()));
+    let after_fail = svc
+        .lock()
+        .unwrap()
+        .begin_draw_export(
+            DrawExportMeta { action: ExportAction::Save, w: 1920, h: 1080, session: Some(ticket.session), bgra: false, ticket: None },
+            byte_len,
+        )
+        .unwrap();
+    assert_eq!(
+        after_fail.save_target.as_ref().and_then(|t| t.seq.as_ref()).map(|s| s.start_n),
+        Some(5),
+        "저장 실패가 워커에서 건너뛴 높은 순번(7)을 확정하면 안 된다(예약만 4 -> 5 진행)"
+    );
+    svc.lock().unwrap().complete_draw_export_save(
+        &direct_ticket,
+        (0, 0, Vec::new()),
+        Ok(ink_app::SavedFile {
+            name: "shot-7.png".into(),
+            path: "T:/out/shot-7.png".into(),
+            fell_back: false,
+            bytes: 256,
+        }),
+    );
+    let after_ok = svc
+        .lock()
+        .unwrap()
+        .begin_draw_export(
+            DrawExportMeta { action: ExportAction::Save, w: 1920, h: 1080, session: Some(ticket.session), bgra: false, ticket: None },
+            byte_len,
+        )
+        .unwrap();
+    assert_eq!(
+        after_ok.save_target.as_ref().and_then(|t| t.seq.as_ref()).map(|s| s.start_n),
+        Some(8),
+        "성공 완료 후 다음 저장 예약은 고른 순번(7) 다음인 8번부터 시작해야 한다"
     );
     assert!(max_hold < Duration::from_millis(5), "잠금 보유 초과: {max_hold:?}");
 }
