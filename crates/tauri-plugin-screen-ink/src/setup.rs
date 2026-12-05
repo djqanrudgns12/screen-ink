@@ -332,7 +332,10 @@ impl<T> Drop for AutostartWorker<T> {
 type AppAutostart<R> = AutostartWorker<(AppHandle<R>, bool)>;
 
 pub(crate) fn drain_autostart<R: Runtime>(app: &AppHandle<R>) {
-    if !app.state::<AppAutostart<R>>().drain(Duration::from_millis(1500)) {
+    let Some(worker) = app.try_state::<AppAutostart<R>>() else {
+        return;
+    };
+    if !worker.drain(Duration::from_millis(1500)) {
         log::warn!("자동 실행 마지막 요청 적용 대기 시간 초과");
     }
 }
@@ -601,23 +604,25 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     let windows: Box<dyn WindowCatalog> = Box::new(crate::SafeWindowCatalog::new(
         surfaces::TauriWindowCatalog::new(app.clone(), raw_windows, self_layout),
     ));
+    let notifier = std::sync::Arc::new(TauriNotifier {
+        app: app.clone(),
+        tray_mode: Mutex::new(None),
+        tray_tooltip: Mutex::new(None),
+        last_lang: Mutex::new(None),
+        capture_island_rect: Mutex::new(None),
+        last_island_state: Mutex::new(None),
+        last_dark: Mutex::new(None),
+        mode_island_active: AtomicBool::new(false),
+        last_mode_variant: Mutex::new(None),
+        taskbar_light_cache: Mutex::new(None),
+        last_state_meta: Mutex::new(None),
+    });
+    app.manage(notifier.clone());
     let ports = Ports {
         hotkeys: Box::new(TauriHotkeys { app: app.clone() }),
         probe: probe(),
         store: Box::new(store_worker),
-        notifier: Box::new(TauriNotifier {
-            app: app.clone(),
-            tray_mode: Mutex::new(None),
-            tray_tooltip: Mutex::new(None),
-            last_lang: Mutex::new(None),
-            capture_island_rect: Mutex::new(None),
-            last_island_state: Mutex::new(None),
-            last_dark: Mutex::new(None),
-            mode_island_active: AtomicBool::new(false),
-            last_mode_variant: Mutex::new(None),
-            taskbar_light_cache: Mutex::new(None),
-            last_state_meta: Mutex::new(None),
-        }),
+        notifier: Box::new(crate::notifier::SharedNotifier(notifier)),
         screen,
         windows,
         monitors,
@@ -684,6 +689,15 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
             });
         });
         service.set_recorder(Box::new(rec));
+    }
+    // 스크롤 캡처 대상 준비·영역 캡처·이어 붙이기·휠은 잠금 밖 워커에서 처리한다. 워커를 못 띄우면 기존 동기 경로.
+    #[cfg(windows)]
+    let scroll_worker = service.set_scroll_port(Box::new(ink_app::ScreenScrollPort(ink_platform_windows::screen::WindowsScreen)));
+    #[cfg(target_os = "macos")]
+    let scroll_worker = service.set_scroll_port(Box::new(ink_app::ScreenScrollPort(ink_platform_macos::MacScreen)));
+    #[cfg(any(windows, target_os = "macos"))]
+    if !scroll_worker {
+        log::warn!("scroll capture worker could not start; using the synchronous path");
     }
     // 개발용 사람 정답 도구: 확정할 때마다 인식 시험 사례를 쓴다(시험 문서 화면에서만, 08 §5.2)
     if let Ok(dir) = std::env::var("SCREEN_INK_CASE_DIR") {
@@ -1351,5 +1365,19 @@ mod ticker_tests {
         assert!(!autostart_value_needs_arg_migration("<plist><array><string>/Applications/Shookshok.app/Contents/MacOS/screen-ink</string><string>--autostart</string></array></plist>"));
         assert!(!autostart_value_needs_arg_migration(r#""C:\Program Files\OtherApp\other.exe""#));
         assert!(!autostart_value_needs_arg_migration(""));
+    }
+
+    #[test]
+    fn 자동실행_drain은_진행중인_마지막_요청이_끝날_때까지_기다린다() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let applied = Arc::new(AtomicBool::new(false));
+        let applied_bg = Arc::clone(&applied);
+        let worker = AutostartWorker::new(move |on: bool, _gen| {
+            std::thread::sleep(Duration::from_millis(80));
+            applied_bg.store(on, Ordering::SeqCst);
+        });
+        worker.request(true).unwrap();
+        assert!(worker.drain(Duration::from_millis(1500)));
+        assert!(applied.load(Ordering::SeqCst));
     }
 }

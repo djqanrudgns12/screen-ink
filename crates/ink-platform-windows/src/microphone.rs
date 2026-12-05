@@ -125,7 +125,7 @@ pub fn list_input_devices() -> Vec<(String, String)> {
     inputs().unwrap_or_default()
 }
 
-pub(crate) fn inputs() -> Result<Vec<(String, String)>> {
+pub fn inputs() -> Result<Vec<(String, String)>> {
     let _apartment = Apartment::enter()?;
     unsafe {
         let devices = enumerator()?.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;

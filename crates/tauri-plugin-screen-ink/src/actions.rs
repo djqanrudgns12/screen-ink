@@ -30,28 +30,86 @@ use tauri::Emitter;
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
+/// 비동기 녹화 워커가 끝나면 메인 스레드에서 상태를 반영하고 알림은 잠금 밖에서 발행한다.
+fn spawn_record_poll<R: Runtime>(app: &AppHandle<R>, waiter: Option<ink_app::record::RecordWaiter>) {
+    let Some(waiter) = waiter else { return };
+    let h = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = tauri::async_runtime::spawn_blocking(move || waiter.wait_timeout(Duration::from_secs(30))).await;
+        let app_main = h.clone();
+        let _ = h.run_on_main_thread(move || {
+            let (effects, snapshot) = {
+                let Some(ink) = app_main.try_state::<Ink>() else { return };
+                let mut s = ink.lock();
+                let effects = s.poll_record_worker_effects();
+                let snapshot = effects.as_ref().filter(|e| e.emit_state).map(|_| s.state());
+                (effects, snapshot)
+            };
+            if let Some(effects) = effects {
+                if let Some(notifier) = app_main.try_state::<std::sync::Arc<crate::notifier::TauriNotifier<R>>>() {
+                    use ink_app::Notifier;
+                    if let Some(ref st) = snapshot {
+                        notifier.state(st);
+                    }
+                    if let Some(rect) = effects.record_frame {
+                        notifier.record_frame(rect);
+                    }
+                    for ev in &effects.islands {
+                        notifier.island(ev);
+                    }
+                }
+            }
+        });
+    });
+}
+
+/// 종료·재시작 시 단계별 시간 예산. 녹화 마무리가 길어져도 설정 flush 시간을 남긴다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShutdownBudget {
+    pub(crate) total: Duration,
+    pub(crate) record_wait: Duration,
+    pub(crate) store_flush: Duration,
+}
+
+impl Default for ShutdownBudget {
+    fn default() -> Self {
+        Self {
+            total: Duration::from_secs(5),
+            record_wait: Duration::from_millis(3_000),
+            store_flush: Duration::from_millis(1_500),
+        }
+    }
+}
+
 /// 종료·재시작 요청이 겹쳐도 녹화 마무리를 기다리는 시간은 한 번으로 제한한다.
 pub(crate) fn finish_shutdown<R: Runtime>(app: &AppHandle<R>, restart: bool) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        let budget = ShutdownBudget::default();
         let (done, wait) = std::sync::mpsc::channel::<()>();
         let h = app.clone();
         let _ = std::thread::Builder::new().name("shookshok-exit-timeout".into()).spawn(move || {
-            if matches!(wait.recv_timeout(Duration::from_secs(5)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+            if matches!(wait.recv_timeout(budget.total), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
                 log::warn!("종료 정리 제한 시간 초과");
                 if restart { tauri::process::restart(&h.env()); }
                 std::process::exit(0);
             }
         });
+        let waiter = app.try_state::<Ink>().and_then(|ink| ink.lock().begin_shutdown());
+        // 녹화 마무리를 기다리는 동안 설정 저장 워커도 병렬로 먼저 플러시한다.
+        capture_and_flush_settings(app);
+        if let Some(w) = waiter {
+            w.wait_timeout(budget.record_wait);
+        }
         if let Some(ink) = app.try_state::<Ink>() {
-            ink.lock().shutdown();
+            ink.lock().complete_shutdown();
         }
         let _ = app.global_shortcut().unregister_all();
         capture_and_flush_settings(app);
-        // 지금까지의 쓰기를 디스크에 반영한다. 워커는 아직 멈추지 않는다 — 자동 실행 마무리·업데이트 종료 처리가
+        // 지금까지의 쓰기를 제한 시간 안에 디스크에 반영한다. 워커는 아직 멈추지 않는다 — 자동 실행 마무리·업데이트 종료 처리가
         // 뒤따라 기록을 남길 수 있다. 워커 합류는 마지막 종료 사건(`RunEvent::Exit`)에서 한다.
         if let Some(store) = app.try_state::<ink_store::StoreHandle>() {
-            if !store.flush_bounded() {
+            if !(store.flush_timeout(budget.store_flush) && !store.has_unsaved()) {
                 log::warn!("settings flush before exit incomplete");
             }
         }
@@ -125,7 +183,14 @@ pub(crate) fn not_ready<R: Runtime>(app: &AppHandle<R>, slot_or_action: &str) {
 
 pub(crate) fn on_hotkey<R: Runtime>(app: &AppHandle<R>, slot: &str, pressed: Instant) {
     log::debug!("hotkey {slot}");
-    let outcome = app.state::<Ink>().lock().on_hotkey_at(slot, pressed);
+    let (outcome, waiter) = {
+        let ink = app.state::<Ink>();
+        let mut s = ink.lock();
+        let outcome = s.on_hotkey_at(slot, pressed);
+        let waiter = s.record_waiter();
+        (outcome, waiter)
+    };
+    spawn_record_poll(app, waiter);
     match outcome {
         HotkeyOutcome::Start(slot) => not_ready(app, &slot),
         HotkeyOutcome::Timer => timer::open_or_focus(app),
@@ -649,15 +714,19 @@ pub async fn run<R: Runtime>(
             let h = app.clone();
             let action = action.clone();
             app.run_on_main_thread(move || {
-                let ink = h.state::<Ink>();
-                let mut s = ink.lock();
-                match action.as_str() {
-                    "record.toggle" => s.toggle_record(),
-                    "record.stop" => s.stop_recording(),
-                    "record.discard" => s.discard_recording(),
-                    "record.recoverSave" => s.recover_leftovers(true),
-                    _ => s.recover_leftovers(false),
-                }
+                let waiter = {
+                    let ink = h.state::<Ink>();
+                    let mut s = ink.lock();
+                    match action.as_str() {
+                        "record.toggle" => s.toggle_record(),
+                        "record.stop" => s.stop_recording(),
+                        "record.discard" => s.discard_recording(),
+                        "record.recoverSave" => s.recover_leftovers(true),
+                        _ => s.recover_leftovers(false),
+                    }
+                    s.record_waiter()
+                };
+                spawn_record_poll(&h, waiter);
             })
             .map_err(|e| e.to_string())?;
         }
@@ -776,11 +845,35 @@ pub async fn run<R: Runtime>(
         #[cfg(target_os = "macos")]
         ink_app::ACTION_PERM_MIC => {
             hide(POPOVER);
-            // 아직 묻지 않았으면 macOS 허용 창, 이미 정해졌으면(꺼짐) 시스템 설정 › 마이크 칸
-            let asked = app.state::<Ink>().lock().request_microphone_if_undetermined();
-            if !asked {
-                ink_platform_macos::permissions::open_microphone_settings();
-            }
+            // 아직 묻지 않았으면 macOS 허용 창, 이미 정해졌으면(꺼짐) 시스템 설정 › 마이크 칸(잠금 밖 조회)
+            let h = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let status = tauri::async_runtime::spawn_blocking(|| {
+                    if !ink_platform_macos::recorder::mic_supported() {
+                        return ink_app::MicStatus::Unsupported;
+                    }
+                    let access = ink_platform_macos::permissions::microphone();
+                    if access == ink_app::MicAccess::NotDetermined {
+                        ink_platform_macos::permissions::request_microphone();
+                        ink_app::MicStatus::NotDetermined
+                    } else {
+                        ink_platform_macos::permissions::open_microphone_settings();
+                        match access {
+                            ink_app::MicAccess::Granted => ink_app::MicStatus::Granted,
+                            ink_app::MicAccess::NotDetermined => ink_app::MicStatus::NotDetermined,
+                            ink_app::MicAccess::Denied => ink_app::MicStatus::Denied,
+                        }
+                    }
+                })
+                .await
+                .unwrap_or(ink_app::MicStatus::Denied);
+                let app_main = h.clone();
+                let _ = h.run_on_main_thread(move || {
+                    if let Some(ink) = app_main.try_state::<Ink>() {
+                        ink.lock().apply_microphone_status(status);
+                    }
+                });
+            });
         }
         #[cfg(windows)]
         ink_app::ACTION_PERM_MIC => {
@@ -826,4 +919,17 @@ pub async fn run<R: Runtime>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 종료_예산은_녹화_대기_상한을_줄여_설정_flush_시간을_보장한다() {
+        let b = ShutdownBudget::default();
+        assert!(b.record_wait <= Duration::from_millis(3_000));
+        assert!(b.store_flush >= Duration::from_millis(1_500));
+        assert!(b.record_wait + b.store_flush <= b.total);
+    }
 }

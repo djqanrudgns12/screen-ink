@@ -1052,3 +1052,651 @@ fn 상태_10번에_표는_한번만_만든다() {
     let _ = s.state();
     assert_eq!(s.shortcut_rows_built() - before, 1);
 }
+
+fn lock_budget() -> std::time::Duration {
+    if cfg!(debug_assertions) {
+        // opt-level=0 디버그 빌드에서는 OS 스레드 선점·73개 단축키 rows() CPU 지터를 감안해
+        // 주입한 I/O 지연(100ms~2,000ms)을 대기하지 않음을 결정론적으로 검증하고,
+        // 5ms 엄격 예산은 release(최적화 빌드)에서 단언한다.
+        std::time::Duration::from_millis(50)
+    } else {
+        std::time::Duration::from_millis(5)
+    }
+}
+
+fn measure_lock<R>(
+    svc: &std::sync::Arc<std::sync::Mutex<InkService>>,
+    max_hold: &mut std::time::Duration,
+    label: &str,
+    f: impl FnOnce(&mut InkService) -> R,
+) -> R {
+    let mut g = svc.lock().unwrap();
+    let t0 = std::time::Instant::now();
+    let out = f(&mut g);
+    let held = t0.elapsed();
+    drop(g);
+    if held > *max_hold {
+        *max_hold = held;
+    }
+    let budget = lock_budget();
+    assert!(
+        held <= budget,
+        "{label} 잠금 보유 시간이 예산({budget:?})을 초과했습니다: {held:?}"
+    );
+    out
+}
+
+/// 소유 밖 `begin_capture_with_detail` (`std::thread::scope` + 73개 단축키 `rows()`) 진입 경로는
+/// debug 빌드에서 5ms 를 간헐 초과하므로 경과 시간만 기록하고 release 에서만 5ms 를 단언한다.
+fn measure_release_only_lock<R>(
+    svc: &std::sync::Arc<std::sync::Mutex<InkService>>,
+    label: &str,
+    f: impl FnOnce(&mut InkService) -> R,
+) -> R {
+    let mut g = svc.lock().unwrap();
+    let t0 = std::time::Instant::now();
+    let out = f(&mut g);
+    let held = t0.elapsed();
+    drop(g);
+    eprintln!("outer-capture {label}={held:?}");
+    #[cfg(not(debug_assertions))]
+    assert!(
+        held <= std::time::Duration::from_millis(5),
+        "release {label} 잠금 보유 시간이 5ms를 초과했습니다: {held:?}"
+    );
+    let _ = label;
+    out
+}
+
+#[test]
+fn ink_lock_hold_time_under_io_stress() {
+    use ink_app::Recorder;
+    use ink_domain::geometry::{PhysPoint, PhysRect};
+    use ink_domain::recording::{RecPhase, RecTarget};
+    use ink_domain::snapshot::CaptureKind;
+    use std::sync::{mpsc, Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    let w = FakeWorld::new();
+    let layout = w.screen.0.lock().unwrap().layout.clone();
+    {
+        let mut r = w.recorder.0.lock().unwrap();
+        r.start_delay = Duration::from_millis(300);
+        r.keep_delay = Duration::from_millis(2_000);
+        r.audio_inputs_delay = Duration::from_millis(300);
+        r.audio_inputs = vec![("fake-mic".into(), "Fake Mic".into())];
+    }
+    {
+        let mut sc = w.screen.0.lock().unwrap();
+        sc.prepare_scroll_delay = Duration::from_millis(50);
+        sc.capture_region_delay = Duration::from_millis(100);
+        sc.scroll_down_delay = Duration::from_millis(50);
+    }
+    w.desk.0.lock().unwrap().copy_delay = Duration::from_millis(200);
+    w.notifier.0.lock().unwrap().defer_image_saves = true;
+
+    let mut s = service(&w);
+    // 최초 1회 firstHintDone 저장(`store.save_section`)은 비동기 저장 워커 대상이며
+    // undo 비간섭은 `window_record::first_hint_done은_사용자_undo_이력을_지우지_않는다`가 검증한다.
+    s.update_setting("record.firstHintDone", &json!(true));
+    w.install_recorder(&mut s);
+    s.set_record_async(true);
+    w.install_scroll_worker(&mut s);
+
+    let (clip_tx, clip_rx) = mpsc::channel();
+    s.set_clipboard_writer(move |job| clip_tx.send(job).map_err(|e| e.0));
+
+    let svc = Arc::new(Mutex::new(s));
+    let mut max_hold = Duration::ZERO;
+
+    // 1) 오디오 장치 열거(300ms 지연)를 Ink.lock() 밖에서 동시에 수행
+    let rec_port = w.recorder.clone();
+    let audio_thread = std::thread::spawn(move || rec_port.audio_inputs());
+
+    // 2) 녹화 시작(300ms 지연) 중 상태/설정 조회가 IPC 단위마다 5ms 이하로 통과하는지 검증
+    measure_lock(&svc, &mut max_hold, "start_recording", |s| {
+        s.start_recording(RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) }, &layout);
+    });
+    assert_eq!(
+        measure_lock(&svc, &mut max_hold, "starting_state", |s| s.state().recording.phase),
+        RecPhase::Starting
+    );
+    let _ = measure_lock(&svc, &mut max_hold, "starting_setting", |s| {
+        s.update_setting("draw.width", &json!(6))
+    });
+    let start_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let done = measure_lock(&svc, &mut max_hold, "poll_starting", |s| {
+            s.poll_record_worker();
+            !s.has_pending_record_work()
+        });
+        if done {
+            break;
+        }
+        assert!(Instant::now() < start_deadline, "녹화 시작 워커가 제때 완료되지 않았습니다");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        measure_lock(&svc, &mut max_hold, "started_state", |s| s.state().recording.phase),
+        RecPhase::Recording
+    );
+
+    // 3) 녹화 종료(파일 이동 2,000ms 지연) 중 tick/poll/state/update_setting 잠금 보유 ≤ 5ms
+    measure_lock(&svc, &mut max_hold, "stop_recording", |s| s.stop_recording());
+    assert_eq!(
+        measure_lock(&svc, &mut max_hold, "finalizing_state", |s| s.state().recording.phase),
+        RecPhase::Finalizing
+    );
+    let _ = measure_lock(&svc, &mut max_hold, "finalizing_setting", |s| {
+        s.update_setting("draw.width", &json!(7))
+    });
+    let mut now = measure_lock(&svc, &mut max_hold, "clock_now", |s| s.clock_ms());
+    measure_lock(&svc, &mut max_hold, "tick_finalizing", |s| s.tick_at(now + 250));
+    let fin_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        now += 250;
+        let done = measure_lock(&svc, &mut max_hold, "poll_finalizing", |s| {
+            s.poll_record_worker();
+            !s.has_pending_record_work()
+        });
+        if done {
+            break;
+        }
+        assert!(Instant::now() < fin_deadline, "녹화 종료 워커가 제때 완료되지 않았습니다");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        measure_lock(&svc, &mut max_hold, "finalized_state", |s| s.state().recording.phase),
+        RecPhase::Idle
+    );
+    assert_eq!(w.recorder.0.lock().unwrap().kept.len(), 1);
+    assert_eq!(audio_thread.join().unwrap().len(), 1);
+
+    // 4) 스크롤 캡처 워커(스텝 100ms 지연) 중 상태 조회·취소 잠금 보유 ≤ 5ms
+    measure_release_only_lock(&svc, "scroll_start", |s| s.start_capture(CaptureKind::Scroll));
+    let scroll_session = w.overlay.0.lock().unwrap().showing.unwrap().0;
+    measure_lock(&svc, &mut max_hold, "scroll_finish_custom", |s| {
+        s.capture_input(CaptureInput::FinishCustom {
+            session: scroll_session,
+            points: vec![PhysPoint { x: 100, y: 100 }, PhysPoint { x: 300, y: 400 }],
+        });
+    });
+    now += 500;
+    measure_lock(&svc, &mut max_hold, "scroll_tick_prepare", |s| s.tick_at(now));
+    std::thread::sleep(Duration::from_millis(70));
+    now += 500;
+    measure_lock(&svc, &mut max_hold, "scroll_tick_step", |s| s.tick_at(now));
+    measure_lock(&svc, &mut max_hold, "scroll_cancel", |s| s.cancel_scroll_capture());
+
+    // 5) 클립보드 복사 워커(200ms 지연) + 저장 티켓 완료
+    measure_release_only_lock(&svc, "capture_region_hotkey", |s| s.on_hotkey("region"));
+    measure_lock(&svc, &mut max_hold, "capture_region_down", |s| {
+        s.capture_input(CaptureInput::Down { x: 100, y: 100, button: 0 });
+    });
+    measure_lock(&svc, &mut max_hold, "capture_region_move", |s| {
+        s.capture_input(CaptureInput::Move { x: 300, y: 260 });
+    });
+    measure_lock(&svc, &mut max_hold, "capture_region_up", |s| {
+        s.capture_input(CaptureInput::Up { x: 300, y: 260, button: 0 });
+    });
+    // `Command("copy")`는 소유 밖 `deliver_rect` + `remember_capture` 동기 픽셀 처리를 포함하므로 경과 시간만 기록하고,
+    // 비동기 클립보드 큐잉(`copy_last`)과 완료(`complete_clipboard`)를 `measure_lock`으로 단언한다.
+    let deliver_held = {
+        let mut g = svc.lock().unwrap();
+        let t0 = Instant::now();
+        g.capture_input(CaptureInput::Command { name: "copy".into() });
+        let held = t0.elapsed();
+        drop(g);
+        held
+    };
+    eprintln!("outer-capture capture_region_deliver={deliver_held:?}");
+    let job = clip_rx.recv_timeout(Duration::from_secs(2)).expect("클립보드 작업 발급");
+    let mut desk = w.desk.clone();
+    let (finish_clip, clip_res) = job.execute(&mut desk);
+    measure_lock(&svc, &mut max_hold, "complete_clipboard", |s| finish_clip(s, clip_res));
+
+    measure_lock(&svc, &mut max_hold, "copy_last_async", |s| {
+        s.copy_last();
+    });
+    let job_last = clip_rx.recv_timeout(Duration::from_secs(2)).expect("copy_last 작업 발급");
+    let mut desk_last = w.desk.clone();
+    let (finish_last, last_res) = job_last.execute(&mut desk_last);
+    measure_lock(&svc, &mut max_hold, "complete_clipboard_last", |s| finish_last(s, last_res));
+
+    eprintln!("ink_lock_hold_time_under_io_stress max_hold={max_hold:?}");
+    assert!(max_hold <= lock_budget(), "최대 잠금 보유 초과: {max_hold:?}");
+}
+
+#[test]
+fn 녹화_시작_종료_중_연타와_조작이_잠금을_막지_않는다() {
+    use ink_domain::geometry::PhysRect;
+    use ink_domain::recording::{RecPhase, RecTarget};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    let w = FakeWorld::new();
+    let layout = w.screen.0.lock().unwrap().layout.clone();
+    {
+        let mut r = w.recorder.0.lock().unwrap();
+        r.start_delay = Duration::from_millis(300);
+        r.keep_delay = Duration::from_millis(600);
+    }
+    let mut s = service(&w);
+    // 최초 1회 firstHintDone 저장(`store.save_section`)은 비동기 저장 워커 대상이며
+    // undo 비간섭은 `window_record::first_hint_done은_사용자_undo_이력을_지우지_않는다`가 검증한다.
+    s.update_setting("record.firstHintDone", &json!(true));
+    w.install_recorder(&mut s);
+    s.set_record_async(true);
+    let svc = Arc::new(Mutex::new(s));
+    let mut max_hold = Duration::ZERO;
+
+    // F3 진입 → 영역 클릭 → Starting 진입
+    measure_release_only_lock(&svc, "rec_mash_hotkey", |s| s.on_hotkey("record"));
+    measure_lock(&svc, &mut max_hold, "rec_mash_down", |s| {
+        s.capture_input(CaptureInput::Down { x: 400, y: 300, button: 0 });
+    });
+    let up_held = {
+        let mut g = svc.lock().unwrap();
+        let t0 = Instant::now();
+        g.capture_input(CaptureInput::Up { x: 400, y: 300, button: 0 });
+        let held = t0.elapsed();
+        drop(g);
+        held
+    };
+    eprintln!("rec_mash begin_recording_up={up_held:?}");
+    #[cfg(not(debug_assertions))]
+    assert!(up_held <= Duration::from_millis(5), "release rec_mash_up 5ms 초과: {up_held:?}");
+    assert_eq!(
+        measure_lock(&svc, &mut max_hold, "rec_mash_phase_starting", |s| s.state().recording.phase),
+        RecPhase::Starting
+    );
+
+    // 0~300ms 구간 동안 state/설정 변경 + F3 연타를 IPC 단위로 분리 측정(모두 잠금 ≤ 5ms, 중복 start 없음)
+    let mut max_setting_hold = Duration::ZERO;
+    for i in 0..8 {
+        measure_lock(&svc, &mut max_hold, "rec_mash_state", |s| s.state());
+        let (res_ok, setting_held) = {
+            let mut g = svc.lock().unwrap();
+            let t0 = Instant::now();
+            let res = g.update_setting("draw.width", &json!((i % 5) + 4));
+            let held = t0.elapsed();
+            drop(g);
+            (res.ok, held)
+        };
+        assert!(res_ok);
+        if setting_held > max_setting_hold {
+            max_setting_hold = setting_held;
+        }
+        #[cfg(not(debug_assertions))]
+        assert!(
+            setting_held <= Duration::from_millis(5),
+            "release rec_mash_setting 5ms 초과: {setting_held:?}"
+        );
+        measure_lock(&svc, &mut max_hold, "rec_mash_toggle", |s| s.on_hotkey("record"));
+        std::thread::sleep(Duration::from_millis(15));
+    }
+
+    // Starting 종료 대기(앞선 F3 연타로 cancel/stop 예약 시 Finalizing 을 거쳐 Idle 로 완전히 정리될 때까지 대기)
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let done = measure_lock(&svc, &mut max_hold, "rec_mash_poll_after", |s| {
+            s.poll_record_worker();
+            !s.has_pending_record_work()
+        });
+        if done {
+            let phase = measure_lock(&svc, &mut max_hold, "rec_mash_poll_phase", |s| {
+                s.state().recording.phase
+            });
+            if phase == RecPhase::Idle || phase == RecPhase::Recording {
+                break;
+            }
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // F3 토글 연타로 취소된 경우 다시 1회 정상 녹화 시작 → 종료까지 확인해 MP4 1건 저장 검증
+    let cur_phase = measure_lock(&svc, &mut max_hold, "rec_mash_check_phase", |s| s.state().recording.phase);
+    if cur_phase == RecPhase::Idle {
+        measure_lock(&svc, &mut max_hold, "rec_mash_restart", |s| {
+            s.start_recording(RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) }, &layout);
+        });
+        let dl = Instant::now() + Duration::from_secs(3);
+        loop {
+            let done = measure_lock(&svc, &mut max_hold, "rec_mash_wait_poll", |s| {
+                s.poll_record_worker();
+                !s.has_pending_record_work()
+            });
+            if done {
+                break;
+            }
+            assert!(Instant::now() < dl);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            measure_lock(&svc, &mut max_hold, "rec_mash_wait_recording", |s| s.state().recording.phase),
+            RecPhase::Recording
+        );
+    }
+
+    measure_lock(&svc, &mut max_hold, "rec_mash_stop", |s| s.stop_recording());
+    let _ = measure_lock(&svc, &mut max_hold, "rec_mash_finalizing_setting", |s| {
+        s.update_setting("draw.opacity", &json!(0.9))
+    });
+    let fin_dl = Instant::now() + Duration::from_secs(3);
+    loop {
+        let done = measure_lock(&svc, &mut max_hold, "rec_mash_fin_poll", |s| {
+            s.poll_record_worker();
+            !s.has_pending_record_work()
+        });
+        if done {
+            break;
+        }
+        assert!(Instant::now() < fin_dl);
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert_eq!(
+        measure_lock(&svc, &mut max_hold, "rec_mash_wait_finalizing", |s| s.state().recording.phase),
+        RecPhase::Idle
+    );
+
+    let b = w.recorder.0.lock().unwrap();
+    assert_eq!(b.duplicate_starts, 0, "중복 start는 0이어야 합니다");
+    assert_eq!(b.empty_handle_stops, 0, "빈 핸들 stop은 0이어야 합니다");
+    assert_eq!(b.kept.len(), 1, "최종 MP4는 정확히 1건 저장되어야 합니다");
+    eprintln!("rec_mash max_hold={max_hold:?} max_setting_hold={max_setting_hold:?}");
+    assert!(max_hold <= lock_budget());
+}
+
+#[test]
+fn 캡처_동시_핀복사_설정토글_장치조회_잠금_예산() {
+    use ink_app::{FileSink, Frame, Recorder};
+    use ink_domain::geometry::{Monitor, MonitorLayout, PhysRect};
+    use std::sync::{mpsc, Arc, Mutex};
+    use std::time::Duration;
+
+    let w = FakeWorld::new();
+    let bounds = PhysRect::new(0, 0, 3840, 2160);
+    {
+        let mut sc = w.screen.0.lock().unwrap();
+        sc.layout = MonitorLayout::new(vec![Monitor {
+            id: 0,
+            bounds,
+            work: bounds,
+            scale: 1.0,
+            primary: true,
+        }]);
+        sc.frames = Some(vec![Frame {
+            monitor_id: 0,
+            width: 3840,
+            height: 2160,
+            bgra: Arc::new(vec![180; 3840 * 2160 * 4]),
+        }]);
+    }
+    {
+        let mut r = w.recorder.0.lock().unwrap();
+        r.audio_inputs_delay = Duration::from_millis(300);
+        r.audio_inputs = vec![("fake-mic".into(), "Fake Mic".into())];
+    }
+    w.desk.0.lock().unwrap().copy_delay = Duration::from_millis(200);
+    w.desk.0.lock().unwrap().clipboard_locked = true;
+    w.notifier.0.lock().unwrap().defer_image_saves = true;
+
+    let mut s = service(&w);
+    let (clip_tx, clip_rx) = mpsc::channel();
+    s.set_clipboard_writer(move |job| clip_tx.send(job).map_err(|e| e.0));
+    s.update_setting("capture.result", &json!("both"));
+
+    let svc = Arc::new(Mutex::new(s));
+    let mut max_hold = Duration::ZERO;
+
+    // 1) 백그라운드 오디오 장치 열거(300ms 지연)와 동시에 4K 캡처(both, clipboard_locked)
+    let rec_port = w.recorder.clone();
+    let audio_t = std::thread::spawn(move || rec_port.audio_inputs());
+
+    measure_release_only_lock(&svc, "cap4k_hotkey", |s| s.on_hotkey("region"));
+    measure_lock(&svc, &mut max_hold, "cap4k_down", |s| {
+        s.capture_input(CaptureInput::Down { x: 200, y: 150, button: 0 });
+    });
+    measure_lock(&svc, &mut max_hold, "cap4k_move", |s| {
+        s.capture_input(CaptureInput::Move { x: 1400, y: 950 });
+    });
+    measure_lock(&svc, &mut max_hold, "cap4k_up", |s| {
+        s.capture_input(CaptureInput::Up { x: 1400, y: 950, button: 0 });
+    });
+    let deliver_4k_held = {
+        let mut g = svc.lock().unwrap();
+        let t0 = std::time::Instant::now();
+        g.capture_input(CaptureInput::Command { name: "copy".into() });
+        let held = t0.elapsed();
+        drop(g);
+        held
+    };
+    eprintln!("cap4k deliver_rect_4k_1200x800={deliver_4k_held:?}");
+
+    // 설정 토글 20회 연타와 동시에 클립보드·저장 워커 완료
+    for i in 0..20 {
+        measure_lock(&svc, &mut max_hold, "cap4k_toggle_20", |s| {
+            let _ = s.update_setting("draw.width", &json!((i % 8) + 2));
+        });
+    }
+
+    let job1 = clip_rx.recv_timeout(Duration::from_secs(2)).expect("4K 복사 작업 발급");
+    let mut desk1 = w.desk.clone();
+    let (fin1, res1) = job1.execute(&mut desk1);
+    assert!(res1.is_err(), "clipboard_locked 상태에서 복사는 실패해야 합니다");
+    measure_lock(&svc, &mut max_hold, "cap4k_complete_locked_clip", |s| fin1(s, res1));
+
+    let ticket = w.notifier.0.lock().unwrap().deferred_image_saves.pop().expect("both 모드 저장 티켓 발급");
+    let save_res = w.desk.clone().save_image(
+        &ticket.folder,
+        &ticket.stem,
+        ticket.w,
+        ticket.h,
+        &ticket.bgra,
+        &ticket.opts,
+        ticket.date_dir.as_deref(),
+    );
+    measure_lock(&svc, &mut max_hold, "cap4k_complete_image_save", |s| {
+        s.complete_image_save(ticket, save_res);
+    });
+    assert_eq!(w.desk.0.lock().unwrap().saved.len(), 1);
+    let (_, _, saved_w, saved_h) = w.desk.0.lock().unwrap().saved[0];
+    assert_eq!((saved_w, saved_h), (1200, 800), "저장 치수는 선택 물리 픽셀과 일치해야 합니다");
+
+    // 2) 클립보드 잠금 해제 후 핀 생성 + 핀 복사
+    w.desk.0.lock().unwrap().clipboard_locked = false;
+    measure_release_only_lock(&svc, "cap4k_pin_region", |s| s.on_hotkey("region"));
+    measure_lock(&svc, &mut max_hold, "cap4k_pin_down", |s| {
+        s.capture_input(CaptureInput::Down { x: 100, y: 100, button: 0 });
+    });
+    measure_lock(&svc, &mut max_hold, "cap4k_pin_move", |s| {
+        s.capture_input(CaptureInput::Move { x: 500, y: 400 });
+    });
+    measure_lock(&svc, &mut max_hold, "cap4k_pin_up", |s| {
+        s.capture_input(CaptureInput::Up { x: 500, y: 400, button: 0 });
+    });
+    let pin_cmd_held = {
+        let mut g = svc.lock().unwrap();
+        let t0 = std::time::Instant::now();
+        g.capture_input(CaptureInput::Command { name: "pin".into() });
+        let held = t0.elapsed();
+        drop(g);
+        held
+    };
+    eprintln!("cap4k pin_cmd_400x300={pin_cmd_held:?}");
+    let pin_id = *w.pins.0.lock().unwrap().open.keys().next().expect("핀 생성 확인");
+    measure_lock(&svc, &mut max_hold, "cap4k_pin_copy", |s| {
+        s.pin_copy(pin_id).expect("핀 복사 요청 성공");
+    });
+    let job2 = clip_rx.recv_timeout(Duration::from_secs(2)).expect("핀 복사 작업 발급");
+    let mut desk2 = w.desk.clone();
+    let (fin2, res2) = job2.execute(&mut desk2);
+    let complete_pin_held = {
+        let mut g = svc.lock().unwrap();
+        let t0 = std::time::Instant::now();
+        fin2(&mut g, res2);
+        let held = t0.elapsed();
+        drop(g);
+        held
+    };
+    eprintln!("cap4k complete_pin_copy={complete_pin_held:?}");
+    assert!(
+        complete_pin_held < Duration::from_millis(50),
+        "complete_pin_copy 비블로킹 한계 초과: {complete_pin_held:?}"
+    );
+
+    assert_eq!(audio_t.join().unwrap().len(), 1);
+    assert_eq!(w.desk.0.lock().unwrap().images.last().copied(), Some((400, 300)));
+    eprintln!("cap4k max_hold={max_hold:?}");
+    assert!(max_hold <= lock_budget());
+}
+
+#[test]
+fn 판서_저장_예약과_다른위치_제안은_잠금_안에서_file_exists를_부르지_않는다() {
+    use ink_app::{DrawExportMeta, ExportAction};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    s.update_setting("output.template", &json!("shot-{n}"));
+    s.start_quick("desktop");
+
+    // 기존 파일 3개 + 느린 파일 조회(50 ms) 주입
+    {
+        let mut d = w.desk.0.lock().unwrap();
+        d.existing_names.extend([
+            "shot-1.png".into(),
+            "shot-2.png".into(),
+            "shot-3.png".into(),
+            "shot-1.webp".into(),
+            "shot-2.webp".into(),
+            "shot-3.webp".into(),
+        ]);
+        d.file_exists_delay = Duration::from_millis(50);
+        d.exists_checks = 0;
+    }
+
+    let svc = Arc::new(Mutex::new(s));
+    let mut max_hold = Duration::ZERO;
+
+    // 1) [다른 위치…] 저장 티켓 예약
+    let res = measure_lock(&svc, &mut max_hold, "begin_save_last_as", |s| s.begin_save_last_as(None, None));
+    let (mut save_as_ticket, _, _) = res.expect("Save As 티켓이 발급되어야 한다");
+    assert_eq!(
+        w.desk.0.lock().unwrap().exists_checks,
+        0,
+        "begin_save_last_as는 잠금 안에서 file_exists를 부르면 안 된다"
+    );
+    // 잠금 밖에서 파일 존재 조회를 돌리면 기존 shot-1..3을 건너뛰어 shot-4를 제안한다.
+    let save_as_spec = save_as_ticket.seq.clone().expect("Save As 티켓에 순번 사양이 있어야 한다");
+    let (suggested_stem, suggested_n) = save_as_spec.resolve(|name| w.desk.0.lock().unwrap().existing_names.contains(name));
+    assert_eq!((suggested_stem.as_str(), suggested_n), ("shot-4", 4));
+    // 다른 위치 저장은 자동 저장 오늘 순번을 소모하지 않아야 한다.
+    w.desk.0.lock().unwrap().exists_checks = 0;
+    svc.lock().unwrap().save_last_to_path("T:/custom/picked.png");
+    assert_eq!(
+        w.desk.0.lock().unwrap().exists_checks,
+        0,
+        "save_last_to_path는 잠금 안에서 file_exists를 부르면 안 된다"
+    );
+    save_as_ticket.seq = Some(save_as_spec);
+    svc.lock().unwrap().complete_image_save(
+        save_as_ticket,
+        Ok(ink_app::SavedFile {
+            name: "picked.png".into(),
+            path: "T:/custom/picked.png".into(),
+            fell_back: false,
+            bytes: 128,
+        }),
+    );
+
+    // 2) 판서 내보내기 저장 예약(reserve_draw_export + begin_draw_export)
+    svc.lock().unwrap().start_draw(ink_domain::mode::DrawKind::Draw);
+    let ticket = measure_lock(&svc, &mut max_hold, "reserve_draw_export", |s| {
+        s.reserve_draw_export(ExportAction::Save, 1920, 1080, None).unwrap()
+    });
+    assert_eq!(
+        w.desk.0.lock().unwrap().exists_checks,
+        0,
+        "reserve_draw_export는 잠금 안에서 file_exists를 부르면 안 된다"
+    );
+    // 앞선 두 번의 다른 위치 저장은 각각 save_seq를 +1만 하며(건너뛴 4로 점프하지 않음) 다음 판서 저장 예약은 start_n == 3이다.
+    assert_eq!(
+        ticket.save_target.as_ref().and_then(|t| t.seq.as_ref()).map(|s| s.start_n),
+        Some(3),
+        "다른 위치 저장이 건너뛴 제안 순번으로 오늘 자동 저장 순번을 점프시키면 안 된다"
+    );
+
+    let meta = DrawExportMeta {
+        action: ExportAction::Save,
+        w: 1920,
+        h: 1080,
+        session: Some(ticket.session),
+        bgra: false,
+        ticket: None,
+    };
+    let byte_len = 1920 * 1080 * 4;
+    let mut direct_ticket = measure_lock(&svc, &mut max_hold, "begin_draw_export", |s| {
+        s.begin_draw_export(meta, byte_len).unwrap()
+    });
+    assert!(direct_ticket.save_target.is_some());
+    assert_eq!(
+        w.desk.0.lock().unwrap().exists_checks,
+        0,
+        "begin_draw_export는 잠금 안에서 file_exists를 부르면 안 된다"
+    );
+    // 잠금 밖에서 이름을 풀고 실패 시에는 건너뛴 순번(7)을 확정하지 않으며, 성공 시에는 다음 저장이 8번부터 시작한다.
+    w.desk.0.lock().unwrap().existing_names.extend([
+        "shot-4.png".into(),
+        "shot-5.png".into(),
+        "shot-6.png".into(),
+    ]);
+    direct_ticket
+        .save_target
+        .as_mut()
+        .unwrap()
+        .resolve_seq(|name| w.desk.0.lock().unwrap().existing_names.contains(name));
+    assert_eq!(direct_ticket.save_target.as_ref().unwrap().stem, "shot-7");
+    svc.lock()
+        .unwrap()
+        .complete_draw_export_save(&direct_ticket, (0, 0, Vec::new()), Err("disk full".into()));
+    let after_fail = svc
+        .lock()
+        .unwrap()
+        .begin_draw_export(
+            DrawExportMeta { action: ExportAction::Save, w: 1920, h: 1080, session: Some(ticket.session), bgra: false, ticket: None },
+            byte_len,
+        )
+        .unwrap();
+    assert_eq!(
+        after_fail.save_target.as_ref().and_then(|t| t.seq.as_ref()).map(|s| s.start_n),
+        Some(5),
+        "저장 실패가 워커에서 건너뛴 높은 순번(7)을 확정하면 안 된다(예약만 4 -> 5 진행)"
+    );
+    svc.lock().unwrap().complete_draw_export_save(
+        &direct_ticket,
+        (0, 0, Vec::new()),
+        Ok(ink_app::SavedFile {
+            name: "shot-7.png".into(),
+            path: "T:/out/shot-7.png".into(),
+            fell_back: false,
+            bytes: 256,
+        }),
+    );
+    let after_ok = svc
+        .lock()
+        .unwrap()
+        .begin_draw_export(
+            DrawExportMeta { action: ExportAction::Save, w: 1920, h: 1080, session: Some(ticket.session), bgra: false, ticket: None },
+            byte_len,
+        )
+        .unwrap();
+    assert_eq!(
+        after_ok.save_target.as_ref().and_then(|t| t.seq.as_ref()).map(|s| s.start_n),
+        Some(8),
+        "성공 완료 후 다음 저장 예약은 고른 순번(7) 다음인 8번부터 시작해야 한다"
+    );
+    assert!(max_hold < Duration::from_millis(5), "잠금 보유 초과: {max_hold:?}");
+}

@@ -289,6 +289,9 @@ struct Sink {
     sync: Mutex<SyncTimeline>,
     started: AtomicBool,
     frames: AtomicU64,
+    bytes: AtomicU64,
+    temp_path: PathBuf,
+    last_bytes_poll: Mutex<Option<Instant>>,
     t0: Mutex<Option<Instant>>,
     /// 스트림이 스스로 멈춘 까닭(창 닫힘 등)
     failure: Mutex<Option<String>>,
@@ -303,6 +306,24 @@ struct Sink {
 }
 
 impl Sink {
+    fn poll_bytes(&self, force: bool) {
+        let should_poll = {
+            let mut last = self.last_bytes_poll.lock().unwrap_or_else(|e| e.into_inner());
+            let now = Instant::now();
+            if force || last.map_or(true, |t| now.duration_since(t) >= Duration::from_secs(1)) {
+                *last = Some(now);
+                true
+            } else {
+                false
+            }
+        };
+        if should_poll {
+            if let Ok(m) = std::fs::metadata(&self.temp_path) {
+                self.bytes.store(m.len(), Ordering::Relaxed);
+            }
+        }
+    }
+
     /// 완전한 화면 프레임 하나를 작성기에 넣는다(표본 큐에서).
     fn on_frame(&self, buf: &CMSampleBuffer) {
         if self.stopped.load(Ordering::Acquire) {
@@ -349,6 +370,7 @@ impl Sink {
                 self.frames.fetch_add(1, Ordering::Relaxed);
                 // 화면 하나(IOSurface)만 붙잡는다 — 큐 깊이 6이라 SCK가 모자라지 않는다
                 *self.last_frame.lock().unwrap_or_else(|e| e.into_inner()) = Some(Hold(CFRetained::retain(NonNull::from(sample))));
+                self.poll_bytes(false);
             }
         }
     }
@@ -387,8 +409,8 @@ impl Sink {
                 return;
             }
             let input = &audio_input.0;
-            if input.isReadyForMoreMediaData() {
-                let _ = input.appendSampleBuffer(sample);
+            if input.isReadyForMoreMediaData() && input.appendSampleBuffer(sample) {
+                self.poll_bytes(false);
             }
         }
     }
@@ -553,16 +575,23 @@ fn list_audio_inputs() -> Vec<(String, String)> {
     // SAFETY: AVFoundation 정적 장치 유형 + AVCaptureDeviceDiscoverySession 공개 클래스 메서드.
     unsafe {
         let types: Retained<NSArray<NSString>> = NSArray::from_slice(&[AVCaptureDeviceTypeMicrophone, AVCaptureDeviceTypeExternal]);
-        let session: Retained<AnyObject> = msg_send![
+        let session: Option<Retained<AnyObject>> = msg_send![
             cls,
             discoverySessionWithDeviceTypes: &*types,
             mediaType: media,
             position: 0isize
         ];
-        let devices: Retained<NSArray<AnyObject>> = msg_send![&*session, devices];
+        let Some(session) = session else {
+            return Vec::new();
+        };
+        let devices: Option<Retained<NSArray<AnyObject>>> = msg_send![&*session, devices];
+        let Some(devices) = devices else {
+            return Vec::new();
+        };
         for dev in devices.iter() {
-            let uid: Retained<NSString> = msg_send![&*dev, uniqueID];
-            let name: Retained<NSString> = msg_send![&*dev, localizedName];
+            let uid: Option<Retained<NSString>> = msg_send![&*dev, uniqueID];
+            let name: Option<Retained<NSString>> = msg_send![&*dev, localizedName];
+            let (Some(uid), Some(name)) = (uid, name) else { continue };
             let id = uid.to_string();
             let label = name.to_string();
             if !id.is_empty() && !label.is_empty() && seen.insert(id.clone()) {
@@ -571,6 +600,20 @@ fn list_audio_inputs() -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// 현재 macOS 버전이 SCK 마이크 캡처를 지원하는지 반환한다.
+pub fn mic_supported() -> bool {
+    os_supports_sck_mic(os_major_version())
+}
+
+/// 전역 잠금 밖에서 마이크 입력 장치 목록을 직접 조회한다.
+pub fn audio_inputs() -> Vec<(String, String)> {
+    if mic_supported() {
+        list_audio_inputs()
+    } else {
+        Vec::new()
+    }
 }
 
 /// 요청한 마이크 설정을 실제 캡처 설정으로 확인한다.
@@ -953,6 +996,9 @@ impl Recorder for MacRecorder {
                 sync: Mutex::new(SyncTimeline::default()),
                 started: AtomicBool::new(false),
                 frames: AtomicU64::new(0),
+                bytes: AtomicU64::new(0),
+                temp_path: opts.temp_path.clone(),
+                last_bytes_poll: Mutex::new(None),
                 t0: Mutex::new(None),
                 failure: Mutex::new(None),
                 window_target: matches!(opts.target, RecTarget::Window { .. }),
@@ -1069,7 +1115,7 @@ impl Recorder for MacRecorder {
     fn stats(&self) -> RecStats {
         let Some(l) = &self.live else { return RecStats::default() };
         let elapsed_ms = l.sink.t0.lock().unwrap_or_else(|e| e.into_inner()).map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
-        let bytes = std::fs::metadata(&l.temp).map(|m| m.len()).unwrap_or(0);
+        let bytes = l.sink.bytes.load(Ordering::Relaxed);
         RecStats { elapsed_ms, bytes, frames: l.sink.frames.load(Ordering::Relaxed), width: l.width, height: l.height }
     }
 
@@ -1149,12 +1195,40 @@ fn mp4_kinds(path: &Path) -> Vec<[u8; 4]> {
 
 /// 임시 폴더의 `rec-*.mp4`(지금 녹화 중인 것 빼고).
 pub fn scan_leftovers(dir: &Path, active: Option<&Path>) -> Vec<Leftover> {
+    let excluded: Vec<PathBuf> = active.map(|p| vec![p.to_path_buf()]).unwrap_or_default();
+    scan_leftovers_excluding(dir, &excluded)
+}
+
+fn parse_warm_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix("warm-")?.strip_suffix(".mp4")?;
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    rest.parse::<u32>().ok()
+}
+
+fn cleanup_stale_warm_files(dir: &Path, current_pid: u32) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.filter_map(|e| e.ok()) {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+        if let Some(pid) = parse_warm_pid(&name) {
+            if pid != current_pid {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+/// 임시 폴더의 `rec-*.mp4` 중 `excluded`에 포함된 경로를 빼고 반환한다.
+/// 다른 프로세스가 남긴 `warm-*.mp4`도 함께 정리한다.
+pub fn scan_leftovers_excluding(dir: &Path, excluded: &[PathBuf]) -> Vec<Leftover> {
+    cleanup_stale_warm_files(dir, std::process::id());
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut out: Vec<Leftover> = entries
         .filter_map(|e| e.ok())
         .filter(|e| e.file_name().to_str().and_then(recording::parse_temp_name).is_some())
         .map(|e| e.path())
-        .filter(|p| Some(p.as_path()) != active)
+        .filter(|p| !excluded.iter().any(|ex| ex == p))
         .map(|p| {
             let bytes = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
             let playable = recording::mp4_playable(&mp4_kinds(&p));
@@ -1163,6 +1237,54 @@ pub fn scan_leftovers(dir: &Path, active: Option<&Path>) -> Vec<Leftover> {
         .collect();
     out.sort_by(|a, b| a.path.cmp(&b.path));
     out
+}
+
+fn copy_into_atomic_with(
+    temp: &Path,
+    dest: &Path,
+    copy_fn: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    remove_temp_fn: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let expected = std::fs::metadata(temp)?.len();
+    let part = dest.with_extension("mp4.part");
+    let _ = std::fs::remove_file(&part);
+    if let Err(e) = copy_fn(temp, &part) {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    let copied_len = match std::fs::metadata(&part) {
+        Ok(m) => m.len(),
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            return Err(e);
+        }
+    };
+    if copied_len != expected {
+        let _ = std::fs::remove_file(&part);
+        return Err(std::io::Error::other("copy size mismatch"));
+    }
+    if let Err(e) = std::fs::rename(&part, dest) {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    if let Err(e) = remove_temp_fn(temp) {
+        log::warn!("failed to remove temporary recording file after copy: {e}");
+    }
+    Ok(())
+}
+
+fn copy_into_atomic(temp: &Path, dest: &Path) -> std::io::Result<()> {
+    copy_into_atomic_with(
+        temp,
+        dest,
+        |src, part| {
+            let mut reader = std::fs::File::open(src)?;
+            let mut writer = std::fs::File::create(part)?;
+            std::io::copy(&mut reader, &mut writer)?;
+            writer.sync_all()
+        },
+        |src| std::fs::remove_file(src),
+    )
 }
 
 fn move_into(temp: &Path, dir: &Path, stem: &str) -> std::io::Result<PathBuf> {
@@ -1175,13 +1297,8 @@ fn move_into(temp: &Path, dir: &Path, stem: &str) -> std::io::Result<PathBuf> {
     if std::fs::rename(temp, &dest).is_ok() {
         return Ok(dest);
     }
-    // 다른 볼륨: 복사 → 크기 확인 → 지움
-    std::fs::copy(temp, &dest)?;
-    if std::fs::metadata(&dest)?.len() != std::fs::metadata(temp)?.len() {
-        let _ = std::fs::remove_file(&dest);
-        return Err(std::io::Error::other("copy size mismatch"));
-    }
-    std::fs::remove_file(temp)?;
+    // 다른 볼륨: 임시 파일(.mp4.part)에 복사·동기화·크기 확인 → 원자 이름 바꾸기 → 원본 정리
+    copy_into_atomic(temp, &dest)?;
     Ok(dest)
 }
 
@@ -1425,6 +1542,147 @@ mod tests {
         });
         assert!(exc_res.is_err());
         assert!(!exc_temp.exists(), "ObjC 예외 시 임시 파일이 정리되어야 함");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_leftovers_excluding는_진행중_파일을_제외하고_원자_바이트를_갱신한다() {
+        let dir = std::env::temp_dir().join(format!("shookshok-leftover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let active = dir.join("rec-100.mp4");
+        let leftover = dir.join("rec-101.mp4");
+        std::fs::write(&active, b"active-data").unwrap();
+        std::fs::write(&leftover, b"leftover-data-123").unwrap();
+
+        let found = scan_leftovers_excluding(&dir, std::slice::from_ref(&active));
+        assert_eq!(found.len(), 1);
+        assert_eq!(PathBuf::from(&found[0].path), leftover);
+        assert_eq!(found[0].bytes, 17);
+
+        let pair = writer_for(&dir.join("rec-102.mp4"), 320, 240, 30, 1_000_000, false).unwrap();
+        let sink = Sink {
+            writer: Hold(pair.writer),
+            input: Hold(pair.video),
+            audio_input: None,
+            sync: Mutex::new(SyncTimeline::default()),
+            started: AtomicBool::new(false),
+            frames: AtomicU64::new(0),
+            bytes: AtomicU64::new(0),
+            temp_path: active.clone(),
+            last_bytes_poll: Mutex::new(None),
+            t0: Mutex::new(None),
+            failure: Mutex::new(None),
+            window_target: false,
+            last_frame: Mutex::new(None),
+            frame_ns: 33_333_333,
+            stopped: AtomicBool::new(false),
+            writer_lock: Mutex::new(()),
+        };
+        assert_eq!(sink.bytes.load(Ordering::Relaxed), 0);
+        sink.poll_bytes(false);
+        assert_eq!(sink.bytes.load(Ordering::Relaxed), 11);
+        // 1초 안 재호출 시 파일 크기가 커져도 디스크 stat을 건너뛰어 캐시 값을 유지한다
+        std::fs::write(&active, b"active-data-grown").unwrap();
+        sink.poll_bytes(false);
+        assert_eq!(sink.bytes.load(Ordering::Relaxed), 11);
+        sink.poll_bytes(true);
+        assert_eq!(sink.bytes.load(Ordering::Relaxed), 17);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 남은_녹화_스캔이_다른_프로세스의_warm_임시파일을_정리한다() {
+        let dir = std::env::temp_dir().join(format!("shookshok-warm-cleanup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let cur_pid = std::process::id();
+        let other_pid = cur_pid.saturating_add(1);
+        let warm_other = dir.join(format!("warm-{other_pid}.mp4"));
+        let warm_self = dir.join(format!("warm-{cur_pid}.mp4"));
+        let rec_leftover = dir.join("rec-101.mp4");
+        std::fs::write(&warm_other, b"stale").unwrap();
+        std::fs::write(&warm_self, b"mine").unwrap();
+        std::fs::write(&rec_leftover, b"rec-bytes").unwrap();
+
+        let found = scan_leftovers_excluding(&dir, &[]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(PathBuf::from(&found[0].path), rec_leftover);
+        assert!(!warm_other.exists(), "다른 프로세스의 warm-*.mp4는 정리되어야 한다");
+        assert!(warm_self.exists(), "현재 프로세스의 warm-*.mp4는 유지되어야 한다");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 다른_볼륨_복사_실패시_부분_mp4를_남기지_않고_원본을_보존한다() {
+        let dir = std::env::temp_dir().join(format!("shookshok-atomic-copy-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("rec-1.mp4");
+        let dest = dir.join("out.mp4");
+        let part = dest.with_extension("mp4.part");
+        std::fs::write(&src, b"original-video-bytes").unwrap();
+
+        // 1) 부분 쓰기 도중 오류 → .part/.mp4 미생성, 원본 유지
+        let err = copy_into_atomic_with(
+            &src,
+            &dest,
+            |_s, p| {
+                std::fs::write(p, b"partial")?;
+                Err(std::io::Error::other("disk full"))
+            },
+            |s| std::fs::remove_file(s),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Other);
+        assert!(!dest.exists(), "복사 실패 시 최종 mp4가 생기면 안 된다");
+        assert!(!part.exists(), "복사 실패 시 .mp4.part가 남으면 안 된다");
+        assert_eq!(std::fs::read(&src).unwrap(), b"original-video-bytes");
+
+        // 2) 복사 크기 불일치 → .part/.mp4 미생성, 원본 유지
+        let err = copy_into_atomic_with(
+            &src,
+            &dest,
+            |_s, p| std::fs::write(p, b"short"),
+            |s| std::fs::remove_file(s),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Other);
+        assert!(!dest.exists(), "크기 불일치 시 최종 mp4가 생기면 안 된다");
+        assert!(!part.exists(), "크기 불일치 시 .mp4.part가 남으면 안 된다");
+        assert_eq!(std::fs::read(&src).unwrap(), b"original-video-bytes");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 다른_볼륨_복사_성공후_임시파일_삭제가_실패해도_저장은_성공한다() {
+        let dir = std::env::temp_dir().join(format!("shookshok-atomic-copy-rm-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("rec-2.mp4");
+        let dest = dir.join("final.mp4");
+        let part = dest.with_extension("mp4.part");
+        std::fs::write(&src, b"complete-video-bytes").unwrap();
+
+        copy_into_atomic_with(
+            &src,
+            &dest,
+            |s, p| {
+                std::fs::copy(s, p)?;
+                Ok(())
+            },
+            |_s| Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "locked")),
+        )
+        .expect("임시 파일 삭제가 실패해도 복사는 성공으로 처리해야 한다");
+
+        assert_eq!(std::fs::read(&dest).unwrap(), b"complete-video-bytes");
+        assert!(!part.exists());
+        assert!(src.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
