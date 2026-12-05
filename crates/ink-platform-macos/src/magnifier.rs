@@ -1501,12 +1501,12 @@ impl ink_app::Magnifier for MacMagnifier {
         // 휠 탭은 live와 함께 놓인다(Drop = 실행 고리 멈춤)
     }
 
-    fn wait_hidden(&mut self) {
-        let Some(hz) = self.pending_hide_wait_hz.take() else {
-            return;
-        };
-        CATransaction::flush();
-        std::thread::sleep(wait_hidden_duration(hz));
+    fn wait_hidden(&mut self) -> Result<(), String> {
+        if let Some(hz) = self.pending_hide_wait_hz.take() {
+            CATransaction::flush();
+            std::thread::sleep(wait_hidden_duration(hz));
+        }
+        Ok(())
     }
 }
 
@@ -1941,7 +1941,7 @@ mod tests {
 
         let mut mag = MacMagnifier::new(|_| {});
         let t0 = Instant::now();
-        mag.wait_hidden();
+        mag.wait_hidden().unwrap();
         let elapsed = t0.elapsed();
         assert!(
             elapsed < Duration::from_millis(15),
@@ -1973,7 +1973,7 @@ mod tests {
         mag.pending_hide_wait_hz = Some(120.0);
 
         let t0 = Instant::now();
-        mag.wait_hidden();
+        mag.wait_hidden().unwrap();
         let first = t0.elapsed();
         assert!(
             first >= Duration::from_millis(15),
@@ -1983,7 +1983,7 @@ mod tests {
         assert!(mag.pending_hide_wait_hz.is_none(), "첫 대기가 예약을 소비해야 한다");
 
         let t1 = Instant::now();
-        mag.wait_hidden();
+        mag.wait_hidden().unwrap();
         let second = t1.elapsed();
         assert!(
             second < wait_hidden_duration(120.0),

@@ -4252,13 +4252,16 @@ impl InkService {
             self.ports.overlay.drop_held_frames(d.old_session);
             return false;
         }
+        if !self.prepare_zoom_for_capture() {
+            self.cap.discarded = Some(d);
+            return false;
+        }
         self.prepare_overlays();
         let layout = self.prepared.clone().unwrap_or_default();
         if layout.fingerprint() != d.snapshot.layout.fingerprint() {
             self.ports.overlay.drop_held_frames(d.old_session);
             return false;
         }
-        self.end_zoom_settled();
         self.end_capture();
         self.end_draw_for_switch();
 

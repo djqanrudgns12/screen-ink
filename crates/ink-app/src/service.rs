@@ -2700,7 +2700,9 @@ impl InkService {
 
     /// F2·트레이 [빠른 캡처] 실행: `capture.quickMode` 설정(`screen` | `active` | `pick`)에 따라 분기한다.
     pub fn trigger_quick_capture(&mut self, fallback_window: Option<u64>) {
-        self.end_zoom_settled();
+        if !self.prepare_zoom_for_capture() {
+            return;
+        }
         self.end_capture_quiet();
         self.end_draw_for_switch();
         match self.settings.str("capture.quickMode") {
@@ -2722,7 +2724,9 @@ impl InkService {
 
     pub(crate) fn start_capture_with_detail(&mut self, kind: CaptureKind, source: &'static str, allow_transient: bool) {
         // 확대·판서 중이면 정리한 뒤 찍는다(확대 화면이 찍히거나 판서 오버레이가 남지 않게)
-        self.end_zoom_settled();
+        if !self.prepare_zoom_for_capture() {
+            return;
+        }
         self.end_capture_quiet();
         self.end_draw_for_switch();
         self.begin_capture_with_detail(kind, Instant::now(), source, allow_transient);
