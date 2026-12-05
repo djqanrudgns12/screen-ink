@@ -11,7 +11,7 @@
 use crate::dxgi_duplication::{
     adapter_luid_for_monitor, adapter_luid_of_device, create_device_for_monitor, CachedSurface, DxgiAcquire, DxgiDuplicator,
 };
-use crate::magnifier::{spawn_mouse_hook, HookFn, MouseHook, WinMagnifier, ZoomHookEvent};
+use crate::magnifier::{spawn_mouse_hook, HookFn, MouseHook, WinMagnifier, ZoomHookEvent, ZoomWindow};
 use crate::zoom_policy::{
     self, build_win_shader_uniforms_v3, compute_wgc_resume_floor, qpc_to_100ns, select_win_backend, update_pending_present, wgc_frame_is_fresh,
     PrimaryGpuChoice, WinZoomBackend,
@@ -63,7 +63,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW, RegisterClassExW,
-    SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, ShowWindowAsync, TranslateMessage, HWND_TOPMOST, IDC_ARROW,
+    SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage, HWND_TOPMOST, IDC_ARROW,
     LWA_ALPHA, MSG, MSG_WAIT_FOR_MULTIPLE_OBJECTS_EX_FLAGS, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WDA_EXCLUDEFROMCAPTURE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -529,6 +529,7 @@ impl Drop for WakeEvent {
 }
 
 struct SharedState {
+    window: Arc<ZoomWindow>,
     viewport: Mutex<(ViewportF, Instant)>,
     cmds: Mutex<Vec<Cmd>>,
     crisp_text: AtomicBool,
@@ -540,6 +541,7 @@ struct SharedState {
 impl SharedState {
     fn new(vp: ViewportF, crisp_text: bool) -> Self {
         Self {
+            window: Arc::default(),
             viewport: Mutex::new((vp, Instant::now())),
             cmds: Mutex::new(Vec::new()),
             crisp_text: AtomicBool::new(crisp_text),
@@ -547,6 +549,11 @@ impl SharedState {
             lost: AtomicBool::new(false),
             stop: AtomicBool::new(false),
         }
+    }
+
+    /// 종료 요청과 실제 표시 호출을 직렬화한다. 확인 쪽은 이 잠금을 기다리지 않는다.
+    fn show(&self, presenter: &GpuPresenter, behind: isize) {
+        self.window.show(presenter.hwnd.0 as isize, &self.stop, || presenter.show_behind(behind));
     }
 
     fn set_viewport(&self, vp: ViewportF) {
@@ -1239,6 +1246,7 @@ impl GpuPresenter {
         })
     }
 
+    #[cfg(test)]
     fn show(&self) {
         self.show_behind(0);
     }
@@ -1261,6 +1269,7 @@ impl GpuPresenter {
     fn hide(&self) {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
+            let _ = DwmFlush();
         }
     }
 
@@ -1611,20 +1620,24 @@ fn is_device_lost(e: &windows::core::Error) -> bool {
 enum GpuHide {
     #[default]
     Done,
-    Waiting { hwnd: isize, reply: mpsc::Receiver<()>, deadline: Instant },
+    Waiting { window: Arc<ZoomWindow>, reply: mpsc::Receiver<()>, deadline: Instant },
 }
 
 impl GpuHide {
-    fn waiting(hwnd: isize, reply: mpsc::Receiver<()>) -> Self {
+    fn waiting(window: Arc<ZoomWindow>, reply: mpsc::Receiver<()>) -> Self {
         Self::Waiting {
-            hwnd,
+            window,
             reply,
             deadline: Instant::now() + crate::magnifier::SHOW_TIMEOUT,
         }
     }
 
     fn confirm(&mut self, budget: Duration) -> Result<(), String> {
-        self.confirm_with(budget, || unsafe { DwmFlush() })
+        self.confirm_with(budget, || {
+            // 작업자가 DwmFlush까지 응답하지 못한 경우에도 메인 대기는 두 프레임으로 제한한다.
+            std::thread::sleep(Duration::from_nanos(1_000_000_000u64.div_ceil(crate::magnifier::REFRESH_MIN_HZ as u64)) * 2);
+            Ok(())
+        })
     }
 
     fn confirm_with(
@@ -1633,7 +1646,7 @@ impl GpuHide {
         flush: impl FnOnce() -> windows::core::Result<()>,
     ) -> Result<(), String> {
         let Self::Waiting {
-            hwnd,
+            window,
             reply,
             deadline,
         } = self
@@ -1642,27 +1655,26 @@ impl GpuHide {
         };
         let remaining = deadline.saturating_duration_since(Instant::now());
         match reply.recv_timeout(budget.min(remaining)) {
-            Ok(()) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected)
-                if unsafe {
-                    !windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(HWND(
-                        *hwnd as *mut c_void,
-                    ))
-                    .as_bool()
-                } => {}
-            Err(e) => return Err(format!("GPU hide unconfirmed: {e}")),
+            Ok(()) => {} // 작업자가 숨김·합성을 마쳤다.
+            Err(e) => {
+                let expired = Instant::now() >= *deadline;
+                let can_check = e == mpsc::RecvTimeoutError::Disconnected || expired;
+                if !can_check || !window.hidden() {
+                    return Err(format!("{}: GPU hide unconfirmed: {e}", ink_app::ZOOM_HIDE_PENDING));
+                }
+                if let Err(e) = flush() {
+                    log::debug!("GPU window hidden, composition wait failed: {e}");
+                }
+            }
         }
         *self = Self::Done;
-        if let Err(e) = flush() {
-            log::debug!("GPU window hidden, composition wait failed: {e}");
-        }
         Ok(())
     }
 
-    fn stopping(hwnd: isize, reply: mpsc::Receiver<()>) -> Self {
-        let mut hide = Self::waiting(hwnd, reply);
-        if hide.confirm(Duration::from_millis(50)).is_err() && hwnd != 0 {
-            let _ = unsafe { ShowWindowAsync(HWND(hwnd as *mut c_void), SW_HIDE) };
+    fn stopping(window: Arc<ZoomWindow>, reply: mpsc::Receiver<()>) -> Self {
+        let mut hide = Self::waiting(window.clone(), reply);
+        if hide.confirm(Duration::from_millis(50)).is_err() {
+            window.request_hide();
         }
         hide
     }
@@ -1670,7 +1682,6 @@ impl GpuHide {
 
 struct GpuWorkerLive {
     shared: Arc<SharedState>,
-    hwnd: isize,
     hide_rx: mpsc::Receiver<()>,
     done_rx: mpsc::Receiver<()>,
     join: Option<JoinHandle<()>>,
@@ -1679,14 +1690,15 @@ struct GpuWorkerLive {
 
 impl GpuWorkerLive {
     fn start(
+        hide: &mut GpuHide,
         label: &'static str,
         thread_name: &'static str,
         vp: ViewportF,
         crisp_text: bool,
-        spawn: impl FnOnce(Arc<SharedState>, mpsc::Sender<Result<isize, String>>, mpsc::Sender<()>, mpsc::Sender<()>) + Send + 'static,
+        spawn: impl FnOnce(Arc<SharedState>, mpsc::Sender<Result<(), String>>, mpsc::Sender<()>, mpsc::Sender<()>) + Send + 'static,
     ) -> Result<Self, String> {
         let shared = Arc::new(SharedState::new(vp, crisp_text));
-        let (init_tx, init_rx) = mpsc::channel::<Result<isize, String>>();
+        let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
         let (hide_tx, hide_rx) = mpsc::channel::<()>();
         let (done_tx, done_rx) = mpsc::channel::<()>();
         let s = shared.clone();
@@ -1695,9 +1707,8 @@ impl GpuWorkerLive {
             .spawn(move || spawn(s, init_tx, hide_tx, done_tx))
             .map_err(|e| format!("{label} thread: {e}"))?;
         match init_rx.recv_timeout(FIRST_FRAME_WAIT + CMD_WAIT) {
-            Ok(Ok(hwnd)) => Ok(Self {
+            Ok(Ok(())) => Ok(Self {
                 shared,
-                hwnd,
                 hide_rx,
                 done_rx,
                 join: Some(join),
@@ -1706,12 +1717,13 @@ impl GpuWorkerLive {
             Ok(Err(e)) => {
                 shared.stop.store(true, Ordering::SeqCst);
                 shared.wake.signal();
-                let _ = join.join();
+                if join.is_finished() { let _ = join.join(); }
                 Err(e)
             }
             Err(_) => {
                 shared.stop.store(true, Ordering::SeqCst);
                 shared.push_cmd(Cmd::Stop);
+                *hide = GpuHide::stopping(shared.window.clone(), hide_rx);
                 drop(join);
                 Err(format!("{label} start timed out"))
             }
@@ -1760,7 +1772,7 @@ impl GpuWorkerLive {
     fn request_hide(&self) -> GpuHide {
         let (tx, rx) = mpsc::channel();
         self.shared.push_cmd(Cmd::HidePaused { reply: tx });
-        GpuHide::waiting(self.hwnd, rx)
+        GpuHide::waiting(self.shared.window.clone(), rx)
     }
 
     fn resume_visual(&self, vp: ViewportF, crisp_text: bool, overlay_hwnd: isize) -> Result<(), String> {
@@ -1784,9 +1796,9 @@ impl GpuWorkerLive {
     fn stop(mut self) -> GpuHide {
         self.shared.stop.store(true, Ordering::SeqCst);
         self.shared.push_cmd(Cmd::Stop);
-        let hide = GpuHide::stopping(self.hwnd, self.hide_rx);
+        let hide = GpuHide::stopping(self.shared.window.clone(), self.hide_rx);
         if let Some(j) = self.join.take() {
-            if self.done_rx.recv_timeout(Duration::from_millis(50)).is_ok() {
+            if self.done_rx.recv_timeout(Duration::from_millis(50)).is_ok() && j.is_finished() {
                 let _ = j.join();
             } else {
                 let _ = std::thread::Builder::new().name("ink-gpu-cleanup".into()).spawn(move || {
@@ -1804,7 +1816,7 @@ enum WgcHostCmd {
         monitor: PhysRect,
         vp: ViewportF,
         shared: Arc<SharedState>,
-        init_tx: mpsc::Sender<Result<isize, String>>,
+        init_tx: mpsc::Sender<Result<(), String>>,
         hide_tx: mpsc::Sender<()>,
         done_tx: mpsc::Sender<()>,
     },
@@ -1858,7 +1870,6 @@ impl Drop for WgcWarmHost {
 
 struct WgcActiveHandle {
     shared: Arc<SharedState>,
-    hwnd: isize,
     hide_rx: mpsc::Receiver<()>,
     done_rx: mpsc::Receiver<()>,
 }
@@ -1940,7 +1951,7 @@ impl WgcMagnifier {
             ok
         };
 
-        let (mut init_tx, mut init_rx) = mpsc::channel::<Result<isize, String>>();
+        let (mut init_tx, mut init_rx) = mpsc::channel::<Result<(), String>>();
         let (mut hide_tx, mut hide_rx) = mpsc::channel::<()>();
         let (mut done_tx, mut done_rx) = mpsc::channel::<()>();
         let sent = self
@@ -1961,10 +1972,9 @@ impl WgcMagnifier {
         }
 
         match init_rx.recv_timeout(FIRST_FRAME_WAIT + CMD_WAIT) {
-            Ok(Ok(hwnd)) => {
+            Ok(Ok(())) => {
                 self.live = Some(WgcActiveHandle {
                     shared,
-                    hwnd,
                     hide_rx,
                     done_rx,
                 });
@@ -1981,6 +1991,7 @@ impl WgcMagnifier {
             Err(_) => {
                 shared.stop.store(true, Ordering::SeqCst);
                 shared.push_cmd(Cmd::Stop);
+                self.hide = GpuHide::stopping(shared.window.clone(), hide_rx);
                 if let Some(h) = self.host.take() {
                     h.shutdown();
                 }
@@ -2041,7 +2052,7 @@ impl WgcMagnifier {
         if let Some(live) = &self.live {
             let (tx, rx) = mpsc::channel();
             live.shared.push_cmd(Cmd::HidePaused { reply: tx });
-            self.hide = GpuHide::waiting(live.hwnd, rx);
+            self.hide = GpuHide::waiting(live.shared.window.clone(), rx);
         }
     }
 
@@ -2069,7 +2080,7 @@ impl WgcMagnifier {
         if let Some(live) = self.live.take() {
             live.shared.stop.store(true, Ordering::SeqCst);
             live.shared.push_cmd(Cmd::Stop);
-            self.hide = GpuHide::stopping(live.hwnd, live.hide_rx);
+            self.hide = GpuHide::stopping(live.shared.window.clone(), live.hide_rx);
             if live.done_rx.recv_timeout(Duration::from_millis(200)).is_err() {
                 if let Some(h) = self.host.take() {
                     h.shutdown();
@@ -2112,7 +2123,7 @@ impl DxgiMagnifier {
         if monitor.is_empty() {
             return Err("empty monitor".into());
         }
-        let live = GpuWorkerLive::start("dxgi magnifier", "ink-dxgi-magnifier", vp, crisp_text, move |s, init_tx, hide_tx, done_tx| {
+        let live = GpuWorkerLive::start(&mut self.hide, "dxgi magnifier", "ink-dxgi-magnifier", vp, crisp_text, move |s, init_tx, hide_tx, done_tx| {
             run_dxgi_worker(monitor, vp, s, init_tx, hide_tx, done_tx);
         })?;
         self.live = Some(live);
@@ -2264,7 +2275,7 @@ fn run_wgc_session(
     monitor: PhysRect,
     initial_vp: ViewportF,
     shared: Arc<SharedState>,
-    init_tx: mpsc::Sender<Result<isize, String>>,
+    init_tx: mpsc::Sender<Result<(), String>>,
     hide_tx: mpsc::Sender<()>,
     done_tx: mpsc::Sender<()>,
 ) {
@@ -2441,13 +2452,13 @@ fn run_wgc_session(
         let _ = done_tx.send(());
         return;
     }
-    presenter.show();
+    shared.show(&presenter, 0);
     let present_ms = t_present.elapsed().as_secs_f64() * 1000.0;
     log::info!(
         "wgc zoom start (warm={warm_reused}, adapter={adapter_ms:.1}ms, shader={shader_ms:.1}ms, presenter={presenter_ms:.1}ms, capture={capture_init_ms:.1}ms, first={first_frame_ms:.1}ms, present={present_ms:.1}ms, total={:.1}ms)",
         t_start.elapsed().as_secs_f64() * 1000.0
     );
-    let _ = init_tx.send(Ok(presenter.hwnd.0 as isize));
+    let _ = init_tx.send(Ok(()));
 
     let mut rendered_vp: Option<ViewportF> = Some(initial_vp);
     let mut rendered_crisp = init_crisp;
@@ -2494,7 +2505,7 @@ fn run_wgc_session(
                             rendered_vp = Some(vp);
                             rendered_crisp = crisp_text;
                             pending_present = false;
-                            presenter.show_behind(overlay_hwnd);
+                            shared.show(&presenter, overlay_hwnd);
                             Ok(())
                         }
                         Err(e) => {
@@ -2522,7 +2533,7 @@ fn run_wgc_session(
                     resume_floor = Some((floor, Instant::now() + RESUME_FRESH_DEADLINE));
                     shared.set_crisp_text(crisp_text);
                     shared.set_viewport(vp);
-                    presenter.show();
+                    shared.show(&presenter, 0);
                     paused = false;
                     let _ = reply.send(Ok(drained));
                 }
@@ -2642,7 +2653,7 @@ fn run_dxgi_worker(
     monitor: PhysRect,
     initial_vp: ViewportF,
     shared: Arc<SharedState>,
-    init_tx: mpsc::Sender<Result<isize, String>>,
+    init_tx: mpsc::Sender<Result<(), String>>,
     hide_tx: mpsc::Sender<()>,
     done_tx: mpsc::Sender<()>,
 ) {
@@ -2712,8 +2723,8 @@ fn run_dxgi_worker(
         let _ = done_tx.send(());
         return;
     }
-    pipe.presenter.show();
-    let _ = init_tx.send(Ok(pipe.presenter.hwnd.0 as isize));
+    shared.show(&pipe.presenter, 0);
+    let _ = init_tx.send(Ok(()));
 
     let mut rendered_vp: Option<ViewportF> = Some(initial_vp);
     let mut rendered_crisp = init_crisp;
@@ -2752,7 +2763,7 @@ fn run_dxgi_worker(
                             rendered_vp = Some(vp);
                             rendered_crisp = crisp_text;
                             pending_present = false;
-                            pipe.presenter.show_behind(overlay_hwnd);
+                            shared.show(&pipe.presenter, overlay_hwnd);
                             Ok(())
                         }
                         Err(e) => {
@@ -2773,7 +2784,7 @@ fn run_dxgi_worker(
                     resume_floor = Some((qpc_now(), Instant::now() + RESUME_FRESH_DEADLINE));
                     shared.set_crisp_text(crisp_text);
                     shared.set_viewport(vp);
-                    pipe.presenter.show();
+                    shared.show(&pipe.presenter, 0);
                     paused = false;
                     let _ = reply.send(Ok(0));
                 }
@@ -2924,6 +2935,13 @@ impl WinZoomMagnifier {
         }
     }
 
+    fn wait_gpu_hidden(&mut self) -> Result<(), String> {
+        let budget = Duration::from_millis(200);
+        let start = Instant::now();
+        self.wgc.hide.confirm(budget)?;
+        self.dxgi.hide.confirm(budget.saturating_sub(start.elapsed()))
+    }
+
     fn start_win_fallback(&mut self, monitor: PhysRect, frame: MagnifierFrame) -> Result<(), String> {
         self.win.set_exclude(self.exclude.clone());
         self.win.start_frame(monitor, frame)?;
@@ -2933,28 +2951,26 @@ impl WinZoomMagnifier {
 
     fn fallback_from_gpu(&mut self, frame: MagnifierFrame, reason: &str) -> Result<(), String> {
         log::info!("gpu zoom fallback ({reason})");
-        match self.active {
-            WinZoomBackend::Wgc => {
-                self.wgc.stop();
-                if self.dxgi.start_with(self.last_monitor, frame.viewport, frame.crisp_text).is_ok() {
-                    self.active = WinZoomBackend::Dxgi;
-                    self.zorder_dirty = true;
-                    return Ok(());
-                }
-            }
-            WinZoomBackend::Dxgi => {
-                self.dxgi.stop();
-            }
+        let previous = self.active;
+        match previous {
+            WinZoomBackend::Wgc => self.wgc.stop(),
+            WinZoomBackend::Dxgi => self.dxgi.stop(),
             WinZoomBackend::Win | WinZoomBackend::None => {}
         }
-        if let Err(e) = self.start_win_fallback(self.last_monitor, frame) {
-            self.stop_hook();
-            self.active = WinZoomBackend::None;
-            self.zorder_dirty = false;
-            return Err(e);
-        }
-        self.zorder_dirty = true;
-        Ok(())
+        self.active = WinZoomBackend::None;
+        let result = self.wait_gpu_hidden().and_then(|()| {
+            if previous == WinZoomBackend::Wgc {
+                if self.dxgi.start_with(self.last_monitor, frame.viewport, frame.crisp_text).is_ok() {
+                    self.active = WinZoomBackend::Dxgi;
+                    return Ok(());
+                }
+                self.wait_gpu_hidden()?;
+            }
+            self.start_win_fallback(self.last_monitor, frame)
+        });
+        self.zorder_dirty = result.is_ok();
+        if result.is_err() { self.stop_hook(); }
+        result
     }
 }
 
@@ -3013,11 +3029,15 @@ impl Magnifier for WinZoomMagnifier {
 
     fn start_frame(&mut self, monitor: PhysRect, frame: MagnifierFrame) -> Result<(), String> {
         self.stop();
+        self.wait_gpu_hidden()?;
         self.monitor_id = frame.monitor_id;
         self.last_monitor = monitor;
         self.session.store(frame.session, Ordering::SeqCst);
 
         let choice = select_win_backend(self.share_compat, borderless_allowed(), wgc_supported(), true);
+        if choice != PrimaryGpuChoice::Win {
+            self.win.wait_hidden().map_err(|e| format!("{}: {e}", ink_app::ZOOM_HIDE_PENDING))?;
+        }
         if choice == PrimaryGpuChoice::Wgc {
             match self.wgc.start_with(monitor, frame.viewport, frame.crisp_text) {
                 Ok(()) => {
@@ -3027,7 +3047,10 @@ impl Magnifier for WinZoomMagnifier {
                     log::info!("live zoom started with WGC Shader v3 backend (crisp={})", frame.crisp_text);
                     return Ok(());
                 }
-                Err(e) => log::info!("wgc zoom fallback to DXGI: {e}"),
+                Err(e) => {
+                    self.wait_gpu_hidden()?;
+                    log::info!("wgc zoom fallback to DXGI: {e}");
+                }
             }
         }
         if choice != PrimaryGpuChoice::Win {
@@ -3040,7 +3063,10 @@ impl Magnifier for WinZoomMagnifier {
                     log::info!("live zoom started with DXGI Desktop Duplication Shader v3 backend (crisp={})", frame.crisp_text);
                     return Ok(());
                 }
-                Err(e) => log::info!("dxgi zoom fallback to WinMagnifier: {e}"),
+                Err(e) => {
+                    self.wait_gpu_hidden()?;
+                    log::info!("dxgi zoom fallback to WinMagnifier: {e}");
+                }
             }
         } else {
             self.wgc.release_warm();
@@ -3126,9 +3152,7 @@ impl Magnifier for WinZoomMagnifier {
 
     fn wait_hidden(&mut self) -> Result<(), String> {
         self.win.wait_hidden()?;
-        self.wgc.hide.confirm(Duration::from_millis(200))?;
-        self.dxgi.hide.confirm(Duration::from_millis(200))?;
-        Ok(())
+        self.wait_gpu_hidden()
     }
 
     fn original_frame(&self) -> Option<Frame> {
@@ -3386,7 +3410,7 @@ mod tests {
     fn 숨김_응답_뒤_합성이_계속_실패해도_다음_요청은_진행한다() {
         for _ in 0..3 {
             let (tx, rx) = mpsc::channel();
-            let mut hide = GpuHide::waiting(0, rx);
+            let mut hide = GpuHide::waiting(ZoomWindow::with_handle(0), rx);
             assert!(hide
                 .confirm_with(Duration::ZERO, || panic!("응답 전 합성"))
                 .is_err());
@@ -3405,10 +3429,76 @@ mod tests {
     #[test]
     fn 작업자가_응답_없이_종료해도_남은_창이_없으면_진행한다() {
         let (tx, rx) = mpsc::channel();
-        let mut hide = GpuHide::waiting(0, rx);
+        let mut hide = GpuHide::waiting(ZoomWindow::with_handle(0), rx);
         drop(tx);
         hide.confirm_with(Duration::ZERO, || Ok(())).unwrap();
         assert!(matches!(hide, GpuHide::Done));
+    }
+
+    #[test]
+    fn 확대회귀_작업자가_살아도_기한이_지나고_창이_사라졌으면_진행한다() {
+        let (_held, rx) = mpsc::channel();
+        let mut hide = GpuHide::waiting(ZoomWindow::with_handle(0x7fff1234), rx);
+        if let GpuHide::Waiting { deadline, .. } = &mut hide {
+            *deadline = Instant::now();
+        }
+        hide.confirm_with(Duration::ZERO, || Ok(())).unwrap();
+        assert!(matches!(hide, GpuHide::Done));
+    }
+
+    #[test]
+    fn 확대회귀_시작_응답_시간초과에도_숨김_응답을_보존한다() {
+        let (commands, host_rx) = mpsc::channel();
+        let (release, worker) = mpsc::channel();
+        let join = std::thread::spawn(move || {
+            let WgcHostCmd::Start { init_tx, hide_tx, .. } = host_rx.recv().unwrap() else { panic!() };
+            worker.recv_timeout(Duration::from_secs(5)).unwrap();
+            drop(init_tx);
+            hide_tx.send(()).unwrap();
+        });
+        let mut zoom = WgcMagnifier::new();
+        zoom.host = Some(WgcWarmHost { host_tx: commands, host_wake: Arc::new(WakeEvent::new()), join: None });
+        let vp = ViewportF { ox: 0.0, oy: 0.0, scale: 2.0 };
+        assert!(zoom.start_with(PhysRect::new(0, 0, 30, 30), vp, true).is_err());
+        let early = zoom.hide.confirm_with(Duration::ZERO, || Ok(()));
+        release.send(()).unwrap();
+        join.join().unwrap();
+        assert!(early.is_err());
+        zoom.hide.confirm_with(Duration::ZERO, || Ok(())).unwrap();
+    }
+
+    #[test]
+    fn 확대회귀_dxgi_표시_중_시간초과는_진행_중인_표시를_숨김으로_판정하지_않는다() {
+        let mut hide = GpuHide::Done;
+        let (release, worker) = mpsc::channel();
+        let (finished, completed) = mpsc::channel();
+        let start = GpuWorkerLive::start(&mut hide, "DXGI", "dxgi-test", ViewportF::default(), true,
+            move |shared, init, hidden, _done| {
+                shared.window.show(0, &shared.stop, || {
+                    worker.recv_timeout(Duration::from_secs(5)).unwrap();
+                });
+                drop(init);
+                hidden.send(()).unwrap();
+                finished.send(()).unwrap();
+            });
+        assert!(start.is_err());
+        let GpuHide::Waiting { deadline, .. } = &mut hide else { panic!("숨김 응답 유실") };
+        *deadline = Instant::now();
+        assert!(hide.confirm_with(Duration::ZERO, || panic!("표시 중인 창")).is_err());
+        release.send(()).unwrap();
+        // 기한이 지난 뒤에도 뒤늦게 도착한 숨김 응답을 소비할 수 있다.
+        completed.recv_timeout(Duration::from_secs(1)).unwrap();
+        hide.confirm_with(Duration::ZERO, || panic!("이미 도착한 숨김 응답")).unwrap();
+    }
+
+    #[test]
+    fn 확대회귀_공유_호환_전환은_이전_gpu_숨김부터_확인한다() {
+        let mut z = WinZoomMagnifier::new(|_| {});
+        let (_held, rx) = mpsc::channel();
+        z.wgc.hide = GpuHide::waiting(ZoomWindow::with_handle(0), rx);
+        z.set_share_compat(true);
+        let mon = PhysRect::new(0, 0, 30, 30);
+        assert!(z.start(mon, mon, 2.0).unwrap_err().contains("GPU hide unconfirmed"));
     }
 
     struct DpiContextGuard(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
@@ -3494,8 +3584,15 @@ mod tests {
         let hit = unsafe { WindowFromPoint(POINT { x: mon.x + mon.w / 2, y: mon.y + mon.h / 2 }) };
         assert_ne!(hit, p.hwnd, "click-through host must never capture WindowFromPoint");
 
+        let (_held, rx) = mpsc::channel();
+        let mut hide = GpuHide::waiting(ZoomWindow::with_handle(p.hwnd.0 as isize), rx);
+        if let GpuHide::Waiting { deadline, .. } = &mut hide {
+            *deadline = Instant::now();
+        }
+        assert!(hide.confirm(Duration::ZERO).is_err());
         p.hide();
         assert!(!unsafe { IsWindowVisible(p.hwnd).as_bool() });
+        hide.confirm(Duration::ZERO).unwrap();
         p.close();
     }
 

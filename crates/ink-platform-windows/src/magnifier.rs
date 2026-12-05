@@ -92,6 +92,8 @@ const WM_EXIT: u32 = WM_APP + 0x52;
 #[cfg(windows)]
 const WM_REINSTALL_HOOK: u32 = WM_APP + 0x53;
 #[cfg(windows)]
+const WM_DRAIN_HOOK: u32 = WM_APP + 0x54;
+#[cfg(windows)]
 const CLASS: PCWSTR = w!("ScreenInkMagnifierHost");
 /// 휠 한 칸(`WHEEL_DELTA`).
 pub const WHEEL_NOTCH: i32 = 120;
@@ -827,7 +829,6 @@ impl MouseHookMachine {
         self.reinstalled_buttons = self.pending_ups_mask();
         self.right_debounce_until_ms = 0;
         self.acc = 0;
-        self.cancel_transition();
     }
 
     pub fn arm_return_from_draw(&mut self, now_ms: u64) {
@@ -1051,6 +1052,47 @@ impl HookHealthWatchdog {
 
 // ───────────── 어댑터 ─────────────
 
+/// 모든 표시 호출과 종료 후의 가시성 확인이 같은 창을 가리키게 한다.
+#[cfg(windows)]
+#[derive(Default)]
+pub(crate) struct ZoomWindow(Mutex<isize>);
+
+#[cfg(windows)]
+impl ZoomWindow {
+    pub(crate) fn show(&self, hwnd: isize, stopping: &AtomicBool, show: impl FnOnce()) -> bool {
+        let mut window = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if stopping.load(Ordering::Acquire) { return false; }
+        *window = hwnd;
+        show();
+        if stopping.load(Ordering::Acquire) {
+            unsafe { ShowWindow(hwnd as HWND, SW_HIDE) };
+        }
+        true
+    }
+
+    pub(crate) fn hidden(&self) -> bool {
+        let window = match self.0.try_lock() {
+            Ok(window) => window,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+        };
+        unsafe { IsWindowVisible(*window as HWND) == 0 }
+    }
+
+    pub(crate) fn request_hide(&self) {
+        if let Ok(window) = self.0.try_lock() {
+            if *window != 0 {
+                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::ShowWindowAsync(*window as HWND, SW_HIDE) };
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_handle(hwnd: isize) -> Arc<Self> {
+        Arc::new(Self(Mutex::new(hwnd)))
+    }
+}
+
 #[cfg(windows)]
 mod win_impl {
     use super::*;
@@ -1091,6 +1133,7 @@ enum Cmd {
 }
 
 struct Shared {
+    window: ZoomWindow,
     latest: Mutex<Latest>,
     cmds: Mutex<VecDeque<Cmd>>,
     link: CmdLinkState,
@@ -1112,6 +1155,7 @@ struct Shared {
 impl Shared {
     fn new() -> Self {
         Self {
+            window: ZoomWindow::default(),
             latest: Mutex::new(Latest {
                 view: ViewportF { ox: 0.0, oy: 0.0, scale: 1.0 },
                 heartbeat: Instant::now(),
@@ -1212,7 +1256,7 @@ pub(crate) struct MouseHook {
     thread_id: u32,
     aborted: Arc<AtomicBool>,
     dead: Arc<AtomicBool>,
-    draining: Arc<AtomicBool>,
+    reaper: mpsc::Sender<JoinHandle<()>>,
     pending_ups: Arc<AtomicU8>,
     mode: Arc<AtomicU8>,
     host_epoch: Arc<AtomicU64>,
@@ -1232,7 +1276,7 @@ impl MouseHook {
             thread_id: 0,
             aborted: Arc::default(),
             dead: Arc::default(),
-            draining: Arc::default(),
+            reaper: hook_reaper().unwrap(),
             pending_ups: Arc::default(),
             mode: Arc::default(),
             host_epoch: Arc::default(),
@@ -1304,46 +1348,23 @@ impl MouseHook {
     }
 
     fn shutdown(&mut self) {
-        self.draining.store(true, Ordering::SeqCst);
-        let tid = self.thread_id;
-        let Some(j) = self.join.take() else { return };
-        if self.dead.load(Ordering::Acquire) {
-            // 재설치 실패로 끝난 스레드의 ID는 새 훅이 재사용할 수 있다.
-            return;
-        }
-        if self.pending_ups.load(Ordering::SeqCst) == 0 {
-            self.aborted.store(true, Ordering::SeqCst);
-            if tid != 0 {
-                // SAFETY: 스레드 메시지 대기열에 종료 신호를 보낸다.
-                unsafe { PostThreadMessageW(tid, WM_QUIT, 0, 0) };
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject};
+
+        let Some(worker) = self.join.take() else { return };
+        let dead = self.dead.load(Ordering::Acquire);
+        let posted = !dead && self.thread_id != 0
+            && unsafe { PostThreadMessageW(self.thread_id, WM_DRAIN_HOOK, 0, 0) } != 0;
+        // 정상 종료는 실제 언훅·스레드 반환까지 기다린다. 응답 없는 작업자는 입력을 통과시킨다.
+        let budget = if posted || dead { DRAIN_WAIT_MS as u32 + 100 } else { 0 };
+        if unsafe { WaitForSingleObject(worker.as_raw_handle(), budget) } == WAIT_OBJECT_0 {
+            let _ = worker.join();
+        } else {
+            self.aborted.store(true, Ordering::Release);
+            if posted && !self.dead.load(Ordering::Acquire) {
+                unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0) };
             }
-            // 작업자가 메시지 루프를 나가며 언훅하고, 분리된 스레드 자원은 종료 시 회수된다.
-            drop(j);
-            return;
-        }
-        // 버튼을 누른 채 확대를 종료한 경우: 새 입력/휠은 통과시키고 짝 mouse-up만 마저 삼킨 뒤 훅을 내린다(DZ-04: 100ms 상한).
-        let (aborted, pending_ups, dead) = (self.aborted.clone(), self.pending_ups.clone(), self.dead.clone());
-        match std::thread::Builder::new().name("ink-hook-drain".into()).spawn(move || {
-            let deadline = Instant::now() + Duration::from_millis(DRAIN_WAIT_MS);
-            while !dead.load(Ordering::Acquire) && pending_ups.load(Ordering::SeqCst) != 0 && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            aborted.store(true, Ordering::SeqCst);
-            if tid != 0 && !dead.load(Ordering::Acquire) {
-                unsafe { PostThreadMessageW(tid, WM_QUIT, 0, 0) };
-            }
-            let _ = j.join();
-        }) {
-            Ok(_) => {}
-            Err(e) => {
-                // 회수 스레드 생성에 실패해도 작업자에게 종료를 알린다.
-                log::warn!("mouse hook drain spawn failed ({e})");
-                self.aborted.store(true, Ordering::SeqCst);
-                if tid != 0 {
-                    // SAFETY: 위와 같음.
-                    unsafe { PostThreadMessageW(tid, WM_QUIT, 0, 0) };
-                }
-            }
+            let _ = self.reaper.send(worker);
         }
     }
 
@@ -1486,12 +1507,11 @@ impl WinMagnifier {
 
     /// 돋보기 스레드가 창을 다 만들었는지 비차단으로 확인한다(예열 중이면 기다리지 않고 즉시 반환).
     fn ready_host(&mut self) -> Result<(Arc<Shared>, isize), String> {
+        if self.host.as_ref().is_some_and(|h| h.shared.cancel.load(Ordering::Acquire)) {
+            Self::retire_disconnected(&mut self.host)?;
+        }
         self.prewarm();
         let host = self.host.as_mut().ok_or("magnifier thread not started")?;
-        if host.shared.cancel.load(Ordering::Acquire) {
-            return Err("magnifier host stopping".into());
-        }
-        host.pending_hide = None;
         if host.hwnd.is_none() {
             let rx = host.init.take().ok_or("magnifier init lost")?;
             match rx.try_recv() {
@@ -1586,16 +1606,68 @@ impl WinMagnifier {
         if let Some(host) = slot {
             host.shared.cancel.store(true, Ordering::Release);
             if let Some(hwnd) = host.hwnd {
-                // 아직 실행 중인 Show가 뒤늦게 창을 띄울 수 있다. 종료된 작업자만 폐기한다.
+                // 실행 중인 표시가 끝나고 창이 숨겨졌으면 드라이버 정리를 기다리지 않는다.
                 if !host.shared.dead.load(Ordering::Acquire) {
                     unsafe { PostMessageW(hwnd as HWND, WM_EXIT, 0, 0) };
-                    return Err("magnifier host stopping".into());
+                    if !host.shared.window.hidden() {
+                        host.shared.window.request_hide();
+                        return Err(format!("{}: magnifier host stopping", ink_app::ZOOM_HIDE_PENDING));
+                    }
                 }
                 std::thread::sleep(host.shared.last_period() * 2);
             }
         }
         *slot = None;
         Ok(())
+    }
+
+    fn show_frame(&mut self, shared: &Shared, hwnd: isize, monitor: PhysRect, frame: MagnifierFrame) -> Result<(), String> {
+        self.session.store(frame.session, Ordering::SeqCst);
+        shared.set_latest(frame.viewport);
+        shared.lost.store(false, Ordering::SeqCst);
+        let exclude = self.exclude.clone();
+        self.filter_applied = false;
+        let result = shared.link.call_visual(
+            SHOW_TIMEOUT,
+            |seq, reply| Self::send(shared, hwnd, Cmd::Show { seq, monitor, exclude, reply }),
+            || {
+                // 이전 Hide의 성공 응답은 그 뒤 시도한 Show의 취소를 증명하지 않는다.
+                // 최초 마감은 보존하고, Show 뒤에 들어간 Hide의 응답으로 바꾼다.
+                if let Some(pending) = self.host.as_mut().and_then(|h| h.pending_hide.as_mut()) {
+                    let seq = shared.link.next_seq();
+                    let (tx, rx) = mpsc::channel();
+                    Self::send(shared, hwnd, Cmd::Hide { seq, settle: true, reply: Some(tx) });
+                    *pending = (seq, rx, pending.2);
+                } else {
+                    Self::queue_hide(shared, hwnd);
+                }
+            },
+        );
+        match result {
+            Ok(Ok(meta)) => {
+                if let Some(host) = &mut self.host {
+                    host.pending_hide = None;
+                }
+                self.filter_applied = meta.filter_applied;
+                self.showing = true;
+                self.paused = false;
+                self.paused_visible = false;
+                self.last_monitor = Some(monitor);
+                self.settle.on_shown();
+                self.hook_recreate_tried = false;
+                Ok(())
+            }
+            Ok(Err(error)) => Err(error),
+            Err(CmdLinkError::Disconnected) => {
+                let _ = Self::retire_disconnected(&mut self.host);
+                self.settle.needs_settle = true;
+                Err("magnifier thread gone".into())
+            }
+            Err(CmdLinkError::Stalled | CmdLinkError::Timeout) => {
+                self.settle.needs_settle = true;
+                Err("magnifier show timed out".into())
+            }
+        }
     }
 
     fn queue_hide(shared: &Shared, hwnd: isize) {
@@ -1650,39 +1722,7 @@ impl ink_app::Magnifier for WinMagnifier {
             return Err("empty monitor".into());
         }
         let (shared, hwnd) = self.ready_host()?;
-        shared.set_latest(frame.viewport);
-        shared.lost.store(false, Ordering::SeqCst);
-        self.session.store(frame.session, Ordering::SeqCst);
-        let exclude = self.exclude.clone();
-        match shared
-            .link
-            .call_visual(SHOW_TIMEOUT, |seq, tx| Self::send(&shared, hwnd, Cmd::Show { seq, monitor, exclude, reply: tx }), || Self::queue_hide(&shared, hwnd))
-        {
-            Ok(Ok(meta)) => {
-                self.filter_applied = meta.filter_applied;
-            }
-            Ok(Err(e)) => {
-                self.filter_applied = false;
-                return Err(e);
-            }
-            Err(CmdLinkError::Disconnected) => {
-                let _ = Self::retire_disconnected(&mut self.host);
-                self.settle.needs_settle = true;
-                self.filter_applied = false;
-                return Err("magnifier thread gone".into());
-            }
-            Err(CmdLinkError::Stalled | CmdLinkError::Timeout) => {
-                self.filter_applied = false;
-                self.settle.needs_settle = true;
-                return Err("magnifier show timed out".into());
-            }
-        }
-        self.showing = true;
-        self.paused = false;
-        self.paused_visible = false;
-        self.last_monitor = Some(monitor);
-        self.settle.on_shown();
-        self.hook_recreate_tried = false;
+        self.show_frame(&shared, hwnd, monitor, frame)?;
         if let Some(cb) = &self.on_hook {
             self.hook = spawn_mouse_hook(monitor, self.session.clone(), cb.clone(), 0);
             if self.hook.is_none() {
@@ -1811,32 +1851,8 @@ impl ink_app::Magnifier for WinMagnifier {
         };
         let Some(host) = self.host.as_mut() else { return Err("magnifier host missing".into()) };
         let hwnd = host.hwnd.ok_or("magnifier host missing")?;
-        host.pending_hide = None;
         let shared = host.shared.clone();
-        self.session.store(frame.session, Ordering::SeqCst);
-        shared.set_latest(frame.viewport);
-        shared.lost.store(false, Ordering::SeqCst);
-        let exclude = self.exclude.clone();
-        match shared
-            .link
-            .call_visual(SHOW_TIMEOUT, |seq, tx| Self::send(&shared, hwnd, Cmd::Show { seq, monitor, exclude, reply: tx }), || Self::queue_hide(&shared, hwnd))
-        {
-            Ok(Ok(meta)) => {
-                self.filter_applied = meta.filter_applied;
-                self.showing = true;
-                self.paused = false;
-                self.paused_visible = false;
-                self.settle.on_shown();
-                self.hook_recreate_tried = false;
-                Ok(())
-            }
-            Ok(Err(e)) => Err(e),
-            Err(CmdLinkError::Disconnected) => Err("magnifier thread gone".into()),
-            Err(CmdLinkError::Stalled | CmdLinkError::Timeout) => {
-                self.settle.needs_settle = true;
-                Err("magnifier finish_resume timed out".into())
-            }
-        }
+        self.show_frame(&shared, hwnd, monitor, frame)
     }
 
     fn supports_click_draw(&self) -> bool {
@@ -1919,7 +1935,9 @@ impl ink_app::Magnifier for WinMagnifier {
 struct HookCtx {
     machine: MouseHookMachine,
     session: Arc<AtomicU64>,
-    draining: Arc<AtomicBool>,
+    draining: bool,
+    aborted: Arc<AtomicBool>,
+    last_hook_ms: Arc<AtomicU64>,
     pending_ups: Arc<AtomicU8>,
     mode: Arc<AtomicU8>,
     host_epoch: Arc<AtomicU64>,
@@ -1931,7 +1949,15 @@ struct HookCtx {
     cb: HookFn,
 }
 
-static LAST_HOOK_MS: AtomicU64 = AtomicU64::new(0);
+fn hook_reaper() -> Option<mpsc::Sender<JoinHandle<()>>> {
+    static REAPER: OnceLock<mpsc::Sender<JoinHandle<()>>> = OnceLock::new();
+    if let Some(tx) = REAPER.get() { return Some(tx.clone()); }
+    let (tx, rx) = mpsc::channel::<JoinHandle<()>>();
+    std::thread::Builder::new().name("ink-hook-reap".into()).spawn(move || {
+        for worker in rx { let _ = worker.join(); }
+    }).ok()?;
+    Some(REAPER.get_or_init(|| tx).clone())
+}
 
 thread_local! {
     static HOOK: RefCell<Option<HookCtx>> = const { RefCell::new(None) };
@@ -1942,8 +1968,15 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
     ffi_guard!("mouse_hook", unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }, {
         if code == HC_ACTION as i32 && lparam != 0 {
             let now_ms = monotonic_ms();
-            // WM_MOUSEMOVE 포함 모든 저수준 마우스 이벤트에서 1 ns 원자 기록만 수행해 감시견 오탐을 막는다.
-            LAST_HOOK_MS.store(now_ms, Ordering::Release);
+            // 이동만 있어도 이 훅의 감시 시각을 갱신한다.
+            let active = HOOK.with(|h| {
+                let Ok(h) = h.try_borrow() else { return false };
+                let Some(ctx) = h.as_ref() else { return false };
+                if ctx.aborted.load(Ordering::Acquire) { return false; }
+                ctx.last_hook_ms.store(now_ms, Ordering::Release);
+                true
+            });
+            if !active { return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }; }
             // SAFETY: WH_MOUSE_LL의 lParam은 MSLLHOOKSTRUCT를 가리킨다(이 호출 동안 유효).
             let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
             let pt = PhysPoint { x: info.pt.x, y: info.pt.y };
@@ -1992,7 +2025,7 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
                         }
                     }
                     let session = ctx.session.load(Ordering::SeqCst);
-                    let draining = ctx.draining.load(Ordering::SeqCst);
+                    let draining = ctx.draining;
                     let (eat, maybe_ev) = ctx.machine.step_at(input, session, draining, now_ms);
                     ctx.pending_ups.store(ctx.machine.pending_ups_mask(), Ordering::SeqCst);
                     let emit = maybe_ev.map(|ev| (ev, ctx.cb.clone()));
@@ -2027,8 +2060,7 @@ pub(crate) fn spawn_mouse_hook(monitor: PhysRect, session: Arc<AtomicU64>, cb: H
     let aborted_bg = aborted.clone();
     let dead = Arc::new(AtomicBool::new(false));
     let dead_bg = dead.clone();
-    let draining = Arc::new(AtomicBool::new(false));
-    let draining_bg = draining.clone();
+    let reaper = hook_reaper()?;
     let pending_ups = Arc::new(AtomicU8::new(0));
     let pending_bg = pending_ups.clone();
     let mode = Arc::new(AtomicU8::new(HookMode::Active as u8));
@@ -2051,6 +2083,13 @@ pub(crate) fn spawn_mouse_hook(monitor: PhysRect, session: Arc<AtomicU64>, cb: H
         .name("ink-zoom-wheel".into())
         .spawn(move || {
             let _dead_guard = WorkerExit(&dead_bg);
+            // 이전 훅이 종료 상한을 넘겨도 두 저수준 훅을 동시에 설치하지 않는다.
+            static HOOK_OWNER: Mutex<()> = Mutex::new(());
+            let _owner = match HOOK_OWNER.try_lock() {
+                Ok(owner) => owner,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => return,
+            };
             // SAFETY: 이 스레드의 훅·메시지 대기열만 다룬다. 끝나기 전에 훅을 푼다.
             unsafe {
                 let mut msg: MSG = std::mem::zeroed();
@@ -2070,7 +2109,9 @@ pub(crate) fn spawn_mouse_hook(monitor: PhysRect, session: Arc<AtomicU64>, cb: H
                             ..MouseHookMachine::new(monitor)
                         },
                         session,
-                        draining: draining_bg,
+                        draining: false,
+                        aborted: aborted_bg.clone(),
+                        last_hook_ms: last_hook_bg.clone(),
                         pending_ups: pending_bg.clone(),
                         mode: mode_bg,
                         host_epoch: epoch_bg,
@@ -2090,17 +2131,26 @@ pub(crate) fn spawn_mouse_hook(monitor: PhysRect, session: Arc<AtomicU64>, cb: H
                     let _ = tx.send(None);
                     return;
                 }
-                LAST_HOOK_MS.store(monotonic_ms(), Ordering::Release);
+                last_hook_bg.store(monotonic_ms(), Ordering::Release);
                 if aborted_bg.load(Ordering::SeqCst) || tx.send(Some(tid)).is_err() {
                     UnhookWindowsHookEx(hook);
                     HOOK.with(|h| *h.borrow_mut() = None);
                     return;
                 }
                 let mut reinstall_count: u32 = 0;
-                // WM_QUIT가 GetMessageW 진입 전 누락돼도 최대 50ms마다 aborted_bg와 훅 시각을 동기화한다.
+                let mut drain_until = None;
                 let timer_id = SetTimer(std::ptr::null_mut(), 0, 50, None);
                 while !aborted_bg.load(Ordering::SeqCst) && GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-                    last_hook_bg.store(LAST_HOOK_MS.load(Ordering::Acquire), Ordering::Release);
+                    if msg.message == WM_DRAIN_HOOK {
+                        HOOK.with(|h| { if let Some(ctx) = h.borrow_mut().as_mut() { ctx.draining = true; } });
+                        drain_until = Some(Instant::now() + Duration::from_millis(DRAIN_WAIT_MS));
+                    }
+                    if let Some(until) = drain_until {
+                        if pending_bg.load(Ordering::Acquire) == 0 || Instant::now() >= until {
+                            break;
+                        }
+                        continue;
+                    }
                     if msg.message == WM_REINSTALL_HOOK {
                         UnhookWindowsHookEx(hook);
                         HOOK.with(|h| {
@@ -2117,7 +2167,6 @@ pub(crate) fn spawn_mouse_hook(monitor: PhysRect, session: Arc<AtomicU64>, cb: H
                         });
                         reinstall_count = reinstall_count.wrapping_add(1);
                         let now_ms = monotonic_ms();
-                        LAST_HOOK_MS.store(now_ms, Ordering::Release);
                         last_hook_bg.store(now_ms, Ordering::Release);
                         if !ok {
                             log::warn!("WH_MOUSE_LL silent unhook detected — reinstall failed ({}, count={})", GetLastError(), reinstall_count);
@@ -2144,7 +2193,7 @@ pub(crate) fn spawn_mouse_hook(monitor: PhysRect, session: Arc<AtomicU64>, cb: H
             thread_id,
             aborted,
             dead,
-            draining,
+            reaper,
             pending_ups,
             mode,
             host_epoch,
@@ -2168,13 +2217,7 @@ pub(crate) fn spawn_mouse_hook(monitor: PhysRect, session: Arc<AtomicU64>, cb: H
                 // SAFETY: 타임아웃 시 대기 중인 스레드 루프를 깨워 메인 스레드 멈춤을 방지한다.
                 unsafe { PostThreadMessageW(got_tid, WM_QUIT, 0, 0) };
             }
-            let _ = std::thread::Builder::new().name("ink-hook-reap".into()).spawn(move || {
-                let t = tid_cell.load(Ordering::SeqCst);
-                if t != 0 {
-                    unsafe { PostThreadMessageW(t, WM_QUIT, 0, 0) };
-                }
-                let _ = join.join();
-            });
+            let _ = reaper.send(join);
             None
         }
     }
@@ -2631,8 +2674,12 @@ unsafe fn show(
         if MagSetWindowSource(mag, rect(m)) == 0 {
             return Err(format!("MagSetWindowSource failed ({})", GetLastError()));
         }
-        ShowWindow(host, SW_SHOWNOACTIVATE);
-        SetWindowPos(host, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSIZE | SWP_NOMOVE);
+        if !shared.window.show(host as isize, &shared.cancel, || {
+            ShowWindow(host, SW_SHOWNOACTIVATE);
+            SetWindowPos(host, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSIZE | SWP_NOMOVE);
+        }) {
+            return Err("magnifier host stopping".into());
+        }
         InvalidateRect(mag, std::ptr::null(), 0);
         UpdateWindow(mag);
         let s = Showing {
@@ -2695,6 +2742,76 @@ mod host_tests {
         let start = Instant::now();
         zoom.wait_hidden().unwrap();
         assert!(start.elapsed() >= shared.last_period() * 2);
+    }
+
+    #[test]
+    fn 확대회귀_호스트_준비가_숨김_마감을_초기화하지_않는다() {
+        let mut zoom = WinMagnifier::new_headless();
+        let (_tx, rx) = mpsc::channel();
+        let started = Instant::now() - CMD_TIMEOUT;
+        zoom.host = Some(Host {
+            shared: Arc::new(Shared::new()), init: None, hwnd: Some(0),
+            pending_hide: Some((1, rx, started)), spawned_at: started, join: None,
+        });
+        zoom.ready_host().unwrap();
+        assert_eq!(zoom.host.as_ref().unwrap().pending_hide.as_ref().map(|p| p.2), Some(started));
+    }
+
+    #[test]
+    fn 확대회귀_종료중인_숨은_호스트가_캡처를_영구_차단하지_않는다() {
+        let mut zoom = WinMagnifier::new_headless();
+        let shared = Arc::new(Shared::new());
+        shared.cancel.store(true, Ordering::Release);
+        zoom.host = Some(Host {
+            shared, init: None, hwnd: Some(0), pending_hide: None, spawned_at: Instant::now(), join: None,
+        });
+        zoom.settle.needs_settle = true;
+        zoom.wait_hidden().unwrap();
+        assert!(zoom.host.is_none());
+    }
+
+    #[test]
+    fn 확대회귀_복귀_명령이_끊긴_호스트는_종료하고_숨김을_확인한다() {
+        let mut zoom = WinMagnifier::new_headless();
+        let monitor = PhysRect::new(0, 0, 100, 100);
+        zoom.last_monitor = Some(monitor);
+        let shared = Arc::new(Shared::new());
+        zoom.host = Some(Host {
+            shared: shared.clone(), init: None, hwnd: Some(0x7fff1234),
+            pending_hide: None, spawned_at: Instant::now(), join: None,
+        });
+        let frame = MagnifierFrame { session: 1, monitor_id: 0, source: monitor,
+            viewport: ink_domain::zoom::ViewportF { ox: 0.0, oy: 0.0, scale: 2.0 },
+            locked: false, crisp_text: true };
+        assert!(zoom.finish_resume(frame).is_err());
+        assert!(shared.cancel.load(Ordering::Acquire));
+        assert!(zoom.settle.needs_settle);
+    }
+
+    #[test]
+    fn 확대회귀_종료_메시지는_진행_중인_버튼_콜백_뒤에_처리한다() {
+        let (ready, tid) = mpsc::channel();
+        let (observed, result) = mpsc::channel();
+        let j = std::thread::spawn(move || unsafe {
+            let mut msg: MSG = std::mem::zeroed();
+            PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+            ready.send(GetCurrentThreadId()).unwrap();
+            // 아직 pending_ups를 게시하지 않은 콜백의 메시지 큐.
+            let received = GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0);
+            observed.send(received > 0).unwrap();
+        });
+        let mut hook = MouseHook::with_worker(j);
+        hook.thread_id = tid.recv().unwrap();
+        hook.stop();
+        assert!(result.recv_timeout(CMD_TIMEOUT).unwrap(), "짝 Up을 검사하기 전에 WM_QUIT");
+    }
+
+    #[test]
+    fn 확대회귀_훅_종료는_정상_작업자의_언훅까지_기다린다() {
+        let hook = spawn_mouse_hook(PhysRect::new(0, 0, 0, 0), Arc::default(), Arc::new(|_| {}), 1).unwrap();
+        let dead = hook.retired_flag();
+        hook.stop();
+        assert!(dead.load(Ordering::Acquire));
     }
 
     #[test]
@@ -3388,6 +3505,18 @@ mod tests {
         assert_eq!(waits.get(), 0);
         assert!(settled_after_hide_timeout(link.done_seq(), hide, || true, waited));
         assert_eq!(waits.get(), 1);
+    }
+
+    #[test]
+    fn 확대회귀_훅_재설치가_판서_전환을_취소하지_않는다() {
+        let cursor = PhysPoint { x: 1, y: 1 };
+        let mut m = MouseHookMachine::new(PhysRect::new(0, 0, 10, 10));
+        m.step_at(MouseHookInput::LeftDown { cursor }, 1, false, 10);
+        m.reset_transient();
+        let wheel = MouseHookInput::Wheel { cursor, delta: 120, shift: false };
+        assert_eq!(m.step_at(wheel, 1, false, 20), (true, None));
+        assert_eq!(m.step_at(wheel, 1, false, 10 + TRANSITION_TIMEOUT_MS).1,
+            Some(ZoomHookEvent::TransitionTimedOut { session: 1 }));
     }
 
     #[test]

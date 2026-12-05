@@ -7,7 +7,7 @@
 //! 5.3 확대 중 판서는 원본 프레임과 확대 변환을 이어받는다. 원본이 없으면 돋보기를 숨기고 새로 찍는다.
 
 use crate::draw::{DrawSource, DrawStart};
-use crate::ports::{Magnifier, MagnifierFrame, NoMagnifier, PauseOutcome, SystemEvent, ZOOM_UNSUPPORTED};
+use crate::ports::{Magnifier, MagnifierFrame, NoMagnifier, PauseOutcome, SystemEvent, ZOOM_HIDE_PENDING, ZOOM_UNSUPPORTED};
 use crate::service::{HotkeyOutcome, InkService};
 use crate::state::DrawViewTransform;
 use crate::state::{IslandEvent, IslandKind, IslandStage, LiveZoomState};
@@ -377,7 +377,7 @@ impl InkService {
                     if let Err(e) = self.zoom.magnifier.reconfigure_share_compat(view.monitor_bounds, frame, compat) {
                         log::warn!("live zoom shareCompat reconfigure failed: {e}");
                         self.end_zoom_internal(false);
-                        self.island(IslandEvent::new(IslandKind::Problem, self.t("island.zoom.stopped")).detail(self.t("island.zoom.stoppedDetail")));
+                        self.notify_zoom_stopped(&e);
                         return;
                     }
                     self.emit_zoom();
@@ -428,7 +428,7 @@ impl InkService {
         // 유휴 모드에서 바로 오버레이를 여는 키도 직전 종료의 숨김을 확인한다.
         if self.zoom.hide_pending
             && self.zoom.suspended.is_none()
-            && matches!(ink_domain::mode::on_hotkey(&self.mode, slot, self.now_ms()), ink_domain::mode::ModeCommand::Start(_))
+            && matches!(ink_domain::mode::on_hotkey(&self.mode, slot, self.now_ms()), ink_domain::mode::ModeCommand::Start(_) | ink_domain::mode::ModeCommand::StartDraw(_))
             && self.hotkeys_enabled
             && self.registered.contains_key(slot)
         {
@@ -477,7 +477,7 @@ impl InkService {
         Some(HotkeyOutcome::Zoom)
     }
 
-    fn pass_after_zoom_hidden(&mut self) -> Option<HotkeyOutcome> {
+    pub(crate) fn pass_after_zoom_hidden(&mut self) -> Option<HotkeyOutcome> {
         if self.confirm_zoom_hidden() {
             return None;
         }
@@ -485,7 +485,15 @@ impl InkService {
         Some(HotkeyOutcome::Ignored)
     }
 
-    fn notify_zoom_hide_pending(&mut self) {
+    fn notify_zoom_stopped(&mut self, error: &str) {
+        if error.starts_with(ZOOM_HIDE_PENDING) {
+            self.notify_zoom_hide_pending();
+        } else {
+            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.zoom.stopped")).detail(self.t("island.zoom.stoppedDetail")));
+        }
+    }
+
+    pub(crate) fn notify_zoom_hide_pending(&mut self) {
         self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")).detail(self.t("island.zoom.hidePending")));
     }
 
@@ -637,11 +645,12 @@ impl InkService {
             self.draw.session = None;
             self.zoom.magnifier.set_share_compat(share_compat);
             if let Err(e) = self.zoom.magnifier.start_frame(mon.bounds, frame) {
+                self.zoom.hide_pending = true;
                 log::warn!("zoom_draw cold resume failed: {e}");
                 self.ports.overlay.set_keep_warm(false);
                 self.mode = self.rest_mode();
                 self.island(IslandEvent::new(IslandKind::End, ""));
-                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.zoom.stopped")).detail(self.t("island.zoom.stoppedDetail")));
+                self.notify_zoom_stopped(&e);
                 self.emit_state();
                 return;
             }
@@ -802,6 +811,10 @@ impl InkService {
             self.zoom.hide_pending = true;
             log::warn!("live zoom start failed: {e}");
             self.island(IslandEvent::new(IslandKind::End, "").with_stage(IslandStage::CancelPrepare));
+            if e.starts_with(ZOOM_HIDE_PENDING) {
+                self.notify_zoom_hide_pending();
+                return;
+            }
             let text = if e.starts_with(ZOOM_UNSUPPORTED) { self.t("island.zoom.unsupported") } else { self.t("island.zoom.startError") };
             self.island(IslandEvent::new(IslandKind::Problem, text));
             return;
@@ -1191,7 +1204,7 @@ impl InkService {
             Err(e) => {
                 log::warn!("live zoom update failed: {e}");
                 self.end_zoom();
-                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.zoom.stopped")).detail(self.t("island.zoom.stoppedDetail")));
+                self.notify_zoom_stopped(&e);
                 false
             }
         }

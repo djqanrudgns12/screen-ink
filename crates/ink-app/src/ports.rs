@@ -747,6 +747,9 @@ pub enum SystemEvent {
 /// `Magnifier::start` 오류가 이 말로 시작하면 이 운영체제·빌드에는 실시간 확대가 없다는 뜻(맥 1차·가짜 기본).
 pub const ZOOM_UNSUPPORTED: &str = "unsupported:live-zoom";
 
+/// 직전 확대 창의 숨김을 아직 확인할 수 없어 다음 표시를 보류했다.
+pub const ZOOM_HIDE_PENDING: &str = "zoom:hide-pending";
+
 /// 실시간 확대(03 §3 `Magnifier`, R-ZOOM-1·4): 모니터를 덮는 돋보기 창을 띄우고 원본 사각형·배율만 바꾼다.
 /// 연속 좌표 `ViewportF`와 고정 상태 `locked`를 함께 넘겨 실수 서브픽셀 렌더와 고정 모드를 지원한다.
 #[derive(Clone, Copy, Debug, PartialEq)]

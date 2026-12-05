@@ -807,7 +807,7 @@ impl InkService {
                 Some(HotkeyOutcome::Draw)
             }
             ModeCommand::SwitchDraw(kind) => {
-                self.end_for_switch();
+                if !self.end_for_switch() { return Some(HotkeyOutcome::Ignored); }
                 self.begin_draw(kind, pressed);
                 Some(HotkeyOutcome::Draw)
             }
@@ -821,7 +821,8 @@ impl InkService {
             }
             ModeCommand::Switch(_) if drawing => {
                 self.end_draw(EndWhy::Switch);
-                None
+                if slot == "record" && self.recording_active() { return None; }
+                self.pass_after_zoom_hidden()
             }
             _ => None,
         }
@@ -838,8 +839,9 @@ impl InkService {
             self.zoom_to_draw(Instant::now());
             return;
         }
-        self.end_for_switch();
-        self.begin_draw(kind, Instant::now());
+        if self.end_for_switch() {
+            self.begin_draw(kind, Instant::now());
+        }
     }
 
     /// 방금 확정한 캡처의 결과 섬([판서로] 단추)이 아직 떠 있을 때인지 — 섬은 화면이 걷어서 Rust는 시간으로 가늠한다.
@@ -855,15 +857,13 @@ impl InkService {
     }
 
     /// 다른 모드로 넘어가기 전 지금 모드 끝. 확대는 돋보기가 화면에서 사라질 때까지 기다린다(곧 찍을 수 있다).
-    fn end_for_switch(&mut self) {
+    fn end_for_switch(&mut self) -> bool {
         match self.mode {
             Mode::Capture { .. } => self.end_capture_quiet(),
             Mode::Draw { .. } => self.end_draw(EndWhy::Switch),
-            Mode::LiveZoom { .. } => {
-                self.end_zoom_settled();
-            }
-            Mode::Idle | Mode::Recording { .. } => {}
+            Mode::LiveZoom { .. } | Mode::Idle | Mode::Recording { .. } => {}
         }
+        self.prepare_zoom_for_capture()
     }
 
     /// 결과 섬 [판서로](3e-handoff, `capture.toDraw`): 방금 고른 범위가 꽉 차게 확대한 채 그 모니터 판서로(≤ 150 ms).
@@ -876,6 +876,7 @@ impl InkService {
     /// `pressed` = 단추를 받은 순간(진입 계측의 시작점이자 30초 판정의 지금 — 시험은 나중 시각을 준다).
     pub fn capture_to_draw_at(&mut self, pressed: Instant) {
         self.dismiss_capture_toast();
+        if self.cap.handoff.is_some() && !self.end_for_switch() { return; }
         let Some(h) = self.cap.handoff.take() else {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.draw.noCapture")));
             return;
@@ -892,13 +893,11 @@ impl InkService {
         // 같은 구성이면 그 모니터, 바뀌었으면 지금 구성에서 범위 가운데의 모니터(없으면 커서 모니터)
         let mon = if same_layout { layout.monitors.iter().find(|m| m.id == h.monitor_id) } else { layout.monitor_at(center) }.cloned();
         let Some(mon) = mon else {
-            self.end_for_switch();
             self.begin_draw(DrawKind::Draw, pressed);
             return;
         };
         let (s, tx, ty) = ink_domain::zoom::fit_rect_view(mon.bounds, mon.scale, h.rect);
         let reused = fresh.is_some();
-        self.end_for_switch();
         self.begin_draw_with(
             DrawKind::Draw,
             pressed,
@@ -921,7 +920,7 @@ impl InkService {
             crate::ports::TelemetryEvent::activity("capture_toast_action", Some("capture_toast"))
                 .prop("action", "reopen"),
         );
-        self.end_for_switch();
+        if !self.end_for_switch() { return; }
         self.begin_draw_with(DrawKind::Draw, Instant::now(), DrawStart { source: DrawSource::Recent { id }, ..Default::default() });
     }
 
@@ -1011,7 +1010,14 @@ impl InkService {
                     self.zoom.magnifier.hide_paused();
                 }
                 self.zoom.hide_pending = true;
-                self.confirm_zoom_hidden();
+                if !self.confirm_zoom_hidden() {
+                    self.end_suspended_zoom(false);
+                    self.mode = self.rest_mode();
+                    self.island(IslandEvent::new(IslandKind::End, ""));
+                    self.emit_state();
+                    self.notify_zoom_hide_pending();
+                    return;
+                }
                 *hide_ms += ms(t.elapsed());
             }
         }
@@ -1027,9 +1033,6 @@ impl InkService {
         } else if let Some(f) = reuse {
             Some(f)
         } else {
-            if !matches!(source, DrawSource::Zoom { .. }) {
-                self.confirm_zoom_hidden();
-            }
             match self.ports.screen.capture(&MonitorLayout::new(vec![mon.clone()])) {
                 Ok(frames) => match frames.into_iter().find(|f| f.monitor_id == mon.id) {
                     Some(f) => Some(f),
@@ -1194,7 +1197,7 @@ impl InkService {
     fn end_draw(&mut self, why: EndWhy) {
         let started_ms = self.draw.active_started_ms;
         let telemetry_source = self.draw.active_source;
-        let Some(ds) = self.close_draw_with(matches!(why, EndWhy::Switch | EndWhy::ReturnToZoom)) else { return };
+        let Some(ds) = self.close_draw_with(why == EndWhy::ReturnToZoom) else { return };
         if self.draw.ended.len() >= 8 {
             self.draw.ended.pop_front();
         }

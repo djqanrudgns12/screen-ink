@@ -603,3 +603,90 @@ fn 이미_숨김을_요청한_판서_배경도_캡처_전에_확인한다() {
         .position(|&e| e == "magnifier.wait_hidden")
         .is_some_and(|wait| events.iter().position(|&e| e == "screen.capture").is_some_and(|cap| wait < cap)));
 }
+
+#[test]
+fn 확대회귀_종료_뒤_판서와_칠판과_복원은_숨김_안내_뒤_재시도한다() {
+    for slot in ["draw", "board", "restore"] {
+        let w = world();
+        let mut s = service(&w);
+        s.start_zoom();
+        s.end_zoom();
+        w.magnifier.0.lock().unwrap().hide_unconfirmed = true;
+        assert_eq!(s.on_hotkey(slot), HotkeyOutcome::Ignored, "{slot}");
+        assert_eq!(s.mode(), Mode::Idle);
+        assert!(w.last_island().unwrap().detail.unwrap().contains("확대 창"));
+        w.magnifier.0.lock().unwrap().hide_unconfirmed = false;
+        s.on_hotkey(slot);
+        assert!(matches!(s.mode(), Mode::Draw { .. }));
+    }
+}
+
+#[test]
+fn 확대회귀_판서에서_캡처_전환시_숨김이_실패하면_안내한다() {
+    let w = world();
+    let mut s = service(&w);
+    s.start_zoom();
+    s.on_hotkey("draw");
+    assert!(matches!(s.mode(), Mode::Draw { zoom_linked: true, .. }));
+    w.magnifier.0.lock().unwrap().hide_unconfirmed = true;
+    w.timeline.clear();
+    assert_eq!(s.on_hotkey("region"), HotkeyOutcome::Ignored);
+    assert_eq!(s.mode(), Mode::Idle);
+    assert!(w.last_island().unwrap().detail.unwrap().contains("확대 창"));
+    assert_eq!(w.timeline.events().iter().filter(|e| **e == "magnifier.wait_hidden").count(), 1);
+}
+
+#[test]
+fn 확대회귀_캡처_프레임_재사용도_숨김_실패_뒤_다시_시도한다() {
+    let w = world();
+    let mut s = service(&w);
+    capture_at(&mut s, &w, 350, 320);
+    {
+        let mut m = w.magnifier.0.lock().unwrap();
+        m.fail_start = Some("start failed".into());
+        m.hide_unconfirmed = true;
+    }
+    s.start_zoom();
+    s.capture_to_draw();
+    assert_eq!(s.mode(), Mode::Idle);
+    assert!(w.last_island().unwrap().detail.unwrap().contains("확대 창"));
+    w.magnifier.0.lock().unwrap().hide_unconfirmed = false;
+    s.capture_to_draw();
+    assert!(matches!(s.mode(), Mode::Draw { .. }));
+}
+
+#[test]
+fn 확대회귀_확대에서_판서_재촬영이_막히면_숨김_안내를_보낸다() {
+    let w = world();
+    let mut s = service(&w);
+    s.start_zoom();
+    w.magnifier.0.lock().unwrap().hide_unconfirmed = true;
+    s.on_hotkey("draw");
+    assert_eq!(s.mode(), Mode::Idle);
+    assert!(w.last_island().unwrap().detail.unwrap().contains("확대 창"));
+}
+
+#[test]
+fn 확대회귀_버린_주석_복원은_숨김_실패시_원본을_유지한다() {
+    let w = world();
+    let mut s = service(&w);
+    s.on_hotkey("region");
+    s.capture_input(CaptureInput::Down { x: 100, y: 100, button: 0 });
+    s.capture_input(CaptureInput::Move { x: 400, y: 300 });
+    s.capture_input(CaptureInput::Up { x: 400, y: 300, button: 0 });
+    let Mode::Capture { session, .. } = s.mode() else { panic!() };
+    s.capture_annotations_with_data(session, 0, 1, Some(json!({"monitorId": 0, "document": {"pages": [{"items": [{"id": "a"}]}]}})));
+    s.capture_input(CaptureInput::Command { name: "cancel".into() });
+    assert!(s.discarded_capture_held());
+    {
+        let mut m = w.magnifier.0.lock().unwrap();
+        m.fail_start = Some("start failed".into());
+        m.hide_unconfirmed = true;
+    }
+    s.start_zoom();
+    assert!(!s.restore_discarded_capture());
+    assert!(s.discarded_capture_held());
+    assert!(w.last_island().unwrap().detail.unwrap().contains("확대 창"));
+    w.magnifier.0.lock().unwrap().hide_unconfirmed = false;
+    assert!(s.restore_discarded_capture());
+}
