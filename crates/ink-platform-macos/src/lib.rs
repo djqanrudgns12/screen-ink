@@ -81,10 +81,30 @@ mod mac {
     }
 
     /// 현재 배치를 `Space` 복제 없이 잠금 안에서 참조로 읽는다(B-11: 60~240 Hz 틱 0-할당).
+    /// 비메인 스레드에서 캐시가 비어 있으면 작업 영역(`NSScreen.visibleFrame`)을 읽을 수 없으므로
+    /// 전역 캐시를 채우지 않고 일시 조회만 수행한다.
     pub fn with_space<R>(f: impl FnOnce(&Space) -> R) -> R {
-        let mut g = SPACE.lock().unwrap_or_else(|e| e.into_inner());
-        let s = g.get_or_insert_with(display::space);
-        f(s)
+        with_space_in(&SPACE, objc2::MainThreadMarker::new().is_some(), display::space, f)
+    }
+
+    fn with_space_in<R>(
+        slot: &Mutex<Option<Space>>,
+        is_main: bool,
+        build: impl FnOnce() -> Space,
+        f: impl FnOnce(&Space) -> R,
+    ) -> R {
+        {
+            let mut g = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(s) = g.as_ref() {
+                return f(s);
+            }
+            if is_main {
+                let s = g.insert(build());
+                return f(s);
+            }
+        }
+        let tmp = build();
+        f(&tmp)
     }
 
     /// 배치를 다시 읽는다(진입마다·디스플레이 변경). 바뀌었으면 캡처 내용 목록도 버린다.
@@ -108,7 +128,7 @@ mod mac {
         }
 
         fn capture_region(&mut self, monitor: &ink_domain::geometry::Monitor, rect: ink_domain::geometry::PhysRect) -> Result<Vec<u8>, String> {
-            capture::capture_region(monitor, rect, &space())
+            autoreleased(|| capture::capture_region(monitor, rect, &space()))
         }
 
         fn cursor_sprite(&mut self) -> Option<ink_domain::image::CursorSprite> {
@@ -151,11 +171,11 @@ mod mac {
         }
 
         fn prepare_scroll_target(&self) -> Result<(), String> {
-            crate::wheel::prepare_scroll_target()
+            autoreleased(crate::wheel::prepare_scroll_target)
         }
 
         fn scroll_down(&self) -> Result<bool, String> {
-            crate::wheel::scroll_down()
+            autoreleased(crate::wheel::scroll_down)
         }
 
         fn scroll_step_px(&self, monitor: &ink_domain::geometry::Monitor) -> Option<u32> {
@@ -282,6 +302,55 @@ mod mac {
             assert!(l.nearest(c).is_some());
             let t = local_time();
             assert!(t.year >= 2025);
+        }
+
+        #[test]
+        fn 비메인_스레드_space_조회는_빈_캐시를_오염시키지_않는다() {
+            let prev = SPACE.lock().unwrap().take();
+            std::thread::spawn(|| {
+                let _ = space();
+            })
+            .join()
+            .unwrap();
+            let cached_after_worker = SPACE.lock().unwrap().clone();
+            *SPACE.lock().unwrap() = prev;
+            assert!(
+                cached_after_worker.is_none(),
+                "비메인 스레드의 space() 조회가 작업 영역 없는 결과를 전역 SPACE 캐시에 저장하면 안 된다"
+            );
+        }
+
+        #[test]
+        fn 비메인_스레드_space_조회는_메인이_채운_캐시를_그대로_읽는다() {
+            use crate::coords::{RectF, ScreenInfo};
+            let main_space = Space::new(&[ScreenInfo {
+                display: 1,
+                frame: RectF::new(0.0, 0.0, 1440.0, 900.0),
+                visible: RectF::new(0.0, 25.0, 1440.0, 825.0),
+                scale: 2.0,
+                primary: true,
+            }]);
+            let slot: Mutex<Option<Space>> = Mutex::new(None);
+            let mut build_calls = 0usize;
+            let got_main = with_space_in(
+                &slot,
+                true,
+                || {
+                    build_calls += 1;
+                    main_space.clone()
+                },
+                |s| s.clone(),
+            );
+            assert_eq!(build_calls, 1);
+            assert_eq!(got_main, main_space);
+
+            let got_worker = with_space_in(
+                &slot,
+                false,
+                || panic!("메인이 채운 캐시가 있으면 비메인 스레드는 다시 생성하지 않아야 한다"),
+                |s| s.clone(),
+            );
+            assert_eq!(got_worker, main_space);
         }
     }
 }
