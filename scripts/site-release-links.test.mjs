@@ -112,3 +112,30 @@ test('변조된 저장값(다른 주소)은 쓰지 않는다', async () => {
   assert.equal(calls.length, 1);
   assert.equal(res.picks.exe.version, '1.8.9');
 });
+
+test('휴대폰·태블릿만 큰 내려받기 단추를 감춘다(데스크톱·Windows 태블릿은 그대로)', () => {
+  const html = fs.readFileSync(new URL('../site/index.html', import.meta.url), 'utf8');
+  const inline = html.match(/<script>(document\.documentElement\.classList\.add\('js'\);[\s\S]*?)<\/script>/);
+  assert.ok(inline && inline[1].includes("classList.add('handheld')"), '머리말 판별 스크립트');
+  const handheld = (userAgent, maxTouchPoints = 0, userAgentData) => {
+    const added = [];
+    const context = vm.createContext({
+      navigator: { userAgent, maxTouchPoints, userAgentData },
+      document: { documentElement: { classList: { add: (c) => added.push(c) } } },
+    });
+    vm.runInContext(inline[1], context);
+    return added.includes('handheld');
+  };
+  const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1';
+  const IPAD = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15';
+  const ANDROID_TAB = 'Mozilla/5.0 (Linux; Android 14; SM-X710) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  const WIN = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  assert.equal(handheld(IPHONE, 5), true);
+  assert.equal(handheld(IPAD, 5), true, '데스크톱 표시로 들어오는 iPad');
+  assert.equal(handheld(ANDROID_TAB, 10), true);
+  assert.equal(handheld('x', 0, { mobile: true }), true);
+  assert.equal(handheld(IPAD, 0), false, 'Mac(터치 없음)');
+  assert.equal(handheld(WIN, 0), false);
+  assert.equal(handheld(WIN, 10, { mobile: false }), false, '터치 Windows 노트북·태블릿');
+  assert.match(html, /<div class="handheld-note">[\s\S]*?data-share-link/);
+});

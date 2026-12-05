@@ -41,6 +41,27 @@
   setOS(detectedMac ? 'mac' : 'win');
   $$('[data-os-set]').forEach((el) => el.addEventListener('click', () => setOS(el.dataset.osSet)));
 
+  /* ── 휴대폰·태블릿: 이 링크를 PC로 보내기(공유 시트, 없으면 복사) ── */
+  const SHARE_URL = ($('link[rel="canonical"]') || {}).href || `${location.origin}/`;
+  $$('[data-share-link]').forEach((btn) => btn.addEventListener('click', async () => {
+    const label = $('[data-share-label]', btn);
+    const say = (text) => { if (label) label.textContent = text; };
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: '슉쇽 ShookShok', text: '수업·발표 화면 도구 슉쇽 — PC에서 열어 설치하세요.', url: SHARE_URL });
+        return;
+      } catch (e) {
+        if (e && e.name === 'AbortError') return; // 사용자가 닫음
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(SHARE_URL);
+      say('링크를 복사했어요');
+    } catch (e) {
+      say(SHARE_URL.replace(/^https?:\/\//, '').replace(/\/$/, ''));
+    }
+  }));
+
   /* ── 최신 릴리스: 채널별 직접 받기 링크·판·크기(release-links.js) ─────────── */
   (async () => {
     const RL = window.ShookshokReleaseLinks;

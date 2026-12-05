@@ -620,6 +620,15 @@ code { font: 500 0.88em var(--f-mono); padding: 2px 6px; border-radius: 6px; bac
 .dl-note:not(:empty) { margin-left: 0.45em; font-size: 0.86em; color: var(--text-3); }
 .dl-note:not(:empty)::before { content: '· '; }
 
+/* 휴대폰·태블릿(html.handheld): 데스크톱 앱이라 큰 내려받기 단추를 감추고 'PC에서 받기' 안내만 둔다. 상단 메뉴 단추는 그대로. */
+.handheld-note { display: none; }
+.handheld .hero__cta > a.btn, .handheld .download__cta > a.btn, .handheld .download__alt { display: none; }
+.handheld .handheld-note { display: grid; justify-items: center; gap: 14px; text-align: center; }
+.handheld-note p { margin: 0; font-size: 15px; line-height: 1.55; color: var(--text-2); }
+.handheld-note b { display: block; margin-bottom: 2px; font-size: 17px; color: var(--text); }
+.hero__cta .handheld-note .btn, .download__cta .handheld-note .btn { width: auto; justify-content: center; }
+@media (min-width: 900px) { .hero__cta .handheld-note { justify-items: start; text-align: left; } }
+
 .footer { border-top: 1px solid var(--line); padding: 48px 0 calc(48px + env(safe-area-inset-bottom)); color: var(--text-3); font-size: 14px; }
 .footer__inner { display: grid; grid-template-columns: 1fr auto; gap: 28px 40px; align-items: center; }
 .footer__brand { display: flex; align-items: center; gap: 14px; }
