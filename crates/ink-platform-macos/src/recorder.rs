@@ -13,7 +13,7 @@
 
 use crate::coords::Space;
 use block2::RcBlock;
-use ink_app::{MicAccess, RecStartOpts, RecStats, Recorder, SavedFile, REC_WINDOW_CLOSED};
+use ink_app::{MicAccess, RecStartOpts, RecStats, Recorder, SavedFile, REC_ENCODER_FAILED, REC_WINDOW_CLOSED};
 use ink_domain::geometry::PhysRect;
 use ink_domain::naming;
 use ink_domain::recording::{self, Leftover, RecTarget};
@@ -281,6 +281,14 @@ pub fn set_timer_recorder_exclude_windows(mut ids: Vec<u32>) {
     spawn_live_filter_sync(display_id, stream, ids, target_gen);
 }
 
+fn classify_writer_failure(frames_written: u64, err: &str) -> String {
+    if frames_written == 0 {
+        format!("{REC_ENCODER_FAILED}: {err}")
+    } else {
+        format!("writer failed after {frames_written} frames: {err}")
+    }
+}
+
 /// 표본 처리기와 녹화기가 나눠 쓰는 상태.
 struct Sink {
     writer: Hold<Retained<AVAssetWriter>>,
@@ -354,7 +362,8 @@ impl Sink {
             let writer = &self.writer.0;
             if start_session {
                 if !writer.startWriting() {
-                    self.fail(format!("writer start failed: {}", writer.error().map(|e| e.code()).unwrap_or(0)));
+                    let err_code = writer.error().map(|e| e.code()).unwrap_or(0);
+                    self.fail(classify_writer_failure(0, &format!("writer start failed: {err_code}")));
                     return;
                 }
                 let start_pt = if adj_ns != raw_ns { CMTime::new(adj_ns, 1_000_000_000) } else { pts };
@@ -362,15 +371,27 @@ impl Sink {
                 self.started.store(true, Ordering::SeqCst);
                 *self.t0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
             }
-            if writer.status() != AVAssetWriterStatus::Writing {
+            let status = writer.status();
+            if status != AVAssetWriterStatus::Writing {
+                if status == AVAssetWriterStatus::Failed {
+                    let err_code = writer.error().map(|e| e.code()).unwrap_or(0);
+                    let written = self.frames.load(Ordering::Acquire);
+                    self.fail(classify_writer_failure(written, &format!("writer status failed: {err_code}")));
+                }
                 return;
             }
             let input = &self.input.0;
-            if input.isReadyForMoreMediaData() && input.appendSampleBuffer(sample) {
-                self.frames.fetch_add(1, Ordering::Relaxed);
-                // 화면 하나(IOSurface)만 붙잡는다 — 큐 깊이 6이라 SCK가 모자라지 않는다
-                *self.last_frame.lock().unwrap_or_else(|e| e.into_inner()) = Some(Hold(CFRetained::retain(NonNull::from(sample))));
-                self.poll_bytes(false);
+            if input.isReadyForMoreMediaData() {
+                if input.appendSampleBuffer(sample) {
+                    self.frames.fetch_add(1, Ordering::Release);
+                    // 화면 하나(IOSurface)만 붙잡는다 — 큐 깊이 6이라 SCK가 모자라지 않는다
+                    *self.last_frame.lock().unwrap_or_else(|e| e.into_inner()) = Some(Hold(CFRetained::retain(NonNull::from(sample))));
+                    self.poll_bytes(false);
+                } else if writer.status() == AVAssetWriterStatus::Failed {
+                    let err_code = writer.error().map(|e| e.code()).unwrap_or(0);
+                    let written = self.frames.load(Ordering::Acquire);
+                    self.fail(classify_writer_failure(written, &format!("append video failed: {err_code}")));
+                }
             }
         }
     }
@@ -406,11 +427,22 @@ impl Sink {
             let sample: &CMSampleBuffer = retimed.as_deref().unwrap_or(buf);
             let writer = &self.writer.0;
             if writer.status() != AVAssetWriterStatus::Writing {
+                if writer.status() == AVAssetWriterStatus::Failed {
+                    let err_code = writer.error().map(|e| e.code()).unwrap_or(0);
+                    let written = self.frames.load(Ordering::Acquire);
+                    self.fail(classify_writer_failure(written, &format!("writer audio status failed: {err_code}")));
+                }
                 return;
             }
             let input = &audio_input.0;
-            if input.isReadyForMoreMediaData() && input.appendSampleBuffer(sample) {
-                self.poll_bytes(false);
+            if input.isReadyForMoreMediaData() {
+                if input.appendSampleBuffer(sample) {
+                    self.poll_bytes(false);
+                } else if writer.status() == AVAssetWriterStatus::Failed {
+                    let err_code = writer.error().map(|e| e.code()).unwrap_or(0);
+                    let written = self.frames.load(Ordering::Acquire);
+                    self.fail(classify_writer_failure(written, &format!("append audio failed: {err_code}")));
+                }
             }
         }
     }
@@ -819,22 +851,29 @@ fn run_guarded_finish(
     status: AVAssetWriterStatus,
     error_code: Option<isize>,
     temp: &Path,
+    preserve_temp: bool,
     finish_op: impl FnOnce() -> Result<(), String>,
 ) -> Result<WriterFinishDecision, String> {
     match decide_writer_finish(status) {
         WriterFinishDecision::AlreadyCompleted => Ok(WriterFinishDecision::AlreadyCompleted),
         WriterFinishDecision::FailAndCleanup => {
-            let _ = std::fs::remove_file(temp);
+            if !preserve_temp {
+                let _ = std::fs::remove_file(temp);
+            }
             Err(format!("writer not writing (status={}, err={})", status.0, error_code.unwrap_or(0)))
         }
         WriterFinishDecision::FinishWriting => match crate::guard::objc_guard("recorder.finishWriting", finish_op) {
             Some(Ok(())) => Ok(WriterFinishDecision::FinishWriting),
             Some(Err(e)) => {
-                let _ = std::fs::remove_file(temp);
+                if !preserve_temp {
+                    let _ = std::fs::remove_file(temp);
+                }
                 Err(e)
             }
             None => {
-                let _ = std::fs::remove_file(temp);
+                if !preserve_temp {
+                    let _ = std::fs::remove_file(temp);
+                }
                 Err("writer finish threw objc exception".into())
             }
         },
@@ -890,7 +929,7 @@ impl MacRecorder {
                     Ok(RecStats { elapsed_ms, bytes, frames, width: live.width, height: live.height })
                 }
                 _ => {
-                    let _ = std::fs::remove_file(&live.temp);
+                    // 이미 프레임을 기록한 상태이므로 임시 파일은 복구 대상으로 보존한다.
                     Err(format!("writer not writing (status={}, err={})", pre_status.0, err_code.unwrap_or(0)))
                 }
             };
@@ -906,8 +945,8 @@ impl MacRecorder {
         });
         let cur_status = unsafe { writer.status() };
         let cur_err = unsafe { writer.error() }.map(|e| e.code());
-        // SAFETY: status == Writing 확인 및 objc_guard 래핑 후 입력을 닫고 마무리(moov) — 완료 처리기는 AV 큐에서 돈다.
-        let guarded = run_guarded_finish(cur_status, cur_err, &live.temp, || unsafe {
+        // SAFETY: status == Writing 확인 및 objc_guard 래핑 후 입력을 닫고 마무리(moov) — 이미 기록된 임시 파일은 실패 시에도 보존한다.
+        let guarded = run_guarded_finish(cur_status, cur_err, &live.temp, true, || unsafe {
             sink.input.0.markAsFinished();
             if let Some(ref a) = sink.audio_input {
                 a.0.markAsFinished();
@@ -1616,10 +1655,10 @@ mod tests {
 
     #[test]
     fn writer_finish_상태_가드와_objc_guard가_실패_시_오류_반환과_임시_파일을_정리한다() {
-        let dir = std::env::temp_dir().join(format!("shookshok-c2-02-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("shookshok-writer-guard-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
 
-        // 1) Failed / Cancelled / Unknown 상태에서는 finish_op 미호출 + 오류 반환 + 임시 파일 삭제
+        // 1) Failed / Cancelled / Unknown 상태(preserve_temp=false)에서는 finish_op 미호출 + 오류 반환 + 임시 파일 삭제
         for bad_status in [
             AVAssetWriterStatus::Failed,
             AVAssetWriterStatus::Cancelled,
@@ -1628,20 +1667,20 @@ mod tests {
             let temp = dir.join(format!("bad-{}.mp4", bad_status.0));
             std::fs::write(&temp, b"partial").unwrap();
             let mut called = false;
-            let res = run_guarded_finish(bad_status, Some(-11800), &temp, || {
+            let res = run_guarded_finish(bad_status, Some(-11800), &temp, false, || {
                 called = true;
                 Ok(())
             });
             assert!(res.is_err(), "status={} 는 실패해야 함", bad_status.0);
             assert!(!called, "비정상 상태에서 finish_op가 호출되면 안 됨");
-            assert!(!temp.exists(), "실패 시 임시 파일이 정리되어야 함");
+            assert!(!temp.exists(), "0프레임 실패 시 임시 파일이 정리되어야 함");
         }
 
         // 2) Completed 상태에서는 finish_op 미호출 + AlreadyCompleted + 임시 파일 유지
         let done_temp = dir.join("completed.mp4");
         std::fs::write(&done_temp, b"done").unwrap();
         let mut done_called = false;
-        let done_res = run_guarded_finish(AVAssetWriterStatus::Completed, None, &done_temp, || {
+        let done_res = run_guarded_finish(AVAssetWriterStatus::Completed, None, &done_temp, false, || {
             done_called = true;
             Ok(())
         });
@@ -1654,7 +1693,7 @@ mod tests {
         let ok_temp = dir.join("writing-ok.mp4");
         std::fs::write(&ok_temp, b"ok").unwrap();
         let mut ok_called = false;
-        let ok_res = run_guarded_finish(AVAssetWriterStatus::Writing, None, &ok_temp, || {
+        let ok_res = run_guarded_finish(AVAssetWriterStatus::Writing, None, &ok_temp, false, || {
             ok_called = true;
             Ok(())
         });
@@ -1663,16 +1702,47 @@ mod tests {
         assert!(ok_temp.exists());
         let _ = std::fs::remove_file(&ok_temp);
 
-        // 4) Writing 상태에서 ObjC 예외가 던져져도 SIGABRT 없이 오류 반환 + 임시 파일 정리
+        // 4) Writing 상태에서 ObjC 예외가 던져져도 SIGABRT 없이 오류 반환 + 0프레임일 때 임시 파일 정리
         let exc_temp = dir.join("writing-exc.mp4");
         std::fs::write(&exc_temp, b"exc").unwrap();
-        let exc_res = run_guarded_finish(AVAssetWriterStatus::Writing, None, &exc_temp, || {
+        let exc_res = run_guarded_finish(AVAssetWriterStatus::Writing, None, &exc_temp, false, || {
             let obj = objc2_foundation::NSObject::new();
             let exc: Retained<objc2::exception::Exception> = unsafe { Retained::cast_unchecked(obj) };
             objc2::exception::throw(exc)
         });
         assert!(exc_res.is_err());
-        assert!(!exc_temp.exists(), "ObjC 예외 시 임시 파일이 정리되어야 함");
+        assert!(!exc_temp.exists(), "0프레임 ObjC 예외 시 임시 파일이 정리되어야 함");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 이미_프레임을_기록한_뒤_writer_실패_시_임시_파일을_삭제하지_않고_복구_대상으로_보존한다() {
+        let dir = std::env::temp_dir().join(format!("shookshok-mac-preserve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        assert!(classify_writer_failure(0, "start").starts_with(REC_ENCODER_FAILED));
+        assert!(!classify_writer_failure(12, "mid").starts_with(REC_ENCODER_FAILED));
+
+        let temp = dir.join("rec-201.mp4");
+        std::fs::write(&temp, b"recorded-fragment-bytes").unwrap();
+        let res = run_guarded_finish(AVAssetWriterStatus::Failed, Some(-11800), &temp, true, || Ok(()));
+        assert!(res.is_err());
+        assert!(temp.exists(), "이미 기록된 임시 파일은 writer 실패 시 보존되어야 한다");
+
+        let exc_temp = dir.join("rec-202.mp4");
+        std::fs::write(&exc_temp, b"recorded-fragment-bytes-2").unwrap();
+        let exc_res = run_guarded_finish(AVAssetWriterStatus::Writing, None, &exc_temp, true, || {
+            let obj = objc2_foundation::NSObject::new();
+            let exc: Retained<objc2::exception::Exception> = unsafe { Retained::cast_unchecked(obj) };
+            objc2::exception::throw(exc)
+        });
+        assert!(exc_res.is_err());
+        assert!(exc_temp.exists(), "이미 기록된 임시 파일은 ObjC 예외 시에도 보존되어야 한다");
+
+        let leftovers = scan_leftovers_excluding(&dir, &[]);
+        assert_eq!(leftovers.len(), 2);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1959,99 +2029,159 @@ mod tests {
 
     #[test]
     fn 강제_종료로_중단된_녹화_파일도_조각_기록으로_실제_재생할_수_있다() {
-        #[link(name = "CoreVideo", kind = "framework")]
-        extern "C" {
-            static kCVPixelBufferPixelFormatTypeKey: &'static NSString;
-            fn CVPixelBufferCreate(
-                allocator: *const std::ffi::c_void,
-                width: usize,
-                height: usize,
-                pixel_format_type: u32,
-                pixel_buffer_attributes: *const std::ffi::c_void,
-                pixel_buffer_out: *mut *mut std::ffi::c_void,
-            ) -> i32;
-            fn CVPixelBufferRelease(pixel_buffer: *mut std::ffi::c_void);
+        use objc2_av_foundation::{
+            AVAsset, AVAssetReader, AVAssetReaderOutput, AVAssetReaderTrackOutput, AVAssetWriterInputPixelBufferAdaptor, AVURLAsset,
+        };
+        use objc2_core_foundation::{CFString, CFRetained};
+        use objc2_core_video::{
+            kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_32BGRA, kCVReturnSuccess, CVPixelBuffer, CVPixelBufferCreate,
+        };
+        use std::io::{BufRead, BufReader, Write};
+
+        let bgra_attrs = || -> Retained<NSDictionary<NSString, AnyObject>> {
+            let key: &NSString = unsafe { &*(kCVPixelBufferPixelFormatTypeKey as *const CFString as *const NSString) };
+            let pix_fmt = NSNumber::numberWithUnsignedInt(kCVPixelFormatType_32BGRA);
+            NSDictionary::<NSString, AnyObject>::from_retained_objects(
+                &[key],
+                &[Retained::into_super(Retained::into_super(Retained::into_super(pix_fmt)))],
+            )
+        };
+
+        if let Ok(child_path_str) = std::env::var("SHOOKSHOK_MAC_FRAG_CHILD") {
+            let child_path = PathBuf::from(child_path_str);
+            let pair = writer_for(&child_path, 160, 120, 30, 800_000, false).unwrap();
+            let attrs = bgra_attrs();
+            let adaptor = unsafe {
+                AVAssetWriterInputPixelBufferAdaptor::assetWriterInputPixelBufferAdaptorWithAssetWriterInput_sourcePixelBufferAttributes(
+                    &pair.video,
+                    Some(&attrs),
+                )
+            };
+            assert!(unsafe { pair.writer.startWriting() });
+            unsafe { pair.writer.startSessionAtSourceTime(CMTime::new(0, 30)) };
+
+            let mut fragment_flushed = false;
+            for i in 0..120i64 {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !unsafe { pair.video.isReadyForMoreMediaData() } && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                let mut pb_ptr: *mut CVPixelBuffer = std::ptr::null_mut();
+                let rc = unsafe {
+                    CVPixelBufferCreate(
+                        None,
+                        160,
+                        120,
+                        kCVPixelFormatType_32BGRA,
+                        None,
+                        NonNull::from(&mut pb_ptr),
+                    )
+                };
+                assert_eq!(rc, kCVReturnSuccess);
+                let pb = unsafe { CFRetained::from_raw(NonNull::new(pb_ptr).expect("CVPixelBuffer")) };
+                let appended = unsafe { adaptor.appendPixelBuffer_withPresentationTime(&pb, CMTime::new(i, 30)) };
+                assert!(appended, "frame {i} append failed");
+
+                if i >= 45 && i % 15 == 0 {
+                    let kinds = mp4_kinds(&child_path);
+                    if kinds.iter().any(|k| k == b"moov") && kinds.iter().any(|k| k == b"moof") {
+                        fragment_flushed = true;
+                        break;
+                    }
+                }
+            }
+            if !fragment_flushed {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < deadline {
+                    let kinds = mp4_kinds(&child_path);
+                    if kinds.iter().any(|k| k == b"moov") && kinds.iter().any(|k| k == b"moof") {
+                        fragment_flushed = true;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            assert!(fragment_flushed, "조각 기록으로 finishWriting 전에도 moov+moof가 디스크에 기록되어야 한다");
+            // finishWriting / cancelWriting 없이 그대로 유지한 채 부모의 SIGKILL을 기다린다.
+            println!("READY");
+            let _ = std::io::stdout().flush();
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+            }
         }
-        const PIXEL_BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 
         let dir = std::env::temp_dir().join(format!("shookshok-frag-play-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("rec-live.mp4");
-        let interrupted = dir.join("rec-interrupted.mp4");
+        let path = dir.join("rec-1001.mp4");
 
-        let pair = writer_for(&path, 160, 120, 30, 800_000, false).unwrap();
-        let adaptor_cls = AnyClass::get(c"AVAssetWriterInputPixelBufferAdaptor").expect("adaptor class");
-        let pix_fmt = NSNumber::numberWithUnsignedInt(PIXEL_BGRA);
-        let attrs = unsafe {
-            NSDictionary::<NSString, AnyObject>::from_retained_objects(
-                &[kCVPixelBufferPixelFormatTypeKey],
-                &[Retained::into_super(Retained::into_super(Retained::into_super(pix_fmt)))],
-            )
-        };
-        let adaptor: Retained<AnyObject> = unsafe {
-            msg_send![adaptor_cls, assetWriterInputPixelBufferAdaptorWithAssetWriterInput: &*pair.video, sourcePixelBufferAttributes: &*attrs]
-        };
-        assert!(unsafe { pair.writer.startWriting() });
-        unsafe { pair.writer.startSessionAtSourceTime(CMTime::new(0, 30)) };
+        let exe = std::env::current_exe().expect("current_exe");
+        let mut child = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "recorder::tests::강제_종료로_중단된_녹화_파일도_조각_기록으로_실제_재생할_수_있다",
+                "--nocapture",
+            ])
+            .env("SHOOKSHOK_MAC_FRAG_CHILD", &path)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn child");
 
-        // 1.5초(45프레임) 기록 — 1초 조각 간격이면 디스크에 첫 조각이 기록되고, 2초 간격이면 기록되지 않는다.
-        for i in 0..45i64 {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while !unsafe { pair.video.isReadyForMoreMediaData() } && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(2));
+        let stdout = child.stdout.take().expect("child stdout");
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if line.trim() == "READY" {
+                    let _ = tx.send(());
+                    break;
+                }
+                line.clear();
             }
-            let mut pb: *mut std::ffi::c_void = std::ptr::null_mut();
-            let rc = unsafe { CVPixelBufferCreate(std::ptr::null(), 160, 120, PIXEL_BGRA, std::ptr::null(), &mut pb) };
-            assert_eq!(rc, 0);
-            let appended: bool = unsafe {
-                msg_send![&*adaptor, appendPixelBuffer: pb, withPresentationTime: CMTime::new(i, 30)]
-            };
-            unsafe { CVPixelBufferRelease(pb) };
-            assert!(appended, "frame {i} append failed");
+        });
+        let ready = rx.recv_timeout(Duration::from_secs(10));
+        if ready.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("자식 프로세스가 10초 안에 조각 기록 준비(READY)를 알리지 못했습니다");
         }
-        // 인코더 큐가 조각을 디스크에 내릴 시간을 잠시 준다(finishWriting은 절대 호출하지 않는다).
-        std::thread::sleep(Duration::from_millis(250));
-        std::fs::copy(&path, &interrupted).unwrap();
+        // 실제 프로세스 강제 종료(SIGKILL)
+        child.kill().expect("SIGKILL child");
+        let _ = child.wait();
 
-        let kinds = mp4_kinds(&interrupted);
+        let leftovers = scan_leftovers(&dir, None);
+        assert_eq!(leftovers.len(), 1, "강제 종료된 녹화 파일이 복구 대상으로 잡혀야 한다");
+        assert!(leftovers[0].playable, "강제 종료된 조각 녹화 파일이 재생 가능으로 판정되어야 한다");
+
+        let kinds = mp4_kinds(&path);
         assert!(
-            kinds.iter().any(|k| k == b"moov"),
-            "조각 기록으로 finishWriting 전에도 moov가 디스크에 기록되어야 한다: {kinds:?}"
+            kinds.iter().any(|k| k == b"moov") && kinds.iter().any(|k| k == b"moof"),
+            "강제 종료 파일에 moov와 moof가 기록되어야 한다: {kinds:?}"
         );
-        assert!(recording::mp4_playable(&kinds), "finishWriting 없이 중단돼도 재생 가능해야 한다: {kinds:?}");
+        assert!(recording::mp4_playable(&kinds), "finishWriting 없이 강제 종료돼도 재생 가능해야 한다: {kinds:?}");
 
         // AVURLAsset + AVAssetReader로 실제 디코딩/재생 가능 여부를 확인한다.
-        let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&interrupted.to_string_lossy()), false);
-        let asset_cls = AnyClass::get(c"AVURLAsset").expect("AVURLAsset class");
-        let asset: Retained<AnyObject> = unsafe { msg_send![asset_cls, URLAssetWithURL: &*url, options: std::ptr::null::<AnyObject>()] };
-        let playable: bool = unsafe { msg_send![&*asset, isPlayable] };
-        assert!(playable, "중단된 fMP4 파일이 AVURLAsset에서 isPlayable=true여야 한다");
+        let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&path.to_string_lossy()), false);
+        let url_asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
+        let asset: Retained<AVAsset> = Retained::into_super(url_asset);
+        assert!(unsafe { asset.isPlayable() }, "중단된 fMP4 파일이 AVURLAsset에서 isPlayable=true여야 한다");
 
         let media_video = unsafe { AVMediaTypeVideo }.expect("AVMediaTypeVideo");
-        let tracks: Retained<NSArray<AnyObject>> = unsafe { msg_send![&*asset, tracksWithMediaType: media_video] };
+        #[allow(deprecated)]
+        let tracks = unsafe { asset.tracksWithMediaType(media_video) };
         assert!(!tracks.is_empty(), "비디오 트랙이 열려야 한다");
         let track = tracks.firstObject().unwrap();
 
-        let reader_cls = AnyClass::get(c"AVAssetReader").expect("AVAssetReader class");
-        let mut err_obj: *mut NSError = std::ptr::null_mut();
-        let reader: Option<Retained<AnyObject>> = unsafe {
-            msg_send![reader_cls, assetReaderWithAsset: &*asset, error: &mut err_obj]
-        };
-        let reader = reader.expect("AVAssetReader 생성 성공");
-        let out_cls = AnyClass::get(c"AVAssetReaderTrackOutput").expect("AVAssetReaderTrackOutput class");
-        let output: Retained<AnyObject> = unsafe {
-            msg_send![out_cls, assetReaderTrackOutputWithTrack: &*track, outputSettings: &*attrs]
-        };
-        let _: () = unsafe { msg_send![&*reader, addOutput: &*output] };
-        let started: bool = unsafe { msg_send![&*reader, startReading] };
-        assert!(started, "AVAssetReader startReading 성공");
-        let sample: *mut CMSampleBuffer = unsafe { msg_send![&*output, copyNextSampleBuffer] };
-        assert!(!sample.is_null(), "중단된 녹화 파일에서 실제로 디코딩된 비디오 프레임을 1장 이상 읽을 수 있어야 한다");
-        unsafe {
-            let _: () = msg_send![&*reader, cancelReading];
-            pair.writer.cancelWriting();
-        }
+        let reader = unsafe { AVAssetReader::assetReaderWithAsset_error(&asset) }.expect("AVAssetReader 생성 성공");
+        let attrs = bgra_attrs();
+        let track_output = unsafe { AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(&track, Some(&attrs)) };
+        let output: Retained<AVAssetReaderOutput> = Retained::into_super(track_output);
+        unsafe { reader.addOutput(&output) };
+        assert!(unsafe { reader.startReading() }, "AVAssetReader startReading 성공");
+        let sample = unsafe { output.copyNextSampleBuffer() }.expect("중단된 녹화 파일에서 실제로 디코딩된 비디오 프레임을 1장 이상 읽을 수 있어야 한다");
+        assert!(unsafe { sample.is_valid() }, "디코딩된 CMSampleBuffer가 유효해야 한다");
+        unsafe { reader.cancelReading() };
 
         let _ = std::fs::remove_dir_all(&dir);
     }

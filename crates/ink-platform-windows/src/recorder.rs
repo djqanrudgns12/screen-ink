@@ -359,6 +359,14 @@ impl Drop for WinRecorder {
 
 // ───────────── 녹화 스레드 ─────────────
 
+fn classify_runtime_failure(frames_written: u64, err: &str) -> String {
+    if frames_written == 0 {
+        format!("{REC_ENCODER_FAILED}: {err}")
+    } else {
+        format!("recording failed after {frames_written} frames: {err}")
+    }
+}
+
 fn run(opts: RecStartOpts, stop: Arc<AtomicBool>, shared: Arc<Shared>, ready: Sender<Result<(), String>>) -> Result<RecStats, String> {
     let _ro = RoGuard::enter();
     let began = Instant::now();
@@ -384,7 +392,8 @@ fn run(opts: RecStartOpts, stop: Arc<AtomicBool>, shared: Arc<Shared>, ready: Se
         }
         let mut f = shared.failure.lock().unwrap_or_else(|e| e.into_inner());
         if f.is_none() && !stop.load(Ordering::SeqCst) {
-            *f = Some(format!("{REC_ENCODER_FAILED}: {e}"));
+            let frames_written = shared.frames.load(Ordering::Acquire);
+            *f = Some(classify_runtime_failure(frames_written, e));
         }
     }
     result
@@ -587,17 +596,10 @@ fn record(opts: &RecStartOpts, src: &Source, stop: &AtomicBool, shared: &Shared,
         }
         input.ok()
     });
-    let enc = if mic.is_some() {
-        match open(Tracks::VideoMic) {
-            Ok(enc) => enc,
-            Err(_) => {
-                mic = None;
-                open(Tracks::Video)?
-            }
-        }
-    } else {
-        open(Tracks::Video)?
-    };
+    let (enc, keep_mic) = open_encoder_tracks(mic.is_some(), open)?;
+    if !keep_mic {
+        mic = None;
+    }
     log::info!("encoder ready in {:.0} ms ({vw}x{vh} {}fps, {} kbps)", t.elapsed().as_secs_f64() * 1000.0, opts.fps, opts.bitrate / 1000);
     shared.width.store(vw, Ordering::Relaxed);
     shared.height.store(vh, Ordering::Relaxed);
@@ -628,7 +630,7 @@ fn record(opts: &RecStartOpts, src: &Source, stop: &AtomicBool, shared: &Shared,
         enc.write(&ring.tex[slot], ts, dur)?;
         *last = Some((slot, ts, Instant::now()));
         *frames += 1;
-        shared.frames.store(*frames, Ordering::Relaxed);
+        shared.frames.store(*frames, Ordering::Release);
         Ok(())
     };
 
@@ -1057,21 +1059,51 @@ fn video_type(subtype: &GUID, w: u32, h: u32, fps: u32) -> windows::core::Result
     }
 }
 
+#[cfg(test)]
 fn open_sink_writer_with<T>(
+    mut try_open: impl FnMut(&GUID, bool) -> Result<T, String>,
+) -> Result<(T, bool), String> {
+    open_sink_writer_with_cleanup(|| {}, &mut try_open)
+}
+
+fn open_sink_writer_with_cleanup<T>(
+    mut cleanup: impl FnMut(),
     mut try_open: impl FnMut(&GUID, bool) -> Result<T, String>,
 ) -> Result<(T, bool), String> {
     match try_open(&MFTranscodeContainerType_FMPEG4, true) {
         Ok(w) => Ok((w, true)),
         Err(err) => {
-            log::warn!("fragmented MP4 sink writer failed ({err}), falling back to standard MPEG4");
+            log::warn!("fragmented MP4 sink writer setup failed ({err}), falling back to standard MPEG4");
+            cleanup();
             let w = try_open(&MFTranscodeContainerType_MPEG4, false)?;
             Ok((w, false))
         }
     }
 }
 
+fn open_encoder_tracks<T>(
+    has_mic: bool,
+    mut try_open: impl FnMut(Tracks) -> Result<T, String>,
+) -> Result<(T, bool), String> {
+    if has_mic {
+        match try_open(Tracks::VideoMic) {
+            Ok(enc) => Ok((enc, true)),
+            Err(err) => {
+                log::warn!("video+mic encoder setup failed across containers ({err}), falling back to video only");
+                let enc = try_open(Tracks::Video)?;
+                Ok((enc, false))
+            }
+        }
+    } else {
+        let enc = try_open(Tracks::Video)?;
+        Ok((enc, false))
+    }
+}
+
 impl Encoder {
-    /// 한 파일의 모든 스트림을 등록한 뒤 쓰기를 시작한다.
+    /// 한 파일의 모든 스트림을 등록하고 `BeginWriting`까지 끝낸 뒤 돌려준다.
+    /// `FMPEG4`가 `Create`/`AddStream`/`SetInputMediaType`/`AAC`/`BeginWriting` 중 어디에서 실패하든
+    /// 같은 트랙 구성 그대로 임시 파일을 비운 뒤 일반 `MPEG4` 컨테이너로 다시 시도한다.
     fn open(gpu: &Gpu, path: &Path, w: u32, h: u32, fps: u32, bitrate: u32, tracks: Tracks) -> Result<Encoder, String> {
         ensure_mf()?;
         // SAFETY: MF 객체를 만들고 값만 넣는다. 장치 관리자는 인코더 수명 동안 쥔다.
@@ -1082,39 +1114,49 @@ impl Encoder {
             let mgr = mgr.ok_or("device manager missing")?;
             mgr.ResetDevice(&gpu.device, token).map_err(hr("ResetDevice"))?;
             let url = HSTRING::from(path.as_os_str());
-            let (writer, _fragmented) = open_sink_writer_with(|container, fragmented| {
-                let mut attrs = None;
-                MFCreateAttributes(&mut attrs, if fragmented { 5 } else { 4 }).map_err(hr("attributes"))?;
-                let attrs = attrs.ok_or("attributes missing")?;
-                attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1).map_err(hr("hw transforms"))?;
-                attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, container).map_err(hr("container"))?;
-                attrs.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, &mgr).map_err(hr("d3d manager"))?;
-                if fragmented {
-                    // 2초마다 조각(moof)을 기록해 비정상 종료 뒤에도 다음 실행에서 재생·복구할 수 있게 한다.
-                    let _ = attrs.SetUINT64(&MF_MPEG4SINK_MIN_FRAGMENT_DURATION, 20_000_000);
-                }
-                MFCreateSinkWriterFromURL(&url, None, &attrs).map_err(hr("MFCreateSinkWriterFromURL"))
-            })?;
-            let out_t = video_type(&MFVideoFormat_H264, w, h, fps).map_err(hr("output type"))?;
-            out_t.SetUINT32(&MF_MT_AVG_BITRATE, bitrate).map_err(hr("bitrate"))?;
-            let _ = out_t.SetUINT32(&MF_MT_MPEG2_PROFILE, H264_PROFILE_MAIN);
-            let stream = writer.AddStream(&out_t).map_err(hr("AddStream"))?;
-            let in_t = video_type(&MFVideoFormat_RGB32, w, h, fps).map_err(hr("input type"))?;
-            // 양수 보폭 = 위에서 아래
-            in_t.SetUINT32(&MF_MT_DEFAULT_STRIDE, w * 4).map_err(hr("stride"))?;
-            // 인코더 설정(속도 조절·평균·최대·키 장면 간격 2초) — 인코더가 모르면 무시된다
-            let mut params = None;
-            MFCreateAttributes(&mut params, 4).map_err(hr("params"))?;
-            let params = params.ok_or("params missing")?;
-            let _ = params.SetUINT32(&CODECAPI_AVEncCommonRateControlMode, RATE_CONTROL_PEAK_CONSTRAINED_VBR);
-            let _ = params.SetUINT32(&CODECAPI_AVEncCommonMeanBitRate, bitrate);
-            let _ = params.SetUINT32(&CODECAPI_AVEncCommonMaxBitRate, bitrate.saturating_mul(2));
-            let _ = params.SetUINT32(&CODECAPI_AVEncMPVGOPSize, fps * 2);
-            writer.SetInputMediaType(stream, &in_t, &params).map_err(hr("SetInputMediaType"))?;
-            let audio_stream = if tracks == Tracks::VideoMic { Some(microphone::add_stream(&writer).map_err(hr("AAC"))?) } else { None };
-            if tracks != Tracks::Warm {
-                writer.BeginWriting().map_err(hr("BeginWriting"))?;
-            }
+            let ((writer, stream, audio_stream), _fragmented) = open_sink_writer_with_cleanup(
+                || {
+                    let _ = std::fs::remove_file(path);
+                },
+                |container, fragmented| {
+                    let mut attrs = None;
+                    MFCreateAttributes(&mut attrs, if fragmented { 5 } else { 4 }).map_err(hr("attributes"))?;
+                    let attrs = attrs.ok_or("attributes missing")?;
+                    attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1).map_err(hr("hw transforms"))?;
+                    attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, container).map_err(hr("container"))?;
+                    attrs.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, &mgr).map_err(hr("d3d manager"))?;
+                    if fragmented {
+                        // 조각의 최소 길이(2초)를 지정해 비정상 종료 뒤에도 마지막으로 기록된 조각까지 다음 실행에 복구·재생할 수 있게 한다(실제 기록 시점은 키 프레임 간격·버퍼에 따라 달라질 수 있다).
+                        let _ = attrs.SetUINT64(&MF_MPEG4SINK_MIN_FRAGMENT_DURATION, 20_000_000);
+                    }
+                    let writer = MFCreateSinkWriterFromURL(&url, None, &attrs).map_err(hr("MFCreateSinkWriterFromURL"))?;
+                    let out_t = video_type(&MFVideoFormat_H264, w, h, fps).map_err(hr("output type"))?;
+                    out_t.SetUINT32(&MF_MT_AVG_BITRATE, bitrate).map_err(hr("bitrate"))?;
+                    let _ = out_t.SetUINT32(&MF_MT_MPEG2_PROFILE, H264_PROFILE_MAIN);
+                    let stream = writer.AddStream(&out_t).map_err(hr("AddStream"))?;
+                    let in_t = video_type(&MFVideoFormat_RGB32, w, h, fps).map_err(hr("input type"))?;
+                    // 양수 보폭 = 위에서 아래
+                    in_t.SetUINT32(&MF_MT_DEFAULT_STRIDE, w * 4).map_err(hr("stride"))?;
+                    // 인코더 설정(속도 조절·평균·최대·키 장면 간격 2초) — 인코더가 모르면 무시된다
+                    let mut params = None;
+                    MFCreateAttributes(&mut params, 4).map_err(hr("params"))?;
+                    let params = params.ok_or("params missing")?;
+                    let _ = params.SetUINT32(&CODECAPI_AVEncCommonRateControlMode, RATE_CONTROL_PEAK_CONSTRAINED_VBR);
+                    let _ = params.SetUINT32(&CODECAPI_AVEncCommonMeanBitRate, bitrate);
+                    let _ = params.SetUINT32(&CODECAPI_AVEncCommonMaxBitRate, bitrate.saturating_mul(2));
+                    let _ = params.SetUINT32(&CODECAPI_AVEncMPVGOPSize, fps * 2);
+                    writer.SetInputMediaType(stream, &in_t, &params).map_err(hr("SetInputMediaType"))?;
+                    let audio_stream = if tracks == Tracks::VideoMic {
+                        Some(microphone::add_stream(&writer).map_err(hr("AAC"))?)
+                    } else {
+                        None
+                    };
+                    if tracks != Tracks::Warm {
+                        writer.BeginWriting().map_err(hr("BeginWriting"))?;
+                    }
+                    Ok((writer, stream, audio_stream))
+                },
+            )?;
             Ok(Encoder { writer, stream, audio_stream, _manager: mgr })
         }
     }
@@ -1599,6 +1641,19 @@ mod tests {
     }
 
     #[test]
+    fn 녹화_실패_분류는_0프레임만_시작_오류로_표시하고_기록된_임시_파일을_보존한다() {
+        assert!(classify_runtime_failure(0, "WriteSample").starts_with(REC_ENCODER_FAILED));
+        assert!(!classify_runtime_failure(15, "WriteSample").starts_with(REC_ENCODER_FAILED));
+
+        let fixture = tempfile::tempdir().unwrap();
+        let temp = fixture.path().join("rec-900.mp4");
+        std::fs::write(&temp, b"partial-fmp4-data").unwrap();
+        let leftovers = scan_leftovers(fixture.path(), None);
+        assert_eq!(leftovers.len(), 1);
+        assert_eq!(PathBuf::from(&leftovers[0].path), temp);
+    }
+
+    #[test]
     fn 싱크_라이터는_fmp4_컨테이너를_우선_시도하고_실패시_일반_mp4로_폴백한다() {
         let mut tried = Vec::new();
         let (res, frag) = open_sink_writer_with(|guid, fragmented| {
@@ -1632,28 +1687,162 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "실제 Windows 화면·GPU 세션 필요"]
-    fn 강제_종료로_finalize_없이_중단된_fmp4도_실제_디코딩으로_재생할_수_있다() {
-        let gpu = gpu::shared().expect("d3d11");
-        let (w, h, fps) = (640u32, 360u32, 30u32);
-        let bitrate = recording::bitrate(w, h, fps);
-        let pixels: Vec<Vec<u8>> = (0..RING as u32).map(|n| synth(w, h, n)).collect();
-        let ring = Ring::with_pixels(&gpu, w, h, &pixels).expect("ring");
-        let path = out_dir().join("synth-interrupted-fmp4.mp4");
-        let _ = std::fs::remove_file(&path);
-
-        let enc = Encoder::open(&gpu, &path, w, h, fps, bitrate, Tracks::Video).expect("encoder");
-        let dur = 10_000_000 / fps as i64;
-        // 3초 분량 기록 후 finalize()를 호출하지 않고 해제(강제 종료 시뮬레이션)
-        for n in 0..(3 * fps) as usize {
-            enc.write(&ring.tex[n % RING], n as i64 * dur, dur).expect("write");
+    fn fmp4_초기화_중간_실패시_같은_트랙으로_일반_mp4를_재시도한_뒤에만_마이크를_내린다() {
+        for fail_step in ["AddStream", "AAC", "BeginWriting"] {
+            let mut log = Vec::new();
+            let mut cleanups = 0usize;
+            let ((chosen, frag, tracks), keep_mic) = open_encoder_tracks(true, |tracks| {
+                open_sink_writer_with_cleanup(
+                    || cleanups += 1,
+                    |guid, fragmented| {
+                        log.push((*guid, fragmented, tracks == Tracks::VideoMic));
+                        if fragmented {
+                            Err(format!("{fail_step} failed"))
+                        } else {
+                            Ok((fail_step, fragmented, tracks))
+                        }
+                    },
+                )
+                .map(|((tag, frag, tr), _)| (tag, frag, tr))
+            })
+            .unwrap();
+            assert_eq!(chosen, fail_step);
+            assert!(!frag);
+            assert!(tracks == Tracks::VideoMic);
+            assert!(keep_mic, "{fail_step} 실패 후에도 일반 MP4에서는 마이크를 유지해야 한다");
+            assert_eq!(cleanups, 1, "{fail_step} 실패 뒤 일반 MP4 재시도 전에 잔여 파일을 정리해야 한다");
+            assert_eq!(
+                log,
+                vec![
+                    (MFTranscodeContainerType_FMPEG4, true, true),
+                    (MFTranscodeContainerType_MPEG4, false, true),
+                ]
+            );
         }
-        drop(enc);
+
+        // 두 컨테이너 모두 AAC에서 실패하면 그제야 영상 전용으로 폴백
+        let mut log2 = Vec::new();
+        let ((_tag, frag2, tracks2), keep_mic2) = open_encoder_tracks(true, |tracks| {
+            open_sink_writer_with(|guid, fragmented| {
+                log2.push((*guid, fragmented, tracks == Tracks::VideoMic));
+                if tracks == Tracks::VideoMic {
+                    Err("AAC unsupported".into())
+                } else {
+                    Ok(("video-only", fragmented, tracks))
+                }
+            })
+            .map(|((t, f, tr), _)| (t, f, tr))
+        })
+        .unwrap();
+        assert!(frag2);
+        assert!(tracks2 == Tracks::Video);
+        assert!(!keep_mic2);
+        assert_eq!(
+            log2,
+            vec![
+                (MFTranscodeContainerType_FMPEG4, true, true),
+                (MFTranscodeContainerType_MPEG4, false, true),
+                (MFTranscodeContainerType_FMPEG4, true, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn 강제_종료로_finalize_없이_중단된_fmp4도_실제_디코딩으로_재생할_수_있다() {
+        use std::io::{BufRead, BufReader, Write};
+
+        let (w, h, fps) = (320u32, 180u32, 30u32);
+        let bitrate = recording::bitrate(w, h, fps);
+
+        if let Ok(child_path_str) = std::env::var("SHOOKSHOK_WIN_FRAG_CHILD") {
+            let _ro = RoGuard::enter();
+            let gpu = gpu::test_shared().expect("d3d11 or warp");
+            let pixels: Vec<Vec<u8>> = (0..RING as u32).map(|n| synth(w, h, n)).collect();
+            let ring = Ring::with_pixels(&gpu, w, h, &pixels).expect("ring");
+            let child_path = PathBuf::from(child_path_str);
+
+            let enc = Encoder::open(&gpu, &child_path, w, h, fps, bitrate, Tracks::Video).expect("encoder");
+            let dur = 10_000_000 / fps as i64;
+            let mut fragment_flushed = false;
+            // 최소 조각 길이(2초) + 키 프레임 간격(2초)을 넘어 moov+moof가 디스크에 기록될 때까지 최대 6초 기록
+            for n in 0..(6 * fps) as usize {
+                enc.write(&ring.tex[n % RING], n as i64 * dur, dur).expect("write");
+                if n >= (2 * fps) as usize && n % 15 == 0 {
+                    let kinds = mp4_kinds(&child_path);
+                    if kinds.iter().any(|k| k == b"moov") && kinds.iter().any(|k| k == b"moof") {
+                        fragment_flushed = true;
+                        break;
+                    }
+                }
+            }
+            if !fragment_flushed {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < deadline {
+                    let kinds = mp4_kinds(&child_path);
+                    if kinds.iter().any(|k| k == b"moov") && kinds.iter().any(|k| k == b"moof") {
+                        fragment_flushed = true;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+            assert!(fragment_flushed, "fMP4 조각 기록으로 Finalize 전에도 moov+moof가 디스크에 기록되어야 한다");
+            // Finalize / Drop 없이 인코더를 쥔 채 부모의 TerminateProcess를 기다린다.
+            std::mem::forget(enc);
+            println!("READY");
+            let _ = std::io::stdout().flush();
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rec-2001.mp4");
+        let exe = std::env::current_exe().expect("current_exe");
+        let mut child = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "recorder::tests::강제_종료로_finalize_없이_중단된_fmp4도_실제_디코딩으로_재생할_수_있다",
+                "--nocapture",
+            ])
+            .env("SHOOKSHOK_WIN_FRAG_CHILD", &path)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn child");
+
+        let stdout = child.stdout.take().expect("child stdout");
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if line.trim() == "READY" {
+                    let _ = tx.send(());
+                    break;
+                }
+                line.clear();
+            }
+        });
+        let ready = rx.recv_timeout(Duration::from_secs(20));
+        if ready.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("자식 프로세스가 20초 안에 조각 기록 준비(READY)를 알리지 못했습니다");
+        }
+        // 실제 프로세스 강제 종료(TerminateProcess)
+        child.kill().expect("TerminateProcess child");
+        let _ = child.wait();
+
+        let leftovers = scan_leftovers(dir.path(), None);
+        assert_eq!(leftovers.len(), 1, "강제 종료된 녹화 파일이 복구 대상으로 잡혀야 한다");
+        assert!(leftovers[0].playable, "강제 종료된 fMP4 파일이 재생 가능으로 판정되어야 한다");
 
         let kinds = mp4_kinds(&path);
         assert!(kinds.iter().any(|k| k == b"moof"), "fMP4 조각(moof)이 있어야 한다: {kinds:?}");
         assert!(recording::mp4_playable(&kinds), "finalize 없는 파일도 moov가 있어 재생 가능해야 한다: {kinds:?}");
 
+        let _ro = RoGuard::enter();
+        ensure_mf().expect("Media Foundation");
         unsafe {
             let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).expect("source reader");
             let rgb = video_type(&MFVideoFormat_RGB32, w, h, fps).expect("rgb32");

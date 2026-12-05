@@ -1259,6 +1259,7 @@ pub struct RecBook {
     pub audio_inputs_delay: std::time::Duration,
     pub start_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     pub stop_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
+    pub reset_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     /// 비정상 상태 경합 카운터: `!active`에서 `stop()` 호출 / `active`에서 `start()` 호출
     pub empty_handle_stops: usize,
     pub duplicate_starts: usize,
@@ -1311,6 +1312,7 @@ impl Default for RecBook {
             audio_inputs_delay: std::time::Duration::ZERO,
             start_gate: None,
             stop_gate: None,
+            reset_gate: None,
             empty_handle_stops: 0,
             duplicate_starts: 0,
             resets: 0,
@@ -1447,6 +1449,8 @@ impl ink_app::Recorder for FakeRecorder {
     }
 
     fn reset_preserving_temp(&mut self) {
+        let gate = self.0.lock().unwrap_or_else(|e| e.into_inner()).reset_gate.clone();
+        wait_rec_gate(gate, std::time::Duration::ZERO);
         let mut b = self.0.lock().unwrap_or_else(|e| e.into_inner());
         b.active = false;
         b.failure = None;

@@ -1865,6 +1865,7 @@ fn 녹화_워커_패닉시_세션을_정리하고_임시파일을_보존하며_�
         assert!(waiter.wait_timeout(Duration::from_secs(3)), "패닉으로 워커가 종료되어도 대기자가 깨어나야 한다");
         assert!(s.poll_record_worker(), "단절 시 세션을 정리해야 한다");
         assert_eq!(s.state().recording.phase, RecPhase::Idle);
+        wait_record_async_idle(&mut s);
         assert!(!s.has_pending_record_work());
         assert!(!s.has_ready_async_work());
         {
@@ -2187,4 +2188,227 @@ fn 같은_틱에서_시작_완료와_즉시_실패가_겹치면_오래된_시작
     );
     wait_record_async_idle(&mut s2);
     assert_eq!(s2.state().recording.phase, RecPhase::Idle);
+}
+
+#[test]
+fn 종료_시작_후_완료_판정_전후_새_녹화와_복구_요청은_차단되고_보류_시만_재허용된다() {
+    use ink_domain::recording::RecPhase;
+    use ink_platform_fake::FAKE_TEMP_DIR;
+
+    let w = FakeWorld::new();
+    let layout = w.screen.0.lock().unwrap().layout.clone();
+    w.recorder.0.lock().unwrap().leftovers.push(Leftover {
+        path: format!("{FAKE_TEMP_DIR}/rec-leftover-shutdown.mp4"),
+        bytes: 4096,
+        playable: true,
+    });
+    let mut s = service(&w);
+    s.set_record_async(true);
+    s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+    // 유휴 상태에서 종료 시작 (Completed 판정 직후 ~ complete_shutdown() 직전 구간 포함)
+    assert!(s.begin_shutdown().is_none());
+
+    s.start_recording(RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) }, &layout);
+    assert_eq!(s.state().recording.phase, RecPhase::Idle, "종료 중 start_recording은 차단되어야 한다");
+    assert!(!s.has_pending_record_work());
+    assert_eq!(w.recorder.0.lock().unwrap().started.len(), 0);
+
+    s.toggle_record();
+    assert_eq!(s.mode(), Mode::Idle, "종료 중 toggle_record는 차단되어야 한다");
+
+    assert_eq!(s.on_hotkey("record"), HotkeyOutcome::Ignored, "종료 중 녹화 단축키는 무시되어야 한다");
+    assert_eq!(s.mode(), Mode::Idle);
+
+    s.start_capture(CaptureKind::Record);
+    assert_eq!(s.mode(), Mode::Idle, "종료 중 start_capture(Record)는 차단되어야 한다");
+
+    s.recover_leftovers(true);
+    assert!(!s.has_pending_record_work(), "종료 중 남은 녹화 복구 요청은 차단되어야 한다");
+    assert_eq!(w.recorder.0.lock().unwrap().kept.len(), 0);
+
+    // 종료가 보류되어 cancel_shutdown()이 호출된 뒤에는 다시 녹화·복구가 허용된다
+    s.cancel_shutdown();
+    s.start_recording(RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) }, &layout);
+    wait_record_async_idle(&mut s);
+    assert_eq!(s.state().recording.phase, RecPhase::Recording);
+    s.stop_recording();
+    wait_record_async_idle(&mut s);
+    assert_eq!(s.state().recording.phase, RecPhase::Idle);
+    assert_eq!(w.recorder.0.lock().unwrap().kept.len(), 1);
+}
+
+#[test]
+fn stop_패닉_직후_단절_미수거_상태에서_recover_leftovers를_호출해도_finalizing에_고착되지_않는다() {
+    use ink_domain::recording::RecPhase;
+    use ink_platform_fake::FAKE_TEMP_DIR;
+    use std::time::Duration;
+
+    let w = FakeWorld::new();
+    let layout = w.screen.0.lock().unwrap().layout.clone();
+    let leftover_path = format!("{FAKE_TEMP_DIR}/rec-prev-unfinished.mp4");
+    {
+        let mut b = w.recorder.0.lock().unwrap();
+        b.temp_files.insert(leftover_path.clone(), 2048);
+        b.leftovers.push(Leftover { path: leftover_path.clone(), bytes: 2048, playable: true });
+    }
+    let mut s = service(&w);
+    s.set_record_async(true);
+    s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+    // 1) 녹화 시작 -> Recording 진입
+    s.start_recording(RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) }, &layout);
+    wait_record_async_idle(&mut s);
+    assert_eq!(s.state().recording.phase, RecPhase::Recording);
+    let session_temp = s.active_recording_temp_path().expect("진행 중 임시 경로가 있어야 한다");
+    let session_temp_str = session_temp.to_string_lossy().into_owned();
+
+    // 2) stop 중 패닉을 일으킨 뒤 record_waiter()로 워커 종료만 기다리고 poll_record_worker()는 호출하지 않는다.
+    w.recorder.0.lock().unwrap().panic_on_stop = true;
+    s.stop_recording();
+    assert_eq!(s.state().recording.phase, RecPhase::Finalizing);
+    assert!(s.record_waiter().expect("StopAndKeep 대기 핸들").wait_timeout(Duration::from_secs(3)));
+    w.recorder.0.lock().unwrap().panic_on_stop = false;
+
+    // 3) 단절 미수거 상태에서 곧바로 남은 녹화 복구를 요청해 SendError 분기를 탄다.
+    s.recover_leftovers(true);
+    wait_record_async_idle(&mut s);
+
+    assert_eq!(s.state().recording.phase, RecPhase::Idle, "이전 StopAndKeep 세션의 Finalizing이 해제되어야 한다");
+    assert!(!s.recording_busy());
+    assert!(!s.has_pending_record_work());
+    assert!(!s.has_ready_async_work());
+    assert!(
+        w.recorder.0.lock().unwrap().temp_files.contains_key(&session_temp_str),
+        "패닉으로 중단된 이전 녹화 임시 파일은 다음 실행 복구를 위해 보존되어야 한다"
+    );
+
+    // 4) 이후 새 녹화 시작 및 사용자 종료가 막히지 않고 정상 완료된다.
+    s.start_recording(RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) }, &layout);
+    wait_record_async_idle(&mut s);
+    assert_eq!(s.state().recording.phase, RecPhase::Recording);
+    assert!(s.begin_shutdown().is_some());
+    while s.has_pending_record_work() || s.has_ready_record_work() {
+        s.poll_record_worker();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    s.complete_shutdown();
+    assert_eq!(s.state().recording.phase, RecPhase::Idle);
+}
+
+#[test]
+fn 수신_단절_복구_시_어댑터_초기화_완료까지_record_waiter가_추적한다() {
+    use ink_domain::recording::RecPhase;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
+
+    let w = FakeWorld::new();
+    let layout = w.screen.0.lock().unwrap().layout.clone();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    w.recorder.0.lock().unwrap().reset_gate = Some(gate.clone());
+
+    let factory_calls = Arc::new(AtomicUsize::new(0));
+    let factory_calls_c = factory_calls.clone();
+    let rec_book = w.recorder.clone();
+
+    let mut s = service(&w);
+    s.set_recorder_factory(move || {
+        factory_calls_c.fetch_add(1, Ordering::SeqCst);
+        Box::new(rec_book.clone())
+    });
+    s.set_record_async(true);
+    s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+    // 녹화 중 StopAndKeep 패닉
+    s.start_recording(RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) }, &layout);
+    wait_record_async_idle(&mut s);
+    w.recorder.0.lock().unwrap().panic_on_stop = true;
+    s.stop_recording();
+    assert!(s.record_waiter().expect("StopAndKeep 대기 핸들").wait_timeout(Duration::from_secs(3)));
+    w.recorder.0.lock().unwrap().panic_on_stop = false;
+
+    // 수신 단절 수거 -> 새 워커에서 어댑터 초기화(reset_preserving_temp + factory)가 시작되지만 gate로 대기 중
+    assert!(s.poll_record_worker(), "수신 단절 복구 효과가 반환되어야 한다");
+    assert_eq!(s.state().recording.phase, RecPhase::Idle);
+    assert!(s.has_pending_record_work(), "어댑터 초기화 완료 전에는 pending_jobs가 남아야 한다");
+    let reset_waiter = s.record_waiter().expect("어댑터 초기화 완료까지 RecordWaiter가 추적되어야 한다");
+
+    // 초기화가 끝나기 전에는 종료 대기 핸들이 완료되지 않아야 한다
+    let shutdown_waiter = s.begin_shutdown().expect("어댑터 초기화 중에는 종료 대기가 필요하다");
+    assert!(!shutdown_waiter.wait_timeout(Duration::from_millis(60)), "어댑터 초기화 완료 전에 종료 완료가 되면 안 된다");
+
+    // gate 해제 후 초기화와 팩토리 교체가 완료된다
+    {
+        let (lock, cv) = &*gate;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    assert!(reset_waiter.wait_timeout(Duration::from_secs(3)));
+    assert!(shutdown_waiter.wait_timeout(Duration::from_secs(3)));
+    wait_record_async_idle(&mut s);
+    s.complete_shutdown();
+
+    assert_eq!(w.recorder.0.lock().unwrap().resets, 1);
+    assert_eq!(factory_calls.load(Ordering::SeqCst), 1);
+    assert!(s.record_waiter().is_none());
+    assert!(!s.has_pending_record_work());
+}
+
+#[test]
+fn 녹화_도중_프레임이_기록된_뒤_오류가_나도_임시_파일을_삭제하지_않고_복구_대상으로_보존한다() {
+    use ink_domain::recording::RecPhase;
+    use std::time::Duration;
+
+    let w = FakeWorld::new();
+    let layout = w.screen.0.lock().unwrap().layout.clone();
+    let mut s = service(&w);
+    s.set_record_async(true);
+    s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    wait_record_async_idle(&mut s);
+    assert_eq!(s.state().recording.phase, RecPhase::Recording);
+    let temp_key = s.active_recording_temp_path().unwrap().to_string_lossy().into_owned();
+
+    // 이미 프레임을 쓰고 디스크에 조각이 기록된 상태
+    {
+        let mut b = w.recorder.0.lock().unwrap();
+        b.elapsed_ms = 2_000;
+        b.bytes = 65_536;
+        b.temp_files.insert(temp_key.clone(), 65_536);
+        b.failure = Some(format!("{}: WriteSample failed", ink_app::REC_ENCODER_FAILED));
+        b.fail_stop = Some("writer failed mid-recording".into());
+    }
+    let t0 = s.clock_ms();
+    s.tick_at(t0 + 250);
+    wait_record_async_idle(&mut s);
+
+    assert_eq!(s.state().recording.phase, RecPhase::Idle);
+    assert_eq!(s.mode(), Mode::Idle);
+    {
+        let b = w.recorder.0.lock().unwrap();
+        assert_eq!(b.aborted, 0, "이미 기록된 녹화 조각에 abort를 호출하면 안 된다");
+        assert!(!b.deleted.contains(&temp_key), "기록된 임시 파일을 삭제하면 안 된다");
+        assert!(b.temp_files.contains_key(&temp_key), "임시 파일이 보존되어야 한다");
+    }
+    let last = w.last_island().expect("마무리 실패 안내 섬이 떠야 한다");
+    assert_eq!(last.kind, IslandKind::Problem);
+    assert_eq!(last.text, "녹화를 마무리하지 못했어요");
+    assert!(last.detail.as_deref().unwrap_or("").contains("다음에 켤 때 다시 저장해요"));
+
+    // 대조: 0프레임/0바이트에서의 REC_ENCODER_FAILED는 기존대로 abort 처리
+    let w2 = FakeWorld::new();
+    let mut s2 = service(&w2);
+    s2.set_record_async(true);
+    s2.update_setting("record.firstHintDone", &serde_json::json!(true));
+    s2.start_recording(RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) }, &layout);
+    wait_record_async_idle(&mut s2);
+    w2.recorder.0.lock().unwrap().failure = Some(format!("{}: init", ink_app::REC_ENCODER_FAILED));
+    let t1 = s2.clock_ms();
+    s2.tick_at(t1 + 250);
+    assert!(s2.record_waiter().unwrap().wait_timeout(Duration::from_secs(3)));
+    wait_record_async_idle(&mut s2);
+    assert_eq!(w2.recorder.0.lock().unwrap().aborted, 1);
 }

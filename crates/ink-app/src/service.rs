@@ -646,7 +646,7 @@ pub struct InkService {
     pub(crate) notices: Vec<StartupNotice>,
     pub(crate) topmost: crate::topmost::TopmostState,
     // ── 모드·캡처(단계 2) ──
-    shutting_down: bool,
+    pub(crate) shutting_down: bool,
     tick_wake: Option<std::sync::mpsc::SyncSender<()>>,
     pub(crate) epoch: Instant,
     pub(crate) mode: Mode,
@@ -2636,6 +2636,9 @@ impl InkService {
 
     /// `pressed` = 어댑터가 키를 받은 순간(진입 계측 M1의 시작점).
     pub fn on_hotkey_at(&mut self, slot: &str, pressed: Instant) -> HotkeyOutcome {
+        if self.shutting_down {
+            return HotkeyOutcome::Ignored;
+        }
         // 지연 취소(Esc) 전용 임시 칸은 게이트(단축키 정지·녹화·미등록)보다 먼저 처리해 전역 Esc 잠김을 막는다(CAP-01/NEW-04).
         if slot == DELAY_CANCEL_SLOT {
             if self.cap.scroll.is_some() {
@@ -2780,6 +2783,9 @@ impl InkService {
     }
 
     pub(crate) fn start_capture_with_detail(&mut self, kind: CaptureKind, source: &'static str, allow_transient: bool) {
+        if self.shutting_down {
+            return;
+        }
         // 확대·판서 중이면 정리한 뒤 찍는다(확대 화면이 찍히거나 판서 오버레이가 남지 않게)
         if !self.prepare_zoom_for_capture() {
             return;
@@ -2791,6 +2797,9 @@ impl InkService {
 
     /// 캡처 먼저 → 표시 나중(R-CAP-1). 창 목록과 이미지는 같은 순간(08 §4.1-2): 창 목록(가벼움)을 바로 앞에서 찍는다.
     fn begin_capture_with_detail(&mut self, kind: CaptureKind, pressed: Instant, telemetry_source: &'static str, allow_transient: bool) {
+        if self.shutting_down {
+            return;
+        }
         self.cancel_delay_quiet();
         if self.ports.probe.secure_desktop() {
             if !self.secure_notified {
