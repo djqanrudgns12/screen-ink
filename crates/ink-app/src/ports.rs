@@ -1047,6 +1047,8 @@ pub trait Recorder: Send {
     fn stop(&mut self) -> Result<RecStats, String>;
     /// 버리기 — 인코더를 멈추고 임시 파일을 지운다.
     fn abort(&mut self);
+    /// 워커 패닉 뒤 임시 파일을 디스크에 보존한 채 내부 활성 세션·스트림·스레드 상태만 초기화한다.
+    fn reset_preserving_temp(&mut self) {}
     /// 녹화가 스스로 멈춘 이유(창 닫힘 `REC_WINDOW_CLOSED`·장치 오류). 한 번만 돌려준다.
     fn take_failure(&mut self) -> Option<String> {
         None

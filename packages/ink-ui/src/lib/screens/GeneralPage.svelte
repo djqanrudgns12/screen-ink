@@ -322,7 +322,9 @@
             <span>
               {checkup.allOk
                 ? t('general.checkup.summaryAllOk')
-                : t('general.checkup.summaryIssues', { n: checkup.issueCount })}
+                : checkup.issueCount > 0
+                  ? t('general.checkup.summaryIssues', { n: checkup.issueCount })
+                  : t('general.checkup.summaryChecking')}
             </span>
           </span>
         {/snippet}
@@ -469,23 +471,33 @@
               ? t('general.checkup.micOk')
               : micItem.status === 'ask'
                 ? t('general.checkup.micAsk')
-                : t('general.checkup.micOff')}
+                : micItem.status === 'checking'
+                  ? t('general.checkup.micChecking')
+                  : t('general.checkup.micOff')}
           >
             <div class="ink-inline-actions">
               <span class="ink-status-pill" data-tone={micItem.status === 'ok' ? 'ok' : 'attn'}>
                 <span class="ink-status-pill-dot" aria-hidden="true"></span>
-                <span>{micItem.status === 'ok' ? t('general.checkup.badgeOk') : t('general.checkup.badgeAttn')}</span>
+                <span>
+                  {micItem.status === 'ok'
+                    ? t('general.checkup.badgeOk')
+                    : micItem.status === 'checking'
+                      ? t('general.checkup.badgeChecking')
+                      : t('general.checkup.badgeAttn')}
+                </span>
               </span>
-              <button
-                type="button"
-                class="ink-btn is-sm ink-focus"
-                onclick={() => {
-                  void runAction('perm.microphone');
-                  watchMicPermission();
-                }}
-              >
-                {micItem.status === 'ask' ? t('general.checkup.micRequestBtn') : t('general.checkup.openBtn')}
-              </button>
+              {#if micItem.status !== 'checking'}
+                <button
+                  type="button"
+                  class="ink-btn is-sm ink-focus"
+                  onclick={() => {
+                    void runAction('perm.microphone');
+                    watchMicPermission();
+                  }}
+                >
+                  {micItem.status === 'ask' ? t('general.checkup.micRequestBtn') : t('general.checkup.openBtn')}
+                </button>
+              {/if}
             </div>
           </Row>
         {/if}

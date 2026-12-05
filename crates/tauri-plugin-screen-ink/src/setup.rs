@@ -660,35 +660,47 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     // 녹화(단계 6.3): 임시 파일은 %TEMP%의 shookshok 폴더, 저장 폴더가 비면 사진 폴더의 shookshok
     #[cfg(windows)]
     {
+        let temp = std::env::temp_dir().join(APP_DIR);
         let pictures = app.path().picture_dir().unwrap_or_else(|_| std::env::temp_dir()).join(APP_DIR);
-        service.set_recorder(Box::new(ink_platform_windows::recorder::WinRecorder::new(std::env::temp_dir().join(APP_DIR), pictures)));
+        let make = move || -> Box<dyn ink_app::Recorder> {
+            Box::new(ink_platform_windows::recorder::WinRecorder::new(temp.clone(), pictures.clone()))
+        };
+        service.set_recorder(make());
+        service.set_recorder_factory(make);
     }
     // 맥 녹화(M15): SCStream → AVAssetWriter(H.264 + AAC). 임시 폴더 = $TMPDIR/Shookshok, 기본 저장 = 사진/Shookshok
     #[cfg(target_os = "macos")]
     {
+        let temp = std::env::temp_dir().join(APP_DIR);
         let pictures = app.path().picture_dir().unwrap_or_else(|_| std::env::temp_dir()).join(APP_DIR);
         let h = app.clone();
         let rect_queue = std::sync::Arc::new(TrackedWindowRectQueue::default());
-        let rec = ink_platform_macos::recorder::MacRecorder::new(std::env::temp_dir().join(APP_DIR), pictures).with_window_rect_callback(move |rect| {
-            // 녹화 시작은 메인 스레드에서 서비스 잠금을 쥔 채 처음 자리를 알린다. `run_on_main_thread`는 메인 스레드에서
-            // 부르면 그 자리에서 실행되어 같은 잠금을 다시 잡고 앱 전체가 멈췄다(2026-11-28 맥 창 녹화 실기).
-            // 최신 값 한 칸 + 대기 표시로 병합해 지연 작업을 한 번에 하나만 띄우고 최신 rect만 반영한다.
-            if !rect_queue.push(rect) {
-                return;
-            }
-            let q = rect_queue.clone();
-            crate::overlay::defer(&h, move |app| {
-                if let Some(ink) = app.try_state::<Ink>() {
-                    let mut s = ink.lock();
-                    if let Some(latest) = q.take() {
-                        s.on_tracked_window_rect(latest);
-                    }
-                } else {
-                    let _ = q.take();
+        let make = move || -> Box<dyn ink_app::Recorder> {
+            let h = h.clone();
+            let rect_queue = rect_queue.clone();
+            let rec = ink_platform_macos::recorder::MacRecorder::new(temp.clone(), pictures.clone()).with_window_rect_callback(move |rect| {
+                // 녹화 시작은 메인 스레드에서 서비스 잠금을 쥔 채 처음 자리를 알린다. `run_on_main_thread`는 메인 스레드에서
+                // 부르면 그 자리에서 실행되어 같은 잠금을 다시 잡고 앱 전체가 멈췄다(2026-11-28 맥 창 녹화 실기).
+                // 최신 값 한 칸 + 대기 표시로 병합해 지연 작업을 한 번에 하나만 띄우고 최신 rect만 반영한다.
+                if !rect_queue.push(rect) {
+                    return;
                 }
+                let q = rect_queue.clone();
+                crate::overlay::defer(&h, move |app| {
+                    if let Some(ink) = app.try_state::<Ink>() {
+                        let mut s = ink.lock();
+                        if let Some(latest) = q.take() {
+                            s.on_tracked_window_rect(latest);
+                        }
+                    } else {
+                        let _ = q.take();
+                    }
+                });
             });
-        });
-        service.set_recorder(Box::new(rec));
+            Box::new(rec)
+        };
+        service.set_recorder(make());
+        service.set_recorder_factory(make);
     }
     // 스크롤 캡처 대상 준비·영역 캡처·이어 붙이기·휠은 잠금 밖 워커에서 처리한다. 워커를 못 띄우면 기존 동기 경로.
     #[cfg(windows)]

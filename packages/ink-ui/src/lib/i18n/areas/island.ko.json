@@ -161,6 +161,8 @@
   "island.record.retryNextLaunch": "다음에 켤 때 다시 저장해요",
   "island.record.saved": "녹화를 저장했어요",
   "island.record.savedPictures": "사진 폴더에 저장했어요",
+  "island.record.shutdownDelayed": "녹화를 아직 마무리하는 중이에요",
+  "island.record.shutdownDelayedDetail": "저장이 끝난 뒤 다시 종료해 주세요",
   "island.record.startError": "녹화를 시작하지 못했어요",
   "island.record.stopBtn": "중지",
   "island.record.unfinished.one": "저장 못 한 녹화가 있어요",

@@ -1262,6 +1262,9 @@ pub struct RecBook {
     /// 비정상 상태 경합 카운터: `!active`에서 `stop()` 호출 / `active`에서 `start()` 호출
     pub empty_handle_stops: usize,
     pub duplicate_starts: usize,
+    pub resets: usize,
+    /// 다음 `prepare`가 패닉을 일으킨다(워커 단절 복구 시험용).
+    pub panic_on_prepare: bool,
     /// 다음 `start`가 패닉을 일으킨다(워커 단절 복구 시험용).
     pub panic_on_start: bool,
     /// 다음 `stop`이 패닉을 일으킨다(워커 단절 복구 시험용).
@@ -1310,6 +1313,8 @@ impl Default for RecBook {
             stop_gate: None,
             empty_handle_stops: 0,
             duplicate_starts: 0,
+            resets: 0,
+            panic_on_prepare: false,
             panic_on_start: false,
             panic_on_stop: false,
             fail_start: None,
@@ -1354,7 +1359,14 @@ pub const FAKE_TEMP_DIR: &str = "T:/tmp/shookshok";
 
 impl ink_app::Recorder for FakeRecorder {
     fn prepare(&mut self) {
-        self.0.lock().unwrap().prepared += 1;
+        let panic_now = {
+            let mut b = self.0.lock().unwrap();
+            b.prepared += 1;
+            b.panic_on_prepare
+        };
+        if panic_now {
+            panic!("simulated recorder prepare panic");
+        }
     }
 
     fn start(&mut self, opts: ink_app::RecStartOpts) -> Result<(), String> {
@@ -1432,6 +1444,14 @@ impl ink_app::Recorder for FakeRecorder {
             let path = o.temp_path.to_string_lossy().into_owned();
             b.temp_files.remove(&path);
         }
+    }
+
+    fn reset_preserving_temp(&mut self) {
+        let mut b = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        b.active = false;
+        b.failure = None;
+        b.window_rect = None;
+        b.resets += 1;
     }
 
     fn take_failure(&mut self) -> Option<String> {

@@ -1879,13 +1879,29 @@ fn 녹화_워커_패닉시_세션을_정리하고_임시파일을_보존하며_�
         {
             let mut b = w.recorder.0.lock().unwrap();
             b.panic_on_stop = false;
-            b.active = false;
         }
-        s.on_hotkey("record");
-        click(&mut s, 400, 300);
+        let layout = w.screen.0.lock().unwrap().layout.clone();
+        s.start_recording(RecTarget::Window { handle: 1, rect: WIN }, &layout);
         wait_record_async_idle(&mut s);
-        assert_eq!(s.state().recording.phase, RecPhase::Recording);
-        s.stop_recording();
+        assert_eq!(s.state().recording.phase, RecPhase::Recording, "수동 초기화 없이도 실제 어댑터가 정상화되어 다음 녹화가 시작되어야 한다");
+
+        // 새 녹화 중 정기 틱이 통계·창 이동·실패를 정상적으로 읽을 수 있어야 한다(Mutex poison 전파 방지).
+        {
+            let mut b = w.recorder.0.lock().unwrap();
+            b.bytes = 42_000;
+            b.window_rect = Some(Some(ink_domain::geometry::PhysRect::new(10, 20, 400, 300)));
+        }
+        let effects = s.tick_deferred().expect("정기 틱이 창 이동 효과를 반환해야 한다");
+        assert_eq!(effects.record_frame, Some(Some(ink_domain::geometry::PhysRect::new(10, 20, 400, 300))));
+        assert_eq!(s.state().recording.bytes, 42_000);
+        s.apply_record_effects(effects);
+
+        w.recorder.0.lock().unwrap().failure = Some(ink_app::REC_WINDOW_CLOSED.into());
+        let effects = s.tick_deferred();
+        if let Some(eff) = effects {
+            s.apply_record_effects(eff);
+        }
+        assert_eq!(s.state().recording.phase, RecPhase::Finalizing, "재시작된 녹화에서도 정기 틱이 실패를 감지해야 한다");
         wait_record_async_idle(&mut s);
         assert_eq!(s.state().recording.phase, RecPhase::Idle);
         assert_eq!(w.recorder.0.lock().unwrap().kept.len(), 1);
@@ -2071,4 +2087,104 @@ fn starting중_종료시_시작완료후_마무리까지_연속_대기한다() {
     let b = w.recorder.0.lock().unwrap();
     assert!(!b.active, "종료 후 실제 녹화가 멈춰 있어야 한다");
     assert_eq!(b.kept.len(), 1, "Starting 중 종료여도 시작 완료 뒤 마무리 저장까지 기다려야 한다");
+}
+
+#[test]
+fn 워커_패닉_후_단절_미수거_상태에서_새_작업을_보내도_대기_카운터가_남지_않는다() {
+    use ink_domain::recording::RecPhase;
+    use std::time::Duration;
+
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    s.set_record_async(true);
+    s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+    // F3 고르기 진입(RecJob::Prepare) 중 워커 스레드가 패닉해 채널이 닫힌 뒤,
+    // poll_record_worker()가 단절을 수거하기 전에 바로 Start를 보낸다.
+    w.recorder.0.lock().unwrap().panic_on_prepare = true;
+    s.on_hotkey("record");
+    let prep_waiter = s.record_waiter().expect("Prepare 작업 대기 핸들");
+    assert!(prep_waiter.wait_timeout(Duration::from_secs(3)));
+
+    w.recorder.0.lock().unwrap().panic_on_prepare = false;
+    // poll_record_worker() 없이 바로 범위를 확정해 SendError(워커 교체) 분기를 타게 한다.
+    click(&mut s, 400, 300);
+    wait_record_async_idle(&mut s);
+    assert_eq!(s.state().recording.phase, RecPhase::Recording);
+    assert!(!s.has_pending_record_work(), "이전 Prepare 작업의 pending_jobs가 남으면 안 된다");
+
+    s.stop_recording();
+    wait_record_async_idle(&mut s);
+    assert_eq!(s.state().recording.phase, RecPhase::Idle);
+    assert!(!s.has_pending_record_work());
+    assert!(!s.has_ready_async_work());
+    assert_eq!(s.next_tick_delay(), None, "모든 비동기 작업이 끝나면 티커가 잠들어야 한다");
+}
+
+#[test]
+fn 같은_틱에서_시작_완료와_즉시_실패가_겹치면_오래된_시작_안내와_프레임을_발행하지_않는다() {
+    use ink_domain::geometry::PhysRect;
+    use ink_domain::recording::{RecPhase, RecTarget};
+    use std::time::Duration;
+
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    s.set_record_async(true);
+    s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+    // 창 추적 녹화 시작 → 워커가 Started 완료를 보냈지만 아직 틱이 수거하지 않은 상태
+    s.start_recording(
+        RecTarget::Window { handle: 1, rect: PhysRect::new(100, 100, 640, 480) },
+        &w.screen.0.lock().unwrap().layout.clone(),
+    );
+    assert!(s.record_waiter().unwrap().wait_timeout(Duration::from_secs(3)));
+
+    // 같은 틱 안에서 곧바로 창 이동 + 인코더 실패가 관측된 상황
+    {
+        let mut b = w.recorder.0.lock().unwrap();
+        b.window_rect = Some(Some(PhysRect::new(120, 140, 640, 480)));
+        b.failure = Some(ink_app::REC_ENCODER_FAILED.into());
+    }
+    let effects = s.tick_deferred().expect("실패 종료 효과가 있어야 한다");
+    s.apply_record_effects(effects);
+    assert_eq!(s.state().recording.phase, RecPhase::Finalizing);
+    assert!(
+        w.notifier.0.lock().unwrap().islands.iter().all(|ev| ev.kind != IslandKind::Mode),
+        "같은 틱에서 Finalizing으로 끝났으면 앞선 녹화 중(Mode) 안내를 발행하면 안 된다"
+    );
+    assert!(
+        w.notifier.0.lock().unwrap().record_frames.iter().all(|r| r.is_none()),
+        "같은 틱에서 Finalizing으로 끝났으면 앞선 창 추적 프레임을 발행하면 안 된다"
+    );
+    wait_record_async_idle(&mut s);
+    assert_eq!(s.state().recording.phase, RecPhase::Idle);
+
+    // 2) REC_WINDOW_CLOSED (StopAndKeep -> Finalizing) 케이스도 동일하게 오래된 시작 안내·프레임 제거
+    let w2 = FakeWorld::new();
+    let mut s2 = service(&w2);
+    s2.set_record_async(true);
+    s2.update_setting("record.firstHintDone", &serde_json::json!(true));
+    s2.start_recording(
+        RecTarget::Window { handle: 1, rect: PhysRect::new(100, 100, 640, 480) },
+        &w2.screen.0.lock().unwrap().layout.clone(),
+    );
+    assert!(s2.record_waiter().unwrap().wait_timeout(Duration::from_secs(3)));
+    {
+        let mut b = w2.recorder.0.lock().unwrap();
+        b.window_rect = Some(Some(PhysRect::new(120, 140, 640, 480)));
+        b.failure = Some(ink_app::REC_WINDOW_CLOSED.into());
+    }
+    let effects2 = s2.tick_deferred().expect("창 닫힘 마무리 효과가 있어야 한다");
+    s2.apply_record_effects(effects2);
+    assert_eq!(s2.state().recording.phase, RecPhase::Finalizing);
+    assert!(
+        w2.notifier.0.lock().unwrap().islands.iter().all(|ev| ev.kind != IslandKind::Mode),
+        "같은 틱에서 창 닫힘 Finalizing 시 앞선 녹화 중(Mode) 안내를 발행하면 안 된다"
+    );
+    assert!(
+        w2.notifier.0.lock().unwrap().record_frames.iter().all(|r| r.is_none()),
+        "같은 틱에서 창 닫힘 Finalizing 시 앞선 창 추적 프레임을 발행하면 안 된다"
+    );
+    wait_record_async_idle(&mut s2);
+    assert_eq!(s2.state().recording.phase, RecPhase::Idle);
 }

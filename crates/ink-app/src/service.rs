@@ -4048,6 +4048,11 @@ impl InkService {
         self.record_waiter()
     }
 
+    /// 사용자 종료가 녹화 마무리 대기를 넘겨 보류되었을 때 다시 종료를 시도할 수 있도록 잠금을 해제한다.
+    pub fn cancel_shutdown(&mut self) {
+        self.shutting_down = false;
+    }
+
     /// 비동기 녹화 마무리 결과를 반영한 뒤 전역 단축키를 모두 해제한다.
     pub fn complete_shutdown(&mut self) {
         self.poll_record_worker();

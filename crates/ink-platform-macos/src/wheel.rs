@@ -108,6 +108,23 @@ pub(crate) fn scroll_step_px(monitor: &ink_domain::geometry::Monitor) -> Option<
         .then(|| (f64::from(SCROLL_STEP_PT) * monitor.scale).round() as u32)
 }
 
+fn resolve_scroll_target_sample(
+    prepared: Option<PreparedScrollTarget>,
+    expected_cursor: PhysPoint,
+    slop: u32,
+    space: &Space,
+    mut read_cursor_pt: impl FnMut() -> (f64, f64),
+    find_window: impl FnOnce(PhysPoint) -> Result<u64, String>,
+) -> Result<Option<(f64, f64)>, String> {
+    let pt = read_cursor_pt();
+    let cur_phys = space.to_phys(pt.0, pt.1);
+    let cur_win = find_window(cur_phys);
+    if !verify_scroll_target_at(prepared, expected_cursor, slop, cur_phys, cur_win)? {
+        return Ok(None);
+    }
+    Ok(Some(pt))
+}
+
 /// 준비 당시 대상과 기대 포인터 좌표를 직전에 다시 대조하고, 일치할 때만 아래로 72 pt 스크롤 사건을 보낸다.
 pub(crate) fn scroll_down_at(expected_cursor: PhysPoint, slop: u32) -> Result<bool, String> {
     use objc2_core_foundation::CGPoint;
@@ -126,12 +143,18 @@ pub(crate) fn scroll_down_at(expected_cursor: PhysPoint, slop: u32) -> Result<bo
     }
     let prepared = *SCROLL_TARGET.lock().unwrap_or_else(|e| e.into_inner());
     let space = crate::space();
-    let cur_phys = crate::display::cursor(&space);
-    let (x, y) = crate::display::cursor_pt();
-    let cur_win = find_scroll_target_window(&crate::windows::top_windows(&space), cur_phys, std::process::id());
-    if !verify_scroll_target_at(prepared, expected_cursor, slop, cur_phys, cur_win)? {
+    let own_pid = std::process::id();
+    let Some((x, y)) = resolve_scroll_target_sample(
+        prepared,
+        expected_cursor,
+        slop,
+        &space,
+        || crate::display::cursor_pt_with_primary_height(space.primary_height),
+        |cur_phys| find_scroll_target_window(&crate::windows::top_windows(&space), cur_phys, own_pid),
+    )?
+    else {
         return Ok(false);
-    }
+    };
     let event =
         CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, -SCROLL_STEP_PT, 0, 0)
             .ok_or_else(|| "could not create scroll event".to_string())?;
@@ -1410,5 +1433,59 @@ mod tests {
 
         // 4) 준비되지 않은 상태 → 오류
         assert!(verify_scroll_target_at(None, target, 3, target, Ok(10)).is_err());
+    }
+
+    #[test]
+    fn 스크롤_휠_좌표와_대상창_검증은_단일_포인터_표본만_사용한다() {
+        use crate::coords::{RectF, ScreenInfo};
+
+        let space = Space::new(&[ScreenInfo {
+            display: 1,
+            frame: RectF::new(0.0, 0.0, 1000.0, 800.0),
+            visible: RectF::new(0.0, 0.0, 1000.0, 800.0),
+            scale: 2.0,
+            primary: true,
+        }]);
+        let own_pid = 100;
+        let win_a = ink_domain::snapshot::RawWindow {
+            handle: 10,
+            pid: 200,
+            rect: PhysRect::new(0, 0, 500, 500),
+            visible: true,
+            ..Default::default()
+        };
+        let win_b = ink_domain::snapshot::RawWindow {
+            handle: 20,
+            pid: 300,
+            rect: PhysRect::new(600, 0, 500, 500),
+            visible: true,
+            ..Default::default()
+        };
+        let windows = vec![win_a, win_b];
+        // 창 A 경계 안 (200pt, 200pt) -> scale 2.0에서 물리 (400, 400)
+        let expected = PhysPoint { x: 400, y: 400 };
+        let prepared = PreparedScrollTarget { window_handle: 10, cursor: expected };
+
+        // 만약 포인터를 두 번 읽는다면 2회차에는 창 B 안 (350pt, 200pt)을 돌려주는 시뮬레이션
+        let mut reads = 0usize;
+        let pt = resolve_scroll_target_sample(
+            Some(prepared),
+            expected,
+            3,
+            &space,
+            || {
+                reads += 1;
+                if reads == 1 {
+                    (200.0, 200.0)
+                } else {
+                    (350.0, 200.0)
+                }
+            },
+            |cur_phys| find_scroll_target_window(&windows, cur_phys, own_pid),
+        )
+        .unwrap();
+
+        assert_eq!(reads, 1, "포인터 좌표는 정확히 한 번만 읽어야 한다");
+        assert_eq!(pt, Some((200.0, 200.0)), "검사를 통과한 창 A 표본의 좌표를 그대로 써야 한다");
     }
 }

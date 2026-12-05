@@ -305,6 +305,11 @@ impl Recorder for WinRecorder {
         }
     }
 
+    fn reset_preserving_temp(&mut self) {
+        let _ = self.halt();
+        self.shared = Arc::new(Shared::default());
+    }
+
     fn take_failure(&mut self) -> Option<String> {
         self.shared.failure.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
@@ -1052,6 +1057,19 @@ fn video_type(subtype: &GUID, w: u32, h: u32, fps: u32) -> windows::core::Result
     }
 }
 
+fn open_sink_writer_with<T>(
+    mut try_open: impl FnMut(&GUID, bool) -> Result<T, String>,
+) -> Result<(T, bool), String> {
+    match try_open(&MFTranscodeContainerType_FMPEG4, true) {
+        Ok(w) => Ok((w, true)),
+        Err(err) => {
+            log::warn!("fragmented MP4 sink writer failed ({err}), falling back to standard MPEG4");
+            let w = try_open(&MFTranscodeContainerType_MPEG4, false)?;
+            Ok((w, false))
+        }
+    }
+}
+
 impl Encoder {
     /// 한 파일의 모든 스트림을 등록한 뒤 쓰기를 시작한다.
     fn open(gpu: &Gpu, path: &Path, w: u32, h: u32, fps: u32, bitrate: u32, tracks: Tracks) -> Result<Encoder, String> {
@@ -1063,13 +1081,20 @@ impl Encoder {
             MFCreateDXGIDeviceManager(&mut token, &mut mgr).map_err(hr("DXGI device manager"))?;
             let mgr = mgr.ok_or("device manager missing")?;
             mgr.ResetDevice(&gpu.device, token).map_err(hr("ResetDevice"))?;
-            let mut attrs = None;
-            MFCreateAttributes(&mut attrs, 4).map_err(hr("attributes"))?;
-            let attrs = attrs.ok_or("attributes missing")?;
-            attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1).map_err(hr("hw transforms"))?;
-            attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4).map_err(hr("container"))?;
-            attrs.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, &mgr).map_err(hr("d3d manager"))?;
-            let writer = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attrs).map_err(hr("MFCreateSinkWriterFromURL"))?;
+            let url = HSTRING::from(path.as_os_str());
+            let (writer, _fragmented) = open_sink_writer_with(|container, fragmented| {
+                let mut attrs = None;
+                MFCreateAttributes(&mut attrs, if fragmented { 5 } else { 4 }).map_err(hr("attributes"))?;
+                let attrs = attrs.ok_or("attributes missing")?;
+                attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1).map_err(hr("hw transforms"))?;
+                attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, container).map_err(hr("container"))?;
+                attrs.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, &mgr).map_err(hr("d3d manager"))?;
+                if fragmented {
+                    // 2초마다 조각(moof)을 기록해 비정상 종료 뒤에도 다음 실행에서 재생·복구할 수 있게 한다.
+                    let _ = attrs.SetUINT64(&MF_MPEG4SINK_MIN_FRAGMENT_DURATION, 20_000_000);
+                }
+                MFCreateSinkWriterFromURL(&url, None, &attrs).map_err(hr("MFCreateSinkWriterFromURL"))
+            })?;
             let out_t = video_type(&MFVideoFormat_H264, w, h, fps).map_err(hr("output type"))?;
             out_t.SetUINT32(&MF_MT_AVG_BITRATE, bitrate).map_err(hr("bitrate"))?;
             let _ = out_t.SetUINT32(&MF_MT_MPEG2_PROFILE, H264_PROFILE_MAIN);
@@ -1252,23 +1277,25 @@ fn copy_into_atomic_in_with(
     temp: &Path,
     dir: &Path,
     stem: &str,
-    copy_fn: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    copy_fn: impl FnOnce(&Path, &mut std::fs::File) -> std::io::Result<()>,
     remove_temp_fn: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> std::io::Result<PathBuf> {
     let expected = std::fs::metadata(temp)?.len();
-    let (part, handle) = create_unique_part_file(dir)?;
-    drop(handle);
-    if let Err(e) = copy_fn(temp, &part) {
+    let (part, mut handle) = create_unique_part_file(dir)?;
+    if let Err(e) = copy_fn(temp, &mut handle) {
+        drop(handle);
         let _ = std::fs::remove_file(&part);
         return Err(e);
     }
-    let copied_len = match std::fs::metadata(&part) {
+    let copied_len = match handle.metadata() {
         Ok(m) => m.len(),
         Err(e) => {
+            drop(handle);
             let _ = std::fs::remove_file(&part);
             return Err(e);
         }
     };
+    drop(handle);
     if copied_len != expected {
         let _ = std::fs::remove_file(&part);
         return Err(std::io::Error::other("copy size mismatch"));
@@ -1291,10 +1318,9 @@ fn copy_into_atomic_in(temp: &Path, dir: &Path, stem: &str) -> std::io::Result<P
         temp,
         dir,
         stem,
-        |src, part| {
+        |src, writer| {
             let mut reader = std::fs::File::open(src)?;
-            let mut writer = std::fs::OpenOptions::new().write(true).truncate(true).open(part)?;
-            std::io::copy(&mut reader, &mut writer)?;
+            std::io::copy(&mut reader, writer)?;
             writer.sync_all()
         },
         |src| std::fs::remove_file(src),
@@ -1306,11 +1332,13 @@ fn move_into(temp: &Path, dir: &Path, stem: &str) -> std::io::Result<PathBuf> {
     let dir_s = dir.to_string_lossy();
     let stem = naming::fit_path_checked(&dir_s, stem, "mp4")
         .ok_or_else(|| std::io::Error::other("path too long"))?;
-    if let Ok(dest) = commit_unique_in(dir, &stem, |dest| commit_no_overwrite(temp, dest)) {
-        return Ok(dest);
+    const ERROR_NOT_SAME_DEVICE: i32 = 17;
+    match commit_unique_in(dir, &stem, |dest| commit_no_overwrite(temp, dest)) {
+        Ok(dest) => Ok(dest),
+        // 다른 드라이브(ERROR_NOT_SAME_DEVICE): 작업별 고유 임시 파일 핸들에 직접 복사·동기화·크기 확인 → 비덮어쓰기 확정 → 원본 정리
+        Err(e) if e.raw_os_error() == Some(ERROR_NOT_SAME_DEVICE) => copy_into_atomic_in(temp, dir, &stem),
+        Err(e) => Err(e),
     }
-    // 다른 드라이브: 작업별 고유 임시 파일에 복사·동기화·크기 확인 → 비덮어쓰기 확정 → 원본 정리
-    copy_into_atomic_in(temp, dir, &stem)
 }
 
 /// 저장 폴더로(빈 값·쓸 수 없는 폴더면 기본 폴더 + `fell_back`). 오류 문구에 경로를 넣지 않는다.
@@ -1571,6 +1599,89 @@ mod tests {
     }
 
     #[test]
+    fn 싱크_라이터는_fmp4_컨테이너를_우선_시도하고_실패시_일반_mp4로_폴백한다() {
+        let mut tried = Vec::new();
+        let (res, frag) = open_sink_writer_with(|guid, fragmented| {
+            tried.push((*guid, fragmented));
+            Ok::<_, String>("fmp4-writer")
+        })
+        .unwrap();
+        assert_eq!(res, "fmp4-writer");
+        assert!(frag);
+        assert_eq!(tried, vec![(MFTranscodeContainerType_FMPEG4, true)]);
+
+        let mut tried_fb = Vec::new();
+        let (res2, frag2) = open_sink_writer_with(|guid, fragmented| {
+            tried_fb.push((*guid, fragmented));
+            if fragmented {
+                Err("unsupported".into())
+            } else {
+                Ok("mp4-writer")
+            }
+        })
+        .unwrap();
+        assert_eq!(res2, "mp4-writer");
+        assert!(!frag2);
+        assert_eq!(
+            tried_fb,
+            vec![
+                (MFTranscodeContainerType_FMPEG4, true),
+                (MFTranscodeContainerType_MPEG4, false),
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "실제 Windows 화면·GPU 세션 필요"]
+    fn 강제_종료로_finalize_없이_중단된_fmp4도_실제_디코딩으로_재생할_수_있다() {
+        let gpu = gpu::shared().expect("d3d11");
+        let (w, h, fps) = (640u32, 360u32, 30u32);
+        let bitrate = recording::bitrate(w, h, fps);
+        let pixels: Vec<Vec<u8>> = (0..RING as u32).map(|n| synth(w, h, n)).collect();
+        let ring = Ring::with_pixels(&gpu, w, h, &pixels).expect("ring");
+        let path = out_dir().join("synth-interrupted-fmp4.mp4");
+        let _ = std::fs::remove_file(&path);
+
+        let enc = Encoder::open(&gpu, &path, w, h, fps, bitrate, Tracks::Video).expect("encoder");
+        let dur = 10_000_000 / fps as i64;
+        // 3초 분량 기록 후 finalize()를 호출하지 않고 해제(강제 종료 시뮬레이션)
+        for n in 0..(3 * fps) as usize {
+            enc.write(&ring.tex[n % RING], n as i64 * dur, dur).expect("write");
+        }
+        drop(enc);
+
+        let kinds = mp4_kinds(&path);
+        assert!(kinds.iter().any(|k| k == b"moof"), "fMP4 조각(moof)이 있어야 한다: {kinds:?}");
+        assert!(recording::mp4_playable(&kinds), "finalize 없는 파일도 moov가 있어 재생 가능해야 한다: {kinds:?}");
+
+        unsafe {
+            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).expect("source reader");
+            let rgb = video_type(&MFVideoFormat_RGB32, w, h, fps).expect("rgb32");
+            reader.SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, None, &rgb).expect("set media type");
+            let mut flags = 0u32;
+            let mut sample = None;
+            let mut decoded_frames = 0usize;
+            for _ in 0..10 {
+                reader
+                    .ReadSample(
+                        MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                        0,
+                        None,
+                        Some(&mut flags),
+                        None,
+                        Some(&mut sample),
+                    )
+                    .expect("ReadSample");
+                if sample.take().is_some() {
+                    decoded_frames += 1;
+                    break;
+                }
+            }
+            assert!(decoded_frames >= 1, "finalize 없이 중단된 fMP4에서 프레임을 디코딩할 수 있어야 한다");
+        }
+    }
+
+    #[test]
     fn 녹화기_남은_녹화_찾기_옮기기_이름_겹침() {
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path();
@@ -1663,8 +1774,9 @@ mod tests {
             &src,
             dir,
             "out",
-            |_s, p| {
-                std::fs::write(p, b"partial")?;
+            |_s, f| {
+                use std::io::Write;
+                f.write_all(b"partial")?;
                 Err(std::io::Error::other("disk full"))
             },
             |s| std::fs::remove_file(s),
@@ -1679,7 +1791,10 @@ mod tests {
             &src,
             dir,
             "out",
-            |_s, p| std::fs::write(p, b"short"),
+            |_s, f| {
+                use std::io::Write;
+                f.write_all(b"short")
+            },
             |s| std::fs::remove_file(s),
         )
         .unwrap_err();
@@ -1700,8 +1815,9 @@ mod tests {
             &src,
             dir,
             "final",
-            |s, p| {
-                std::fs::copy(s, p)?;
+            |s, f| {
+                let mut reader = std::fs::File::open(s)?;
+                std::io::copy(&mut reader, f)?;
                 Ok(())
             },
             |_s| Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "locked")),
@@ -1748,8 +1864,9 @@ mod tests {
             &src,
             dir,
             "수업",
-            |s, p| {
-                std::fs::copy(s, p)?;
+            |s, f| {
+                let mut reader = std::fs::File::open(s)?;
+                std::io::copy(&mut reader, f)?;
                 std::fs::write(&raced_dest, b"concurrent-other-file")?;
                 Ok(())
             },

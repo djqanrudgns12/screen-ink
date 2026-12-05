@@ -716,8 +716,8 @@ fn writer_for(path: &Path, w: u32, h: u32, fps: u32, bitrate: u32, with_audio: b
         input.setExpectsMediaDataInRealTime(true);
         let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&path.to_string_lossy()), false);
         let writer = AVAssetWriter::initWithURL_fileType_error(AVAssetWriter::alloc(), &url, key(AVFileTypeMPEG4)?).map_err(|e| format!("writer: {}", e.code()))?;
-        // 강제 종료로 finishWriting 전에 끊겨도 2초마다 조각(moof)이 디스크에 기록돼 다음 실행에 복구할 수 있다.
-        writer.setMovieFragmentInterval(CMTime::new(2, 1));
+        // 강제 종료로 finishWriting 전에 끊겨도 1초마다 조각(moof)이 디스크에 기록돼 다음 실행에 복구할 수 있다.
+        writer.setMovieFragmentInterval(CMTime::new(1, 1));
         if !writer.canAddInput(&input) {
             return Err("writer refused the video input".into());
         }
@@ -1132,6 +1132,26 @@ impl Recorder for MacRecorder {
         }
     }
 
+    fn reset_preserving_temp(&mut self) {
+        let Some(mut live) = self.live.take() else {
+            *ACTIVE_REC.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            return;
+        };
+        *ACTIVE_REC.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        live.track_stop.store(true, Ordering::SeqCst);
+        if let Some(t) = live.track_thread.take() {
+            let _ = t.join();
+        }
+        // SAFETY: 살아 있는 SCStream을 멈춰 표본 콜백이 더 들어오지 않게 한 뒤 작성기 잠금을 비운다.
+        let _ = wait_done(|b| unsafe { live.stream.0.stopCaptureWithCompletionHandler(Some(b)) }, STOP_WAIT);
+        live.sink.stopped.store(true, Ordering::Release);
+        {
+            let _wl = live.sink.writer_lock.lock().unwrap_or_else(|e| e.into_inner());
+        }
+        // AVAssetWriter::cancelWriting()은 출력 임시 파일을 삭제하므로 호출하지 않고 live만 해제해 임시 파일을 보존한다.
+        drop(live);
+    }
+
     fn take_failure(&mut self) -> Option<String> {
         self.live.as_ref().and_then(|l| l.sink.failure.lock().unwrap_or_else(|e| e.into_inner()).take())
     }
@@ -1259,48 +1279,64 @@ fn create_unique_part_file(dir: &Path) -> std::io::Result<(PathBuf, std::fs::Fil
     ))
 }
 
+fn commit_no_overwrite_with(
+    from: &Path,
+    to: &Path,
+    renamex: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    hard_link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    match renamex(from, to) {
+        Ok(()) => Ok(()),
+        Err(err) if matches!(err.raw_os_error(), Some(libc::ENOTSUP) | Some(libc::EINVAL)) => {
+            match hard_link(from, to) {
+                Ok(()) => {
+                    if let Err(rm_err) = std::fs::remove_file(from) {
+                        log::warn!("failed to remove source after hard_link: {rm_err}");
+                    }
+                    Ok(())
+                }
+                Err(link_err) if link_err.kind() == std::io::ErrorKind::AlreadyExists => Err(link_err),
+                Err(link_err)
+                    if matches!(
+                        link_err.raw_os_error(),
+                        Some(libc::ENOTSUP) | Some(libc::EINVAL) | Some(libc::EPERM)
+                    ) =>
+                {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::Unsupported,
+                        "exclusive commit unsupported on volume",
+                    ))
+                }
+                Err(link_err) => Err(link_err),
+            }
+        }
+        Err(err) => Err(err),
+    }
+}
+
 fn commit_no_overwrite(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     const RENAME_EXCL: libc::c_uint = 0x0000_0004;
     extern "C" {
         fn renamex_np(from: *const libc::c_char, to: *const libc::c_char, flags: libc::c_uint) -> libc::c_int;
     }
-    let c_from = std::ffi::CString::new(from.as_os_str().as_bytes())
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid source path"))?;
-    let c_to = std::ffi::CString::new(to.as_os_str().as_bytes())
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid destination path"))?;
-    // SAFETY: NUL 종료 C 문자열 두 개를 BSD renamex_np에 넘긴다.
-    if unsafe { renamex_np(c_from.as_ptr(), c_to.as_ptr(), RENAME_EXCL) } == 0 {
-        return Ok(());
-    }
-    let err = std::io::Error::last_os_error();
-    if matches!(err.raw_os_error(), Some(libc::ENOTSUP) | Some(libc::EINVAL)) {
-        match std::fs::hard_link(from, to) {
-            Ok(()) => {
-                if let Err(rm_err) = std::fs::remove_file(from) {
-                    log::warn!("failed to remove source after hard_link: {rm_err}");
-                }
-                return Ok(());
+    commit_no_overwrite_with(
+        from,
+        to,
+        |src, dst| {
+            let c_from = std::ffi::CString::new(src.as_os_str().as_bytes())
+                .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid source path"))?;
+            let c_to = std::ffi::CString::new(dst.as_os_str().as_bytes())
+                .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid destination path"))?;
+            // SAFETY: NUL 종료 C 문자열 두 개를 BSD renamex_np에 넘긴다.
+            if unsafe { renamex_np(c_from.as_ptr(), c_to.as_ptr(), RENAME_EXCL) } == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
             }
-            Err(link_err) if link_err.kind() == std::io::ErrorKind::AlreadyExists => return Err(link_err),
-            Err(link_err)
-                if matches!(
-                    link_err.raw_os_error(),
-                    Some(libc::ENOTSUP) | Some(libc::EINVAL) | Some(libc::EPERM)
-                ) =>
-            {
-                let guard = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
-                drop(guard);
-                if let Err(ren_err) = std::fs::rename(from, to) {
-                    let _ = std::fs::remove_file(to);
-                    return Err(ren_err);
-                }
-                return Ok(());
-            }
-            Err(link_err) => return Err(link_err),
-        }
-    }
-    Err(err)
+        },
+        |src, dst| std::fs::hard_link(src, dst),
+    )
 }
 
 fn commit_unique_in(
@@ -1334,23 +1370,25 @@ fn copy_into_atomic_in_with(
     temp: &Path,
     dir: &Path,
     stem: &str,
-    copy_fn: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    copy_fn: impl FnOnce(&Path, &mut std::fs::File) -> std::io::Result<()>,
     remove_temp_fn: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> std::io::Result<PathBuf> {
     let expected = std::fs::metadata(temp)?.len();
-    let (part, handle) = create_unique_part_file(dir)?;
-    drop(handle);
-    if let Err(e) = copy_fn(temp, &part) {
+    let (part, mut handle) = create_unique_part_file(dir)?;
+    if let Err(e) = copy_fn(temp, &mut handle) {
+        drop(handle);
         let _ = std::fs::remove_file(&part);
         return Err(e);
     }
-    let copied_len = match std::fs::metadata(&part) {
+    let copied_len = match handle.metadata() {
         Ok(m) => m.len(),
         Err(e) => {
+            drop(handle);
             let _ = std::fs::remove_file(&part);
             return Err(e);
         }
     };
+    drop(handle);
     if copied_len != expected {
         let _ = std::fs::remove_file(&part);
         return Err(std::io::Error::other("copy size mismatch"));
@@ -1373,10 +1411,9 @@ fn copy_into_atomic_in(temp: &Path, dir: &Path, stem: &str) -> std::io::Result<P
         temp,
         dir,
         stem,
-        |src, part| {
+        |src, writer| {
             let mut reader = std::fs::File::open(src)?;
-            let mut writer = std::fs::OpenOptions::new().write(true).truncate(true).open(part)?;
-            std::io::copy(&mut reader, &mut writer)?;
+            std::io::copy(&mut reader, writer)?;
             writer.sync_all()
         },
         |src| std::fs::remove_file(src),
@@ -1388,11 +1425,12 @@ fn move_into(temp: &Path, dir: &Path, stem: &str) -> std::io::Result<PathBuf> {
     let dir_s = dir.to_string_lossy();
     let stem = naming::fit_path_checked(&dir_s, stem, "mp4")
         .ok_or_else(|| std::io::Error::other("path too long"))?;
-    if let Ok(dest) = commit_unique_in(dir, &stem, |dest| commit_no_overwrite(temp, dest)) {
-        return Ok(dest);
+    match commit_unique_in(dir, &stem, |dest| commit_no_overwrite(temp, dest)) {
+        Ok(dest) => Ok(dest),
+        // 다른 볼륨(EXDEV): 작업별 고유 임시 파일 핸들에 직접 복사·동기화·크기 확인 → 비덮어쓰기 확정 → 원본 정리
+        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => copy_into_atomic_in(temp, dir, &stem),
+        Err(e) => Err(e),
     }
-    // 다른 볼륨: 작업별 고유 임시 파일에 복사·동기화·크기 확인 → 비덮어쓰기 확정 → 원본 정리
-    copy_into_atomic_in(temp, dir, &stem)
 }
 
 /// 저장 폴더로(빈 값·쓸 수 없는 폴더면 기본 폴더 + `fell_back`). 오류 문구에 경로를 넣지 않는다.
@@ -1729,8 +1767,9 @@ mod tests {
             &src,
             &dir,
             "out",
-            |_s, p| {
-                std::fs::write(p, b"partial")?;
+            |_s, f| {
+                use std::io::Write;
+                f.write_all(b"partial")?;
                 Err(std::io::Error::other("disk full"))
             },
             |s| std::fs::remove_file(s),
@@ -1746,7 +1785,10 @@ mod tests {
             &src,
             &dir,
             "out",
-            |_s, p| std::fs::write(p, b"short"),
+            |_s, f| {
+                use std::io::Write;
+                f.write_all(b"short")
+            },
             |s| std::fs::remove_file(s),
         )
         .unwrap_err();
@@ -1770,8 +1812,9 @@ mod tests {
             &src,
             &dir,
             "final",
-            |s, p| {
-                std::fs::copy(s, p)?;
+            |s, f| {
+                let mut reader = std::fs::File::open(s)?;
+                std::io::copy(&mut reader, f)?;
                 Ok(())
             },
             |_s| Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "locked")),
@@ -1824,8 +1867,9 @@ mod tests {
             &src,
             &dir,
             "수업",
-            |s, p| {
-                std::fs::copy(s, p)?;
+            |s, f| {
+                let mut reader = std::fs::File::open(s)?;
+                std::io::copy(&mut reader, f)?;
                 // 복사 도중 다른 작업이 최종 이름 파일을 먼저 만든 상황
                 std::fs::write(&raced_dest, b"concurrent-other-file")?;
                 Ok(())
@@ -1871,6 +1915,143 @@ mod tests {
         let frag = unsafe { pair.writer.movieFragmentInterval() };
         assert_ne!(frag.flags.0 & 1, 0, "유효한 movieFragmentInterval이 설정되어야 한다: {frag:?}");
         assert!(frag.value > 0 && frag.timescale > 0, "조각 간격이 양수여야 한다: {frag:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 배타적_확정을_지원하지_않는_볼륨에서는_기존_파일을_덮어쓰거나_지우지_않고_거부한다() {
+        let dir = std::env::temp_dir().join(format!("shookshok-no-nonexcl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("rec-nonexcl.mp4");
+        let dest = dir.join("대상.mp4");
+        std::fs::write(&src, b"new-recording").unwrap();
+
+        // renamex와 hard_link 모두 ENOTSUP인 볼륨에서 비배타적 create_new + rename 폴백을 쓰면 안 된다.
+        let err = commit_no_overwrite_with(
+            &src,
+            &dest,
+            |_f, _t| Err(std::io::Error::from_raw_os_error(libc::ENOTSUP)),
+            |_f, _t| Err(std::io::Error::from_raw_os_error(libc::ENOTSUP)),
+        )
+        .expect_err("배타적 확정이 불가능한 볼륨은 성공 처리하면 안 된다");
+
+        assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+        assert!(!dest.exists(), "대상 경로에 빈 파일이나 덮어쓰기 결과가 남아서는 안 된다");
+        assert_eq!(std::fs::read(&src).unwrap(), b"new-recording", "원본 임시 파일은 그대로 보존되어야 한다");
+
+        // rename이 실패하는 경우에도 이미 생긴 다른 작업의 파일을 삭제하면 안 된다.
+        let raced_src = dir.join("missing-src.mp4");
+        std::fs::write(&dest, b"other-worker-file").unwrap();
+        let err2 = commit_no_overwrite_with(
+            &raced_src,
+            &dest,
+            |_f, _t| Err(std::io::Error::from_raw_os_error(libc::ENOTSUP)),
+            |_f, _t| Err(std::io::Error::from_raw_os_error(libc::ENOTSUP)),
+        )
+        .expect_err("원본이 없거나 지원되지 않으면 실패해야 한다");
+        assert_eq!(err2.kind(), std::io::ErrorKind::Unsupported);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"other-worker-file", "기존 대상 파일을 지우면 안 된다");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 강제_종료로_중단된_녹화_파일도_조각_기록으로_실제_재생할_수_있다() {
+        #[link(name = "CoreVideo", kind = "framework")]
+        extern "C" {
+            static kCVPixelBufferPixelFormatTypeKey: &'static NSString;
+            fn CVPixelBufferCreate(
+                allocator: *const std::ffi::c_void,
+                width: usize,
+                height: usize,
+                pixel_format_type: u32,
+                pixel_buffer_attributes: *const std::ffi::c_void,
+                pixel_buffer_out: *mut *mut std::ffi::c_void,
+            ) -> i32;
+            fn CVPixelBufferRelease(pixel_buffer: *mut std::ffi::c_void);
+        }
+        const PIXEL_BGRA: u32 = u32::from_be_bytes(*b"BGRA");
+
+        let dir = std::env::temp_dir().join(format!("shookshok-frag-play-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rec-live.mp4");
+        let interrupted = dir.join("rec-interrupted.mp4");
+
+        let pair = writer_for(&path, 160, 120, 30, 800_000, false).unwrap();
+        let adaptor_cls = AnyClass::get(c"AVAssetWriterInputPixelBufferAdaptor").expect("adaptor class");
+        let pix_fmt = NSNumber::numberWithUnsignedInt(PIXEL_BGRA);
+        let attrs = unsafe {
+            NSDictionary::<NSString, AnyObject>::from_retained_objects(
+                &[kCVPixelBufferPixelFormatTypeKey],
+                &[Retained::into_super(Retained::into_super(Retained::into_super(pix_fmt)))],
+            )
+        };
+        let adaptor: Retained<AnyObject> = unsafe {
+            msg_send![adaptor_cls, assetWriterInputPixelBufferAdaptorWithAssetWriterInput: &*pair.video, sourcePixelBufferAttributes: &*attrs]
+        };
+        assert!(unsafe { pair.writer.startWriting() });
+        unsafe { pair.writer.startSessionAtSourceTime(CMTime::new(0, 30)) };
+
+        // 1.5초(45프레임) 기록 — 1초 조각 간격이면 디스크에 첫 조각이 기록되고, 2초 간격이면 기록되지 않는다.
+        for i in 0..45i64 {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !unsafe { pair.video.isReadyForMoreMediaData() } && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let mut pb: *mut std::ffi::c_void = std::ptr::null_mut();
+            let rc = unsafe { CVPixelBufferCreate(std::ptr::null(), 160, 120, PIXEL_BGRA, std::ptr::null(), &mut pb) };
+            assert_eq!(rc, 0);
+            let appended: bool = unsafe {
+                msg_send![&*adaptor, appendPixelBuffer: pb, withPresentationTime: CMTime::new(i, 30)]
+            };
+            unsafe { CVPixelBufferRelease(pb) };
+            assert!(appended, "frame {i} append failed");
+        }
+        // 인코더 큐가 조각을 디스크에 내릴 시간을 잠시 준다(finishWriting은 절대 호출하지 않는다).
+        std::thread::sleep(Duration::from_millis(250));
+        std::fs::copy(&path, &interrupted).unwrap();
+
+        let kinds = mp4_kinds(&interrupted);
+        assert!(
+            kinds.iter().any(|k| k == b"moov"),
+            "조각 기록으로 finishWriting 전에도 moov가 디스크에 기록되어야 한다: {kinds:?}"
+        );
+        assert!(recording::mp4_playable(&kinds), "finishWriting 없이 중단돼도 재생 가능해야 한다: {kinds:?}");
+
+        // AVURLAsset + AVAssetReader로 실제 디코딩/재생 가능 여부를 확인한다.
+        let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&interrupted.to_string_lossy()), false);
+        let asset_cls = AnyClass::get(c"AVURLAsset").expect("AVURLAsset class");
+        let asset: Retained<AnyObject> = unsafe { msg_send![asset_cls, URLAssetWithURL: &*url, options: std::ptr::null::<AnyObject>()] };
+        let playable: bool = unsafe { msg_send![&*asset, isPlayable] };
+        assert!(playable, "중단된 fMP4 파일이 AVURLAsset에서 isPlayable=true여야 한다");
+
+        let media_video = unsafe { AVMediaTypeVideo }.expect("AVMediaTypeVideo");
+        let tracks: Retained<NSArray<AnyObject>> = unsafe { msg_send![&*asset, tracksWithMediaType: media_video] };
+        assert!(!tracks.is_empty(), "비디오 트랙이 열려야 한다");
+        let track = tracks.firstObject().unwrap();
+
+        let reader_cls = AnyClass::get(c"AVAssetReader").expect("AVAssetReader class");
+        let mut err_obj: *mut NSError = std::ptr::null_mut();
+        let reader: Option<Retained<AnyObject>> = unsafe {
+            msg_send![reader_cls, assetReaderWithAsset: &*asset, error: &mut err_obj]
+        };
+        let reader = reader.expect("AVAssetReader 생성 성공");
+        let out_cls = AnyClass::get(c"AVAssetReaderTrackOutput").expect("AVAssetReaderTrackOutput class");
+        let output: Retained<AnyObject> = unsafe {
+            msg_send![out_cls, assetReaderTrackOutputWithTrack: &*track, outputSettings: &*attrs]
+        };
+        let _: () = unsafe { msg_send![&*reader, addOutput: &*output] };
+        let started: bool = unsafe { msg_send![&*reader, startReading] };
+        assert!(started, "AVAssetReader startReading 성공");
+        let sample: *mut CMSampleBuffer = unsafe { msg_send![&*output, copyNextSampleBuffer] };
+        assert!(!sample.is_null(), "중단된 녹화 파일에서 실제로 디코딩된 비디오 프레임을 1장 이상 읽을 수 있어야 한다");
+        unsafe {
+            let _: () = msg_send![&*reader, cancelReading];
+            pair.writer.cancelWriting();
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

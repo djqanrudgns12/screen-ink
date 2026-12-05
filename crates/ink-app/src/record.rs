@@ -89,6 +89,7 @@ struct RecStemSpec {
 }
 
 type SharedRecorder = Arc<Mutex<Box<dyn Recorder>>>;
+type RecorderFactory = Arc<dyn Fn() -> Box<dyn Recorder> + Send + Sync>;
 
 enum RecJob {
     Prepare,
@@ -190,6 +191,12 @@ pub struct DeferredRecordEffects {
     pub record_frame: Option<Option<PhysRect>>,
 }
 
+impl DeferredRecordEffects {
+    pub fn is_empty(&self) -> bool {
+        !self.emit_state && self.islands.is_empty() && self.record_frame.is_none()
+    }
+}
+
 /// 진행 중인 녹화 워커 작업이 끝날 때까지 잠금 밖에서 기다리는 핸들.
 #[derive(Clone)]
 pub struct RecordWaiter {
@@ -259,6 +266,8 @@ impl RecordWorker {
         recorder: SharedRecorder,
         done_cond: Arc<(Mutex<u64>, Condvar)>,
         tick_wake: Arc<Mutex<Option<mpsc::SyncSender<()>>>>,
+        reset_on_boot: bool,
+        factory: Option<RecorderFactory>,
     ) -> Option<Self> {
         let (job_tx, job_rx) = mpsc::channel::<RecJob>();
         let (done_tx, done_rx) = mpsc::channel::<RecDone>();
@@ -270,6 +279,19 @@ impl RecordWorker {
                     done_cond,
                     tick_wake,
                 };
+                if reset_on_boot
+                    && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let mut rec = recorder.lock().unwrap_or_else(|e| e.into_inner());
+                        rec.reset_preserving_temp();
+                        if let Some(make) = &factory {
+                            *rec = make();
+                        }
+                    }))
+                    .is_err()
+                {
+                    log::error!("record worker panicked while resetting recorder after crash");
+                    return;
+                }
                 while let Ok(job) = job_rx.recv() {
                     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| execute_rec_job(&recorder, job))) {
                         Ok(done) => {
@@ -510,6 +532,8 @@ fn resolve_stem_off_lock(spec: &RecStemSpec) -> (String, u32) {
 /// 녹화·바로 캡처·F2 고르기의 서비스 쪽 상태(단계 6). 녹화기는 어댑터가 `set_recorder`로 끼운다.
 pub struct RecordState {
     recorder: SharedRecorder,
+    recorder_factory: Option<RecorderFactory>,
+    adapter_needs_reset: bool,
     worker: Option<RecordWorker>,
     async_mode: bool,
     tick_wake: Arc<Mutex<Option<mpsc::SyncSender<()>>>>,
@@ -565,6 +589,8 @@ impl Default for RecordState {
     fn default() -> Self {
         RecordState {
             recorder: Arc::new(Mutex::new(Box::new(NoRecorder))),
+            recorder_factory: None,
+            adapter_needs_reset: false,
             worker: None,
             async_mode: false,
             tick_wake: Arc::new(Mutex::new(None)),
@@ -620,12 +646,29 @@ impl RecordState {
         self.tick_wake.clone()
     }
 
+    fn try_lock_recorder(&self) -> Option<std::sync::MutexGuard<'_, Box<dyn Recorder>>> {
+        match self.recorder.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
+    fn replace_recorder_mutex(&mut self, mark_reset: bool) {
+        let mut guard = self.recorder.lock().unwrap_or_else(|e| e.into_inner());
+        let existing = std::mem::replace(&mut *guard, Box::new(NoRecorder));
+        drop(guard);
+        self.recorder = Arc::new(Mutex::new(existing));
+        if mark_reset {
+            self.adapter_needs_reset = true;
+        }
+    }
+
     pub(crate) fn recorder_mic_supported(&self) -> bool {
         if self.phase == RecPhase::Starting || self.phase == RecPhase::Finalizing || self.pending_jobs > 0 {
             return self.cached_mic_supported;
         }
-        self.recorder
-            .try_lock()
+        self.try_lock_recorder()
             .map(|r| r.mic_supported())
             .unwrap_or(self.cached_mic_supported)
     }
@@ -640,8 +683,7 @@ impl RecordState {
         if self.phase == RecPhase::Starting || self.phase == RecPhase::Finalizing || self.pending_jobs > 0 {
             return self.cached_mic_access.unwrap_or(MicAccess::NotDetermined);
         }
-        if let Ok(r) = self.recorder.try_lock() {
-            let a = r.mic_access();
+        if let Some(a) = self.try_lock_recorder().map(|r| r.mic_access()) {
             self.cached_mic_access = Some(a);
             a
         } else {
@@ -650,7 +692,7 @@ impl RecordState {
     }
 
     pub(crate) fn request_recorder_mic_access(&mut self) {
-        if let Ok(mut r) = self.recorder.try_lock() {
+        if let Some(mut r) = self.try_lock_recorder() {
             r.request_mic_access();
         }
     }
@@ -660,52 +702,32 @@ impl RecordState {
             return None;
         }
         if self.worker.is_none() {
-            self.worker = RecordWorker::start(
+            let reset_on_boot = std::mem::take(&mut self.adapter_needs_reset);
+            let started = RecordWorker::start(
                 self.recorder.clone(),
                 self.done_cond.clone(),
                 self.tick_wake.clone(),
+                reset_on_boot,
+                self.recorder_factory.clone(),
             );
+            if started.is_none() {
+                self.adapter_needs_reset = reset_on_boot;
+            }
+            self.worker = started;
         }
         self.worker.as_ref()
     }
 
-    fn enqueue(&mut self, job: RecJob) -> Result<(), Box<RecJob>> {
-        if self.try_ensure_worker().is_none() {
-            return Err(Box::new(job));
-        }
+    fn send_job_to_worker(&mut self, job: RecJob) -> Result<(), Box<RecJob>> {
         let Some(tx) = self.worker.as_ref().and_then(|w| w.job_tx.as_ref()) else {
-            self.worker = None;
             return Err(Box::new(job));
         };
-        match tx.send(job) {
-            Ok(()) => {
-                self.submitted_jobs += 1;
-                self.pending_jobs += 1;
-                Ok(())
-            }
-            Err(mpsc::SendError(returned)) => {
-                log::warn!("record worker channel closed; respawning worker");
-                self.worker = None;
-                if self.try_ensure_worker().is_none() {
-                    return Err(Box::new(returned));
-                }
-                let Some(tx) = self.worker.as_ref().and_then(|w| w.job_tx.as_ref()) else {
-                    self.worker = None;
-                    return Err(Box::new(returned));
-                };
-                match tx.send(returned) {
-                    Ok(()) => {
-                        self.submitted_jobs += 1;
-                        self.pending_jobs += 1;
-                        Ok(())
-                    }
-                    Err(mpsc::SendError(returned)) => {
-                        self.worker = None;
-                        Err(Box::new(returned))
-                    }
-                }
-            }
+        if let Err(mpsc::SendError(returned)) = tx.send(job) {
+            return Err(Box::new(returned));
         }
+        self.submitted_jobs += 1;
+        self.pending_jobs += 1;
+        Ok(())
     }
 
     fn sync_disconnected_worker(&mut self) {
@@ -723,8 +745,7 @@ impl RecordState {
         if self.phase != RecPhase::Recording {
             return self.last_stats;
         }
-        self.recorder
-            .try_lock()
+        self.try_lock_recorder()
             .map(|r| r.stats())
             .unwrap_or(self.last_stats)
     }
@@ -791,7 +812,8 @@ impl InkService {
             let mic_supported = recorder.mic_supported();
             (leftovers, temp_dir, mic_supported)
         };
-        *self.rec.recorder.lock().unwrap_or_else(|e| e.into_inner()) = recorder;
+        self.rec.recorder = Arc::new(Mutex::new(recorder));
+        self.rec.adapter_needs_reset = false;
         self.rec.temp_dir = temp_dir;
         self.rec.cached_mic_supported = mic_supported;
         self.rec.cached_mic_access = None;
@@ -807,6 +829,11 @@ impl InkService {
         if self.rec.leftovers_pending {
             log::info!("{} unfinished recording(s) found", self.rec.leftovers.len());
         }
+    }
+
+    /// 비동기 워커 패닉 복구 시 새 녹화 어댑터 인스턴스를 만들 팩토리를 등록한다.
+    pub fn set_recorder_factory(&mut self, factory: impl Fn() -> Box<dyn Recorder> + Send + Sync + 'static) {
+        self.rec.recorder_factory = Some(Arc::new(factory));
     }
 
     fn cached_mic_access_if_known(&self) -> Option<MicAccess> {
@@ -984,7 +1011,7 @@ impl InkService {
         };
         let folder = self.settings.str("output.folder").to_string();
         let temp_dir = if self.rec.async_mode {
-            self.rec.temp_dir.clone().or_else(|| self.rec.recorder.try_lock().ok().and_then(|r| r.temp_dir()))
+            self.rec.temp_dir.clone().or_else(|| self.rec.try_lock_recorder().and_then(|r| r.temp_dir()))
         } else {
             self.rec.recorder.lock().unwrap_or_else(|e| e.into_inner()).temp_dir()
         };
@@ -1350,6 +1377,12 @@ impl InkService {
 
     /// 마무리 → 이름 규칙으로 저장 폴더에 옮김 → "녹화를 저장했어요 · 길이 · 크기"(05 §8 U→C).
     fn finish_recording(&mut self, why: Option<StopReason>) {
+        let mut effects = DeferredRecordEffects::default();
+        self.finish_recording_with(&mut effects, why);
+        self.apply_record_effects(effects);
+    }
+
+    fn finish_recording_with(&mut self, effects: &mut DeferredRecordEffects, why: Option<StopReason>) {
         match self.rec.phase {
             RecPhase::Starting => {
                 // 인코더 기동 중 중지 요청: 취소 플래그만 세우고 빈 핸들에 stop()을 부르지 않는다.
@@ -1358,7 +1391,7 @@ impl InkService {
                 }
                 self.rec.pending_start_cancel = Some(StartCancelKind::Stop(why));
                 self.rec.phase = RecPhase::Finalizing;
-                self.emit_state();
+                effects.emit_state = true;
                 return;
             }
             RecPhase::Recording => {}
@@ -1373,21 +1406,24 @@ impl InkService {
 
         if self.rec.async_mode {
             let stem_spec = self.prepare_recording_stem_spec(app, &folder, date_dir.as_deref());
-            self.reset_recording_keeping_finalizing();
-            self.enqueue_record_job(RecJob::StopAndKeep {
-                gen,
-                temp,
-                stem_spec,
-                folder,
-                date_dir,
-                why,
-            });
+            self.reset_recording_with(effects, true);
+            self.enqueue_record_job_with(
+                effects,
+                RecJob::StopAndKeep {
+                    gen,
+                    temp,
+                    stem_spec,
+                    folder,
+                    date_dir,
+                    why,
+                },
+            );
             return;
         }
 
         // 동기 경로
         let result = self.rec.recorder.lock().unwrap_or_else(|e| e.into_inner()).stop();
-        self.reset_recording();
+        self.reset_recording_with(effects, false);
         let keep_result = match (&result, &temp) {
             (Ok(_), Some(t)) => {
                 let stem = self.recording_stem(app);
@@ -1398,9 +1434,7 @@ impl InkService {
         if let Some(t) = &temp {
             self.rec.in_flight_temps.remove(t);
         }
-        let mut effects = DeferredRecordEffects::default();
-        self.commit_recording_finalized_with(&mut effects, gen, temp, result, keep_result, 0, (0, 0, 0), why, false);
-        self.apply_record_effects(effects);
+        self.commit_recording_finalized_with(effects, gen, temp, result, keep_result, 0, (0, 0, 0), why, false);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1520,11 +1554,38 @@ impl InkService {
     }
 
     fn enqueue_record_job_with(&mut self, effects: &mut DeferredRecordEffects, job: RecJob) {
-        let Err(job) = self.rec.enqueue(job) else {
+        let is_recover_leftovers = matches!(&job, RecJob::RecoverLeftovers { .. });
+        let mark_reset_on_send_err = !matches!(&job, RecJob::StopAndKeep { .. });
+        let failed_job = if self.rec.try_ensure_worker().is_none() {
+            Some(job)
+        } else {
+            match self.rec.send_job_to_worker(job) {
+                Ok(()) => return,
+                Err(returned) => {
+                    log::warn!("record worker channel closed on send; recovering and respawning worker");
+                    if !is_recover_leftovers {
+                        self.rec.recovering_leftovers = false;
+                    }
+                    self.recover_disconnected_worker_with(effects, false, mark_reset_on_send_err);
+                    if self.rec.try_ensure_worker().is_none() {
+                        Some(*returned)
+                    } else {
+                        match self.rec.send_job_to_worker(*returned) {
+                            Ok(()) => return,
+                            Err(returned2) => {
+                                self.rec.worker = None;
+                                Some(*returned2)
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        let Some(job) = failed_job else {
             return;
         };
         log::warn!("failed to enqueue record job; recovering session");
-        match *job {
+        match job {
             RecJob::Prepare => {}
             RecJob::Start { gen, opts, .. } => {
                 self.rec.in_flight_temps.remove(&opts.temp_path);
@@ -1709,6 +1770,59 @@ impl InkService {
         }
     }
 
+    /// 송신 실패와 수신 단절 양쪽에서 동일한 복구 절차로 이전 워커의 결과·카운터·잠금·어댑터를 정산한다.
+    fn recover_disconnected_worker_with(
+        &mut self,
+        effects: &mut DeferredRecordEffects,
+        reset_session: bool,
+        mark_adapter_reset: bool,
+    ) {
+        let dead_worker = self.rec.worker.take();
+        if let Some(ref w) = dead_worker {
+            while let Ok(done) = w.done_rx.try_recv() {
+                self.rec.pending_jobs = self.rec.pending_jobs.saturating_sub(1);
+                self.rec.consumed_jobs = self.rec.consumed_jobs.saturating_add(1);
+                self.apply_rec_done_with(effects, done);
+            }
+        }
+        drop(dead_worker);
+        self.rec.sync_disconnected_worker();
+        self.rec.replace_recorder_mutex(mark_adapter_reset);
+
+        if reset_session {
+            // 임시 파일은 다음 실행 남은 녹화 복구를 위해 디스크에 보존한다.
+            self.rec.in_flight_temps.clear();
+            self.rec.temp = None;
+            self.rec.app = None;
+            self.rec.start_cancel = None;
+            self.rec.pending_start_cancel = None;
+            if self.rec.recovering_leftovers {
+                self.rec.recovering_leftovers = false;
+                effects.islands.push(IslandEvent::new(IslandKind::Problem, self.t("island.record.moveError")));
+            }
+            match self.rec.phase {
+                RecPhase::Starting => {
+                    self.handle_start_error_with(effects, "record worker disconnected");
+                }
+                RecPhase::Recording | RecPhase::Finalizing => {
+                    self.reset_recording_with(effects, false);
+                    self.track_error("record", "finalize_failed");
+                    effects.islands.push(
+                        IslandEvent::new(IslandKind::Problem, self.t("island.record.finalizeError"))
+                            .detail(self.t("island.record.retryNextLaunch")),
+                    );
+                }
+                RecPhase::Idle | RecPhase::Picking => {
+                    effects.emit_state = true;
+                }
+            }
+            // 패닉 뒤 어댑터 활성 상태를 즉시 정리·교체해 다음 시작이 `already recording`에 걸리지 않게 한다.
+            if mark_adapter_reset {
+                let _ = self.rec.try_ensure_worker();
+            }
+        }
+    }
+
     /// 비동기 녹화 워커에서 완료된 결과 1건을 꺼내 상태만 반영하고, 알림 묶음을 돌려준다.
     /// 채널에 남은 완료 건이 있으면 다음 틱이 이어서 거두도록 티커를 깨운다.
     pub fn poll_record_worker_effects(&mut self) -> Option<DeferredRecordEffects> {
@@ -1717,35 +1831,8 @@ impl InkService {
             Err(mpsc::TryRecvError::Empty) => return None,
             Err(mpsc::TryRecvError::Disconnected) => {
                 log::warn!("record worker channel disconnected; resetting recording session");
-                self.rec.worker = None;
-                self.rec.sync_disconnected_worker();
-                // 임시 파일은 다음 실행 남은 녹화 복구를 위해 디스크에 보존한다.
-                self.rec.in_flight_temps.clear();
-                self.rec.temp = None;
-                self.rec.app = None;
-                self.rec.start_cancel = None;
-                self.rec.pending_start_cancel = None;
                 let mut effects = DeferredRecordEffects::default();
-                if self.rec.recovering_leftovers {
-                    self.rec.recovering_leftovers = false;
-                    effects.islands.push(IslandEvent::new(IslandKind::Problem, self.t("island.record.moveError")));
-                }
-                match self.rec.phase {
-                    RecPhase::Starting => {
-                        self.handle_start_error_with(&mut effects, "record worker disconnected");
-                    }
-                    RecPhase::Recording | RecPhase::Finalizing => {
-                        self.reset_recording_with(&mut effects, false);
-                        self.track_error("record", "finalize_failed");
-                        effects.islands.push(
-                            IslandEvent::new(IslandKind::Problem, self.t("island.record.finalizeError"))
-                                .detail(self.t("island.record.retryNextLaunch")),
-                        );
-                    }
-                    RecPhase::Idle | RecPhase::Picking => {
-                        effects.emit_state = true;
-                    }
-                }
+                self.recover_disconnected_worker_with(&mut effects, true, true);
                 return Some(effects);
             }
         };
@@ -1755,6 +1842,11 @@ impl InkService {
             self.wake_ticker();
         }
         let mut effects = DeferredRecordEffects::default();
+        self.apply_rec_done_with(&mut effects, done);
+        Some(effects)
+    }
+
+    fn apply_rec_done_with(&mut self, effects: &mut DeferredRecordEffects, done: RecDone) {
         match done {
             RecDone::Prepared => {}
             RecDone::Started {
@@ -1781,7 +1873,7 @@ impl InkService {
                     let _ = self.apply_microphone(Some(mic_access));
                 }
                 self.commit_recording_started_with(
-                    &mut effects,
+                    effects,
                     gen,
                     target,
                     temp,
@@ -1804,16 +1896,16 @@ impl InkService {
                 self.rec.in_flight_temps.remove(&temp);
                 if self.rec.active_gen == gen {
                     let kind = self.rec.pending_start_cancel.take();
-                    self.finish_start_cancelled_with(&mut effects, kind);
+                    self.finish_start_cancelled_with(effects, kind);
                 }
             }
             RecDone::StartFailed { gen, temp, error } => {
                 self.rec.in_flight_temps.remove(&temp);
                 if self.rec.active_gen == gen {
                     if let Some(kind) = self.rec.pending_start_cancel.take() {
-                        self.finish_start_cancelled_with(&mut effects, Some(kind));
+                        self.finish_start_cancelled_with(effects, Some(kind));
                     } else {
-                        self.handle_start_error_with(&mut effects, &error);
+                        self.handle_start_error_with(effects, &error);
                     }
                 }
             }
@@ -1826,7 +1918,7 @@ impl InkService {
                 day,
                 why,
             } => {
-                self.commit_recording_finalized_with(&mut effects, gen, temp, stop_result, keep_result, used_n, day, why, true);
+                self.commit_recording_finalized_with(effects, gen, temp, stop_result, keep_result, used_n, day, why, true);
             }
             RecDone::Aborted { gen, temp, reason } => {
                 if let Some(t) = temp {
@@ -1860,10 +1952,9 @@ impl InkService {
                 if max_n > 0 && self.cap.save_day == day {
                     self.cap.save_seq = self.cap.save_seq.max(max_n);
                 }
-                self.commit_recover_leftovers_with(&mut effects, keep, done, failed);
+                self.commit_recover_leftovers_with(effects, keep, done, failed);
             }
         }
-        Some(effects)
     }
 
     /// `poll_record_worker_effects`가 모은 알림을 발행한다.
@@ -1907,7 +1998,9 @@ impl InkService {
     }
 
     pub fn tick_at_deferred(&mut self, now: u64) -> Option<DeferredRecordEffects> {
-        let rec_effects = self.poll_record_worker_effects();
+        let phase_before_poll = self.rec.phase;
+        let mut effects = self.poll_record_worker_effects().unwrap_or_default();
+        let started_in_this_tick = phase_before_poll == RecPhase::Starting && self.rec.phase == RecPhase::Recording;
         self.poll_store_recovery();
         self.tick_topmost();
         self.expire_recent(now);
@@ -1922,22 +2015,27 @@ impl InkService {
             self.announce_leftovers();
         }
         if self.rec.phase != RecPhase::Recording {
-            return rec_effects;
+            return (!effects.is_empty()).then_some(effects);
         }
-        let (failure, window_rect, stats_now) = match self.rec.recorder.try_lock() {
-            Ok(mut rec) => {
+        let (failure, window_rect, stats_now) = match self.rec.try_lock_recorder() {
+            Some(mut rec) => {
                 let failure = rec.take_failure();
                 let window_rect = rec.take_window_rect();
                 let stats_now = rec.stats();
                 (failure, window_rect, Some(stats_now))
             }
-            Err(_) => (None, None, None),
+            None => (None, None, None),
         };
         if let Some(st) = stats_now {
             self.rec.last_stats = st;
         }
         if let Some(f) = failure {
             log::warn!("recording stopped by itself: {f}");
+            // 같은 틱에서 Started 직후 즉시 실패가 관측되면 앞선 시작('녹화 중') 안내와 창 추적 프레임을 폐기한다.
+            if started_in_this_tick {
+                effects.islands.clear();
+                effects.record_frame = None;
+            }
             if f.starts_with(REC_ENCODER_FAILED) {
                 // 인코더가 처음부터 서지 못함 — 저장할 것이 없다(임시 파일은 어댑터가 지움)
                 let temp = self.rec.temp.take();
@@ -1945,35 +2043,35 @@ impl InkService {
                 if self.rec.async_mode {
                     let gen = self.rec.active_gen;
                     self.rec.phase = RecPhase::Finalizing;
-                    self.reset_recording_keeping_finalizing();
-                    self.enqueue_record_job(RecJob::Abort { gen, temp, reason: AbortReason::EncoderFailed });
-                    return rec_effects;
+                    self.reset_recording_with(&mut effects, true);
+                    self.enqueue_record_job_with(&mut effects, RecJob::Abort { gen, temp, reason: AbortReason::EncoderFailed });
+                    return (!effects.is_empty()).then_some(effects);
                 }
                 self.rec.recorder.lock().unwrap_or_else(|e| e.into_inner()).abort();
                 if let Some(t) = temp {
                     self.rec.in_flight_temps.remove(&t);
                 }
-                self.reset_recording();
+                self.reset_recording_with(&mut effects, false);
                 self.track_error("record", "encoder_failed");
-                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.record.startError")));
-                return rec_effects;
+                effects.islands.push(IslandEvent::new(IslandKind::Problem, self.t("island.record.startError")));
+                return (!effects.is_empty()).then_some(effects);
             }
             let why = if f.starts_with(REC_WINDOW_CLOSED) { StopReason::WindowClosed } else { StopReason::Stalled };
-            self.finish_recording(Some(why));
-            return rec_effects;
+            self.finish_recording_with(&mut effects, Some(why));
+            return (!effects.is_empty()).then_some(effects);
         }
         if let Some(update) = window_rect {
-            self.on_tracked_window_rect(update);
+            self.apply_tracked_window_rect(update, Some(&mut effects));
         }
         if now.saturating_sub(self.rec.last_status_ms) >= STATUS_EVERY_MS {
             self.rec.last_status_ms = now;
             // 다른 모드(F1·판서)가 섬을 쓰는 중이거나 안내가 보이는 중이면 덮지 않는다
             // 녹화 위에서 스크롤 캡처 중이면 그 섬([완료]·[취소])을 덮지 않는다
             if now >= self.rec.quiet_until && matches!(self.mode, Mode::Recording { .. }) && self.cap.scroll.is_none() {
-                self.island(self.record_island(now.saturating_sub(self.rec.started_ms)));
+                effects.islands.push(self.record_island(now.saturating_sub(self.rec.started_ms)));
             }
         }
-        rec_effects
+        (!effects.is_empty()).then_some(effects)
     }
 
     /// "저장 못 한 녹화가 있어요 [저장 시도] [지우기]"(05 §8 R).

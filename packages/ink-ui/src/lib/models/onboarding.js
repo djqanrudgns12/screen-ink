@@ -189,15 +189,33 @@ export function canJumpToStep(targetIndex, currentIndex, platform, permissions, 
  */
 /**
  * 녹화 마이크 권한 항목(맥·Windows 공통). 녹화 마이크를 켠 사람에게만 "확인 필요"로 센다.
- * status: ok(허용됨) · ask(아직 안 물음 → [허용 요청]) · off(꺼짐 → [열기]) · unsupported(이 OS에서 못 씀)
+ * status: ok(허용됨) · ask(아직 안 물음 → [허용 요청]) · off(꺼짐 → [열기]) · checking(권한 확인 중) · unsupported(이 OS에서 못 씀)
  * @param {any} state
  */
 export function summarizeMicItem(state) {
   const raw = state?.microphone;
-  /** @type {'ok' | 'ask' | 'off' | 'unsupported'} */
-  const status = raw === 'granted' ? 'ok' : raw === 'notDetermined' ? 'ask' : raw === 'denied' ? 'off' : 'unsupported';
+  const supportedFlag = state?.recording?.micSupported;
+  /** @type {'ok' | 'ask' | 'off' | 'checking' | 'unsupported'} */
+  const status = raw === 'granted'
+    ? 'ok'
+    : raw === 'notDetermined'
+      ? 'ask'
+      : raw === 'denied'
+        ? 'off'
+        : raw === 'unsupported' || supportedFlag === false
+          ? 'unsupported'
+          : supportedFlag === true || raw === null
+            ? 'checking'
+            : 'unsupported';
   const wanted = Boolean(state?.settings?.['record.mic']);
-  return { id: 'mic', status, wanted, action: 'perm.microphone', isIssue: wanted && (status === 'ask' || status === 'off') };
+  return {
+    id: 'mic',
+    status,
+    wanted,
+    action: 'perm.microphone',
+    isChecking: wanted && status === 'checking',
+    isIssue: wanted && (status === 'ask' || status === 'off'),
+  };
 }
 
 /**
@@ -263,6 +281,7 @@ export function summarizeCheckup(state, { screenAsked = false } = {}) {
         canRelaunch: false,
       },
     ];
+    const checking = Boolean(mic.isChecking);
     const issueCount = items.filter((item) => item.status !== 'ok').length + micIssue + fkeyIssue;
     return {
       platform: 'macos',
@@ -270,7 +289,8 @@ export function summarizeCheckup(state, { screenAsked = false } = {}) {
       mic,
       fkey,
       issueCount,
-      allOk: issueCount === 0,
+      checking,
+      allOk: issueCount === 0 && !checking,
     };
   }
 
@@ -293,6 +313,7 @@ export function summarizeCheckup(state, { screenAsked = false } = {}) {
       notice: autostartNotice,
     },
   ];
+  const checking = Boolean(mic.isChecking);
   const issueCount = (conflictCount > 0 ? 1 : 0) + (autostartNotice ? 1 : 0) + micIssue + fkeyIssue;
   return {
     platform: 'windows',
@@ -300,7 +321,8 @@ export function summarizeCheckup(state, { screenAsked = false } = {}) {
     mic,
     fkey,
     issueCount,
-    allOk: issueCount === 0,
+    checking,
+    allOk: issueCount === 0 && !checking,
   };
 }
 

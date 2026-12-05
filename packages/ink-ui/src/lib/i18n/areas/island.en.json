@@ -161,6 +161,8 @@
   "island.record.retryNextLaunch": "Will try saving on next launch",
   "island.record.saved": "Recording saved",
   "island.record.savedPictures": "Saved to Pictures",
+  "island.record.shutdownDelayed": "Still finishing your recording",
+  "island.record.shutdownDelayedDetail": "Wait for saving to finish, then quit again",
   "island.record.startError": "Couldn't start recording",
   "island.record.stopBtn": "Stop",
   "island.record.unfinished.one": "1 unsaved recording",
