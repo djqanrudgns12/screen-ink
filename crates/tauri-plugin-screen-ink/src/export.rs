@@ -97,6 +97,8 @@ pub(crate) enum PreparedExportOutput {
     },
     Save {
         thumb: (u32, u32, Vec<u8>),
+        // 큰 저장 대상은 상자에 담아 Windows에서 열거형 변형 크기 차이를 줄인다.
+        save_target: Option<Box<ink_app::DrawSaveTarget>>,
         saved: Result<ink_app::SavedFile, String>,
     },
 }
@@ -116,12 +118,12 @@ pub(crate) fn run_export_blocking(
             Ok(PreparedExportOutput::Copy { thumb, clipboard })
         }
         ink_app::ExportAction::Save => {
-            let saved = match (ticket.save_target.as_ref(), pictures.as_deref()) {
-                (Some(target), Some(pic_dir)) => adapters::encode_image(prep.meta.w, prep.meta.h, &prep.bgra, &target.opts, true)
-                    .and_then(|enc| adapters::save_image_bytes(pic_dir, &target.folder, &target.stem, enc.format.ext(), target.date_dir.as_deref(), &enc.bytes)),
+            let mut save_target = ticket.save_target.clone();
+            let saved = match (save_target.as_mut(), pictures.as_deref()) {
+                (Some(target), Some(pic_dir)) => adapters::save_draw_export_blocking(pic_dir, target, prep.meta.w, prep.meta.h, &prep.bgra),
                 _ => Err("missing save target".into()),
             };
-            Ok(PreparedExportOutput::Save { thumb, saved })
+            Ok(PreparedExportOutput::Save { thumb, save_target: save_target.map(Box::new), saved })
         }
     }
 }
@@ -374,7 +376,24 @@ pub(crate) async fn save_last_as<R: Runtime>(
     set_capture_toast_dialog_pause(app, true);
     let ticket_opt = on_main_thread(app, move |h| h.state::<Ink>().lock().begin_save_last_as(toast_id, opts)).await;
     let res = match ticket_opt {
-        Ok(Some((ticket, folder, file_name))) => {
+        Ok(Some((mut ticket, folder, mut file_name))) => {
+            let dir_path = if !folder.trim().is_empty() && std::path::Path::new(&folder).is_dir() {
+                Some(std::path::PathBuf::from(&folder))
+            } else {
+                output_folder(app).filter(|p| p.is_dir())
+            };
+            if let (Some(spec), Some(dir)) = (ticket.seq.take(), dir_path.as_ref()) {
+                let dir_for_worker = dir.clone();
+                let ext = ticket.opts.format.ext().to_string();
+                if let Ok(stem) = tauri::async_runtime::spawn_blocking(move || {
+                    let (stem, _) = spec.resolve(|name| dir_for_worker.join(name).exists());
+                    stem
+                })
+                .await
+                {
+                    file_name = format!("{stem}.{ext}");
+                }
+            }
             let mut dialog = app.dialog().file().set_file_name(&file_name);
             #[cfg(windows)]
             {
@@ -391,11 +410,6 @@ pub(crate) async fn save_last_as<R: Runtime>(
             {
                 dialog = dialog.add_filter("Image", &["png", "jpg", "jpeg", "webp"]);
             }
-            let dir_path = if !folder.trim().is_empty() && std::path::Path::new(&folder).is_dir() {
-                Some(std::path::PathBuf::from(&folder))
-            } else {
-                output_folder(app).filter(|p| p.is_dir())
-            };
             if let Some(dir) = dir_path {
                 dialog = dialog.set_directory(dir);
             }
