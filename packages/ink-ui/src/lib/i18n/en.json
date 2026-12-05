@@ -957,6 +957,7 @@
   "island.zoom.detailNoTap": "Scroll zoom · {drawKey} draw · Esc exit",
   "island.zoom.detailNoTap~win": "{drawKey} draw · Esc exit",
   "island.zoom.displayChanged": "Zoom ended: display changed",
+  "island.zoom.hidePending": "Zoom is closing. Try again in a moment. If the zoom window stays open, restart the app.",
   "island.zoom.hint.draw": "Draw",
   "island.zoom.hint.exit": "Exit",
   "island.zoom.hint.freezeDraw": "Freeze & draw",

@@ -490,7 +490,9 @@ fn 숨김_응답이_없으면_트레이_캡처를_취소하고_다음_요청에�
     w.magnifier.0.lock().unwrap().hide_unconfirmed = true;
     w.timeline.clear();
     s.start_capture(ink_domain::snapshot::CaptureKind::Region);
-    assert_eq!(w.last_island().unwrap().text, "화면을 가져오지 못했어요");
+    let island = w.last_island().unwrap();
+    assert_eq!(island.text, "화면을 가져오지 못했어요");
+    assert!(island.detail.unwrap().contains("다시 시도"));
     assert_eq!(s.mode(), Mode::Idle);
     w.magnifier.0.lock().unwrap().hide_unconfirmed = false;
     w.timeline.clear();
@@ -516,6 +518,7 @@ fn 숨김_실패_뒤_캡처_단축키는_오류를_알린다() {
                 (island.kind, island.text.as_str()),
                 (IslandKind::Problem, "화면을 가져오지 못했어요")
             );
+            assert_eq!(island.detail.as_deref(), Some("확대 창을 닫는 중이에요. 잠시 뒤 다시 시도해 주세요. 계속 보이면 앱을 다시 시작해 주세요."));
         }
     }
 }

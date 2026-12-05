@@ -481,11 +481,12 @@ impl InkService {
         if self.confirm_zoom_hidden() {
             return None;
         }
-        self.island(IslandEvent::new(
-            IslandKind::Problem,
-            self.t("island.capture.screenError"),
-        ));
+        self.notify_zoom_hide_pending();
         Some(HotkeyOutcome::Ignored)
+    }
+
+    fn notify_zoom_hide_pending(&mut self) {
+        self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")).detail(self.t("island.zoom.hidePending")));
     }
 
     /// 확대 중 판서는 돋보기를 웜 유지(`pause`)한 채 그 모니터와 배율·원본을 이어받아 `ZoomDraw`로 진입한다.
@@ -746,6 +747,15 @@ impl InkService {
             self.end_suspended_zoom(false);
         }
         self.confirm_zoom_hidden()
+    }
+
+    pub(crate) fn prepare_zoom_for_capture(&mut self) -> bool {
+        if self.end_zoom_settled() {
+            return true;
+        }
+        self.dismiss_capture_toast();
+        self.notify_zoom_hide_pending();
+        false
     }
 
     /// 커서 모니터에 돋보기를 띄운다. 실패하면 모드는 그대로(쉬는 중).

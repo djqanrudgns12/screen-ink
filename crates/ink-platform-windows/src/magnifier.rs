@@ -55,7 +55,7 @@ use windows_sys::Win32::System::Threading::{GetCurrentThreadId, SetWaitableTimer
 #[cfg(windows)]
 use windows_sys::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 #[cfg(windows)]
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON, VK_SHIFT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
 #[cfg(windows)]
 use windows_sys::Win32::UI::Magnification::{
     MagInitialize, MagSetWindowFilterList, MagSetWindowSource, MagSetWindowTransform, MagUninitialize, MAGTRANSFORM, MW_FILTERMODE_EXCLUDE,
@@ -446,6 +446,15 @@ impl CmdLinkState {
     }
 }
 
+#[cfg(any(windows, test))]
+fn settled_after_hide_timeout(done_seq: u64, hide_seq: u64, hidden: impl FnOnce() -> bool, wait_two_frames: impl FnOnce()) -> bool {
+    if done_seq < hide_seq || !hidden() {
+        return false;
+    }
+    wait_two_frames();
+    true
+}
+
 pub const SHOW_TIMEOUT: Duration = Duration::from_millis(300);
 
 pub fn frame_cmd_budget(period: Duration) -> Duration {
@@ -739,6 +748,7 @@ pub struct MouseHookMachine {
     transition_epoch: u64,
     swallow_left_up: bool,
     swallow_right_up: bool,
+    reinstalled_buttons: u8,
     swallowed_right_down_count: u64,
     swallowed_right_up_count: u64,
     transition_since_ms: Option<u64>,
@@ -755,6 +765,7 @@ impl MouseHookMachine {
             transition_epoch: 0,
             swallow_left_up: false,
             swallow_right_up: false,
+            reinstalled_buttons: 0,
             swallowed_right_down_count: 0,
             swallowed_right_up_count: 0,
             transition_since_ms: None,
@@ -811,10 +822,9 @@ impl MouseHookMachine {
         self.transition_since_ms = None;
     }
 
-    /// 훅이 끊긴 사이 놓인 버튼의 Up을 다음 클릭에 넘기지 않는다.
-    pub fn reset_transient(&mut self, pressed: u8) {
-        self.swallow_left_up &= pressed & 1 != 0;
-        self.swallow_right_up &= pressed & 2 != 0;
+    /// 재설치 전 삼킨 Down의 표지는 다음 같은 버튼의 사건까지 유지한다.
+    pub fn reset_transient(&mut self) {
+        self.reinstalled_buttons = self.pending_ups_mask();
         self.right_debounce_until_ms = 0;
         self.acc = 0;
         self.cancel_transition();
@@ -869,6 +879,21 @@ impl MouseHookMachine {
 
     /// 반환: `(이 사건을 먹을지, 보낼 단일 ZoomHookEvent)`.
     pub fn step_at(&mut self, input: MouseHookInput, session: u64, draining: bool, now_ms: u64) -> (bool, Option<ZoomHookEvent>) {
+        // 훅이 끊긴 동안 Up이 지나갔다면 새 Down이 이전 짝을 끝낸다.
+        // 새 Down을 흡수하는 경로만 아래에서 다시 표지를 세운다.
+        match input {
+            MouseHookInput::LeftDown { .. } if self.reinstalled_buttons & 1 != 0 => {
+                self.reinstalled_buttons &= !1;
+                self.swallow_left_up = false;
+            }
+            MouseHookInput::RightDown { .. } if self.reinstalled_buttons & 2 != 0 => {
+                self.reinstalled_buttons &= !2;
+                self.swallow_right_up = false;
+            }
+            MouseHookInput::LeftUp => self.reinstalled_buttons &= !1,
+            MouseHookInput::RightUp => self.reinstalled_buttons &= !2,
+            _ => {}
+        }
         if draining {
             return match input {
                 MouseHookInput::LeftUp if std::mem::take(&mut self.swallow_left_up) => (true, None),
@@ -913,15 +938,14 @@ impl MouseHookMachine {
             },
             HookMode::Paused => match input {
                 MouseHookInput::LeftDown { .. } => {
-                    // A-02: Paused에서 새 좌클릭 Down이 들어오면 이전 진입 잔류 swallow를 반드시 해제한다.
                     self.swallow_left_up = false;
                     (false, None)
                 }
-                MouseHookInput::LeftUp => (std::mem::take(&mut self.swallow_left_up), None),
                 MouseHookInput::RightDown { .. } => {
                     self.swallow_right_up = false;
                     (false, None)
                 }
+                MouseHookInput::LeftUp => (std::mem::take(&mut self.swallow_left_up), None),
                 MouseHookInput::RightUp => (self.take_right_up(), None),
                 MouseHookInput::Wheel { .. } => {
                     self.acc = 0;
@@ -1070,6 +1094,8 @@ struct Shared {
     latest: Mutex<Latest>,
     cmds: Mutex<VecDeque<Cmd>>,
     link: CmdLinkState,
+    // 창을 실제로 숨긴 명령 번호. 합성 대기가 늦어도 앞선 Show의 완료와 숨김을 함께 증명한다.
+    hide_done_seq: AtomicU64,
     last_period_ns: AtomicU64,
     /// 보이는 중 멈춤 감시가 숨김 — 서비스가 확대를 끝내야 한다
     lost: AtomicBool,
@@ -1092,6 +1118,7 @@ impl Shared {
             }),
             cmds: Mutex::new(VecDeque::new()),
             link: CmdLinkState::new(),
+            hide_done_seq: AtomicU64::new(0),
             last_period_ns: AtomicU64::new(DEFAULT_REFRESH_PERIOD.as_nanos() as u64),
             lost: AtomicBool::new(false),
             dead: AtomicBool::new(false),
@@ -1127,7 +1154,7 @@ struct Host {
     /// 초기화 결과(호스트 HWND) — 처음 한 번 받는다
     init: Option<mpsc::Receiver<Result<isize, String>>>,
     hwnd: Option<isize>,
-    pending_hide: Option<(u64, mpsc::Receiver<bool>)>,
+    pending_hide: Option<(u64, mpsc::Receiver<bool>, Instant)>,
     spawned_at: Instant,
     join: Option<JoinHandle<()>>,
 }
@@ -1558,14 +1585,13 @@ impl WinMagnifier {
     fn retire_disconnected(slot: &mut Option<Host>) -> Result<(), String> {
         if let Some(host) = slot {
             host.shared.cancel.store(true, Ordering::Release);
-            if let Some(hwnd) = host
-                .hwnd
-                .filter(|_| !host.shared.dead.load(Ordering::Acquire))
-            {
-                if unsafe { IsWindowVisible(hwnd as HWND) } != 0 {
+            if let Some(hwnd) = host.hwnd {
+                // 아직 실행 중인 Show가 뒤늦게 창을 띄울 수 있다. 종료된 작업자만 폐기한다.
+                if !host.shared.dead.load(Ordering::Acquire) {
                     unsafe { PostMessageW(hwnd as HWND, WM_EXIT, 0, 0) };
-                    return Err("magnifier window still visible".into());
+                    return Err("magnifier host stopping".into());
                 }
+                std::thread::sleep(host.shared.last_period() * 2);
             }
         }
         *slot = None;
@@ -1844,8 +1870,8 @@ impl ink_app::Magnifier for WinMagnifier {
             // 예열 중인 창은 첫 Show 전까지 보이지 않는다.
             let Some(hwnd) = host.hwnd else { return Ok(()) };
             // 같은 숨김은 한 번만 기다린다. 후속 요청은 늦은 응답만 확인한다.
-            let (seq, reply, budget) = if let Some((seq, reply)) = host.pending_hide.take() {
-                (seq, reply, Duration::ZERO)
+            let (seq, reply, started, budget) = if let Some((seq, reply, started)) = host.pending_hide.take() {
+                (seq, reply, started, Duration::ZERO)
             } else {
                 let (tx, rx) = mpsc::channel();
                 let shared = &host.shared;
@@ -1861,7 +1887,7 @@ impl ink_app::Magnifier for WinMagnifier {
                 ) {
                     return Self::retire_disconnected(&mut self.host);
                 }
-                (seq, rx, frame_cmd_budget(shared.last_period()))
+                (seq, rx, Instant::now(), frame_cmd_budget(shared.last_period()))
             };
             match reply.recv_timeout(budget) {
                 Ok(true) => Ok(()),
@@ -1869,13 +1895,18 @@ impl ink_app::Magnifier for WinMagnifier {
                     Self::retire_disconnected(&mut self.host)
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    // 앞선 표시 명령까지 끝났다면 늦은 Show는 없다. 합성 응답 없이도 숨김을 확인할 수 있다.
-                    if host.shared.link.done_seq() >= seq - 1
-                        && unsafe { IsWindowVisible(hwnd as HWND) } == 0
-                    {
+                    if settled_after_hide_timeout(
+                        host.shared.hide_done_seq.load(Ordering::Acquire),
+                        seq,
+                        || unsafe { IsWindowVisible(hwnd as HWND) == 0 },
+                        || std::thread::sleep(host.shared.last_period() * 2),
+                    ) {
                         return Ok(());
                     }
-                    host.pending_hide = Some((seq, reply));
+                    if started.elapsed() >= CMD_TIMEOUT {
+                        return Self::retire_disconnected(&mut self.host);
+                    }
+                    host.pending_hide = Some((seq, reply, started));
                     Err("magnifier hide unconfirmed".into())
                 }
             }
@@ -1981,11 +2012,6 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
     })
 }
 
-fn pressed_mouse_buttons() -> u8 {
-    let pressed = |key| unsafe { GetAsyncKeyState(i32::from(key)) } < 0;
-    u8::from(pressed(VK_LBUTTON)) | (u8::from(pressed(VK_RBUTTON)) << 1)
-}
-
 struct WorkerExit<'a>(&'a AtomicBool);
 
 impl Drop for WorkerExit<'_> {
@@ -2034,11 +2060,11 @@ pub(crate) fn spawn_mouse_hook(monitor: PhysRect, session: Arc<AtomicU64>, cb: H
                 if aborted_bg.load(Ordering::SeqCst) {
                     return;
                 }
-                let pending_buttons = pending_buttons & pressed_mouse_buttons();
                 pending_bg.store(pending_buttons, Ordering::Release);
                 HOOK.with(|h| {
                     *h.borrow_mut() = Some(HookCtx {
                         machine: MouseHookMachine {
+                            reinstalled_buttons: pending_buttons,
                             swallow_left_up: pending_buttons & 1 != 0,
                             swallow_right_up: pending_buttons & 2 != 0,
                             ..MouseHookMachine::new(monitor)
@@ -2080,7 +2106,7 @@ pub(crate) fn spawn_mouse_hook(monitor: PhysRect, session: Arc<AtomicU64>, cb: H
                         HOOK.with(|h| {
                             if let Ok(mut g) = h.try_borrow_mut() {
                                 if let Some(ctx) = g.as_mut() {
-                                    ctx.machine.reset_transient(pressed_mouse_buttons());
+                                    ctx.machine.reset_transient();
                                     ctx.pending_ups.store(ctx.machine.pending_ups_mask(), Ordering::SeqCst);
                                 }
                             }
@@ -2479,6 +2505,9 @@ unsafe fn handle(shared: &Shared, host: HWND, mag: HWND, msg: &MSG, showing: &mu
         WM_EXIT => false,
         WM_WAKE => {
             while let Some(cmd) = shared.take_cmd() {
+                if shared.cancel.load(Ordering::Acquire) {
+                    return false;
+                }
                 match cmd {
                     // SAFETY: 이 스레드가 만든 창.
                     Cmd::Show { seq, monitor, exclude, reply } => {
@@ -2500,14 +2529,15 @@ unsafe fn handle(shared: &Shared, host: HWND, mag: HWND, msg: &MSG, showing: &mu
                     Cmd::Hide { seq, settle, reply } => {
                         // SAFETY: 위와 같음.
                         unsafe { hide(host, showing) };
-                        let hidden = !settle || confirm_hidden_window(host);
+                        shared.hide_done_seq.store(seq, Ordering::Release);
+                        let hidden = !settle || confirm_hidden_window(host, shared.last_period());
                         if let Some(tx) = reply {
                             let _ = tx.send(hidden);
                         }
                         shared.link.mark_done(seq);
                     }
                     Cmd::Freeze { seq, exclude, reply } => {
-                        let r = shared.link.apply_visual(seq, || unsafe { freeze_host(host, showing, exclude) });
+                        let r = shared.link.apply_visual(seq, || unsafe { freeze_host(host, showing, exclude, shared.last_period()) });
                         if reply.send(r).is_err() {
                             unsafe { hide(host, showing) };
                         }
@@ -2535,15 +2565,17 @@ unsafe fn handle(shared: &Shared, host: HWND, mag: HWND, msg: &MSG, showing: &mu
     }
 }
 
-fn confirm_hidden_window(host: HWND) -> bool {
+fn confirm_hidden_window(host: HWND, period: Duration) -> bool {
     if unsafe { IsWindowVisible(host) } != 0 {
         return false;
     }
-    let _ = unsafe { DwmFlush() };
+    if unsafe { DwmFlush() } < 0 {
+        std::thread::sleep(period * 2);
+    }
     true
 }
 
-unsafe fn freeze_host(host: HWND, showing: &mut Option<Showing>, exclude: bool) -> Result<bool, String> {
+unsafe fn freeze_host(host: HWND, showing: &mut Option<Showing>, exclude: bool, period: Duration) -> Result<bool, String> {
     let Some(s) = showing.as_mut() else {
         return Err("magnifier not showing".into());
     };
@@ -2559,7 +2591,7 @@ unsafe fn freeze_host(host: HWND, showing: &mut Option<Showing>, exclude: bool) 
         } else {
             // Win10 2004 미만 등에서 WDA_MONITOR(검정 창) 폴백 위험 시 안전하게 숨기고 DWM 합성을 기다린다.
             hide(host, showing);
-            if !confirm_hidden_window(host) {
+            if !confirm_hidden_window(host, period) {
                 return Err("magnifier window still visible".into());
             }
             Ok(false)
@@ -2631,6 +2663,39 @@ unsafe fn hide(host: HWND, showing: &mut Option<Showing>) {
 mod host_tests {
     use super::*;
     use ink_app::Magnifier;
+
+    #[test]
+    #[ignore = "실제 Windows 데스크톱과 DWM이 필요"]
+    fn 응답이_늦은_실제_확대_창은_숨김_명령_뒤에만_캡처를_허용한다() {
+        let mut zoom = WinMagnifier::new_headless();
+        zoom.prewarm();
+        let host = zoom.host.as_mut().unwrap();
+        let hwnd = host.init.take().unwrap().recv_timeout(INIT_TIMEOUT).unwrap().unwrap();
+        host.hwnd = Some(hwnd);
+        let shared = host.shared.clone();
+        let monitor = PhysRect::new(0, 0, 240, 160);
+        zoom.start(monitor, monitor, 2.0).unwrap();
+        assert_ne!(unsafe { IsWindowVisible(hwnd as HWND) }, 0);
+        zoom.stop();
+
+        // 앞선 비동기 숨김은 실제 작업자가 처리하게 하고, 다음 숨김의 응답 전달만 늦춘다.
+        let (tx, rx) = mpsc::channel();
+        let seq = shared.link.next_seq();
+        assert!(WinMagnifier::send(&shared, hwnd, Cmd::Hide { seq, settle: false, reply: Some(tx) }));
+        assert!(rx.recv_timeout(CMD_TIMEOUT).unwrap());
+        assert_eq!(unsafe { IsWindowVisible(hwnd as HWND) }, 0);
+        let next = shared.link.next_seq();
+        let (_held, late) = mpsc::channel();
+        zoom.host.as_mut().unwrap().pending_hide = Some((next, late, Instant::now()));
+        assert!(zoom.wait_hidden().is_err());
+
+        let (tx, rx) = mpsc::channel();
+        assert!(WinMagnifier::send(&shared, hwnd, Cmd::Hide { seq: next, settle: true, reply: Some(tx) }));
+        assert!(rx.recv_timeout(CMD_TIMEOUT).unwrap());
+        let start = Instant::now();
+        zoom.wait_hidden().unwrap();
+        assert!(start.elapsed() >= shared.last_period() * 2);
+    }
 
     #[test]
     fn 작업자가_패닉으로_끝나도_재예열_중인_창은_캡처를_막지_않는다() {
@@ -3064,7 +3129,7 @@ mod tests {
         assert!(remote_iters <= 32, "원격 세션 1초 반복은 32 이하: {remote_iters}");
         assert_eq!(remote_waiter.dwm_calls, 0);
 
-        // MagSetWindowSource가 16 ms 막힐 때 추가 대기 0
+        // 프레임 준비가 이미 16 ms 걸렸다면 추가 대기 0
         let mut blocked_waiter = MockWaiter::new(start, Duration::from_millis(16), true, Duration::ZERO);
         let blocked_src = blocked_waiter.src_took;
         run_paced_frame(&mut pacer, &mut blocked_waiter, blocked_src);
@@ -3310,6 +3375,38 @@ mod tests {
     }
 
     #[test]
+    fn 회귀_숨김_응답이_늦으면_해당_명령과_두_프레임을_확인한다() {
+        let link = CmdLinkState::new();
+        let show = link.next_seq();
+        let hide = link.next_seq();
+        let waits = std::cell::Cell::new(0);
+        let waited = || waits.set(waits.get() + 1);
+        link.mark_done(show);
+        assert!(!settled_after_hide_timeout(link.done_seq(), hide, || true, waited));
+        link.mark_done(hide);
+        assert!(!settled_after_hide_timeout(link.done_seq(), hide, || false, waited));
+        assert_eq!(waits.get(), 0);
+        assert!(settled_after_hide_timeout(link.done_seq(), hide, || true, waited));
+        assert_eq!(waits.get(), 1);
+    }
+
+    #[test]
+    fn 회귀_재설치_뒤_첫_동일_버튼_사건으로_짝을_판정한다() {
+        let inside = PhysPoint { x: 1, y: 1 };
+        let outside = PhysPoint { x: -1, y: -1 };
+        for draining in [false, true] {
+            let mut machine = MouseHookMachine::new(PhysRect::new(0, 0, 100, 100));
+            assert!(machine.step(MouseHookInput::LeftDown { cursor: inside }, 1, false).0);
+            assert!(machine.step(MouseHookInput::RightDown { cursor: inside }, 1, false).0);
+            machine.reset_transient();
+            assert!(!machine.step(MouseHookInput::RightDown { cursor: outside }, 1, draining).0);
+            assert!(machine.step(MouseHookInput::LeftUp, 1, draining).0);
+            assert!(!machine.step(MouseHookInput::RightUp, 1, draining).0);
+            assert!(!machine.step(MouseHookInput::LeftUp, 1, draining).0);
+        }
+    }
+
+    #[test]
     fn 재설치_뒤에도_삼킨_버튼의_짝을_처리한다() {
         let mut machine = MouseHookMachine::new(PhysRect::new(0, 0, 100, 100));
         assert!(
@@ -3323,7 +3420,7 @@ mod tests {
                 )
                 .0
         );
-        machine.reset_transient(2);
+        machine.reset_transient();
         assert!(machine.step(MouseHookInput::RightUp, 1, false).0);
         assert!(!machine.step(MouseHookInput::RightUp, 1, false).0);
     }
@@ -3335,7 +3432,8 @@ mod tests {
             cursor: PhysPoint { x: 1, y: 1 },
         };
         assert!(machine.step(right, 1, false).0);
-        machine.reset_transient(0);
+        machine.reset_transient();
+        assert!(!machine.step(MouseHookInput::RightDown { cursor: PhysPoint { x: -1, y: -1 } }, 2, false).0);
         assert!(!machine.step(MouseHookInput::RightUp, 2, false).0);
     }
 

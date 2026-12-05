@@ -957,6 +957,7 @@
   "island.zoom.detailNoTap": "휠 배율 · {drawKey} 판서 · Esc 종료",
   "island.zoom.detailNoTap~win": "{drawKey} 판서 · Esc 종료",
   "island.zoom.displayChanged": "화면이 바뀌어 확대를 끝냈어요",
+  "island.zoom.hidePending": "확대 창을 닫는 중이에요. 잠시 뒤 다시 시도해 주세요. 계속 보이면 앱을 다시 시작해 주세요.",
   "island.zoom.hint.draw": "판서",
   "island.zoom.hint.exit": "끝",
   "island.zoom.hint.freezeDraw": "멈추고 그리기",

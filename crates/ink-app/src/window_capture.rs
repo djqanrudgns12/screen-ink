@@ -145,9 +145,7 @@ impl InkService {
         if self.secure_blocked() {
             return;
         }
-        if !self.end_zoom_settled() {
-            self.dismiss_capture_toast();
-            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
+        if !self.prepare_zoom_for_capture() {
             return;
         }
         self.end_capture();
