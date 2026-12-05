@@ -1,6 +1,6 @@
 # 안내 사이트(shookshok.link) 배포
 
-`site/` 폴더를 Cloudflare 정적 Worker `shookshok-site`로 올린다. `main`에서 `site/`·`infra/site/`가 바뀌면 GitHub Actions(`.github/workflows/site-deploy.yml`)가 자동으로 배포하고, 주요 주소가 200인지 확인한다. 내려받기 단추는 릴리스마다 브라우저에서 최신 판 파일을 찾으므로(`site/assets/release-links.js`), 릴리스할 때마다 다시 올릴 필요는 없다.
+`site/` 폴더를 Cloudflare 정적 Worker `shookshok-site`로 올린다. `infra/site/worker.mjs`는 `www.shookshok.link`를 대표 주소 `shookshok.link`로 301 이동시키는 일만 하고, 나머지 요청은 정적 파일로 넘긴다(배포 뒤 `반영 확인` 단계가 이동을 확인). `main`에서 `site/`·`infra/site/`가 바뀌면 GitHub Actions(`.github/workflows/site-deploy.yml`)가 자동으로 배포하고, 주요 주소가 200인지 확인한다. 내려받기 단추는 릴리스마다 브라우저에서 최신 판 파일을 찾으므로(`site/assets/release-links.js`), 릴리스할 때마다 다시 올릴 필요는 없다.
 
 ## 처음 한 번 — `shookshok.link`가 있는 Cloudflare 계정 주인
 

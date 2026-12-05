@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <url>
+    <loc>https://shookshok.link/</loc>
+    <lastmod>2026-12-05</lastmod>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://shookshok.link/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://shookshok.link/en/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://shookshok.link/"/>
+  </url>
+  <url>
+    <loc>https://shookshok.link/code-signing/</loc>
+    <lastmod>2026-12-05</lastmod>
+  </url>
+  <url>
+    <loc>https://shookshok.link/en/</loc>
+    <lastmod>2026-12-05</lastmod>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://shookshok.link/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://shookshok.link/en/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://shookshok.link/"/>
+  </url>
+  <url>
+    <loc>https://shookshok.link/guides/</loc>
+    <lastmod>2026-12-05</lastmod>
+  </url>
+  <url>
+    <loc>https://shookshok.link/guides/classroom/</loc>
+    <lastmod>2026-12-05</lastmod>
+  </url>
+  <url>
+    <loc>https://shookshok.link/guides/mac/</loc>
+    <lastmod>2026-12-05</lastmod>
+  </url>
+  <url>
+    <loc>https://shookshok.link/guides/presentation/</loc>
+    <lastmod>2026-12-05</lastmod>
+  </url>
+  <url>
+    <loc>https://shookshok.link/guides/screen-annotation/</loc>
+    <lastmod>2026-12-05</lastmod>
+  </url>
+  <url>
+    <loc>https://shookshok.link/guides/screen-capture/</loc>
+    <lastmod>2026-12-05</lastmod>
+  </url>
+  <url>
+    <loc>https://shookshok.link/guides/screen-recording/</loc>
+    <lastmod>2026-12-05</lastmod>
+  </url>
+  <url>
+    <loc>https://shookshok.link/guides/screen-zoom/</loc>
+    <lastmod>2026-12-05</lastmod>
+  </url>
+  <url>
+    <loc>https://shookshok.link/guides/shortcuts/</loc>
+    <lastmod>2026-12-05</lastmod>
+  </url>
+  <url>
+    <loc>https://shookshok.link/privacy/</loc>
+    <lastmod>2026-12-05</lastmod>
+  </url>
+  <url>
+    <loc>https://shookshok.link/support/</loc>
+    <lastmod>2026-12-05</lastmod>
+  </url>
+</urlset>

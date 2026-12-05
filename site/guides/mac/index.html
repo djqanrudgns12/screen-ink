@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>맥 화면 판서·캡처·확대 무료 앱 — Mac에서 슉쇽 설치와 권한 설정 | 슉쇽</title>
+<meta name="description" content="Apple Silicon(M 시리즈) 맥북·맥에서 슉쇽을 설치하고 화면 기록·손쉬운 사용 권한, fn+F키, ⌥ 단축키를 설정하는 방법. 맥 화면 판서·캡처·확대·녹화를 무료로 쓰세요.">
+<meta name="theme-color" content="#050506">
+<link rel="canonical" href="https://shookshok.link/guides/mac/">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="슉쇽 ShookShok">
+<meta property="og:locale" content="ko_KR">
+<meta property="og:title" content="Mac에서 슉쇽 쓰기 — 맥북 무료 화면 판서·캡처·확대 앱">
+<meta property="og:description" content="Apple Silicon Mac용 .dmg 설치부터 처음 열기 확인 창 허용, 화면 기록·손쉬운 사용 권한, fn+F키 설정까지 한눈에 안내합니다.">
+<meta property="og:url" content="https://shookshok.link/guides/mac/">
+<meta property="og:image" content="https://shookshok.link/assets/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="alternate" type="application/rss+xml" title="슉쇽 안내" href="/feed.xml">
+<link rel="preload" href="/assets/fonts/Paperlogy-7Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/assets/landing.css">
+<link rel="stylesheet" href="/assets/guide.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@graph":[
+{"@type":"TechArticle","headline":"맥 화면 판서·캡처·확대 무료 앱 — Mac에서 슉쇽 설치와 권한 설정","description":"Apple Silicon Mac에서 슉쇽 .dmg를 설치하고 처음 열기 확인 창, 화면 기록·손쉬운 사용 권한, fn+F키 및 ⌥ 단축키를 설정하는 안내.","inLanguage":"ko","url":"https://shookshok.link/guides/mac/","image":"https://shookshok.link/assets/img/shots/multi-display.webp","datePublished":"2026-12-05","dateModified":"2026-12-05","author":{"@type":"Organization","name":"슉쇽 ShookShok","url":"https://shookshok.link/"},"publisher":{"@type":"Organization","name":"슉쇽 ShookShok","logo":{"@type":"ImageObject","url":"https://shookshok.link/icon.png"}},"about":{"@type":"SoftwareApplication","name":"슉쇽 ShookShok","operatingSystem":"macOS (Apple Silicon)","applicationCategory":"EducationalApplication","offers":{"@type":"Offer","price":"0","priceCurrency":"KRW"}}},
+{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"슉쇽","item":"https://shookshok.link/"},{"@type":"ListItem","position":2,"name":"사용 안내","item":"https://shookshok.link/guides/"},{"@type":"ListItem","position":3,"name":"Mac에서 쓰기","item":"https://shookshok.link/guides/mac/"}]},
+{"@type":"FAQPage","mainEntity":[
+{"@type":"Question","name":"인텔(Intel) Mac에서도 사용할 수 있나요?","acceptedAnswer":{"@type":"Answer","text":"현재 macOS 빌드는 Apple Silicon(M 시리즈) Mac 전용(aarch64)으로 배포됩니다. 인텔 Mac은 공식 지원 대상에 포함되지 않습니다."}},
+{"@type":"Question","name":"처음 열 때 확인 창이 뜨고 열리지 않아요.","acceptedAnswer":{"@type":"Answer","text":"슉쇽 macOS 판은 자체 서명 인증서(Shookshok Self Sign)를 사용합니다. 처음 실행할 때 macOS가 확인 창을 띄우면 시스템 설정 › 개인정보 보호 및 보안 아래쪽에서 열기를 허용해 주세요. 이후 앱 안 업데이트에서는 서명이 유지됩니다."}},
+{"@type":"Question","name":"화면 기록 권한을 켰는데도 화면이 비어 있거나 캡처가 안 돼요.","acceptedAnswer":{"@type":"Answer","text":"macOS의 화면 기록 권한은 스위치를 켠 뒤 앱을 다시 시작해야 적용되는 경우가 많습니다. 슉쇽 시작 마법사나 설정 › 일반 › 권한 점검에서 [다시 시작해서 확인]을 눌러 주세요."}},
+{"@type":"Question","name":"맥북에서 F1이나 F2를 누르면 화면 밝기만 바뀌어요.","acceptedAnswer":{"@type":"Answer","text":"fn 키를 누른 채 F1~F3을 누르거나, 시스템 설정 › 키보드 › 키보드 단축키 › 기능 키에서 F1, F2 등의 키를 표준 기능 키로 사용을 켜 주세요. 설정 › 단축키에서 Fn 없이 쓰는 단축키 묶음으로 바꿀 수도 있습니다."}},
+{"@type":"Question","name":"Windows 판과 기능 차이가 있나요?","acceptedAnswer":{"@type":"Answer","text":"스마트 범위 캡처, 가려진 창 캡처, 화면 녹화, 판서, 10종 칠판, 타이머, 실시간 확대, 클립보드 핀 같은 핵심 기능은 같습니다. 단, 활성 창 항상 위 고정(Alt+Shift+D)은 Windows 전용이며, 녹화 중 마이크 녹음은 macOS 15 이상에서 지원합니다."}}
+]}
+]}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">본문으로 건너뛰기</a>
+<header class="g-nav">
+  <div class="g-nav__inner">
+    <a class="brand" href="/"><img src="/icon.png" width="26" height="26" alt="">슉쇽</a>
+    <nav class="g-nav__links" aria-label="주요 메뉴">
+      <a href="/guides/">사용 안내</a>
+      <a href="/guides/shortcuts/">단축키</a>
+      <a class="g-nav__cta" href="/#download">무료로 받기</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<section class="g-hero">
+  <div class="container">
+    <ol class="g-crumbs" aria-label="현재 위치">
+      <li><a href="/">슉쇽</a></li>
+      <li><a href="/guides/">사용 안내</a></li>
+      <li aria-current="page">Mac에서 쓰기</li>
+    </ol>
+    <p class="eyebrow eyebrow--pill"><span class="dot"></span>macOS 사용 안내 · Apple Silicon (M 시리즈)</p>
+    <h1>맥북에서도 <em>바로 쓰고 찍는</em> 무료 화면 판서·캡처.</h1>
+    <p class="lead">Apple Silicon Mac에서 슉쇽을 설치하고 처음 열기 확인 창 허용, 화면 기록·손쉬운 사용 권한, <span class="kc">fn</span>+F키와 <span class="kc">⌥</span> 단축키까지 한 번에 맞춰 보세요. 가입·광고 없는 무료 오픈소스입니다.</p>
+    <div class="g-hero__cta">
+      <a class="btn btn--lg is-primary" href="https://github.com/djqanrudgns12/screen-ink/releases/latest">macOS용 받기 (.dmg)</a>
+      <a class="btn btn--lg" href="https://apps.microsoft.com/detail/9p6txtxncl95">Windows용 받기</a>
+    </div>
+    <p class="g-hero__meta">Apple Silicon(M 시리즈) 전용 · .dmg / .app.zip · 무료 · MIT License</p>
+    <figure class="g-shot">
+      <img src="/assets/img/shots/multi-display.webp" srcset="/assets/img/shots/multi-display-720.webp 720w, /assets/img/shots/multi-display.webp 1280w" sizes="(max-width: 1240px) 100vw, 1200px" width="1280" height="720" alt="배율이 다른 두 모니터에서 슉쇽 캡처와 판서가 또렷하게 맞는 화면" fetchpriority="high" decoding="async">
+      <figcaption>Apple Silicon Mac에서는 Metal 기반 실시간 확대(<span class="kc">⌥</span><span class="kc">2</span>)와 ScreenCaptureKit 캡처·녹화가 부드럽게 동작합니다.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<div class="g-body">
+  <div class="container">
+
+    <section class="g-sec" aria-labelledby="why">
+      <h2 id="why">Apple Silicon Mac에서 만나는 가벼운 화면 도구</h2>
+      <p>맥북에서 수업 화면에 바로 글씨를 쓰거나(맥 화면 판서) 움직이는 화면을 크게 키우려면 여러 유틸리티를 따로 깔아야 했습니다. 슉쇽은 메뉴 막대에 조용히 대기하면서 <span class="kc">F1</span> 스마트 캡처, <span class="kc">⌥</span><span class="kc">1</span> 화면 판서, <span class="kc">⌥</span><span class="kc">2</span> 실시간 확대, <span class="kc">⌥</span><span class="kc">3</span> 10종 칠판, <span class="kc">F3</span> MP4 녹화까지 한 앱에 담았습니다.</p>
+      <p>macOS 네이티브 그래픽·화면 API인 <strong>ScreenCaptureKit</strong>과 <strong>Metal</strong>을 사용해 1배부터 8배까지 화면 주사율에 맞춰 또렷하게 확대하고, 다른 앱을 쓰다가도 단축키 한 번으로 바로 불러옵니다.</p>
+      <div class="g-points">
+        <div class="g-point"><b>M<small>시리즈</small></b><p>Apple Silicon Mac 전용 네이티브 빌드로 빠르고 가볍습니다.</p></div>
+        <div class="g-point"><b>Metal<small>8배 확대</small></b><p>커서를 따라 부드럽게 키우고, 좌클릭 한 번으로 판서로 이어집니다.</p></div>
+        <div class="g-point"><b>2<small>가지 권한</small></b><p>화면 기록·손쉬운 사용 권한만 켜면 모든 핵심 기능이 동작합니다.</p></div>
+      </div>
+    </section>
+
+    <section class="g-sec" aria-labelledby="install">
+      <h2 id="install">Mac 설치와 처음 열기 확인 창 허용 — 4단계</h2>
+      <p>GitHub Releases에서 설치 파일을 받아 응용 프로그램 폴더에 넣고, 처음 실행할 때 권한 두 가지만 켜 주면 준비가 끝납니다.</p>
+      <ol class="g-steps">
+        <li><h3>GitHub Releases에서 Mac용 파일을 받습니다</h3><p>최신 릴리스 페이지에서 <code>Shookshok_…_aarch64.dmg</code>(또는 <code>.app.zip</code>)를 내려받습니다. Apple Silicon(M1·M2·M3·M4 등) Mac에서 실행됩니다.</p></li>
+        <li><h3>응용 프로그램(Applications) 폴더로 옮깁니다</h3><p>내려받은 <code>.dmg</code>를 열어 <strong>Shookshok</strong> 아이콘을 <strong>응용 프로그램</strong> 폴더로 끌어다 놓습니다.</p></li>
+        <li><h3>처음 열 때 확인 창이 뜨면 열기를 허용합니다</h3><p>자체 서명 앱이므로 처음 실행할 때 macOS가 확인 창을 띄울 수 있습니다. <strong>시스템 설정 › 개인정보 보호 및 보안</strong>으로 이동해 아래쪽에 보이는 열기 허용 단추를 눌러 실행하세요. (<a class="link" href="/code-signing/">코드 서명 정책</a>)</p></li>
+        <li><h3>시작 마법사에서 권한 두 개를 켭니다</h3><p>앱이 열리면 시작 마법사가 <strong>화면 기록</strong>과 <strong>손쉬운 사용</strong> 권한 화면으로 바로 안내합니다. 스위치를 켠 뒤 다시 시작하면 연습 카드로 첫 캡처를 바로 시험해 볼 수 있습니다.</p></li>
+      </ol>
+      <p class="g-note"><b>업데이트할 때마다 권한을 다시 켜야 하나요?</b> 아니요. macOS 배포본은 고정 자체 서명 인증서(<code>Shookshok Self Sign</code>)와 동일 지정 요구 사항(DR)을 유지해 앱 안에서 업데이트해도 화면 기록·손쉬운 사용 권한이 그대로 이어집니다. 혹시 풀렸을 때는 <strong>설정 › 일반 › 권한 점검</strong>에서 바로 확인할 수 있습니다.</p>
+    </section>
+
+    <section class="g-sec" aria-labelledby="permissions">
+      <h2 id="permissions">화면 기록과 손쉬운 사용 권한이 왜 필요한가요</h2>
+      <p>macOS는 다른 앱 화면을 읽거나 전역 키 입력을 받을 때 사용자 허락을 받도록 설계되어 있습니다. 슉쇽은 캡처한 이미지·영상이나 창 제목을 기기 밖으로 보내지 않으며(<a class="link" href="/privacy/">개인정보 처리방침</a>), 권한은 아래 기능에만 씁니다.</p>
+      <div class="g-table-wrap">
+        <table class="g-table">
+          <thead><tr><th scope="col">macOS 권한</th><th scope="col">왜 필요한가요?</th><th scope="col">참고 사항</th></tr></thead>
+          <tbody>
+            <tr><td>화면 기록 (필수)</td><td>범위·창 캡처, 화면 녹화, 화면 판서, 실시간 확대가 다른 앱 화면을 읽고 그리기 위해 필요합니다.</td><td>스위치를 켠 뒤에는 앱을 다시 시작해야 반영되는 경우가 많습니다.</td></tr>
+            <tr><td>손쉬운 사용 (권장)</td><td>커서 아래 버튼·표 자동 인식(AX), 스크롤 캡처 입력 전달, 전역 단축키 동작에 필요합니다.</td><td>스위치를 켜면 슉쇽이 자동으로 감지합니다.</td></tr>
+            <tr><td>마이크 (선택)</td><td>화면 녹화 중 선생님·발표자의 목소리를 함께 녹음할 때만 요청합니다.</td><td>macOS 15 이상에서 지원하며, 영상만 녹화할 때는 켜지 않아도 됩니다.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="g-sec" aria-labelledby="mac-keys">
+      <h2 id="mac-keys">맥 화면 캡처·판서 단축키 팁 — fn+F키와 ⌥ 특수 문자</h2>
+      <p>Mac 키보드 구조 때문에 처음에 헷갈리기 쉬운 두 가지와 Windows 판과의 차이점을 미리 알아 두면 훨씬 편하게 쓸 수 있습니다.</p>
+      <div class="g-uses">
+        <div class="g-use"><h3><span class="kc">fn</span> + F키와 표준 기능 키 설정</h3><p>맥북 기본 설정에서는 F1~F3을 누르면 화면 밝기·미션 컨트롤이 동작합니다. <span class="kc">fn</span>을 누른 채 F키를 누르거나, <strong>시스템 설정 › 키보드 › 키보드 단축키 › 기능 키</strong>에서 <em>표준 기능 키로 사용</em>을 켜세요. 로지텍 등 외장 키보드는 <span class="kc">Fn</span>+<span class="kc">Esc</span>나 제조사 앱 설정이 필요할 수 있고, 슉쇽 <strong>설정 › 단축키</strong>의 1초 테스트 카드에서 <em>Fn 없이 쓰는 키로 바꾸기</em>도 가능합니다.</p></div>
+        <div class="g-use"><h3><span class="kc">⌥</span>(Option) 단축키와 특수 문자</h3><p>macOS에서는 <span class="kc">⌥</span>+<span class="kc">1</span>~<span class="kc">6</span>이나 <span class="kc">⌥</span>+<span class="kc">`</span> 자리에 특수 문자 입력이 할당되어 있습니다. 슉쇽이 이 키를 전역 단축키로 쓰면 해당 특수 문자는 입력되지 않으니, 특수 문자를 자주 치신다면 <strong>설정 › 단축키</strong>에서 다른 키로 바꾸거나 비워 두세요.</p></div>
+        <div class="g-use"><h3>Mac 기본 단축키 한눈에 보기</h3><p><span class="kc">F1</span> 스마트 캡처 · <span class="kc">F2</span> 창 캡처 · <span class="kc">F3</span> 화면 녹화 · <span class="kc">⌥</span><span class="kc">1</span> 판서 · <span class="kc">⌥</span><span class="kc">2</span> 실시간 확대 · <span class="kc">⌥</span><span class="kc">3</span> 칠판 · <span class="kc">⌥</span><span class="kc">4</span> 타이머 · <span class="kc">⌥</span><span class="kc">5</span>/<span class="kc">6</span> 핀. 전체 표는 <a class="link" href="/guides/shortcuts/">단축키 모음</a>에 있습니다.</p></div>
+        <div class="g-use"><h3>Windows 전용 기능 안내</h3><p><strong>활성 창 항상 위 고정(<span class="kc">Alt</span>+<span class="kc">Shift</span>+<span class="kc">D</span>)</strong>은 Windows에서만 제공합니다. 그 외 스마트 캡처·창 캡처·스크롤·지연 캡처·녹화·판서·10종 칠판·타이머·실시간 확대·클립보드 핀은 Mac에서도 똑같이 쓸 수 있습니다.</p></div>
+      </div>
+    </section>
+
+    <section class="g-sec" aria-labelledby="faq">
+      <h2 id="faq">자주 묻는 질문</h2>
+      <div class="g-faq">
+        <details><summary>인텔(Intel) Mac에서도 사용할 수 있나요?</summary><div><p>현재 macOS 빌드는 Apple Silicon(M 시리즈) Mac 전용(aarch64)으로 배포됩니다. 인텔 Mac은 공식 지원 대상에 포함되지 않습니다.</p></div></details>
+        <details><summary>처음 열 때 확인 창이 뜨고 열리지 않아요.</summary><div><p>슉쇽 macOS 판은 자체 서명 인증서(Shookshok Self Sign)를 사용합니다. 처음 실행할 때 macOS가 확인 창을 띄우면 시스템 설정 › 개인정보 보호 및 보안 아래쪽에서 열기를 허용해 주세요. 이후 앱 안 업데이트에서는 서명이 유지됩니다.</p></div></details>
+        <details><summary>화면 기록 권한을 켰는데도 화면이 비어 있거나 캡처가 안 돼요.</summary><div><p>macOS의 화면 기록 권한은 스위치를 켠 뒤 앱을 다시 시작해야 적용되는 경우가 많습니다. 슉쇽 시작 마법사나 설정 › 일반 › 권한 점검에서 [다시 시작해서 확인]을 눌러 주세요.</p></div></details>
+        <details><summary>맥북에서 F1이나 F2를 누르면 화면 밝기만 바뀌어요.</summary><div><p>fn 키를 누른 채 F1~F3을 누르거나, 시스템 설정 › 키보드 › 키보드 단축키 › 기능 키에서 F1, F2 등의 키를 표준 기능 키로 사용을 켜 주세요. 설정 › 단축키에서 Fn 없이 쓰는 단축키 묶음으로 바꿀 수도 있습니다.</p></div></details>
+        <details><summary>Windows 판과 기능 차이가 있나요?</summary><div><p>스마트 범위 캡처, 가려진 창 캡처, 화면 녹화, 판서, 10종 칠판, 타이머, 실시간 확대, 클립보드 핀 같은 핵심 기능은 같습니다. 단, 활성 창 항상 위 고정(Alt+Shift+D)은 Windows 전용이며, 녹화 중 마이크 녹음은 macOS 15 이상에서 지원합니다.</p></div></details>
+      </div>
+    </section>
+
+    <section class="g-sec" aria-labelledby="more">
+      <h2 id="more">함께 보면 좋은 안내</h2>
+      <div class="g-related">
+        <a href="/guides/shortcuts/"><b>슉쇽 단축키 모음</b><span>Windows·macOS 전체 단축키와 바꾸는 법을 정리했습니다.</span></a>
+        <a href="/guides/screen-annotation/"><b>무료 화면 판서 프로그램</b><span>옵션+1 한 번으로 멈춘 화면 위에 펜과 글자를 씁니다.</span></a>
+        <a href="/guides/screen-capture/"><b>무료 화면 캡처 프로그램</b><span>F1 스마트 캡처, F2 가려진 창, 스크롤·지연 캡처까지.</span></a>
+      </div>
+    </section>
+
+    <section class="g-cta" aria-labelledby="cta">
+      <h2 id="cta">맥북 수업·발표에도, 슉쇽.</h2>
+      <p>Apple Silicon Mac용 .dmg를 받고 메뉴 막대에서 바로 시작하세요.</p>
+      <div class="g-hero__cta">
+        <a class="btn btn--lg is-primary" href="https://github.com/djqanrudgns12/screen-ink/releases/latest">macOS용 받기 (.dmg)</a>
+        <a class="btn btn--lg" href="https://apps.microsoft.com/detail/9p6txtxncl95">Windows용 무료 받기</a>
+      </div>
+    </section>
+
+  </div>
+</div>
+</main>
+
+<footer class="g-foot">
+  <div class="container g-foot__inner">
+    <span>© 2026 슉쇽 ShookShok · 초등교사 🍡 찰떡쌤 × ⚡ 스파크쌤 · MIT License</span>
+    <nav aria-label="사이트 안내">
+      <a href="/">홈</a>
+      <a href="/guides/">사용 안내</a>
+      <a href="/en/">English</a>
+      <a href="/privacy/">개인정보 처리방침</a>
+      <a href="/support/">지원·문의</a>
+      <a href="https://github.com/djqanrudgns12/screen-ink">GitHub</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

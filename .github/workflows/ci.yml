@@ -24,7 +24,7 @@ jobs:
         with:
           fetch-depth: 0
       - id: diff
-        name: 문서만 바뀌었는지 판정
+        name: 문서·사이트만 바뀌었는지 판정
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
@@ -35,7 +35,8 @@ jobs:
           files=""
           if [ "$EVENT" != workflow_dispatch ] && [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             files=$(git diff --name-only "$BASE" HEAD)
-            others=$(printf '%s\n' "$files" | grep -v -E '(\.md$|^docs/)' | grep -v '^$' || true)
+            # 문서·안내 사이트(site/·infra/site/·사이트 스크립트·사이트 배포 워크플로)만 바뀌면 앱 검사를 건너뛴다(사이트는 site-deploy가 따로 시험·배포).
+            others=$(printf '%s\n' "$files" | grep -v -E '(\.md$|^docs/|^site/|^infra/site/|^scripts/site-|^\.github/workflows/site-deploy\.yml$)' | grep -v '^$' || true)
             shortcuts=$(printf '%s\n' "$files" | grep -E '^docs/shortcuts/' || true)
             if [ -n "$files" ] && [ -z "$others" ] && [ -z "$shortcuts" ]; then code=false; fi
           fi
