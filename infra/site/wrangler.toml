@@ -9,9 +9,9 @@ preview_urls = false
 
 [assets]
 directory = "../../site"
-# /privacy → /privacy/ 처럼 폴더 주소로 맞추고, 없는 주소는 404 그대로 둔다(기본값이지만 명시해 바뀌지 않게 한다).
+# /privacy → /privacy/ 처럼 폴더 주소로 맞추고, 없는 주소는 404 상태 코드와 함께 site/404.html(검색 제외)을 보여 준다.
 html_handling = "auto-trailing-slash"
-not_found_handling = "none"
+not_found_handling = "404-page"
 
 [[routes]]
 pattern = "shookshok.link"
