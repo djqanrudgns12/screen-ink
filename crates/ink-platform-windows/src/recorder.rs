@@ -1844,9 +1844,24 @@ mod tests {
         let _ro = RoGuard::enter();
         ensure_mf().expect("Media Foundation");
         unsafe {
-            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).expect("source reader");
-            let rgb = video_type(&MFVideoFormat_RGB32, w, h, fps).expect("rgb32");
-            reader.SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, None, &rgb).expect("set media type");
+            let mut reader_attrs = None;
+            MFCreateAttributes(&mut reader_attrs, 1).expect("reader attrs");
+            let reader_attrs = reader_attrs.expect("reader attrs missing");
+            let _ = reader_attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1);
+            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), Some(&reader_attrs)).expect("source reader");
+            let partial_video_type = |subtype: &GUID| -> windows::core::Result<IMFMediaType> {
+                let t = MFCreateMediaType()?;
+                t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                t.SetGUID(&MF_MT_SUBTYPE, subtype)?;
+                Ok(t)
+            };
+            let rgb = partial_video_type(&MFVideoFormat_RGB32).expect("rgb32 partial type");
+            if reader.SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, None, &rgb).is_err() {
+                let nv12 = partial_video_type(&MFVideoFormat_NV12).expect("nv12 partial type");
+                reader
+                    .SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, None, &nv12)
+                    .expect("set media type");
+            }
             let mut flags = 0u32;
             let mut sample = None;
             let mut decoded_frames = 0usize;
@@ -1861,7 +1876,9 @@ mod tests {
                         Some(&mut sample),
                     )
                     .expect("ReadSample");
-                if sample.take().is_some() {
+                if let Some(s) = sample.take() {
+                    let bytes = s.GetTotalLength().unwrap_or(0);
+                    assert!(bytes > 0, "디코딩된 비디오 샘플에 프레임 데이터가 있어야 한다");
                     decoded_frames += 1;
                     break;
                 }
