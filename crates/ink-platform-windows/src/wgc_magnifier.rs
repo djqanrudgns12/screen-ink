@@ -11,7 +11,7 @@
 use crate::dxgi_duplication::{
     adapter_luid_for_monitor, adapter_luid_of_device, create_device_for_monitor, CachedSurface, DxgiAcquire, DxgiDuplicator,
 };
-use crate::magnifier::{spawn_mouse_hook, HookFn, MouseHook, WinMagnifier, ZoomHookEvent, ZoomWindow};
+use crate::magnifier::{recover_mouse_hook, spawn_mouse_hook, HookFn, MouseHook, WinMagnifier, ZoomHookEvent, ZoomWindow};
 use crate::zoom_policy::{
     self, build_win_shader_uniforms_v3, compute_wgc_resume_floor, qpc_to_100ns, select_win_backend, update_pending_present, wgc_frame_is_fresh,
     PrimaryGpuChoice, WinZoomBackend,
@@ -1660,6 +1660,7 @@ impl GpuHide {
                 let expired = Instant::now() >= *deadline;
                 let can_check = e == mpsc::RecvTimeoutError::Disconnected || expired;
                 if !can_check || !window.hidden() {
+                    if expired { window.request_hide(); }
                     return Err(format!("{}: GPU hide unconfirmed: {e}", ink_app::ZOOM_HIDE_PENDING));
                 }
                 if let Err(e) = flush() {
@@ -3095,12 +3096,8 @@ impl Magnifier for WinZoomMagnifier {
     fn update_frame(&mut self, frame: MagnifierFrame) -> Result<(), String> {
         self.session.store(frame.session, Ordering::SeqCst);
         let tick_cursor = ink_app::live_zoom::current_tick_cursor();
-        if let Some(pending) = self.hook.as_ref().filter(|h| !h.alive()).map(MouseHook::pending_buttons) {
-            self.stop_hook();
-            if !self.hook_recreate_tried {
-                self.hook_recreate_tried = true;
-                self.hook = spawn_mouse_hook(self.last_monitor, self.session.clone(), self.on_hook.clone(), pending);
-            }
+        if self.active != WinZoomBackend::None {
+            recover_mouse_hook(&mut self.hook, &mut self.hook_recreate_tried, self.last_monitor, &self.session, &self.on_hook);
         }
         if let Some(h) = self.hook.as_mut() {
             if let Some(pt) = tick_cursor {
@@ -3590,8 +3587,12 @@ mod tests {
             *deadline = Instant::now();
         }
         assert!(hide.confirm(Duration::ZERO).is_err());
-        p.hide();
-        assert!(!unsafe { IsWindowVisible(p.hwnd).as_bool() });
+        let until = Instant::now() + Duration::from_secs(1);
+        while unsafe { IsWindowVisible(p.hwnd).as_bool() } && Instant::now() < until {
+            pump_thread_messages();
+            std::thread::yield_now();
+        }
+        assert!(!unsafe { IsWindowVisible(p.hwnd).as_bool() }, "만료 뒤 숨김 재요청");
         hide.confirm(Duration::ZERO).unwrap();
         p.close();
     }
