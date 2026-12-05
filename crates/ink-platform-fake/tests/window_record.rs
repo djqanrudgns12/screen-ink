@@ -1380,3 +1380,264 @@ fn 종료시_녹화_마무리가_지연되어도_설정_flush_예산이_보장�
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[derive(Clone, Default)]
+struct TelemetryLog(Arc<std::sync::Mutex<Vec<ink_app::ports::TelemetryEvent>>>);
+
+impl ink_app::ports::TelemetrySink for TelemetryLog {
+    fn record(&self, event: ink_app::ports::TelemetryEvent) {
+        self.0.lock().unwrap().push(event);
+    }
+}
+
+fn wait_record_async_idle(s: &mut InkService) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while s.has_pending_record_work() && std::time::Instant::now() < deadline {
+        s.poll_record_worker();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    s.poll_record_worker();
+    assert!(!s.has_pending_record_work(), "비동기 녹화 워커가 3초 내에 끝나야 한다");
+}
+
+#[test]
+fn 비동기_녹화_인코더_실패시_문제_섬을_띄우고_discarded로_기록하지_않는다() {
+    use ink_domain::recording::RecPhase;
+
+    let w = FakeWorld::new();
+    let telemetry = TelemetryLog::default();
+    let mut s = service(&w);
+    s.set_telemetry(Arc::new(telemetry.clone()));
+    s.set_record_async(true);
+    s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+    // 1) 인코더 실패(REC_ENCODER_FAILED)로 자동 중단
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    wait_record_async_idle(&mut s);
+    assert_eq!(s.state().recording.phase, RecPhase::Recording);
+
+    w.recorder.0.lock().unwrap().failure = Some(format!("{}: init", ink_app::REC_ENCODER_FAILED));
+    let t0 = s.clock_ms();
+    s.tick_at(t0 + 250);
+    wait_record_async_idle(&mut s);
+    assert_eq!(s.state().recording.phase, RecPhase::Idle);
+    assert_eq!(s.mode(), Mode::Idle);
+
+    let last = w.last_island().expect("인코더 실패 안내 섬이 떠야 한다");
+    assert_eq!(last.kind, IslandKind::Problem);
+    assert_eq!(last.text, "녹화를 시작하지 못했어요");
+
+    let events = telemetry.0.lock().unwrap().clone();
+    assert!(
+        events.iter().any(|e| {
+            e.name == "app_error"
+                && e.props.get("area").and_then(|v| v.as_str()) == Some("record")
+                && e.props.get("code").and_then(|v| v.as_str()) == Some("encoder_failed")
+        }),
+        "encoder_failed 오류 통계가 기록되어야 한다: {events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| e.name == "record_discarded"),
+        "인코더 실패를 record_discarded로 기록하면 안 된다: {events:?}"
+    );
+
+    // 2) 대조: 사용자가 직접 버리기(discard_recording)는 info 섬 + record_discarded 기록
+    telemetry.0.lock().unwrap().clear();
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    wait_record_async_idle(&mut s);
+    s.discard_recording();
+    wait_record_async_idle(&mut s);
+    let last = w.last_island().expect("버리기 안내 섬이 떠야 한다");
+    assert_eq!(last.kind, IslandKind::Info);
+    assert_eq!(last.text, "녹화를 버렸어요");
+    assert!(
+        telemetry.0.lock().unwrap().iter().any(|e| e.name == "record_discarded"),
+        "사용자 버리기에는 record_discarded가 기록되어야 한다"
+    );
+}
+
+#[test]
+fn 비동기_녹화_결과_반영_전수_단축키_잠금_절전_디스플레이_자동중지() {
+    use ink_domain::recording::RecPhase;
+
+    // 1) 단축키(F3) 종료
+    {
+        let w = FakeWorld::new();
+        let telemetry = TelemetryLog::default();
+        let mut s = service(&w);
+        s.set_telemetry(Arc::new(telemetry.clone()));
+        s.set_record_async(true);
+        s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        wait_record_async_idle(&mut s);
+        assert_eq!(s.state().recording.phase, RecPhase::Recording);
+
+        s.on_hotkey("record");
+        wait_record_async_idle(&mut s);
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+        assert_eq!(w.recorder.0.lock().unwrap().kept.len(), 1);
+        let last = w.last_island().unwrap();
+        assert_eq!(last.kind, IslandKind::Result);
+        assert_eq!(last.text, "사진 폴더에 저장했어요");
+        assert!(telemetry.0.lock().unwrap().iter().any(|e| {
+            e.name == "record_finished" && e.props.get("stop_reason").and_then(|v| v.as_str()) == Some("user")
+        }));
+    }
+
+    // 2) 화면 잠금(Lock/Unlock) 및 절전(Suspend/Resume) 자동 중지 + 복귀 사유 섬
+    for (stop_ev, resume_ev, expected_reason) in [
+        (SystemEvent::Lock, SystemEvent::Unlock, "화면 잠김"),
+        (SystemEvent::Suspend, SystemEvent::Resume, "절전 전환"),
+    ] {
+        let w = FakeWorld::new();
+        let mut s = service(&w);
+        s.set_record_async(true);
+        s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        wait_record_async_idle(&mut s);
+
+        s.on_system_event(stop_ev);
+        wait_record_async_idle(&mut s);
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+        assert_eq!(w.recorder.0.lock().unwrap().kept.len(), 1);
+        let stopped_island = w.last_island().unwrap();
+        assert_eq!(stopped_island.kind, IslandKind::Result);
+        assert!(stopped_island.detail.as_deref().unwrap_or("").contains(expected_reason));
+
+        s.on_system_event(resume_ev);
+        let resumed = w.last_island().unwrap();
+        assert_eq!(resumed.kind, IslandKind::Result);
+        assert_eq!(resumed.duration_ms, Some(4000));
+        assert!(resumed.detail.as_deref().unwrap_or("").contains(expected_reason));
+    }
+
+    // 3) 디스플레이 변경: 녹화 모니터 유지 시 계속, 사라지면 자동 중지 + 사유 섬
+    {
+        let w = FakeWorld::new();
+        let mut s = service(&w);
+        s.set_record_async(true);
+        s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        wait_record_async_idle(&mut s);
+
+        // 같은 모니터 경계 유지 → 녹화 지속
+        s.on_system_event(SystemEvent::DisplayChange);
+        assert_eq!(s.state().recording.phase, RecPhase::Recording);
+        assert_eq!(w.recorder.0.lock().unwrap().stopped, 0);
+
+        // 녹화하던 모니터 제거 → 자동 중지 + 사유 문구
+        w.screen.0.lock().unwrap().layout = MonitorLayout::new(vec![Monitor {
+            id: 2,
+            bounds: PhysRect::new(2000, 0, 1920, 1080),
+            work: PhysRect::new(2000, 0, 1920, 1040),
+            scale: 1.0,
+            primary: true,
+        }]);
+        s.on_system_event(SystemEvent::DisplayChange);
+        wait_record_async_idle(&mut s);
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+        assert_eq!(w.recorder.0.lock().unwrap().kept.len(), 1);
+        let last = w.last_island().unwrap();
+        assert_eq!(last.kind, IslandKind::Result);
+        assert!(last.detail.as_deref().unwrap_or("").contains("화면이 바뀜"));
+    }
+
+    // 4) 창 닫힘(REC_WINDOW_CLOSED) 및 정체(Stalled) 자동 중지
+    for (failure_msg, expected_reason) in [
+        (format!("{REC_WINDOW_CLOSED}: closed"), "창 닫힘"),
+        ("stalled".to_string(), "녹화 중단"),
+    ] {
+        let w = FakeWorld::new();
+        let mut s = service(&w);
+        s.set_record_async(true);
+        s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        wait_record_async_idle(&mut s);
+
+        w.recorder.0.lock().unwrap().failure = Some(failure_msg);
+        let t0 = s.clock_ms();
+        s.tick_at(t0 + 250);
+        wait_record_async_idle(&mut s);
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+        let last = w.last_island().unwrap();
+        assert_eq!(last.kind, IslandKind::Result);
+        assert!(last.detail.as_deref().unwrap_or("").contains(expected_reason));
+    }
+}
+
+#[test]
+fn 비동기_남은_녹화_복구와_첫_녹화_안내를_정확히_반영한다() {
+    // 1) 남은 녹화 복구: 부분 실패 + 중복 호출 차단 + keep=false 삭제
+    {
+        let w = FakeWorld::new();
+        {
+            let mut b = w.recorder.0.lock().unwrap();
+            b.keep_delay = std::time::Duration::from_millis(30);
+            b.leftovers = vec![
+                Leftover { path: "T:/tmp/shookshok/rec-1.mp4".into(), bytes: 1024, playable: true },
+                Leftover { path: "T:/tmp/shookshok/rec-2.mp4".into(), bytes: 2048, playable: true },
+            ];
+            b.fail_keep_paths.insert("T:/tmp/shookshok/rec-2.mp4".into());
+        }
+        let mut s = service(&w);
+        s.set_record_async(true);
+        // keep_delay가 있는 상태에서 첫 요청 중 중복 recover_leftovers 호출은 무시되어야 한다.
+        s.recover_leftovers(true);
+        s.recover_leftovers(true);
+        wait_record_async_idle(&mut s);
+
+        let b = w.recorder.0.lock().unwrap();
+        assert_eq!(b.kept.len(), 1, "성공 1건만 kept에 반영되어야 한다");
+        drop(b);
+        let last = w.last_island().unwrap();
+        assert_eq!(last.kind, IslandKind::Result);
+        assert_eq!(last.text, "녹화를 저장했어요");
+        assert_eq!(last.detail.as_deref(), Some("1개는 옮기지 못했어요"));
+
+        // 삭제 복구(keep = false)
+        w.recorder.0.lock().unwrap().leftovers = vec![
+            Leftover { path: "T:/tmp/shookshok/rec-3.mp4".into(), bytes: 512, playable: false },
+        ];
+        let mut s2 = service(&w);
+        s2.set_record_async(true);
+        s2.recover_leftovers(false);
+        wait_record_async_idle(&mut s2);
+        assert_eq!(w.recorder.0.lock().unwrap().deleted, vec!["T:/tmp/shookshok/rec-3.mp4".to_string()]);
+        assert_eq!(w.last_island().unwrap().text, "저장 못 한 녹화를 지웠어요");
+    }
+
+    // 2) 첫 녹화 안내(firstHint) → 완료 뒤 두 번째 비동기 녹화에서는 일반 녹화 섬 표시
+    {
+        let w = FakeWorld::new();
+        let mut s = service(&w);
+        s.set_record_async(true);
+        assert!(!s.settings().bool("record.firstHintDone"));
+
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        wait_record_async_idle(&mut s);
+        assert!(s.settings().bool("record.firstHintDone"));
+        assert!(w.islands().iter().any(|ev| ev.text == "그리기도 녹화 · 안내는 제외"));
+
+        s.stop_recording();
+        wait_record_async_idle(&mut s);
+
+        let before = w.islands().len();
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        wait_record_async_idle(&mut s);
+        let new_islands = &w.islands()[before..];
+        assert!(new_islands.iter().any(|ev| ev.text == "녹화 중"));
+        assert!(!new_islands.iter().any(|ev| ev.text == "그리기도 녹화 · 안내는 제외"));
+    }
+}

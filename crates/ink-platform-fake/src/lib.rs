@@ -1275,6 +1275,8 @@ pub struct RecBook {
     pub kept: Vec<(String, String, String)>,
     pub deleted: Vec<String>,
     pub leftovers: Vec<ink_domain::recording::Leftover>,
+    /// 이 임시 경로는 `keep_file` 호출 시 실패를 돌려준다(부분 복구 실패 시험용).
+    pub fail_keep_paths: std::collections::HashSet<String>,
 }
 
 impl Default for RecBook {
@@ -1310,6 +1312,7 @@ impl Default for RecBook {
             kept: Vec::new(),
             deleted: Vec::new(),
             leftovers: Vec::new(),
+            fail_keep_paths: std::collections::HashSet::new(),
         }
     }
 }
@@ -1462,6 +1465,9 @@ impl ink_app::Recorder for FakeRecorder {
         }
         let mut b = self.0.lock().unwrap();
         let t = temp.to_string_lossy().into_owned();
+        if b.fail_keep_paths.contains(&t) {
+            return Err("simulated keep failure".into());
+        }
         if b.temp_files.remove(&t).is_none() && !b.leftovers.iter().any(|l| l.path == t) {
             return Err("no such temp file".into());
         }

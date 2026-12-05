@@ -72,6 +72,12 @@ enum StartCancelKind {
     Stop(Option<StopReason>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AbortReason {
+    UserDiscard,
+    EncoderFailed,
+}
+
 #[derive(Clone, Debug)]
 struct RecStemSpec {
     template: String,
@@ -114,6 +120,7 @@ enum RecJob {
     Abort {
         gen: u64,
         temp: Option<PathBuf>,
+        reason: AbortReason,
     },
     RecoverLeftovers {
         items: Vec<(Leftover, RecStemSpec)>,
@@ -164,6 +171,7 @@ enum RecDone {
     Aborted {
         gen: u64,
         temp: Option<PathBuf>,
+        reason: AbortReason,
     },
     Recovered {
         keep: bool,
@@ -362,9 +370,9 @@ fn execute_rec_job(recorder: &SharedRecorder, job: RecJob) -> RecDone {
                 why,
             }
         }
-        RecJob::Abort { gen, temp } => {
+        RecJob::Abort { gen, temp, reason } => {
             recorder.lock().unwrap_or_else(|e| e.into_inner()).abort();
-            RecDone::Aborted { gen, temp }
+            RecDone::Aborted { gen, temp, reason }
         }
         RecJob::RecoverLeftovers {
             items,
@@ -1333,7 +1341,7 @@ impl InkService {
         if self.rec.async_mode {
             self.rec.phase = RecPhase::Finalizing;
             self.reset_recording_keeping_finalizing();
-            self.rec.enqueue(RecJob::Abort { gen, temp });
+            self.rec.enqueue(RecJob::Abort { gen, temp, reason: AbortReason::UserDiscard });
             return;
         }
         self.rec.recorder.lock().unwrap_or_else(|e| e.into_inner()).abort();
@@ -1551,16 +1559,26 @@ impl InkService {
             } => {
                 self.commit_recording_finalized_with(&mut effects, gen, temp, stop_result, keep_result, used_n, day, why, true);
             }
-            RecDone::Aborted { gen, temp } => {
+            RecDone::Aborted { gen, temp, reason } => {
                 if let Some(t) = temp {
                     self.rec.in_flight_temps.remove(&t);
                 }
-                if self.rec.active_gen == gen && self.rec.phase == RecPhase::Finalizing {
-                    self.rec.phase = RecPhase::Idle;
-                    effects.emit_state = true;
+                if self.rec.active_gen == gen {
+                    if self.rec.phase == RecPhase::Finalizing {
+                        self.rec.phase = RecPhase::Idle;
+                        effects.emit_state = true;
+                    }
+                    match reason {
+                        AbortReason::UserDiscard => {
+                            self.track(crate::ports::TelemetryEvent::activity("record_discarded", Some("record")));
+                            effects.islands.push(IslandEvent::new(IslandKind::Info, self.t("island.record.discarded")));
+                        }
+                        AbortReason::EncoderFailed => {
+                            self.track_error("record", "encoder_failed");
+                            effects.islands.push(IslandEvent::new(IslandKind::Problem, self.t("island.record.startError")));
+                        }
+                    }
                 }
-                self.track(crate::ports::TelemetryEvent::activity("record_discarded", Some("record")));
-                effects.islands.push(IslandEvent::new(IslandKind::Info, self.t("island.record.discarded")));
             }
             RecDone::Recovered {
                 keep,
@@ -1647,7 +1665,7 @@ impl InkService {
                     let gen = self.rec.active_gen;
                     self.rec.phase = RecPhase::Finalizing;
                     self.reset_recording_keeping_finalizing();
-                    self.rec.enqueue(RecJob::Abort { gen, temp });
+                    self.rec.enqueue(RecJob::Abort { gen, temp, reason: AbortReason::EncoderFailed });
                     return;
                 }
                 self.rec.recorder.lock().unwrap_or_else(|e| e.into_inner()).abort();
@@ -1655,6 +1673,7 @@ impl InkService {
                     self.rec.in_flight_temps.remove(&t);
                 }
                 self.reset_recording();
+                self.track_error("record", "encoder_failed");
                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.record.startError")));
                 return;
             }
