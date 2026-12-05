@@ -2,7 +2,7 @@
 
 - **작성 기준**: `v1.8.4` (`45a3771`) → `main` (`v1.8.5`, 2026-12-02)
 - **상태**: 확대 화면 공유 호환·커서 추적 안정화, 신규 설치 시작 마법사 100% 보장 및 업데이트 오탐 차단, 캡처 고대비 커서·바깥 클릭 단조 확장, 확대 커서 스피너·지연 개선, 텔레메트리·UI 경합 수정을 담은 패치 릴리스. Windows(`release-msix.yml` NSIS·Portable·`minisign` 피드 및 Store MSIX 격리 빌드)와 macOS(`Shookshok Self Sign` 고정 DR `.dmg`·`.app.zip`·`latest-mac.json`) 자산을 `release:verify --draft v1.8.5 --require-mac`로 검증한 뒤 공개한다.
-- **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md) · [notes-1.8.4.md](notes-1.8.4.md) · [notes-1.8.1.md](notes-1.8.1.md)
+- **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md) · 이전 판 노트는 GitHub Releases
 
 ---
 

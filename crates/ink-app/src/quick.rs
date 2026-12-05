@@ -57,7 +57,9 @@ impl InkService {
         if self.secure_blocked() {
             return;
         }
-        self.end_zoom_settled();
+        if !self.prepare_zoom_for_capture() {
+            return;
+        }
         self.end_capture();
         self.end_draw_for_switch();
         let layout = self.ports.monitors.layout();
@@ -73,7 +75,9 @@ impl InkService {
         if self.secure_blocked() {
             return;
         }
-        self.end_zoom_settled();
+        if !self.prepare_zoom_for_capture() {
+            return;
+        }
         self.end_capture();
         self.end_draw_for_switch();
         let layout = self.ports.monitors.layout();
@@ -158,7 +162,9 @@ impl InkService {
         if self.secure_blocked() {
             return;
         }
-        self.end_zoom_settled();
+        if !self.prepare_zoom_for_capture() {
+            return;
+        }
         self.end_capture();
         self.end_draw_for_switch();
         self.clear_discarded_capture();

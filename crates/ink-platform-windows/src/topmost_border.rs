@@ -99,9 +99,10 @@ unsafe fn run(target: HWND, pid: u32, mut style: BorderStyle, ready: mpsc::SyncS
         target,
         previous: None,
     };
-    let init = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) != 0 && border.refresh(style);
+    let init = crate::events::exclude_from_capture(hwnd as isize, true) && border.refresh(style);
     if !init {
         let _ = ready.send(Err(PinError::Other("테두리를 준비할 수 없어요".into())));
+        crate::events::record_capture_excluded(hwnd as isize, false);
         DestroyWindow(hwnd);
         return;
     }
@@ -154,6 +155,7 @@ unsafe fn run(target: HWND, pid: u32, mut style: BorderStyle, ready: mpsc::SyncS
     if timer != 0 {
         KillTimer(hwnd, timer);
     }
+    crate::events::record_capture_excluded(hwnd as isize, false);
     DestroyWindow(hwnd);
 }
 
