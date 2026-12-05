@@ -7,6 +7,7 @@ on:
     paths:
       - 'site/**'
       - 'infra/site/**'
+      - 'scripts/site-seo.mjs'
       - '.github/workflows/site-deploy.yml'
   workflow_dispatch:
 
@@ -22,6 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # 사이트맵·RSS 날짜를 페이지별 마지막 커밋 날짜로 쓰려고 전체 기록을 받는다
 
       - uses: actions/setup-node@v5
         with:
@@ -44,6 +47,10 @@ jobs:
         if: steps.creds.outputs.ok == 'true'
         run: node --test scripts/site-release-links.test.mjs
 
+      - name: 사이트맵·RSS 만들기
+        if: steps.creds.outputs.ok == 'true'
+        run: node scripts/site-seo.mjs
+
       - name: Cloudflare에 배포
         if: steps.creds.outputs.ok == 'true'
         env:
@@ -55,8 +62,21 @@ jobs:
         if: steps.creds.outputs.ok == 'true'
         run: |
           sleep 10
-          for p in / /privacy/ /support/ /assets/release-links.js; do
+          for p in / /privacy/ /support/ /guides/ /sitemap.xml /feed.xml /assets/release-links.js; do
             code=$(curl -s -o /dev/null -w '%{http_code}' "https://shookshok.link$p")
             echo "$p $code"
             [ "$code" = "200" ] || exit 1
+          done
+
+      # 네이버·Bing 등 IndexNow 참여 검색엔진에 바뀐 주소를 바로 알린다(키 파일은 site/<키>.txt). 실패해도 배포는 성공으로 둔다.
+      - name: 검색엔진에 새 주소 알리기(IndexNow)
+        if: steps.creds.outputs.ok == 'true'
+        continue-on-error: true
+        run: |
+          key=$(basename "$(ls site/*.txt | grep -E '/[0-9a-f]{32}\.txt$' | head -1)" .txt)
+          [ -n "$key" ] || { echo "IndexNow 키 파일 없음 — 건너뜀"; exit 0; }
+          body=$(node -e 'const u=require("fs").readFileSync(0,"utf8").trim().split("\n");console.log(JSON.stringify({host:"shookshok.link",key:process.argv[1],keyLocation:"https://shookshok.link/"+process.argv[1]+".txt",urlList:u}))' "$key" < <(node scripts/site-seo.mjs --urls))
+          for ep in https://searchadvisor.naver.com/indexnow https://api.indexnow.org/indexnow; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$ep" -H 'Content-Type: application/json; charset=utf-8' --data "$body")
+            echo "$ep $code"
           done

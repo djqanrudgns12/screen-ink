@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ShookShok — Free Screen Annotation, Zoom &amp; Capture Tool for Windows and Mac</title>
+<meta name="description" content="Free open-source screen annotation tool, live 1x–8x screen zoom for presentations, smart screenshot capture, MP4 screen recorder, and classroom whiteboard &amp; timer for Windows and Mac.">
+<meta name="theme-color" content="#050506">
+<link rel="canonical" href="https://shookshok.link/en/">
+<link rel="alternate" hreflang="ko" href="https://shookshok.link/">
+<link rel="alternate" hreflang="en" href="https://shookshok.link/en/">
+<link rel="alternate" hreflang="x-default" href="https://shookshok.link/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="ShookShok">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="ko_KR">
+<meta property="og:title" content="ShookShok — Free Screen Annotation, Zoom &amp; Capture Tool">
+<meta property="og:description" content="Draw on screen, zoom up to 8x, snap smart screenshots, record MP4, and run classroom whiteboards &amp; timers. Free MIT open source for Windows 10/11 and Apple Silicon Mac.">
+<meta property="og:url" content="https://shookshok.link/en/">
+<meta property="og:image" content="https://shookshok.link/assets/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="preload" href="/assets/fonts/Paperlogy-7Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/assets/landing.css">
+<link rel="stylesheet" href="/assets/guide.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@graph":[
+{"@type":"SoftwareApplication","@id":"https://shookshok.link/en/#app","name":"ShookShok","alternateName":["ShookShok","슉쇽"],"url":"https://shookshok.link/en/","inLanguage":"en","description":"Free open-source desktop tool for screen annotation, smart screen capture, live 1x–8x screen zoom, MP4 screen recording, and classroom whiteboards and timers.","applicationCategory":"EducationalApplication","applicationSubCategory":"Screen annotation, capture & zoom","operatingSystem":"Windows 10, Windows 11, macOS (Apple Silicon)","isAccessibleForFree":true,"license":"https://opensource.org/licenses/MIT","image":"https://shookshok.link/assets/og.jpg","screenshot":["https://shookshok.link/assets/img/screen-desktop.webp","https://shookshok.link/assets/img/draw-slide.webp","https://shookshok.link/assets/img/zoom-detail.webp","https://shookshok.link/assets/img/classroom.webp"],"downloadUrl":["https://apps.microsoft.com/detail/9p6txtxncl95","https://github.com/djqanrudgns12/screen-ink/releases/latest"],"installUrl":"https://apps.microsoft.com/detail/9p6txtxncl95","featureList":["F1 Smart area capture (auto-detects windows and UI elements)","F2 Occluded window & quick capture (transparent-corner PNG)","F3 Screen recording to MP4 (H.264)","Alt+1 / Option+1 Draw on screen (pen, highlighter, shapes, text, eraser)","Alt+2 / Option+2 Live screen zoom 1x–8x (WGC shader on Windows, Metal on macOS)","Alt+3 / Option+3 10 whiteboard & chalkboard templates with auto-contrast ink","Alt+4 / Option+4 4 classroom timers and stopwatch","Alt+5 / Alt+6 Clipboard pin & toggle pins","Alt+Shift+D Keep window on top (Windows)","Customizable shortcuts, conflict detection & one-page PDF cheat sheet"],"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"sameAs":["https://github.com/djqanrudgns12/screen-ink","https://apps.microsoft.com/detail/9p6txtxncl95"]},
+{"@type":"FAQPage","mainEntity":[
+{"@type":"Question","name":"Is ShookShok really free?","acceptedAnswer":{"@type":"Answer","text":"Yes. ShookShok is free and open-source software under the MIT License, with no ads, subscriptions, or accounts required for personal, classroom, or workplace use."}},
+{"@type":"Question","name":"Which operating systems are supported?","acceptedAnswer":{"@type":"Answer","text":"ShookShok supports Windows 10 and Windows 11, as well as macOS on Apple Silicon (M-series) Macs. The Keep window on top shortcut (Alt+Shift+D) is Windows-only."}},
+{"@type":"Question","name":"Can I draw on PowerPoint slideshows, PDFs, or videos?","acceptedAnswer":{"@type":"Answer","text":"Yes. Pressing Alt+1 (Option+1 on Mac) freezes your current screen as a canvas, so you can draw with pens, highlighters, shapes, and text over slideshows, PDFs, web pages, or videos, then copy with Ctrl+C (Cmd+C) or save with Ctrl+S (Cmd+S)."}},
+{"@type":"Question","name":"Do zoom and screen annotations show up in video call screen shares?","acceptedAnswer":{"@type":"Answer","text":"Yes. Screen-share compatibility mode is enabled by default so live zoom, ink, and cursor appear when sharing your full display. Sharing a single application window may exclude overlays."}},
+{"@type":"Question","name":"What is the recommended way to install on Windows and macOS?","acceptedAnswer":{"@type":"Answer","text":"On Windows, installing from Microsoft Store is recommended because it is signed by Microsoft and updates automatically without SmartScreen warnings. Direct Windows installers (.exe and portable .zip) and macOS Apple Silicon builds (.dmg) are available on GitHub Releases. On macOS, grant Screen Recording and Accessibility permissions when prompted."}},
+{"@type":"Question","name":"What if a shortcut conflicts with another app?","acceptedAnswer":{"@type":"Answer","text":"Open Settings › Shortcuts to change any key combination. ShookShok detects conflicts with other apps, suggests alternatives, and lets you export your layout as a one-page PDF cheat sheet."}}
+]}
+]}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="g-nav">
+  <div class="g-nav__inner">
+    <a class="brand" href="/en/"><img src="/icon.png" width="26" height="26" alt="">ShookShok</a>
+    <nav class="g-nav__links" aria-label="Primary navigation">
+      <a href="#features">Features</a>
+      <a href="#shortcuts">Shortcuts</a>
+      <a href="/" hreflang="ko">한국어</a>
+      <a class="g-nav__cta" href="#download">Free Download</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<section class="g-hero">
+  <div class="container">
+    <p class="eyebrow eyebrow--pill"><span class="dot"></span>Free &amp; Open-Source (MIT) · Windows 10/11 · Apple Silicon Mac</p>
+    <h1>Draw on screen, zoom, and capture — <em>with one key.</em></h1>
+    <p class="lead">ShookShok is a free desktop utility built for teachers, presenters, and everyday screen work. Freeze and draw on any screen, magnify live motion up to 8×, snap smart screenshots, record MP4 videos, and open classroom whiteboards and timers without juggling separate apps.</p>
+    <div class="g-hero__cta">
+      <a class="btn btn--lg is-primary" href="https://apps.microsoft.com/detail/9p6txtxncl95">Get for Windows (Microsoft Store)</a>
+      <a class="btn btn--lg" href="https://github.com/djqanrudgns12/screen-ink/releases/latest">Download for macOS</a>
+    </div>
+    <p class="g-hero__meta">100% Free · MIT License · No Account, No Ads · Windows 10/11 &amp; Apple Silicon Mac</p>
+    <figure class="g-shot">
+      <img src="/assets/img/screen-desktop.webp" srcset="/assets/img/screen-desktop-960.webp 960w, /assets/img/screen-desktop.webp 1672w" sizes="(max-width: 1240px) 100vw, 1200px" width="1672" height="941" alt="ShookShok smart area capture automatically framing a presentation slide element on desktop" fetchpriority="high" decoding="async">
+      <figcaption>Press <span class="kc">F1</span> to auto-detect windows and UI elements, <span class="kc">Alt</span> <span class="kc">2</span> to zoom live, or <span class="kc">Alt</span> <span class="kc">1</span> to draw right over your screen.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<div class="g-body">
+  <div class="container">
+
+    <section class="g-sec" aria-labelledby="highlights">
+      <h2 id="highlights">One lightweight desktop app for teaching, presenting, and sharing</h2>
+      <p>Switching between a screenshot tool, a screen magnifier, a drawing utility, and a classroom timer breaks the flow of a lesson or live demo. ShookShok keeps all of them ready in your Windows taskbar or macOS menu bar, triggered by single shortcuts you can customize anytime.</p>
+      <div class="g-points">
+        <div class="g-point"><b>8<small>×</small></b><p>GPU-accelerated live screen zoom using WGC shaders on Windows and Metal on macOS.</p></div>
+        <div class="g-point"><b>10<small>+4</small></b><p>10 whiteboard &amp; chalkboard templates plus 4 studio classroom timers with stopwatch laps.</p></div>
+        <div class="g-point"><b>0</b><p>Zero personal data collected. No login, no ads, and core features work completely offline.</p></div>
+      </div>
+    </section>
+
+    <section class="g-sec" aria-labelledby="features">
+      <h2 id="features">Everything you need on screen, one shortcut away</h2>
+      <div class="g-uses">
+        <div class="g-use">
+          <h3>Smart Screen Capture (<span class="kc">F1</span> · <span class="kc">F2</span>)</h3>
+          <p>Hover to auto-highlight windows, panels, tables, buttons, and images; scroll the wheel to step up or down in scope. Add rectangles, arrows, text, or mosaic, copy HEX colors, pin captures on screen, or choose from 4 export resolutions. <span class="kc">F2</span> snaps occluded or active windows cleanly as transparent-corner PNGs, with tray modes for All displays, Pick window, Fixed region, Freehand, Scrolling capture, Repeat last area, and Delayed capture.</p>
+        </div>
+        <div class="g-use">
+          <h3>MP4 Screen Recorder (<span class="kc">F3</span>)</h3>
+          <p>Record a selected region, window, or full monitor directly to MP4 (H.264). Choose your recording resolution (Original, 1080p, or 720p), frame rate, optional microphone input, and mouse cursor visibility in Settings. ShookShok's own overlay controls are automatically excluded from the video.</p>
+        </div>
+        <div class="g-use">
+          <h3>Draw on Screen (<span class="kc">Alt</span> <span class="kc">1</span> / <span class="kc">⌥</span> <span class="kc">1</span>)</h3>
+          <p>Freeze PowerPoint slideshows, PDFs, videos, or web pages and annotate with Pen (<span class="kc">P</span>), Highlighter (<span class="kc">M</span>), Text (<span class="kc">T</span>), Eraser (<span class="kc">D</span>), and 6 instant color keys (<span class="kc">R</span>·<span class="kc">Y</span>·<span class="kc">G</span>·<span class="kc">O</span>·<span class="kc">B</span>·<span class="kc">L</span>). Pause 0.5s at the end of a stroke to snap rough lines into neat shapes, scroll to zoom while writing, copy or save your markup, and reopen your last drawing with <span class="kc">Alt</span> <span class="kc">Shift</span> <span class="kc">1</span>.</p>
+        </div>
+        <div class="g-use">
+          <h3>Live Screen Zoom for Presentations (<span class="kc">Alt</span> <span class="kc">2</span> / <span class="kc">⌥</span> <span class="kc">2</span>)</h3>
+          <p>Magnify live motion smoothly around your pointer between 1× and 8×. Left-click anywhere while zoomed to freeze and draw right at that magnification; right-click to clear ink and return. Use <span class="kc">Shift</span>+Scroll or arrow keys to scroll documents or advance slides below, and share full-display video calls via Screen-share compatibility mode.</p>
+        </div>
+        <div class="g-use">
+          <h3>Classroom Whiteboards &amp; Timers (<span class="kc">Alt</span> <span class="kc">3</span> · <span class="kc">Alt</span> <span class="kc">4</span>)</h3>
+          <p>Open 10 board templates (Dot Whiteboard, Framed Whiteboard, Ivory Dot Paper, Grid Paper, Ruled Paper, Green Chalkboard, Wood-Frame Chalkboard, Slate Blackboard, Dark Dot Board, Navy Dot Blueprint) with auto-picked high-contrast ink and multi-page support. Launch 4 studio timers (Aperture, Split Flap, Vernier, Swiss) with Countdown and Stopwatch modes, activity titles, widget/fullscreen views, and chime alerts.</p>
+        </div>
+        <div class="g-use">
+          <h3>Clipboard Pin (<span class="kc">Alt</span> <span class="kc">5</span> · <span class="kc">6</span>) &amp; Keep on Top</h3>
+          <p>Float copied screenshots, formatted text notes, or <code>#RRGGBB</code> color swatches above other windows with 8-direction resizing (<span class="kc">Shift</span> for free aspect ratio, original quality preserved) and 7 card themes. Toggle all pins with <span class="kc">Alt</span> <span class="kc">6</span>. On Windows, pin any active window always on top with <span class="kc">Alt</span> <span class="kc">Shift</span> <span class="kc">D</span>.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="g-sec" aria-labelledby="shortcuts">
+      <h2 id="shortcuts">Default shortcuts for Windows and macOS</h2>
+      <p>Every global and in-screen shortcut can be rebound, cleared, or reset in <strong>Settings › Shortcuts</strong>. Press <span class="kc">?</span> inside Capture, Draw, or Zoom for an instant one-page cheat sheet.</p>
+      <div class="g-table-wrap">
+        <table class="g-table">
+          <thead><tr><th scope="col">Action</th><th scope="col">Windows</th><th scope="col">macOS</th></tr></thead>
+          <tbody>
+            <tr><td>Smart area capture</td><td><span class="kc">F1</span></td><td><span class="kc">F1</span></td></tr>
+            <tr><td>Window / quick capture</td><td><span class="kc">F2</span></td><td><span class="kc">F2</span></td></tr>
+            <tr><td>Screen recording (MP4)</td><td><span class="kc">F3</span></td><td><span class="kc">F3</span></td></tr>
+            <tr><td>Draw on screen</td><td><span class="kc">Alt</span> <span class="kc">1</span></td><td><span class="kc">⌥</span> <span class="kc">1</span></td></tr>
+            <tr><td>Reopen last drawing</td><td><span class="kc">Alt</span> <span class="kc">Shift</span> <span class="kc">1</span></td><td><span class="kc">⌥</span> <span class="kc">⇧</span> <span class="kc">1</span></td></tr>
+            <tr><td>Live screen zoom (1×–8×)</td><td><span class="kc">Alt</span> <span class="kc">2</span></td><td><span class="kc">⌥</span> <span class="kc">2</span></td></tr>
+            <tr><td>Whiteboard (10 templates)</td><td><span class="kc">Alt</span> <span class="kc">3</span></td><td><span class="kc">⌥</span> <span class="kc">3</span></td></tr>
+            <tr><td>Classroom timer (4 faces)</td><td><span class="kc">Alt</span> <span class="kc">4</span></td><td><span class="kc">⌥</span> <span class="kc">4</span></td></tr>
+            <tr><td>Paste clipboard pin · Toggle pins</td><td><span class="kc">Alt</span> <span class="kc">5</span> · <span class="kc">Alt</span> <span class="kc">6</span></td><td><span class="kc">⌥</span> <span class="kc">5</span> · <span class="kc">⌥</span> <span class="kc">6</span></td></tr>
+            <tr><td>Keep window on top</td><td><span class="kc">Alt</span> <span class="kc">Shift</span> <span class="kc">D</span></td><td>Windows only</td></tr>
+            <tr><td>Pause / resume shortcuts</td><td><span class="kc">Alt</span> <span class="kc">`</span></td><td><span class="kc">⌥</span> <span class="kc">`</span></td></tr>
+          </tbody>
+          <caption>On macOS, function keys (<span class="kc">F1</span>–<span class="kc">F3</span>) may require holding <span class="kc">fn</span> unless standard function keys are enabled in System Settings.</caption>
+        </table>
+      </div>
+      <p class="g-note"><b>Conflict detection &amp; presets:</b> ShookShok warns you when a key overlaps with another app, offers three conflict-free alternatives, provides one-click presets, and lets you export a printable one-page PDF cheat sheet.</p>
+    </section>
+
+    <section class="g-sec" aria-labelledby="privacy">
+      <h2 id="privacy">Offline-first, privacy-respecting, and open source</h2>
+      <div class="g-uses">
+        <div class="g-use"><h3>Zero personal data</h3><p>ShookShok collects no accounts, names, email addresses, persistent cross-day device IDs, screenshots, typed text, or window titles. Read the full <a class="link" href="/privacy/#en">Privacy Policy</a>.</p></div>
+        <div class="g-use"><h3>Works completely offline</h3><p>All core capture, zoom, annotation, whiteboard, timer, and pin features run locally on your machine. Optional anonymous feature counts (daily KST rotating ID via an IP-stripping proxy) can be inspected or disabled anytime in <strong>Settings › General</strong>.</p></div>
+        <div class="g-use"><h3>Signed Store &amp; verified releases</h3><p>On Windows, Microsoft Store delivers a Microsoft-signed build with automatic Store updates and zero external updater requests. Direct GitHub downloads verify updates via <code>minisign</code> and SHA-256. See <a class="link" href="/code-signing/">Code Signing Policy</a>.</p></div>
+        <div class="g-use"><h3>MIT open source</h3><p>Full source code is public on <a class="link" href="https://github.com/djqanrudgns12/screen-ink">GitHub</a>, with English and Korean interfaces built in.</p></div>
+      </div>
+    </section>
+
+    <section class="g-sec" aria-labelledby="faq">
+      <h2 id="faq">Frequently asked questions</h2>
+      <div class="g-faq">
+        <details><summary>Is ShookShok really free?</summary><div><p>Yes. ShookShok is free and open-source software under the MIT License, with no ads, subscriptions, or accounts required for personal, classroom, or workplace use.</p></div></details>
+        <details><summary>Which operating systems are supported?</summary><div><p>ShookShok supports Windows 10 and Windows 11, as well as macOS on Apple Silicon (M-series) Macs. The Keep window on top shortcut (Alt+Shift+D) is Windows-only.</p></div></details>
+        <details><summary>Can I draw on PowerPoint slideshows, PDFs, or videos?</summary><div><p>Yes. Pressing Alt+1 (Option+1 on Mac) freezes your current screen as a canvas, so you can draw with pens, highlighters, shapes, and text over slideshows, PDFs, web pages, or videos, then copy with Ctrl+C (Cmd+C) or save with Ctrl+S (Cmd+S).</p></div></details>
+        <details><summary>Do zoom and screen annotations show up in video call screen shares?</summary><div><p>Yes. Screen-share compatibility mode is enabled by default so live zoom, ink, and cursor appear when sharing your full display. Sharing a single application window may exclude overlays.</p></div></details>
+        <details><summary>What is the recommended way to install on Windows and macOS?</summary><div><p>On Windows, installing from Microsoft Store is recommended because it is signed by Microsoft and updates automatically without SmartScreen warnings. Direct Windows installers (.exe and portable .zip) and macOS Apple Silicon builds (.dmg) are available on GitHub Releases. On macOS, grant Screen Recording and Accessibility permissions when prompted.</p></div></details>
+        <details><summary>What if a shortcut conflicts with another app?</summary><div><p>Open Settings › Shortcuts to change any key combination. ShookShok detects conflicts with other apps, suggests alternatives, and lets you export your layout as a one-page PDF cheat sheet.</p></div></details>
+      </div>
+    </section>
+
+    <section class="g-cta" id="download" aria-labelledby="cta">
+      <h2 id="cta">Ready for your next class or presentation.</h2>
+      <p>Free, open-source (MIT), no account or ads. Install on Windows 10/11 or Apple Silicon Mac.</p>
+      <div class="g-hero__cta">
+        <a class="btn btn--lg is-primary" href="https://apps.microsoft.com/detail/9p6txtxncl95">Get for Windows (Microsoft Store)</a>
+        <a class="btn btn--lg" href="https://github.com/djqanrudgns12/screen-ink/releases/latest">Download for macOS (Apple Silicon)</a>
+      </div>
+      <p class="g-hero__meta">Need a Windows <code>.exe</code> installer or portable <code>.zip</code>? Download from <a class="link" href="https://github.com/djqanrudgns12/screen-ink/releases/latest">GitHub Releases</a> · <a class="link" href="/code-signing/">Code Signing</a></p>
+    </section>
+
+  </div>
+</div>
+</main>
+
+<footer class="g-foot">
+  <div class="container g-foot__inner">
+    <span>© 2026 ShookShok · Made by two elementary school teachers, 찰떡쌤 × 스파크쌤 · MIT License</span>
+    <nav aria-label="Footer links">
+      <a href="/privacy/#en">Privacy Policy</a>
+      <a href="/support/">Support</a>
+      <a href="/code-signing/">Code Signing</a>
+      <a href="https://github.com/djqanrudgns12/screen-ink">GitHub</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>
