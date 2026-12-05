@@ -181,3 +181,40 @@ test('GeneralPage는 배경 perm.refresh 실패 시 오류 배너를 띄우지 �
   expect(container.querySelector('.ink-banner[data-kind="problem"]')).toBeNull();
   expect(unhandled).toEqual([]);
 });
+
+test('GeneralPage는 설정 저장이 실패하거나 거부되면 나눔 단추 선택을 실제 설정값으로 되돌린다', async () => {
+  const unhandled = trackUnhandled();
+  const base = createFakeClient();
+  let mode = 'reject';
+  const client = {
+    ...base,
+    async getState() {
+      const s = await base.getState();
+      return { ...s, settings: { ...s.settings, 'general.theme': 'system' } };
+    },
+    async updateSetting(path, value) {
+      if (mode === 'reject') throw new Error('save failed');
+      if (mode === 'refuse') return { ok: false, error: 'refused' };
+      return base.updateSetting(path, value);
+    },
+    async uiLog() {},
+  };
+
+  const { getByRole } = renderWithClient(GeneralPage, { client });
+  await flushClientState();
+  const system = getByRole('radio', { name: '기기 설정' });
+  const dark = getByRole('radio', { name: '어둡게' });
+  expect(system.getAttribute('aria-checked')).toBe('true');
+
+  await fireEvent.click(dark);
+  await flushClientState();
+  expect(dark.getAttribute('aria-checked')).toBe('false');
+  expect(system.getAttribute('aria-checked')).toBe('true');
+
+  mode = 'refuse';
+  await fireEvent.click(dark);
+  await flushClientState();
+  expect(dark.getAttribute('aria-checked')).toBe('false');
+  expect(system.getAttribute('aria-checked')).toBe('true');
+  expect(unhandled).toEqual([]);
+});

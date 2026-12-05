@@ -43,7 +43,7 @@ pub(super) fn startup_housekeeping<R: Runtime>(app: &AppHandle<R>) {
             let mut service = ink.lock();
             if !service.settings().bool("update.coexistenceNotified") {
                 service.island(IslandEvent::new(IslandKind::Info, msg));
-                let _ = service.save_update_record(ink_app::package::UpdateRecord::CoexistenceNotified);
+                service.enqueue_update_record_detached(ink_app::package::UpdateRecord::CoexistenceNotified);
             }
         });
     }

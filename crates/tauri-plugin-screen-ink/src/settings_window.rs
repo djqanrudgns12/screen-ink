@@ -965,6 +965,8 @@ fn finish_wizard_build_on_main<R: Runtime>(
                     WindowEvent::Destroyed => {
                         h.state::<WizardRuntimeState>().mark_ended();
                         h.state::<Ink>().lock().end_wizard_session();
+                        // 첫 장에서 창을 그냥 닫았으면(Alt+F4 등) 바탕화면 바로가기 기본값(켜짐)을 적용한다(작업 스레드).
+                        crate::desktop_shortcut::apply_pending_offer(&h);
                         update::set_onboarding_open(&h, false);
                         if let Some(gate) = h.try_state::<crate::overlay::OverlayPrewarmGate>() {
                             gate.release(&h);
@@ -984,17 +986,12 @@ fn finish_wizard_build_on_main<R: Runtime>(
             }
             bring_wizard_front(app, &win, dark);
 
-            // 첫 페인트 직후 짧은 지연을 두어 초기 기동 시 `refresh_environment`가 마법사 렌더링과 경합하지 않게 한다.
-            let handle = app.clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(350)).await;
-                let h_env = handle.clone();
-                let _ = handle.run_on_main_thread(move || {
-                    if let Some(ink) = h_env.try_state::<Ink>() {
-                        ink.lock().refresh_environment();
-                    }
-                });
-            });
+            // 권한·마이크·대체 앱은 탐지 일꾼이 잠금 밖에서 다시 읽는다. 바뀌면 그때 상태를 보낸다.
+            // (1.8.6: 여기서 UI 스레드가 마이크 권한 서비스를 기다리다 마법사가 "응답 없음"이 됐다)
+            if let Some(env_probe) = app.try_state::<crate::env_probe::EnvProbeWorker>() {
+                env_probe.request(ink_app::EnvRefresh::Full);
+            }
+            crate::desktop_shortcut::refresh(app);
         }
         Err(e) => {
             abandon_wizard_build(app);
@@ -1253,7 +1250,14 @@ fn finish_settings_build_on_main<R: Runtime>(
                         }
                     }
                     WindowEvent::CloseRequested { .. } => {
-                        capture_and_flush_settings(&h);
+                        if let Some(win) = h.get_webview_window(SETTINGS) {
+                            if win.is_visible().unwrap_or(false) {
+                                let _ = record_settings_snapshot(&h, &win, gen, false);
+                            }
+                        }
+                        // CloseRequested 콜백 안에서 Ink::lock()을 잡지 않고 다음 메인 루프 턴으로 넘겨 재진입 교착을 막는다.
+                        let h_flush = h.clone();
+                        let _ = h.run_on_main_thread(move || flush_settings_layout(&h_flush, Some(gen), None));
                         let clear_onboarding = if let Some(tracker) = h.try_state::<SettingsTracker>() {
                             let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
                             if st.generation == gen {
@@ -1304,6 +1308,8 @@ fn finish_settings_build_on_main<R: Runtime>(
                             update::set_onboarding_open(&h, false);
                         }
                     }
+                    // 설정 창이 앞으로 올 때마다 바탕화면 바로가기가 아직 있는지 다시 본다(창을 연 채 바탕화면에서 지운 경우).
+                    WindowEvent::Focused(true) => crate::desktop_shortcut::refresh(&h),
                     _ => {}
                 }
             });
@@ -1368,7 +1374,18 @@ fn finish_settings_build_on_main<R: Runtime>(
             });
 
             let handle = app.clone();
-            let _ = app.run_on_main_thread(move || handle.state::<Ink>().lock().begin_settings_session());
+            let _ = app.run_on_main_thread(move || {
+                let resync = {
+                    let ink = handle.state::<Ink>();
+                    let mut s = ink.lock();
+                    s.begin_settings_session();
+                    s.take_runtime_resync()
+                };
+                if resync {
+                    crate::runtime_sync::reconcile(&handle, false);
+                }
+            });
+            crate::desktop_shortcut::refresh(app);
         }
         Err(e) => {
             if let Some(tracker) = app.try_state::<SettingsTracker>() {

@@ -287,8 +287,8 @@ export function normalizeUpdateState(raw) {
     actionKind,
     status,
     channel,
-    currentVersion: stripVersionPrefix(src.currentVersion) || '1.8.6',
-    nextVersion: stripVersionPrefix(src.nextVersion) || '1.8.6',
+    currentVersion: stripVersionPrefix(src.currentVersion) || '1.8.10',
+    nextVersion: stripVersionPrefix(src.nextVersion) || '1.8.10',
     releaseDate: formatReleaseDate(src.releaseDate),
     sizeBytes,
     signatureState,
@@ -370,4 +370,20 @@ export function resolveIncomingUpdate(lastRevision, incomingRaw) {
 export function shouldAcceptSnapshot(current, incoming) {
   const curRev = typeof current === 'number' ? current : Number(current?.revision ?? 0);
   return resolveIncomingUpdate(curRev, incoming).accept;
+}
+
+/**
+ * 오류 안내 문구를 화면 언어로 변환한다. 번역 키(`update.error.*` / `update.fetch.*`)가 전달되면
+ * `tr(msg)`로 치환하고, 비어 있으면 기본 오류 문구를 돌려준다.
+ * @param {{ message?: string } | null | undefined} error
+ * @param {(key: string, vars?: Record<string, any>) => string} tr
+ * @returns {string}
+ */
+export function resolveUpdateErrorText(error, tr) {
+  const msg = typeof error?.message === 'string' ? error.message.trim() : '';
+  if (!msg) return tr('updateUi.popup.subErrorFallback');
+  if (msg.startsWith('update.error.') || msg.startsWith('update.fetch.')) {
+    return tr(msg);
+  }
+  return msg;
 }

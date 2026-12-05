@@ -59,6 +59,8 @@
  * @property {number} [historyCount]         settings.json에 현재 보관 중인 캡처 영역 기록 개수
  * @property {'unpackaged'|'msix-store'|'msix-direct'} [channel]  설치 채널(MSIX 패키지/설치/포터블 구분)
  * @property {string} [autostartNotice]  MSIX StartupTask 차단(DisabledByUser·정책) 시 설정 화면 한 줄 안내
+ * @property {boolean} [desktopShortcut]  MSIX판 바탕화면 바로가기 유무(앱이 만든다). 비패키지·맥은 없음 → 스위치 숨김
+ * @property {boolean} [desktopShortcutOffer]  새 설치 마법사 첫 장에서 바로가기를 기본 켜짐으로 제안 중(첫 장을 떠날 때 적용)
  * @property {string[]} notices      시작할 때 한 번 알려 줄 문구(손상 복구 등)
  * @property {Mode} [mode]          지금 모드(오버레이 창이 캡처·판서 화면을 고른다)
  * @property {Permissions} [permissions]  맥 화면 기록·손쉬운 사용 권한(M10). Windows는 없음
@@ -103,6 +105,7 @@
  *   |'perm.refresh'|'settings.reveal'|'capture.active'|'capture.copyLast'|'capture.saveLastAs'|'capture.openLastSaved'|'capture.reopen'
  *   |'captureToast.hidden'|'captureToast.pause'|'captureToast.resume'|'folder.pickQuick'|'folder.openQuick'|'folder.resetQuick'
  *   |'wizard.open'|'wizard.rendered'|'wizard.step'|'wizard.complete'|'wizard.close'|'wizard.openSettings'|'wizard.relaunchForPerm'
+ *   |'desktopShortcut.set'|'desktopShortcut.remove'
  *   |'update.check'|'update.open'|'update.install'|'update.relaunch'|'update.retry'|'update.cancel'|'update.snooze'|'update.hide'|'update.openReleaseNotes'
  *   |'pdf.open'|'diag.openFolder'
  *   |'timer.open'|'timer.new'|'timer.closeAll'
@@ -502,7 +505,7 @@
  * @property {(id: number, dy: -1|1, fx: number, fy: number) => Promise<number | null>} pinZoom  휠 한 칸 확대(-1)·축소(1), 커서 자리 = 창 안 비율 → 새 배율(%)
  * @property {(id: number, width: number, height: number) => Promise<void>} [pinFit]  텍스트 핀 WebView 실측 크기 반영(1회 배치·표시)
  * @property {(id: number, layoutRev: number, width: number, height: number) => Promise<void>} [pinReflow]  테마·프레임 변경 후 텍스트 핀 제자리 실측 크기 반영
- * @property {(id: number, dir: 'n'|'s'|'e'|'w'|'ne'|'nw'|'se'|'sw', insets?: {left: number, right: number, top: number, bottom: number}) => Promise<boolean>} [pinResizeStart]
+ * @property {(id: number, dir: 'n'|'s'|'e'|'w'|'ne'|'nw'|'se'|'sw', insets?: {left: number, right: number, top: number, bottom: number}, direct?: boolean) => Promise<{ok: boolean, direct: boolean} | boolean>} [pinResizeStart]
  * @property {(id: number, shiftFree: boolean) => Promise<{w: number, h: number, scalePct: number, snapped100: boolean, aspectFree: boolean} | null>} [pinResizeStep]
  * @property {(id: number) => Promise<{w: number, h: number, zoom: number} | null>} [pinResizeEnd]
  * @property {(id: number) => Promise<{w: number, h: number, zoom: number} | null>} [pinResetSize]

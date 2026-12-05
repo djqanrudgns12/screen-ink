@@ -4,7 +4,7 @@
 //! 카탈로그로 추정한 다른 앱 겹침(Snipaste 등)은 실제로 등록해 보고 확인하고,
 //! 규칙·이 표·설정 파일에서 읽은 키(PowerToys 저수준 훅)는 등록이 성공해도 막는다.
 
-use crate::ports::{HotkeyError, LoadOutcome, Ports, SystemEvent};
+use crate::ports::{HotkeyError, LoadOutcome, PersistHook, Ports, SaveRequest, StoreAck, StoreError, SystemEvent};
 use crate::state::*;
 use ink_domain::geometry::MonitorLayout;
 use ink_domain::i18n::{tr, trf, Lang};
@@ -16,6 +16,7 @@ use ink_domain::timing::{self, EntryTiming, Stats};
 use ink_domain::window_layout::{self, SettingsWindowLayout, WindowSection};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// 진입 시간 표본을 몇 개까지 기억할지(M1 통계, n ≥ 100).
@@ -36,7 +37,7 @@ const KNOWN_APPS: [(&str, &str); 5] = [
     ("powertoys.exe", "powertoys"),
 ];
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FailureKind {
     Analysis,
     Taken,
@@ -44,7 +45,7 @@ pub(crate) enum FailureKind {
     Message(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Failure {
     kind: FailureKind,
     reason: String,
@@ -158,6 +159,337 @@ pub enum WindowLayoutSave {
     Failed,
 }
 
+pub struct PendingSettingUpdate {
+    pub path: String,
+    pub prev: Value,
+    pub rev: u64,
+}
+
+pub enum SettingUpdateStep {
+    Done(Box<UpdateResult>),
+    Pending(PendingSettingUpdate),
+}
+
+pub struct PendingUndo {
+    pub(crate) entry: Undo,
+    /// 꺼낸 되돌리기 기록의 원래 개정(실패하면 같은 자리로 되돌려 넣는다)
+    pub(crate) entry_rev: u64,
+    pub(crate) prev_snapshot: Settings,
+    /// 이 되돌리기가 바꾼 키(값 경로·`shortcuts.<id>`)
+    pub(crate) changed: Vec<String>,
+    pub rev: u64,
+}
+
+pub enum UndoStep {
+    Done(Box<UpdateResult>),
+    Pending(PendingUndo),
+}
+
+pub struct PendingResetAll {
+    pub(crate) prev_settings: Settings,
+    pub(crate) changed: Vec<String>,
+    /// 초기화가 비운 되돌리기 기록(실패하면 되살린다)
+    pub(crate) stashed_history: Vec<(u64, Undo)>,
+    pub rev: u64,
+}
+
+pub enum ResetAllStep {
+    Done(Box<InkState>),
+    Pending(PendingResetAll),
+}
+
+pub struct PendingApplyImport {
+    pub(crate) prev_settings: Settings,
+    pub(crate) changed: Vec<String>,
+    pub rev: u64,
+}
+
+pub enum ApplyImportStep {
+    Done(Box<UpdateResult>),
+    Pending(PendingApplyImport),
+}
+
+pub struct PendingSetShortcut {
+    pub id: String,
+    pub prev: String,
+    pub combo: String,
+    pub status: RowStatus,
+    pub rev: u64,
+}
+
+pub enum SetShortcutStep {
+    Done(SetShortcutResult),
+    Pending(PendingSetShortcut),
+}
+
+pub struct PendingResetShortcutGroup {
+    pub(crate) done: Vec<Undo>,
+    pub failed: usize,
+    pub rev: u64,
+}
+
+pub enum ResetShortcutGroupStep {
+    Done(Box<InkState>),
+    Pending(PendingResetShortcutGroup),
+}
+
+/// 디스크 쓰기 성공이 확인된 설정 스냅숏(개정별) — 쓰기 실패 롤백의 기준.
+/// 요청 `r`이 실패하면 `r`보다 앞서 예약돼 성공한 마지막 스냅숏의 값으로 되돌린다. 뒤의 쓰기는 `r`의 (실패한) 값을
+/// 함께 실었을 수 있어 기준이 될 수 없다. 저장 워커 스레드의 완료 콜백이 쓰기 순서대로 기록하므로 `finish_*` 순서와 무관하다.
+#[derive(Default)]
+pub(crate) struct DurableSettings {
+    snapshots: BTreeMap<u64, Settings>,
+    /// 완료(`finish_*`)를 기다리는 ack 쓰기 개정 — 이보다 앞선 기준 스냅숏 하나는 남겨 둔다
+    inflight: BTreeSet<u64>,
+}
+
+/// 기준 스냅숏을 이만큼 넘게 쌓지 않는다(완료가 오지 않은 요청이 남아도 메모리가 늘지 않게).
+const DURABLE_SNAPSHOTS_MAX: usize = 32;
+
+impl DurableSettings {
+    fn initial(rev: u64, settings: Settings) -> Self {
+        let mut d = Self::default();
+        d.snapshots.insert(rev, settings);
+        d
+    }
+
+    /// 가장 오래 기다리는 요청보다 앞선 마지막 스냅숏과 그 뒤 것만 남긴다(기다리는 요청이 없으면 마지막 하나).
+    fn prune(&mut self) {
+        let floor = match self.inflight.first() {
+            Some(&min) => self.snapshots.range(..min).next_back().map(|(r, _)| *r),
+            None => self.snapshots.keys().next_back().copied(),
+        };
+        if let Some(floor) = floor {
+            self.snapshots = self.snapshots.split_off(&floor);
+        }
+        while self.snapshots.len() > DURABLE_SNAPSHOTS_MAX {
+            self.snapshots.pop_first();
+        }
+    }
+
+    /// 개정 `rev`보다 앞서 성공한 마지막 스냅숏에서 키 값을 꺼낸다.
+    fn value_before(&self, rev: u64, key: &str) -> Option<Value> {
+        self.snapshots
+            .range(..rev)
+            .next_back()
+            .and_then(|(_, s)| settings_key_value(s, key))
+    }
+}
+
+/// `finish_*`가 끝나면(돌아가는 모든 길에서) 그 요청의 대기 표시를 지우고 기준 스냅숏을 정리한다.
+pub(crate) struct InflightGuard {
+    cell: Arc<Mutex<DurableSettings>>,
+    revs: Vec<u64>,
+}
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        let mut d = lock_durable(&self.cell);
+        for rev in &self.revs {
+            d.inflight.remove(rev);
+        }
+        d.prune();
+    }
+}
+
+fn lock_durable(cell: &Mutex<DurableSettings>) -> std::sync::MutexGuard<'_, DurableSettings> {
+    cell.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn note_durable(cell: &Mutex<DurableSettings>, rev: u64, snapshot: Settings) {
+    let mut d = lock_durable(cell);
+    d.snapshots.insert(rev, snapshot);
+    d.prune();
+}
+
+/// 단축키 표(`rows`)를 만든 입력. 상태를 보낼 때마다 73칸 충돌 분석을 다시 하지 않도록, 입력이 같으면 지난 표를 쓴다.
+/// 표는 언어·단축키 값·OS 등록 여부·등록 실패·다른 앱 환경으로만 정해진다(카탈로그·플랫폼은 고정).
+pub(crate) struct RowsInput {
+    lang: Lang,
+    shortcuts: BTreeMap<String, String>,
+    registered: Vec<String>,
+    failures: BTreeMap<String, Failure>,
+    env: Environment,
+}
+
+impl RowsInput {
+    fn of(svc: &InkService) -> Self {
+        RowsInput {
+            lang: svc.lang(),
+            shortcuts: svc.settings.shortcuts.clone(),
+            registered: svc.registered.keys().cloned().collect(),
+            failures: svc.failures.clone(),
+            env: svc.env.clone(),
+        }
+    }
+
+    fn matches(&self, svc: &InkService) -> bool {
+        self.lang == svc.lang()
+            && self.shortcuts == svc.settings.shortcuts
+            && self.registered.len() == svc.registered.len()
+            && self.registered.iter().zip(svc.registered.keys()).all(|(a, b)| a == b)
+            && self.failures == svc.failures
+            && self.env == svc.env
+    }
+}
+
+/// 잠긴 채 시작한 순간의 메모리 값(백업 또는 처음 값).
+pub(crate) struct RecoveryBase {
+    ranges: ink_domain::history::History,
+}
+
+/// 이번 실행에서 손댄 키(값 경로·`shortcuts.<id>`)의 메모리 값을 디스크 설정 위에 얹는다. 값이 시작 값으로
+/// 돌아왔어도(바꿨다가 되돌림) 사용자의 마지막 선택이므로 얹는다. 시작 마법사 키는 디스크 기준이라 얹지 않는다.
+fn overlay_session_changes<'a>(disk: &mut Settings, mem: &Settings, touched: impl Iterator<Item = &'a String>) {
+    for key in touched {
+        if key.starts_with("onboarding.") {
+            continue;
+        }
+        match key.strip_prefix("shortcuts.") {
+            Some(id) => {
+                if let Some(combo) = mem.shortcuts.get(id) {
+                    disk.shortcuts.insert(id.to_string(), combo.clone());
+                }
+            }
+            None => {
+                if let Some(val) = mem.values.get(key) {
+                    disk.values.insert(key.clone(), val.clone());
+                }
+            }
+        }
+    }
+}
+
+/// 디스크 범위 기록에 이번 실행에서 새로 남긴 기록을 앞에 합친다(같은 범위는 하나로, 최신이 앞, `max`까지).
+fn merge_session_ranges(
+    disk: &ink_domain::history::History,
+    mem: &ink_domain::history::History,
+    base: &ink_domain::history::History,
+    max: usize,
+) -> ink_domain::history::History {
+    let mut entries: Vec<ink_domain::history::HistoryEntry> = mem.entries.iter().filter(|e| !base.entries.contains(e)).cloned().collect();
+    for e in &disk.entries {
+        if !entries.iter().any(|x| x.rect == e.rect && x.layout == e.layout) {
+            entries.push(e.clone());
+        }
+    }
+    entries.sort_by_key(|e| std::cmp::Reverse(e.at));
+    entries.truncate(max);
+    ink_domain::history::History { entries }
+}
+
+/// 회복 때 디스크에서 읽은 시작 마법사 키를 시작 로드와 같은 규칙으로 정리한다(이번 실행에서는 자동으로 열지 않는다).
+/// 디스크의 '기다림'(`pending`)과 한 번 이어 열기(`resumeOnceStep`)는 시도 상한 전이면 그대로 둬 다음 실행이 다시 시도한다.
+fn normalize_onboarding_from_disk(data: &Value, s: &mut Settings, platform: Platform, lang: Lang) {
+    let raw = settings::inspect_raw_onboarding_state(data);
+    let attempts = s.get("onboarding.attempts").and_then(Value::as_u64).unwrap_or(0).min(u64::from(u8::MAX)) as u8;
+    let resume = s.get("onboarding.resumeOnceStep").and_then(Value::as_i64).filter(|n| (0..=5).contains(n));
+    let finish = |s: &mut Settings| {
+        let _ = s.set_for("onboarding.done", &Value::Bool(true), platform, lang);
+        let _ = s.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), platform, lang);
+    };
+    let pending = raw == settings::RawOnboardingState::Known("pending");
+    if resume.is_some() || pending {
+        if attempts >= MAX_WIZARD_ATTEMPTS {
+            if pending {
+                let _ = s.set_for("onboarding.state", &serde_json::json!("dismissed"), platform, lang);
+            }
+            finish(s);
+        }
+        return;
+    }
+    match raw {
+        settings::RawOnboardingState::Missing | settings::RawOnboardingState::Invalid => {
+            let _ = s.set_for("onboarding.state", &serde_json::json!("legacy"), platform, lang);
+            finish(s);
+        }
+        settings::RawOnboardingState::Unknown(_) | settings::RawOnboardingState::Known(_) => {
+            if !s.bool("onboarding.done") || s.get("onboarding.resumeOnceStep").and_then(Value::as_i64).unwrap_or(-1) != -1 {
+                finish(s);
+            }
+        }
+    }
+}
+
+/// 되돌리기 기록이 바꾼 키(값 경로·`shortcuts.<id>`)와 원래 값. `Whole`은 키를 특정하지 않는다.
+fn undo_prevs(entry: &Undo) -> Vec<(String, Value)> {
+    match entry {
+        Undo::Setting { path, prev } => vec![(path.clone(), prev.clone())],
+        Undo::Shortcut { id, prev } => vec![(shortcut_key(id), Value::String(prev.clone()))],
+        Undo::Batch(list) => list.iter().flat_map(undo_prevs).collect(),
+        Undo::Whole(_) => Vec::new(),
+    }
+}
+
+/// 기록이 키를 되돌리는지(`Whole`은 모든 키).
+fn undo_touches(entry: &Undo, key: &str) -> bool {
+    match entry {
+        Undo::Setting { path, .. } => path == key,
+        Undo::Shortcut { id, .. } => key.strip_prefix("shortcuts.") == Some(id.as_str()),
+        Undo::Batch(list) => list.iter().any(|e| undo_touches(e, key)),
+        Undo::Whole(_) => true,
+    }
+}
+
+/// 기록이 키를 되돌릴 때 갈 값을 바꾼다.
+fn set_undo_prev(entry: &mut Undo, key: &str, value: &Value) {
+    match entry {
+        Undo::Setting { path, prev } if path == key => *prev = value.clone(),
+        Undo::Shortcut { id, prev } if key.strip_prefix("shortcuts.") == Some(id.as_str()) => {
+            *prev = value.as_str().unwrap_or_default().to_string();
+        }
+        Undo::Batch(list) => {
+            for e in list.iter_mut() {
+                set_undo_prev(e, key, value);
+            }
+        }
+        Undo::Whole(prev) => match key.strip_prefix("shortcuts.") {
+            Some(id) => {
+                prev.shortcuts.insert(id.to_string(), value.as_str().unwrap_or_default().to_string());
+            }
+            None => {
+                prev.values.insert(key.to_string(), value.clone());
+            }
+        },
+        _ => {}
+    }
+}
+
+fn shortcut_key(id: &str) -> String {
+    format!("shortcuts.{id}")
+}
+
+/// 설정에서 키(값 경로·`shortcuts.<id>`) 하나의 값을 꺼낸다.
+fn settings_key_value(s: &Settings, key: &str) -> Option<Value> {
+    match key.strip_prefix("shortcuts.") {
+        Some(id) => s.shortcuts.get(id).map(|c| Value::String(c.clone())),
+        None => s.get(key).cloned(),
+    }
+}
+
+/// 두 설정 사이에 바뀐 키(값 경로·`shortcuts.<id>`).
+fn changed_keys(before: &Settings, after: &Settings) -> Vec<String> {
+    before.diff(after).into_iter().map(|c| c.path).collect()
+}
+
+fn batch_shortcut_keys(done: &[Undo]) -> Vec<String> {
+    done.iter()
+        .filter_map(|e| match e {
+            Undo::Shortcut { id, .. } => Some(shortcut_key(id)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 설정 창 배치 저장 추적 — 디스크 쓰기가 성공(ack)한 뒤에만 `persisted`를 갱신한다.
+#[derive(Default)]
+pub(crate) struct WindowPersist {
+    persisted: Option<SettingsWindowLayout>,
+    persisted_seq: u64,
+    inflight: Option<(u64, SettingsWindowLayout)>,
+    seq: u64,
+}
+
 /// 시작 시 초기 설정 마법사(`ink-wizard`)를 자동으로 띄울지 여부.
 /// - `FreshInstall`: 설정 파일이 전혀 없는 진짜 최초 설치(읽기 전용 제외) 또는 아직 화면 확인(`seen`) 전 재시도
 /// - `ResumeOnce(step)`: macOS 권한 재시작으로 딱 1회 특정 카드부터 이어 열기
@@ -252,6 +584,9 @@ pub struct InkService {
     pub(crate) version: String,
     pub(crate) settings: Settings,
     pub(crate) settings_revision: u64,
+    /// 키(값 경로·`shortcuts.<id>`)별 마지막 메모리 변경 개정 — 실패 롤백은 이 개정이 그 요청 것일 때만 한다.
+    pub(crate) setting_key_rev: BTreeMap<String, u64>,
+    pub(crate) durable: Arc<Mutex<DurableSettings>>,
     pub(crate) env: Environment,
     pub(crate) hotkeys_enabled: bool,
     /// 설정에서 단축키를 녹화하는 중(R2-KEY-REC) — 전역 키를 모두 조용히 풀어 둔다
@@ -262,8 +597,13 @@ pub struct InkService {
     pub(crate) failures: BTreeMap<String, Failure>,
     /// 실패한 줄마다 보여 준 첫 추천 — 다른 줄과 겹치지 않게
     pub(crate) offered: BTreeMap<String, String>,
-    pub(crate) history: Vec<Undo>,
+    /// 되돌리기 기록(개정, 항목) — 저장을 기다리는 변경도 시작 단계에서 넣어 Ctrl+Z 순서를 지킨다.
+    pub(crate) history: Vec<(u64, Undo)>,
+    /// 저장 실패로 빼야 했지만 이미 되돌리기로 꺼내져 있던 기록의 개정(되돌리기가 실패해도 다시 넣지 않는다)
+    pub(crate) dropped_history: BTreeSet<u64>,
     pub(crate) readonly: bool,
+    /// 시작 읽기 I/O 오류로 읽기 전용 — 저장소가 다시 읽기에 성공하면 설정을 다시 싣는다
+    pub(crate) store_recovering: bool,
     pub(crate) notices: Vec<StartupNotice>,
     pub(crate) topmost: crate::topmost::TopmostState,
     // ── 모드·캡처(단계 2) ──
@@ -293,11 +633,13 @@ pub struct InkService {
     // ── 맥 권한(M10) ──
     pub(crate) permissions: Option<crate::state::Permissions>,
     pub(crate) microphone: Option<crate::state::MicStatus>,
+    /// 이 PC 사정을 잠금 밖에서 다시 모아 달라고 부탁하는 곳(어댑터의 탐지 일꾼)
+    pub(crate) env_refresher: Box<dyn crate::ports::EnvRefresher>,
     /// 손쉬운 사용 칩을 이번 실행에 보였음(캡처 모드 섬에 한 번만)
     pub(crate) ax_chip_shown: bool,
     /// 설정 창 배치(`sections["window"]`) — 일반 설정·undo·내보내기와 독립
     pub(crate) window_layout: WindowSection,
-    pub(crate) persisted_window_layout: Option<SettingsWindowLayout>,
+    pub(crate) window_persist: Arc<Mutex<WindowPersist>>,
     // ── 기능 키(F1~F12) 환경 및 검증 상태 ──
     pub(crate) keyboard_env: KeyboardEnv,
     pub(crate) keyboard_state: KeyboardState,
@@ -307,6 +649,21 @@ pub struct InkService {
     pub(crate) settings_persisted: bool,
     pub(crate) wizard_session_active: bool,
     io_fallback_start: bool,
+    /// 잠긴 채(읽기 전용으로) 시작했을 때의 설정·범위 기록·창 배치 — 회복 때 이번 실행에서 바뀐 것만 디스크 위에 얹는다.
+    recovery_base: Option<RecoveryBase>,
+    /// 이번 실행에서 설정 창 배치 저장을 요청했는지(회복 때 디스크 값보다 이번 실행의 배치를 지킨다)
+    window_saved_in_session: bool,
+    /// 이번 실행에서 사용자 명령이 대상으로 삼은 키(모두 처음으로·가져오기·F키 확인 등) — 값이 그대로여도 회복 때
+    /// 디스크 값보다 앞선다. 실패 롤백용 `setting_key_rev`와 따로 둔다.
+    session_touched: BTreeSet<String>,
+    /// 단축키 표를 실제로 만든 횟수(상태 방송 비용 확인용)
+    rows_built: std::sync::atomic::AtomicU64,
+    /// 마지막으로 만든 단축키 표와 그 입력
+    rows_cache: Mutex<Option<(RowsInput, Vec<ShortcutRow>)>>,
+    /// 저장소 회복 등으로 OS 효과(자동 실행·통계·자동 업데이트 등)를 지금 설정에 다시 맞춰야 함
+    runtime_resync: bool,
+    /// 방금 롤백에서 '지금 키를 그대로 두었다' 안내를 띄움 — 이어지는 일반 저장 실패 안내로 덮지 않는다
+    kept_conflict_island: bool,
     pub(crate) startup_nudge_emitted: bool,
 }
 
@@ -531,7 +888,12 @@ impl InkService {
                             }
                             let _ = s.set_for("onboarding.done", &Value::Bool(true), platform, init_lang);
                             let _ = s.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), platform, init_lang);
-                            decision.reason = OnboardingReason::ReadOnly;
+                            // 잠김(I/O 오류)으로 백업 값에서 시작했으면 이유를 구분한다 — 이번 실행은 조용히(Silent) 둔다.
+                            decision.reason = if loaded.outcome == LoadOutcome::IoError {
+                                OnboardingReason::IoError
+                            } else {
+                                OnboardingReason::ReadOnly
+                            };
                         } else if let Some(step) = resume_step.filter(|_| !ctx.policy_disabled) {
                             if attempts >= MAX_WIZARD_ATTEMPTS {
                                 if raw_state == RawOnboardingState::Known("pending") {
@@ -642,13 +1004,26 @@ impl InkService {
                 }
             }
         };
+        let store_recovering = ports.store.recovering();
+        // 읽기 I/O 오류로 읽기 전용이면 저장소 알림(`store.notice.readIoError`)이 따로 있다 — "권한 없음"으로 알리지 않는다.
         if ports.store.location().read_only
             && loaded.outcome != LoadOutcome::IoError
+            && !store_recovering
             && !notices.iter().any(|n| matches!(n, StartupNotice::NewerSchema(_)))
         {
             notices.push(StartupNotice::ReadOnlyDir);
         }
-        let persisted_window_layout = if readonly { None } else { window_layout.settings.clone() };
+        let window_persist = WindowPersist {
+            persisted: if readonly { None } else { window_layout.settings.clone() },
+            ..WindowPersist::default()
+        };
+        // 잠김(I/O 오류)으로 시작하면 지금 값은 백업·처음 값이라 디스크 값이 아니다 — 롤백 기준으로 쓰지 않는다.
+        let durable = if loaded.outcome == LoadOutcome::IoError {
+            Arc::new(Mutex::new(DurableSettings::default()))
+        } else {
+            Arc::new(Mutex::new(DurableSettings::initial(1, settings.clone())))
+        };
+        let recovery_base = store_recovering.then(|| RecoveryBase { ranges: ranges.clone() });
         let startup_wizard = decision.trigger;
         let mut svc = InkService {
             ports,
@@ -656,6 +1031,8 @@ impl InkService {
             version: version.into(),
             settings,
             settings_revision: 1,
+            setting_key_rev: BTreeMap::new(),
+            durable,
             env: catalog().default_environment(),
             hotkeys_enabled: true,
             capturing_keys: false,
@@ -663,7 +1040,9 @@ impl InkService {
             failures: BTreeMap::new(),
             offered: BTreeMap::new(),
             history: Vec::new(),
+            dropped_history: BTreeSet::new(),
             readonly,
+            store_recovering,
             notices,
             topmost: Default::default(),
             shutting_down: false,
@@ -684,9 +1063,10 @@ impl InkService {
             rec: Default::default(),
             permissions: None,
             microphone: None,
+            env_refresher: Box::new(crate::ports::NoEnvRefresher),
             ax_chip_shown: false,
             window_layout,
-            persisted_window_layout,
+            window_persist: Arc::new(Mutex::new(window_persist)),
             keyboard_env: KeyboardEnv::default(),
             keyboard_state: KeyboardState::default(),
             telemetry: std::sync::Arc::new(crate::ports::NoopTelemetry),
@@ -695,9 +1075,18 @@ impl InkService {
             settings_persisted,
             wizard_session_active: false,
             io_fallback_start: loaded.outcome == LoadOutcome::IoError,
+            recovery_base,
+            window_saved_in_session: false,
+            session_touched: BTreeSet::new(),
+            rows_built: std::sync::atomic::AtomicU64::new(0),
+            rows_cache: Mutex::new(None),
+            runtime_resync: false,
+            kept_conflict_island: false,
             startup_nudge_emitted: false,
         };
-        svc.refresh_environment();
+        // 시작 때는 마이크를 묻지 않는다(다른 프로세스를 거치는 호출). 어댑터의 탐지 일꾼이 곧 채운다.
+        let startup_env = crate::ports::EnvSnapshot::collect(&*svc.ports.probe, crate::ports::EnvRefresh::Full);
+        svc.apply_environment_quiet(startup_env);
         svc.prepare_overlays();
         if (migrated_pin_shortcut || migrated_share_compat || save_onboarding_heal) && !svc.readonly {
             if let Err(e) = svc.save() {
@@ -740,29 +1129,60 @@ impl InkService {
 
     /// 설정 창 배치를 독립 섹션(`sections["window"]`)에 기록한다.
     /// undo·`InkState` 브로드캐스트·`settings` 리비전·단축키 재등록을 일으키지 않으며 `readonly`일 때는 디스크에 쓰지 않는다.
-    /// 디스크 쓰기가 일시 실패하면 `persisted_window_layout`을 갱신하지 않아 다음 호출에서 재시도한다.
+    /// 저장됨 기억(`persisted`)은 디스크 쓰기 성공(ack) 뒤에만 갱신한다 — 쓰기가 실패하면 같은 배치도 다음 호출에서 다시 쓴다.
+    /// 저장 워커에서는 `Saved` = 쓰기 접수(실패해도 워커가 물러서며 다시 쓴다).
     pub fn save_settings_window_layout(&mut self, layout: SettingsWindowLayout) -> WindowLayoutSave {
         if self.readonly {
             if self.window_layout.settings.as_ref() == Some(&layout) {
                 return WindowLayoutSave::Unchanged;
             }
+            self.window_saved_in_session = true;
             self.window_layout.version = window_layout::WINDOW_LAYOUT_VERSION;
             self.window_layout.settings = Some(layout);
             return WindowLayoutSave::Readonly;
         }
-        if self.persisted_window_layout.as_ref() == Some(&layout) {
-            return WindowLayoutSave::Unchanged;
+        {
+            let wp = self.window_persist.lock().unwrap_or_else(|e| e.into_inner());
+            let latest = wp.inflight.as_ref().map(|(_, l)| l).or(wp.persisted.as_ref());
+            if latest == Some(&layout) {
+                return WindowLayoutSave::Unchanged;
+            }
         }
+        self.window_saved_in_session = true;
         self.window_layout.version = window_layout::WINDOW_LAYOUT_VERSION;
         self.window_layout.settings = Some(layout.clone());
-        self.ensure_settings_persisted();
+        if !self.ensure_settings_persisted() {
+            // 설정 구역을 못 썼으면 배치도 쓰지 않는다 — 다음 호출에서 다시 시도한다.
+            return WindowLayoutSave::Failed;
+        }
         match serde_json::to_value(&self.window_layout) {
             Ok(val) => {
+                if self.ports.store.is_async_worker() {
+                    let seq = {
+                        let mut wp = self.window_persist.lock().unwrap_or_else(|e| e.into_inner());
+                        wp.seq += 1;
+                        wp.inflight = Some((wp.seq, layout.clone()));
+                        wp.seq
+                    };
+                    let cell = Arc::clone(&self.window_persist);
+                    let ack: StoreAck = Box::new(move |res| {
+                        let mut wp = cell.lock().unwrap_or_else(|e| e.into_inner());
+                        if res.is_ok() && seq >= wp.persisted_seq {
+                            wp.persisted = Some(layout);
+                            wp.persisted_seq = seq;
+                        }
+                        if wp.inflight.as_ref().is_some_and(|(s, _)| *s == seq) {
+                            wp.inflight = None;
+                        }
+                    });
+                    self.ports.store.save_section_async("window", val, Some(ack));
+                    return WindowLayoutSave::Saved;
+                }
                 if let Err(e) = self.ports.store.save_section("window", &val) {
                     log::warn!("settings window layout save skipped: {}", e.message(self.lang()));
                     return WindowLayoutSave::Failed;
                 }
-                self.persisted_window_layout = Some(layout);
+                self.window_persist.lock().unwrap_or_else(|e| e.into_inner()).persisted = Some(layout);
                 WindowLayoutSave::Saved
             }
             Err(e) => {
@@ -777,16 +1197,51 @@ impl InkService {
     }
 
     /// `window`/`history` 섹션을 단독 저장해 다음 실행에서 `LoadError::NotSettings`가 나지 않도록 필요 시 `settings` 섹션을 먼저 기록한다.
-    pub(crate) fn ensure_settings_persisted(&mut self) {
-        if !self.settings_persisted && !self.readonly {
-            if let Err(e) = self.save() {
+    /// 설정 구역이 저장됐거나(저장 워커는 접수) 이미 있으면 `true`. 실패하거나 읽기 전용이면 `false` — 이때는
+    /// 창 배치·범위 기록도 쓰지 않는다(설정 구역 없이 다른 구역만 있는 파일은 다음 실행에서 손상으로 보여 마법사가 안 뜬다).
+    pub(crate) fn ensure_settings_persisted(&mut self) -> bool {
+        if self.readonly {
+            return false;
+        }
+        if self.settings_persisted {
+            return true;
+        }
+        match self.save() {
+            Ok(()) => self.settings_persisted,
+            Err(e) => {
                 log::warn!("ensure settings persisted failed: {e:?}");
+                false
             }
         }
     }
 
+    /// 설정 파일이 잠겨 백업·처음 값으로 시작해, 아직 그 값을 OS(자동 실행·통계·자동 업데이트)에 반영하지 않는 중인지.
+    /// 저장소가 원본을 다시 읽으면 풀린다.
+    /// 범위 기록을 자를 상한. 상한을 줄이는 저장이 아직 끝나지 않았으면(실패하면 되돌아간다) 마지막으로 디스크에
+    /// 저장된 값과 지금 값 가운데 큰 쪽을 쓴다 — 실패로 되돌아간 뒤 이미 잘린 기록을 되살릴 수 없으므로.
+    pub(crate) fn history_max_for_trim(&self) -> usize {
+        let now = self.settings.get("capture.historyMax").and_then(Value::as_u64).unwrap_or(20);
+        let durable = lock_durable(&self.durable)
+            .snapshots
+            .values()
+            .next_back()
+            .and_then(|s| s.get("capture.historyMax").and_then(Value::as_u64))
+            .unwrap_or(now);
+        now.max(durable) as usize
+    }
+
     pub fn runtime_effects_held(&self) -> bool {
         self.io_fallback_start
+    }
+
+    /// 키 하나의 OS 반영을 보류 중인지 — 잠긴 채 시작했고 이번 실행에서 사용자가 그 키를 직접 바꾸지 않았을 때.
+    pub fn runtime_key_held(&self, key: &str) -> bool {
+        self.io_fallback_start && !self.setting_key_rev.contains_key(key)
+    }
+
+    /// OS 효과를 지금 설정에 다시 맞추라는 신호를 한 번 꺼낸다(저장소 회복 뒤).
+    pub fn take_runtime_resync(&mut self) -> bool {
+        std::mem::take(&mut self.runtime_resync)
     }
 
     pub fn wizard_open_request(&self, requested_step: u8) -> WizardOpenRequest {
@@ -807,6 +1262,12 @@ impl InkService {
 
     pub fn startup_wizard_trigger(&self) -> StartupWizardTrigger {
         self.startup_wizard
+    }
+
+    /// 아직 시작 마법사를 마치지 않은 새 설치인지(발표 중이라 마법사가 미뤄진 경우 포함).
+    /// MSIX판 바탕화면 바로가기를 첫 장에서 제안할지 정할 때 쓴다.
+    pub fn is_onboarding_pending(&self) -> bool {
+        self.settings.str("onboarding.state") == "pending" && !self.settings.bool("onboarding.done")
     }
 
     pub fn is_first_run(&self) -> bool {
@@ -888,8 +1349,14 @@ impl InkService {
             let _ = self.settings.set_for("onboarding.state", &serde_json::json!("pending"), self.platform, lang);
         }
         if !self.readonly {
-            if let Err(e) = self.save() {
-                log::warn!("wizard attempt save failed: {e:?}");
+            // 창을 만들다 앱이 죽어도 시도 횟수가 남아야 3회 상한이 작동한다 — 저장 워커는 접수만 하므로
+            // 창을 만들기 전에 디스크 반영을 기다린다(시간 상한 안에 못 끝내면 기록만 남기고 그대로 연다).
+            let res = self.save().map_err(|f| f.reason).and_then(|()| {
+                let lang = self.lang();
+                self.ports.store.flush().map_err(|e| e.message(lang))
+            });
+            if let Err(e) = res {
+                log::warn!("wizard attempt save failed: {e}");
             }
         }
         self.wizard_session_active = false;
@@ -1058,7 +1525,7 @@ impl InkService {
             [Some(o)] => Some((*o).clone()),
             _ => None,
         };
-        let channel = self.pkg.runtime.channel();
+        let channel = self.pkg.channel;
         let mut location = self.ports.store.location();
         location.portable = ink_domain::package::resolve_storage_policy(channel, location.portable).use_portable_dir;
         InkState {
@@ -1084,6 +1551,8 @@ impl InkService {
             history_count: self.cap.ranges.entries.len(),
             channel,
             autostart_notice: self.pkg.autostart_notice.as_ref().and_then(|n| n.guidance(self.lang())),
+            desktop_shortcut: self.pkg.desktop_shortcut,
+            desktop_shortcut_offer: self.pkg.desktop_shortcut_offer,
             notices: self.notices.iter().map(|n| n.render(self.lang())).collect(),
             mode: self.mode,
             permissions: self.permissions,
@@ -1115,7 +1584,27 @@ impl InkService {
         }
     }
 
+    /// 단축키 표를 실제로 만든 횟수(캐시 확인용).
+    #[doc(hidden)]
+    pub fn shortcut_rows_built(&self) -> u64 {
+        self.rows_built.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// 단축키 표. 입력이 지난번과 같으면 다시 분석하지 않고 지난 표를 쓴다.
     fn rows(&self) -> Vec<ShortcutRow> {
+        let mut cache = self.rows_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((input, rows)) = cache.as_ref() {
+            if input.matches(self) {
+                return rows.clone();
+            }
+        }
+        let rows = self.build_rows();
+        *cache = Some((RowsInput::of(self), rows.clone()));
+        rows
+    }
+
+    fn build_rows(&self) -> Vec<ShortcutRow> {
+        self.rows_built.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let lang = self.lang();
         catalog()
             .slots_for(self.platform)
@@ -1155,7 +1644,21 @@ impl InkService {
     /// (Snipaste를 끄고 설정 창을 열면 F1이 저절로 살아난다).
     /// 맥 권한을 다시 확인한다(M10). 있으면 "전에 있었음"을 기록하고, 전에 있었는데 지금 없으면 풀림으로 표시.
     pub fn refresh_permissions(&mut self) -> Option<Permissions> {
-        let (screen, accessibility) = self.ports.probe.permissions()?;
+        let pair = self.ports.probe.permissions()?;
+        Some(self.apply_permissions(pair))
+    }
+
+    /// 탐지 일꾼을 끼운다(어댑터). 끼우기 전에는 부탁이 아무 일도 하지 않는다.
+    pub fn set_env_refresher(&mut self, refresher: Box<dyn crate::ports::EnvRefresher>) {
+        self.env_refresher = refresher;
+    }
+
+    /// 이 PC 사정을 잠금 밖에서 다시 모아 달라고 부탁한다. 결과는 나중에 [`Self::apply_environment`]로 들어온다.
+    pub fn request_env_refresh(&self, scope: crate::ports::EnvRefresh) {
+        self.env_refresher.request(scope);
+    }
+
+    fn apply_permissions(&mut self, (screen, accessibility): (bool, bool)) -> Permissions {
         let had_screen = self.settings.bool("mac.hadScreenPerm");
         let had_ax = self.settings.bool("mac.hadAxPerm");
         let defer_save = self.is_onboarding_save_deferred();
@@ -1168,23 +1671,32 @@ impl InkService {
         }
         let p = Permissions { screen, accessibility, screen_revoked: had_screen && !screen, accessibility_revoked: had_ax && !accessibility };
         self.permissions = Some(p);
-        Some(p)
+        p
     }
 
-    /// 녹화 마이크 권한을 다시 읽는다(맥·Windows 공통, 권한 점검 마이크 줄).
+    /// 녹화 마이크 권한을 지금 바로 읽는다(맥·Windows 공통). OS 권한 서비스를 거치므로 UI 스레드에서는
+    /// 부르지 않는다 — 평소에는 탐지 일꾼이 읽은 값([`Self::apply_environment`])을 쓴다.
     pub fn refresh_microphone(&mut self) -> crate::state::MicStatus {
+        let access = self.rec.recorder.mic_supported().then(|| self.rec.recorder.mic_access());
+        self.apply_microphone(access).unwrap_or(crate::state::MicStatus::Unsupported)
+    }
+
+    /// 마이크 값을 반영한다. `None`은 "이번에는 못 읽음" — 앞 값을 그대로 둔다.
+    fn apply_microphone(&mut self, access: Option<crate::ports::MicAccess>) -> Option<crate::state::MicStatus> {
         use crate::state::MicStatus;
-        let status = if !self.rec.recorder.mic_supported() {
-            MicStatus::Unsupported
-        } else {
-            match self.rec.recorder.mic_access() {
+        if !self.rec.recorder.mic_supported() {
+            self.microphone = Some(MicStatus::Unsupported);
+        } else if let Some(access) = access {
+            self.microphone = Some(match access {
                 crate::ports::MicAccess::Granted => MicStatus::Granted,
                 crate::ports::MicAccess::NotDetermined => MicStatus::NotDetermined,
                 crate::ports::MicAccess::Denied => MicStatus::Denied,
-            }
-        };
-        self.microphone = Some(status);
-        status
+            });
+        } else if self.microphone == Some(MicStatus::Unsupported) {
+            // 녹화기를 끼우기 전에 남은 "지원 안 함"은 틀린 값이다. 다음 탐지까지 모름으로 둔다.
+            self.microphone = None;
+        }
+        self.microphone
     }
 
     /// 권한 점검의 마이크 [허용 요청]: 아직 묻지 않았으면 OS 허용 창을 띄우고 true. 이미 정해졌으면 false
@@ -1199,16 +1711,52 @@ impl InkService {
 
     /// 권한을 다시 읽고 **바뀌었으면** 상태를 보낸다(R2-ONB-2). 켜지는 순간 카드에 체크가 뜨게 하는 감시용. 바뀌었으면 true.
     /// 화면 기록·손쉬운 사용은 맥만, 마이크는 두 OS 모두. 키보드·표준 기능 키 상태 변화도 함께 감지한다.
+    /// 이 호출은 OS 권한 서비스를 직접 거친다(시험·동기 경로용). 앱은 탐지 일꾼이 같은 일을 잠금 밖에서 한다.
     pub fn poll_permissions(&mut self) -> bool {
-        let before = (self.permissions, self.microphone);
-        let now = self.refresh_permissions();
-        let mic = self.refresh_microphone();
-        let kb_changed = self.refresh_keyboard();
-        let changed = (now.is_some() && now != before.0) || Some(mic) != before.1 || kb_changed;
+        let snap = self.collect_env_now(crate::ports::EnvRefresh::Permissions);
+        self.apply_environment(snap)
+    }
+
+    /// 지금 이 스레드에서 이 PC 사정을 모은다(마이크 포함). 시험과 동기 래퍼만 쓴다.
+    fn collect_env_now(&self, scope: crate::ports::EnvRefresh) -> crate::ports::EnvSnapshot {
+        let mut snap = crate::ports::EnvSnapshot::collect(&*self.ports.probe, scope);
+        snap.mic = self.rec.recorder.mic_supported().then(|| self.rec.recorder.mic_access());
+        snap
+    }
+
+    /// 탐지 일꾼이 잠금 밖에서 모은 이 PC 사정을 반영한다. 다른 프로세스를 부르지 않는다.
+    /// 바뀐 게 있으면 상태를 보내고 true(권한이 켜지는 순간 카드에 체크가 뜨게).
+    pub fn apply_environment(&mut self, snap: crate::ports::EnvSnapshot) -> bool {
+        let changed = self.apply_environment_quiet(snap);
         if changed {
             self.emit_state();
         }
         changed
+    }
+
+    /// [`Self::apply_environment`]에서 상태 보내기만 뺀 것(시작 때·동기 래퍼).
+    pub(crate) fn apply_environment_quiet(&mut self, snap: crate::ports::EnvSnapshot) -> bool {
+        let failed_before: Vec<String> = self.failures.keys().cloned().collect();
+        let before = (self.permissions, self.microphone, self.env.clone(), self.keyboard_state.clone());
+        if let Some(pair) = snap.permissions {
+            self.apply_permissions(pair);
+        }
+        self.apply_microphone(snap.mic);
+        let apps_read = snap.apps.is_some();
+        if let Some((running_list, live)) = snap.apps {
+            self.apply_running_apps(&running_list, live);
+        }
+        // 기능 키 칸(env.fkey_status 등)은 앱 목록을 다시 만든 뒤에 채운다.
+        self.sync_keyboard_from_env(snap.keyboard);
+        if apps_read && self.hotkeys_enabled && !self.capturing_keys {
+            let failed: Vec<String> = self.failures.keys().cloned().collect();
+            for id in failed {
+                let combo = self.settings.shortcut(&id).to_string();
+                let _ = self.register_slot(&id, &combo);
+            }
+        }
+        let failed_after: Vec<String> = self.failures.keys().cloned().collect();
+        before != (self.permissions, self.microphone, self.env.clone(), self.keyboard_state.clone()) || failed_before != failed_after
     }
 
     fn sync_keyboard_from_env(&mut self, kenv: KeyboardEnv) -> bool {
@@ -1253,9 +1801,13 @@ impl InkService {
         };
         if let Err(e) = self.settings.set_for("keyboard.fkeyVerified", &Value::String(fp), self.platform, self.lang()) {
             log::warn!("fkeyVerified set failed: {e:?}");
-        } else if !self.readonly {
-            if let Err(e) = self.save() {
-                log::warn!("fkeyVerified save failed: {e:?}");
+        } else {
+            // 잠긴 동안 한 확인도 회복 때 남게 사용자 명령의 대상 키로 기록한다.
+            self.session_touched.insert("keyboard.fkeyVerified".into());
+            if !self.readonly {
+                if let Err(e) = self.save() {
+                    log::warn!("fkeyVerified save failed: {e:?}");
+                }
             }
         }
         self.sync_keyboard_from_env(kenv);
@@ -1270,9 +1822,12 @@ impl InkService {
     pub fn clear_fkey_verified(&mut self) -> InkState {
         if let Err(e) = self.settings.set_for("keyboard.fkeyVerified", &Value::String(String::new()), self.platform, self.lang()) {
             log::warn!("fkeyVerified clear failed: {e:?}");
-        } else if !self.readonly {
-            if let Err(e) = self.save() {
-                log::warn!("fkeyVerified clear save failed: {e:?}");
+        } else {
+            self.session_touched.insert("keyboard.fkeyVerified".into());
+            if !self.readonly {
+                if let Err(e) = self.save() {
+                    log::warn!("fkeyVerified clear save failed: {e:?}");
+                }
             }
         }
         self.refresh_keyboard();
@@ -1298,10 +1853,15 @@ impl InkService {
             .duration_ms(PERMISSION_ISLAND_MS)
     }
 
+    /// 지금 이 스레드에서 이 PC 사정을 다시 읽어 반영한다(상태는 보내지 않음). OS 권한 서비스를 거치므로
+    /// 앱은 [`Self::request_env_refresh`]를 쓰고, 이 함수는 시험·동기 경로만 쓴다.
     pub fn refresh_environment(&mut self) {
-        self.refresh_permissions();
-        self.refresh_microphone();
-        let running_list = self.ports.probe.running_apps();
+        let snap = self.collect_env_now(crate::ports::EnvRefresh::Full);
+        self.apply_environment_quiet(snap);
+    }
+
+    /// 실행 중인 대체 앱과 설정 파일의 키로 `env`를 새로 만든다.
+    fn apply_running_apps(&mut self, running_list: &[String], live: Option<Vec<ink_domain::shortcuts::LiveBinding>>) {
         let running: BTreeSet<String> = running_list.iter().map(|s| s.to_lowercase()).collect();
         let mut env = catalog().default_environment();
         for v in env.keep.values_mut() {
@@ -1312,7 +1872,7 @@ impl InkService {
                 env.keep.insert(key.to_string(), true);
             }
         }
-        match self.ports.probe.live_bindings_with(&running_list) {
+        match live {
             // 설정 파일에서 정확한 키를 읽었으면 카탈로그 추정(PowerToys 기본 키)은 버린다
             Some(live) => {
                 env.keep.insert("powertoys".into(), false);
@@ -1326,15 +1886,6 @@ impl InkService {
             }
         }
         self.env = env;
-        let kenv = self.ports.probe.keyboard_env_with(&running_list);
-        self.sync_keyboard_from_env(kenv);
-        if self.hotkeys_enabled && !self.capturing_keys {
-            let failed: Vec<String> = self.failures.keys().cloned().collect();
-            for id in failed {
-                let combo = self.settings.shortcut(&id).to_string();
-                let _ = self.register_slot(&id, &combo);
-            }
-        }
     }
 
     pub fn environment(&self) -> &Environment {
@@ -1386,6 +1937,11 @@ impl InkService {
 
     /// 이미 저장했던 값은 다른 앱이 키를 먼저 잡았어도 복원한다. 등록 결과는 해당 줄에 남긴다.
     fn restore_shortcut(&mut self, id: &str, prev: &str) {
+        // 되돌릴 키를 그사이 다른 칸이 쓰면 두 칸이 같은 키를 갖게 된다 — 되돌리지 않고 지금 값을 둔다.
+        if !prev.is_empty() && self.settings.shortcuts.iter().any(|(other, c)| other != id && c == prev) {
+            log::warn!("shortcut restore skipped: previous key is used by another slot");
+            return;
+        }
         self.settings.shortcuts.insert(id.to_string(), prev.to_string());
         self.offered.remove(id);
         let _ = self.register_slot(id, prev);
@@ -1443,22 +1999,36 @@ impl InkService {
         out
     }
 
-    /// 새 키 등록 → 옛 키 해제 → 설정 반영. 실패하면 아무것도 바꾸지 않는다.
+    /// 새 키 등록 → 옛 키 해제 → 설정 반영. 실패하면 OS 등록 상태를 포함한 모든 변경을 되돌린다.
     fn apply_shortcut(&mut self, slot: &SlotDef, combo: &str) -> Result<RowStatus, Failure> {
-        let a = self.analyze(slot, combo);
+        let lang = self.lang();
+        if !self.settings.shortcuts.contains_key(&slot.id) {
+            return Err(Failure {
+                kind: FailureKind::Message(self.t("error.hotkey.unknownSlot")),
+                reason: self.t("error.hotkey.unknownSlot"),
+                owner: None,
+            });
+        }
+        let canonical = canonicalize(combo, self.platform).ok_or_else(|| Failure {
+            kind: FailureKind::Message(self.t("error.hotkey.badCombo")),
+            reason: self.t("error.hotkey.badCombo"),
+            owner: None,
+        })?;
+        let prev_combo = self.settings.shortcut(&slot.id).to_string();
+        let a = self.analyze(slot, &canonical);
         if a.hard_block().is_some() {
-            return Err(failure_of(&a, self.lang()));
+            return Err(failure_of(&a, lang));
         }
         let live = slot.is_global() && (self.hotkeys_enabled || slot.id == PAUSE_SLOT);
         let mut status = Self::status_of(&a);
-        if live && !combo.is_empty() && self.capturing_keys {
+        if live && !canonical.is_empty() && self.capturing_keys {
             // 녹화 중: 다른 앱이 쓰는지 운영체제에 한 번 물어보고(등록 → 바로 해제) 진짜 등록은 녹화가 끝날 때
-            let accel = self.try_register(slot, combo)?;
+            let accel = self.try_register(slot, &canonical)?;
             self.ports.hotkeys.unregister(&accel);
             self.registered.remove(&slot.id);
             status = Self::status_of(&a.confirmed_free());
-        } else if live && !combo.is_empty() {
-            let accel = self.try_register(slot, combo)?;
+        } else if live && !canonical.is_empty() {
+            let accel = self.try_register(slot, &canonical)?;
             if let Some(old) = self.registered.insert(slot.id.clone(), accel.clone()) {
                 if old != accel {
                     self.ports.hotkeys.unregister(&old);
@@ -1468,18 +2038,150 @@ impl InkService {
         } else if let Some(old) = self.registered.remove(&slot.id) {
             self.ports.hotkeys.unregister(&old);
         }
+        if let Err(e) = self.settings.set_shortcut(&slot.id, &canonical, self.platform) {
+            self.restore_shortcut(&slot.id, &prev_combo);
+            return Err(Failure {
+                kind: FailureKind::Message(e.message(lang)),
+                reason: e.message(lang),
+                owner: None,
+            });
+        }
         self.failures.remove(&slot.id);
         self.offered.remove(&slot.id);
-        let lang = self.lang();
-        self.settings
-            .set_shortcut(&slot.id, combo, self.platform)
-            .map_err(|e| Failure { kind: FailureKind::Message(e.message(lang)), reason: e.message(lang), owner: None })?;
         Ok(status)
     }
 
     fn fail_result(&mut self, slot: Option<&SlotDef>, f: Failure) -> SetShortcutResult {
         let suggestions = slot.map(|s| self.suggest(s)).unwrap_or_default();
         SetShortcutResult { ok: false, status: RowStatus::Conflict, reason: Some(f.reason), owner: f.owner, suggestions }
+    }
+
+    /// 1단계(잠금 안): 단축키 설정 변경을 메모리·OS에 반영하고 저장 워커 완료 콜백을 예약한다.
+    pub fn begin_set_shortcut_with_ack(&mut self, id: &str, combo: &str, ack: StoreAck) -> SetShortcutStep {
+        let lang = self.lang();
+        let Some(slot) = self.slot(id) else {
+            return SetShortcutStep::Done(self.fail_result(
+                None,
+                Failure {
+                    kind: FailureKind::Message(self.t("error.hotkey.unknownSlot")),
+                    reason: self.t("error.hotkey.unknownSlot"),
+                    owner: None,
+                },
+            ));
+        };
+        let Some(combo) = canonicalize(combo, self.platform) else {
+            return SetShortcutStep::Done(self.fail_result(
+                Some(slot),
+                Failure {
+                    kind: FailureKind::Message(self.t("error.hotkey.badCombo")),
+                    reason: self.t("error.hotkey.badCombo"),
+                    owner: None,
+                },
+            ));
+        };
+        let prev = self.settings.shortcut(id).to_string();
+        if combo == prev && !self.failures.contains_key(id) {
+            let a = self.analyze(slot, &combo);
+            let a = if self.registered.contains_key(id) { a.confirmed_free() } else { a };
+            let status = Self::status_of(&a);
+            let reason = if status == RowStatus::Warn { a.reason_for(lang) } else { None };
+            return SetShortcutStep::Done(SetShortcutResult {
+                ok: true,
+                status,
+                reason,
+                owner: None,
+                suggestions: vec![],
+            });
+        }
+        // 시작 마법사 창이 떠 있는 동안 단축키를 바꾸면(추천 묶음 포함) 마법사를 본 것으로 확정한다.
+        if self.wizard_session_active {
+            let _ = self.apply_seen_fields(lang);
+        }
+        match self.apply_shortcut(slot, &combo) {
+            Ok(status) => {
+                self.settings_revision += 1;
+                let rev = self.settings_revision;
+                self.setting_key_rev.insert(shortcut_key(id), rev);
+                // 되돌리기 기록은 저장을 기다리기 전에 넣는다 — 대기 중 Ctrl+Z도 방금 변경을 되돌린다.
+                self.push_history(rev, Undo::Shortcut { id: id.to_string(), prev: prev.clone() });
+                let pending = PendingSetShortcut {
+                    id: id.to_string(),
+                    prev,
+                    combo,
+                    status,
+                    rev,
+                };
+                if self.readonly {
+                    return SetShortcutStep::Done(self.finish_set_shortcut(pending, Ok(())));
+                }
+                self.enqueue_settings_save(Some(ack));
+                SetShortcutStep::Pending(pending)
+            }
+            Err(f) => {
+                let r = self.fail_result(Some(slot), f);
+                self.emit_state();
+                SetShortcutStep::Done(r)
+            }
+        }
+    }
+
+    /// 2단계(잠금 안): 단축키 저장 완료·실패 롤백을 반영한다.
+    pub fn finish_set_shortcut(&mut self, pending: PendingSetShortcut, write_res: Result<(), StoreError>) -> SetShortcutResult {
+        let _inflight = self.inflight_guard(&[pending.rev]);
+        let lang = self.lang();
+        if let Err(err) = write_res {
+            // 그 사이 같은 칸을 다시 바꿨으면(개정이 다르면) 되돌리지 않는다. 되돌릴 값은 마지막으로 디스크에 성공한 키.
+            self.drop_history(pending.rev);
+            let prev = Value::String(pending.prev.clone());
+            let key = shortcut_key(&pending.id);
+            if !self.restore_failed_keys(std::slice::from_ref(&key), pending.rev, &|_| Some(prev.clone())).is_empty() {
+                self.refresh_cancel_esc_and_island();
+            }
+            self.resave_settings();
+            self.save_error_island();
+            self.emit_state();
+            let reason = err.message(lang);
+            return self.fail_result(
+                None,
+                Failure {
+                    kind: FailureKind::Message(reason.clone()),
+                    reason,
+                    owner: None,
+                },
+            );
+        }
+        self.refresh_cancel_esc_and_island();
+        let ev = if pending.combo.is_empty() {
+            IslandEvent::new(IslandKind::Result, self.t("island.settings.shortcutCleared"))
+                .detail(self.t("shortcut.emptyHint"))
+                .undo_button_for(lang)
+        } else {
+            let key_name = spoken_for(&pending.combo, self.platform, lang);
+            IslandEvent::new(
+                IslandKind::Result,
+                self.tf("island.settings.shortcutChanged", &[("combo", &key_name)]),
+            )
+            .undo_button_for(lang)
+        };
+        self.island(ev);
+        self.track(
+            crate::ports::TelemetryEvent::activity("shortcut_changed", Some("system_ui"))
+                .prop("kind", "single"),
+        );
+        self.emit_state();
+        let reason = if pending.status == RowStatus::Warn {
+            self.slot(&pending.id)
+                .and_then(|slot| self.analyze(slot, &pending.combo).reason_for(lang))
+        } else {
+            None
+        };
+        SetShortcutResult {
+            ok: true,
+            status: pending.status,
+            reason,
+            owner: None,
+            suggestions: vec![],
+        }
     }
 
     /// 키를 누르는 순간(S02). 빈 값 = 비우기.
@@ -1494,7 +2196,10 @@ impl InkService {
         let prev = self.settings.shortcut(id).to_string();
         if combo == prev && !self.failures.contains_key(id) {
             let a = self.analyze(slot, &combo);
-            return SetShortcutResult { ok: true, status: Self::status_of(&a), reason: a.reason_for(lang), owner: None, suggestions: vec![] };
+            let a = if self.registered.contains_key(id) { a.confirmed_free() } else { a };
+            let status = Self::status_of(&a);
+            let reason = if status == RowStatus::Warn { a.reason_for(lang) } else { None };
+            return SetShortcutResult { ok: true, status, reason, owner: None, suggestions: vec![] };
         }
         let seen_before = if self.wizard_session_active {
             self.apply_seen_fields(lang)
@@ -1509,7 +2214,9 @@ impl InkService {
                     self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
                     return self.fail_result(None, f);
                 }
-                self.history.push(Undo::Shortcut { id: id.to_string(), prev });
+                let rev = self.settings_revision;
+                self.setting_key_rev.insert(shortcut_key(id), rev);
+                self.push_history(rev, Undo::Shortcut { id: id.to_string(), prev });
                 self.refresh_cancel_esc_and_island();
                 let ev = if combo.is_empty() {
                     IslandEvent::new(IslandKind::Result, self.t("island.settings.shortcutCleared")).detail(self.t("shortcut.emptyHint")).undo_button_for(lang)
@@ -1554,8 +2261,7 @@ impl InkService {
         PreviewResult { status, reason: a.reason_for(lang), owner: a.top().and_then(|t| t.owner.clone()), suggestions }
     }
 
-    /// 묶음 [기본값] — 그 묶음만 확정본 값으로(서로 맞바꾼 키도 한꺼번에 복원). 등록 실패 줄은 이전 값 유지 + 이유(05 §2 U).
-    pub fn reset_shortcut_group(&mut self, group: &str) -> InkState {
+    fn stage_reset_shortcut_group(&mut self, group: &str) -> (Vec<Undo>, usize) {
         let slots: Vec<&'static SlotDef> = catalog().slots_for(self.platform).filter(|s| s.group == group).collect();
         let lang = self.lang();
         let mut candidate = self.settings.shortcuts.clone();
@@ -1630,13 +2336,84 @@ impl InkService {
                 done.push(Undo::Shortcut { id: slot.id.clone(), prev });
             }
         }
+        (done, failed)
+    }
+
+    /// 1단계(잠금 안): 묶음 기본값 복원을 메모리에 적용하고 워커 저장을 예약한다.
+    pub fn begin_reset_shortcut_group_with_ack(&mut self, group: &str, ack: StoreAck) -> ResetShortcutGroupStep {
+        let (done, failed) = self.stage_reset_shortcut_group(group);
+        if done.is_empty() {
+            if failed > 0 {
+                self.island(IslandEvent::new(
+                    IslandKind::Problem,
+                    self.tp("island.settings.shortcutsRestoredPartial", failed as u64),
+                ));
+            }
+            return ResetShortcutGroupStep::Done(Box::new(self.emit_and_return_state()));
+        }
+        self.settings_revision += 1;
+        let rev = self.settings_revision;
+        let keys = batch_shortcut_keys(&done);
+        self.mark_changed_keys(&keys, rev);
+        self.push_history(rev, Undo::Batch(done.clone()));
+        let pending = PendingResetShortcutGroup { done, failed, rev };
+        if self.readonly {
+            return ResetShortcutGroupStep::Done(Box::new(self.finish_reset_shortcut_group(pending, Ok(()))));
+        }
+        self.enqueue_settings_save(Some(ack));
+        ResetShortcutGroupStep::Pending(pending)
+    }
+
+    /// 2단계(잠금 안): 묶음 기본값 복원 저장 결과 또는 실패 롤백을 반영한다.
+    pub fn finish_reset_shortcut_group(&mut self, pending: PendingResetShortcutGroup, write_res: Result<(), StoreError>) -> InkState {
+        let _inflight = self.inflight_guard(&[pending.rev]);
+        if write_res.is_err() {
+            self.drop_history(pending.rev);
+            let prevs: BTreeMap<String, Value> = pending
+                .done
+                .iter()
+                .filter_map(|e| match e {
+                    Undo::Shortcut { id, prev } => Some((shortcut_key(id), Value::String(prev.clone()))),
+                    _ => None,
+                })
+                .collect();
+            let keys: Vec<String> = prevs.keys().cloned().collect();
+            if !self.restore_failed_keys(&keys, pending.rev, &|k| prevs.get(k).cloned()).is_empty() {
+                self.refresh_cancel_esc_and_island();
+            }
+            self.resave_settings();
+            self.save_error_island();
+            return self.emit_and_return_state();
+        }
+        let lang = self.lang();
+        self.refresh_cancel_esc_and_island();
+        let text = if pending.failed == 0 {
+            self.t("island.settings.shortcutsRestored")
+        } else {
+            self.tp("island.settings.shortcutsRestoredPartial", pending.failed as u64)
+        };
+        self.island(IslandEvent::new(IslandKind::Result, text).undo_button_for(lang));
+        self.track(
+            crate::ports::TelemetryEvent::activity("shortcut_changed", Some("system_ui"))
+                .prop("kind", "reset_group"),
+        );
+        self.emit_and_return_state()
+    }
+
+    /// 묶음 [기본값] — 그 묶음만 확정본 값으로(서로 맞바꾼 키도 한꺼번에 복원). 등록 실패 줄은 이전 값 유지 + 이유(05 §2 U).
+    pub fn reset_shortcut_group(&mut self, group: &str) -> InkState {
+        let (done, failed) = self.stage_reset_shortcut_group(group);
         if !done.is_empty() {
             if self.save().is_err() {
                 self.revert(Undo::Batch(done));
                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
                 return self.emit_and_return_state();
             }
-            self.history.push(Undo::Batch(done));
+            let lang = self.lang();
+            let rev = self.settings_revision;
+            let keys = batch_shortcut_keys(&done);
+            self.mark_changed_keys(&keys, rev);
+            self.push_history(rev, Undo::Batch(done));
             self.refresh_cancel_esc_and_island();
             let text = if failed == 0 {
                 self.t("island.settings.shortcutsRestored")
@@ -2297,10 +3074,121 @@ impl InkService {
 
     // ───────────── 설정 ─────────────
 
-    /// 비동기 저장소에 대기 중인 설정·기록 스냅샷을 디스크에 완전히 반영한다.
-    pub fn flush_store(&mut self) {
-        if let Err(e) = self.ports.store.flush() {
-            log::warn!("settings store flush failed: {e}");
+    fn apply_setting_in_memory_effects(&mut self, path: &str) {
+        if path == "topmost.border" {
+            self.update_border_style();
+        }
+        if path.starts_with("pin.") {
+            self.on_pin_style_settings_changed();
+        }
+        if path == "keyboard.fkeyVerified" {
+            let kenv = self.keyboard_env.clone();
+            self.sync_keyboard_from_env(kenv);
+        }
+        if path == "zoom.cursorStyle" || path == "zoom.minimap" {
+            self.emit_zoom();
+        }
+        if path == "zoom.shareCompat" {
+            self.on_zoom_share_compat_changed();
+        }
+        if path == "capture.historyMax" {
+            let max = self.settings.get("capture.historyMax").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
+            if self.cap.ranges.entries.len() > max {
+                self.cap.ranges.entries.truncate(max);
+                if self.ensure_settings_persisted() {
+                    if let Ok(v) = serde_json::to_value(&self.cap.ranges) {
+                        self.ports.store.save_section_async("history", v, None);
+                    }
+                }
+            }
+        }
+        if path == "general.lang" {
+            self.emit_zoom();
+            self.refresh_active_island();
+        }
+    }
+
+    /// 바뀐 키(값 경로·`shortcuts.<id>`)마다 이 요청의 개정을 남긴다.
+    fn mark_changed_keys(&mut self, keys: &[String], rev: u64) {
+        for key in keys {
+            self.setting_key_rev.insert(key.clone(), rev);
+        }
+    }
+
+    /// 1단계(잠금 안): 설정을 검증·메모리에 반영하고 단조 `settings_revision`을 발급해 워커 저장을 예약한다.
+    pub fn begin_update_setting_with_ack(&mut self, path: &str, value: &Value, ack: StoreAck) -> SettingUpdateStep {
+        let lang = self.lang();
+        let prev = match self.settings.set_for(path, value, self.platform, lang) {
+            Ok(prev) => prev,
+            Err(e) => {
+                return SettingUpdateStep::Done(Box::new(UpdateResult {
+                    ok: false,
+                    error: Some(e.message(lang)),
+                    state: self.state(),
+                }));
+            }
+        };
+        if prev == *self.settings.get(path).unwrap_or(&Value::Null) {
+            return SettingUpdateStep::Done(Box::new(UpdateResult {
+                ok: true,
+                error: None,
+                state: self.state(),
+            }));
+        }
+        // 시작 마법사 창이 떠 있는 동안 설정을 바꾸면 마법사를 본 것으로 확정한다(같은 저장에 함께 실린다).
+        if self.wizard_session_active && !path.starts_with("onboarding.") {
+            let _ = self.apply_seen_fields(lang);
+        }
+        self.settings_revision += 1;
+        let rev = self.settings_revision;
+        self.setting_key_rev.insert(path.to_string(), rev);
+        if !path.starts_with("onboarding.") {
+            // 저장을 기다리기 전에 넣는다 — 대기 중 Ctrl+Z가 이전 변경을 되돌리지 않게.
+            self.push_history(rev, Undo::Setting { path: path.to_string(), prev: prev.clone() });
+        }
+        let pending = PendingSettingUpdate {
+            path: path.to_string(),
+            prev,
+            rev,
+        };
+        if self.readonly {
+            return SettingUpdateStep::Done(Box::new(self.finish_update_setting(pending, Ok(()))));
+        }
+        self.enqueue_settings_save(Some(ack));
+        SettingUpdateStep::Pending(pending)
+    }
+
+    /// 2단계(잠금 안): 저장 워커 응답을 반영한다(실패 시 동일 키 최신 여부에 따라 롤백·UI 알림).
+    pub fn finish_update_setting(&mut self, pending: PendingSettingUpdate, write_res: Result<(), StoreError>) -> UpdateResult {
+        let _inflight = self.inflight_guard(&[pending.rev]);
+        let lang = self.lang();
+        if let Err(err) = write_res {
+            if !pending.path.starts_with("onboarding.") {
+                self.drop_history(pending.rev);
+            }
+            // 같은 키를 그 뒤에 또 바꿨으면 되돌리지 않는다. 되돌릴 값은 직전 메모리 값이 아니라
+            // 마지막으로 디스크에 성공한 값이다 — 연속 실패가 한 번도 저장되지 않은 값을 남기지 않게.
+            let prev = pending.prev.clone();
+            let restored = self.restore_failed_keys(std::slice::from_ref(&pending.path), pending.rev, &|_| Some(prev.clone()));
+            self.after_bulk_restore(&restored);
+            self.resave_settings();
+            self.save_error_island();
+            return UpdateResult {
+                ok: false,
+                error: Some(err.message(lang)),
+                state: self.emit_and_return_state(),
+            };
+        }
+        self.apply_setting_in_memory_effects(&pending.path);
+        self.track(
+            crate::ports::TelemetryEvent::activity("settings_action", Some("system_ui"))
+                .prop("action", "updated")
+                .prop("setting_key", pending.path.as_str()),
+        );
+        UpdateResult {
+            ok: true,
+            error: None,
+            state: self.emit_and_return_state(),
         }
     }
 
@@ -2322,41 +3210,12 @@ impl InkService {
             self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
             return UpdateResult { ok: false, error: Some(f.reason), state: self.state() };
         }
+        let rev = self.settings_revision;
+        self.setting_key_rev.insert(path.to_string(), rev);
         if !path.starts_with("onboarding.") {
-            self.history.push(Undo::Setting { path: path.to_string(), prev });
+            self.push_history(rev, Undo::Setting { path: path.to_string(), prev });
         }
-        if path == "topmost.border" {
-            self.update_border_style();
-        }
-        if path.starts_with("pin.") {
-            self.on_pin_style_settings_changed();
-        }
-        if path == "keyboard.fkeyVerified" {
-            let kenv = self.keyboard_env.clone();
-            self.sync_keyboard_from_env(kenv);
-        }
-        if path == "zoom.cursorStyle" || path == "zoom.minimap" {
-            self.emit_zoom();
-        }
-        if path == "zoom.shareCompat" {
-            self.on_zoom_share_compat_changed();
-        }
-        if path == "capture.historyMax" {
-            let max = self.settings.get("capture.historyMax").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
-            if self.cap.ranges.entries.len() > max {
-                self.cap.ranges.entries.truncate(max);
-                if !self.readonly {
-                    self.ensure_settings_persisted();
-                    if let Ok(v) = serde_json::to_value(&self.cap.ranges) {
-                        let _ = self.ports.store.save_section("history", &v);
-                    }
-                }
-            }
-        }
-        if path == "general.lang" {
-            self.emit_zoom();
-            self.refresh_active_island();
-        }
+        self.apply_setting_in_memory_effects(path);
         self.track(
             crate::ports::TelemetryEvent::activity("settings_action", Some("system_ui"))
                 .prop("action", "updated")
@@ -2367,9 +3226,12 @@ impl InkService {
 
     /// 설정 창을 열 때·닫을 때 — 되돌리기 기록은 "이번에 연 동안"만(05 §1).
     pub fn begin_settings_session(&mut self) {
+        self.poll_store_recovery();
         self.history.clear();
+        self.dropped_history.clear();
         self.offered.clear();
-        self.refresh_environment();
+        // 대체 앱·권한·마이크는 탐지 일꾼이 잠금 밖에서 다시 읽고, 바뀌면 상태를 다시 보낸다.
+        self.request_env_refresh(crate::ports::EnvRefresh::Full);
         self.emit_state();
     }
 
@@ -2377,9 +3239,73 @@ impl InkService {
         !self.history.is_empty()
     }
 
+    /// 1단계(잠금 안): 실행 취소를 메모리에 적용하고 워커 저장을 예약한다.
+    pub fn begin_undo_with_ack(&mut self, ack: StoreAck) -> UndoStep {
+        let Some((entry_rev, entry)) = self.history.pop() else {
+            return UndoStep::Done(Box::new(UpdateResult {
+                ok: false,
+                error: None,
+                state: self.state(),
+            }));
+        };
+        let prev_snapshot = self.settings.clone();
+        self.revert(entry.clone());
+        self.settings_revision += 1;
+        let rev = self.settings_revision;
+        let changed = changed_keys(&prev_snapshot, &self.settings);
+        self.mark_changed_keys(&changed, rev);
+        let pending = PendingUndo {
+            entry,
+            entry_rev,
+            prev_snapshot,
+            changed,
+            rev,
+        };
+        if self.readonly {
+            return UndoStep::Done(Box::new(self.finish_undo(pending, Ok(()))));
+        }
+        self.enqueue_settings_save(Some(ack));
+        UndoStep::Pending(pending)
+    }
+
+    /// 2단계(잠금 안): 실행 취소 저장 결과 또는 실패 롤백을 반영한다.
+    pub fn finish_undo(&mut self, pending: PendingUndo, write_res: Result<(), StoreError>) -> UpdateResult {
+        let _inflight = self.inflight_guard(&[pending.rev]);
+        let lang = self.lang();
+        match write_res {
+            Ok(()) => {
+                self.track(
+                    crate::ports::TelemetryEvent::activity("settings_action", Some("system_ui"))
+                        .prop("action", "undo"),
+                );
+                UpdateResult {
+                    ok: true,
+                    error: None,
+                    state: self.emit_and_return_state(),
+                }
+            }
+            Err(err) => {
+                // 되돌리기가 바꾼 키 가운데 그 뒤로 아무도 안 바꾼 것만 마지막 디스크 값으로. 기록은 제자리로.
+                let prev = &pending.prev_snapshot;
+                let restored = self.restore_failed_keys(&pending.changed, pending.rev, &|k| settings_key_value(prev, k));
+                self.after_bulk_restore(&restored);
+                if !self.dropped_history.remove(&pending.entry_rev) {
+                    self.push_history(pending.entry_rev, pending.entry);
+                }
+                self.resave_settings();
+                self.save_error_island();
+                UpdateResult {
+                    ok: false,
+                    error: Some(err.message(lang)),
+                    state: self.emit_and_return_state(),
+                }
+            }
+        }
+    }
+
     /// 마지막 변경 되돌리기(설정 창 Ctrl+Z · 섬 [되돌리기]).
     pub fn undo(&mut self) -> UpdateResult {
-        let Some(entry) = self.history.pop() else {
+        let Some((entry_rev, entry)) = self.history.pop() else {
             return UpdateResult { ok: false, error: None, state: self.state() };
         };
         let current = self.settings.clone();
@@ -2387,8 +3313,11 @@ impl InkService {
         let saved = self.save();
         if saved.is_err() {
             self.revert(Undo::Whole(Box::new(current)));
-            self.history.push(entry);
+            self.push_history(entry_rev, entry);
         } else {
+            let changed = changed_keys(&current, &self.settings);
+            let rev = self.settings_revision;
+            self.mark_changed_keys(&changed, rev);
             self.track(
                 crate::ports::TelemetryEvent::activity("settings_action", Some("system_ui"))
                     .prop("action", "undo"),
@@ -2475,7 +3404,7 @@ impl InkService {
     fn read_import(&self, file: &Value) -> Result<(Settings, Vec<String>), String> {
         let lang = self.lang();
         let data = settings::migrate(file).map_err(|e| e.message(lang))?;
-        Ok(Settings::from_data_for(&data, self.platform, lang))
+        Ok(Settings::from_import_data_for(&data, self.platform, lang))
     }
 
     pub fn is_readonly(&self) -> bool {
@@ -2500,6 +3429,74 @@ impl InkService {
         }
     }
 
+    /// 1단계(잠금 안): 가져올 설정을 메모리에 반영하고 워커 저장을 예약한다.
+    pub fn begin_apply_import_with_ack(&mut self, file: &Value, ack: StoreAck) -> ApplyImportStep {
+        let (mut next, _) = match self.read_import(file) {
+            Ok(x) => x,
+            Err(e) => {
+                return ApplyImportStep::Done(Box::new(UpdateResult {
+                    ok: false,
+                    error: Some(e),
+                    state: self.state(),
+                }));
+            }
+        };
+        next.preserve_internal_runtime_from(&self.settings);
+        let prev_settings = std::mem::replace(&mut self.settings, next);
+        self.touch_all_user_keys();
+        self.settings_revision += 1;
+        let rev = self.settings_revision;
+        let changed = changed_keys(&prev_settings, &self.settings);
+        self.mark_changed_keys(&changed, rev);
+        self.push_history(rev, Undo::Whole(Box::new(prev_settings.clone())));
+        let pending = PendingApplyImport { prev_settings, changed, rev };
+        if self.readonly {
+            return ApplyImportStep::Done(Box::new(self.finish_apply_import(pending, Ok(()))));
+        }
+        self.enqueue_settings_save(Some(ack));
+        ApplyImportStep::Pending(pending)
+    }
+
+    /// 2단계(잠금 안): 가져오기 저장 결과 또는 실패 롤백을 반영한다.
+    pub fn finish_apply_import(&mut self, pending: PendingApplyImport, write_res: Result<(), StoreError>) -> UpdateResult {
+        let _inflight = self.inflight_guard(&[pending.rev]);
+        let lang = self.lang();
+        if let Err(err) = write_res {
+            // 통째로 덮지 않는다 — 가져오기가 바꾼 키 가운데 그 뒤로 아무도 안 바꾼 것만 마지막 디스크 값으로.
+            // 내부 업데이트 키는 처음부터 보존했으므로 건드리지 않는다.
+            self.drop_history(pending.rev);
+            let prev = &pending.prev_settings;
+            let restored = self.restore_failed_keys(&pending.changed, pending.rev, &|k| settings_key_value(prev, k));
+            self.after_bulk_restore(&restored);
+            self.resave_settings();
+            self.save_error_island();
+            return UpdateResult {
+                ok: false,
+                error: Some(err.message(lang)),
+                state: self.emit_and_return_state(),
+            };
+        }
+        let kenv = self.keyboard_env.clone();
+        self.sync_keyboard_from_env(kenv);
+        self.reregister_all();
+        let bad = self.failures.len();
+        let text = if bad == 0 {
+            self.t("island.settings.imported")
+        } else {
+            self.tp("island.settings.importedWithConflicts", bad as u64)
+        };
+        self.island(IslandEvent::new(IslandKind::Result, text).undo_button_for(self.lang()));
+        self.track(
+            crate::ports::TelemetryEvent::activity("settings_action", Some("system_ui"))
+                .prop("action", "import"),
+        );
+        UpdateResult {
+            ok: true,
+            error: None,
+            state: self.emit_and_return_state(),
+        }
+    }
+
     /// [가져오기]를 누르면 한 번에 반영(되돌리기 기록 1건). 겹친 단축키 줄만 실패로 남는다(05 §11-11).
     pub fn apply_import(&mut self, file: &Value) -> UpdateResult {
         let (mut next, _) = match self.read_import(file) {
@@ -2508,12 +3505,16 @@ impl InkService {
         };
         next.preserve_internal_runtime_from(&self.settings);
         let prev = std::mem::replace(&mut self.settings, next);
+        self.touch_all_user_keys();
         if let Err(f) = self.save() {
             self.settings = prev;
             self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
             return UpdateResult { ok: false, error: Some(f.reason), state: self.state() };
         }
-        self.history.push(Undo::Whole(Box::new(prev)));
+        let rev = self.settings_revision;
+        let changed = changed_keys(&prev, &self.settings);
+        self.mark_changed_keys(&changed, rev);
+        self.push_history(rev, Undo::Whole(Box::new(prev)));
         let kenv = self.keyboard_env.clone();
         self.sync_keyboard_from_env(kenv);
         self.reregister_all();
@@ -2531,6 +3532,80 @@ impl InkService {
         UpdateResult { ok: true, error: None, state: self.emit_and_return_state() }
     }
 
+    /// 1단계(잠금 안): 모두 초기화를 메모리에 반영하고 워커 저장을 예약한다.
+    pub fn begin_reset_all_with_ack(&mut self, ack: StoreAck) -> ResetAllStep {
+        let onboarding = self.settings.get("onboarding.done").cloned();
+        let onboarding_state = self.settings.str("onboarding.state").to_string();
+        let mut next = Settings::defaults(self.platform);
+        next.preserve_internal_runtime_from(&self.settings);
+        let prev_settings = std::mem::replace(&mut self.settings, next);
+        self.touch_all_user_keys();
+        let onboarding_val = match onboarding {
+            Some(Value::Bool(true)) => Value::Bool(true),
+            _ if onboarding_state != "pending" || !self.is_first_run() => Value::Bool(true),
+            Some(v) => v,
+            None => Value::Bool(false),
+        };
+        let _ = self
+            .settings
+            .set_for("onboarding.done", &onboarding_val, self.platform, self.lang());
+        // 기다리던 시작 마법사를 '모두 처음으로'로 정리했으면 닫은 것으로 남긴다(다음 실행에 다시 뜨지 않게).
+        if onboarding_state == "pending" && onboarding_val == Value::Bool(true) {
+            let _ = self
+                .settings
+                .set_for("onboarding.state", &serde_json::json!("dismissed"), self.platform, self.lang());
+        }
+        self.settings_revision += 1;
+        let rev = self.settings_revision;
+        let changed = changed_keys(&prev_settings, &self.settings);
+        self.mark_changed_keys(&changed, rev);
+        // 초기화는 되돌리기 기록을 비운다 — 대기 중 Ctrl+Z가 초기화 이전 기록을 꺼내지 않게 지금 치워 두고 실패하면 되살린다.
+        let stashed_history = std::mem::take(&mut self.history);
+        let pending = PendingResetAll {
+            prev_settings,
+            changed,
+            stashed_history,
+            rev,
+        };
+        if self.readonly {
+            return ResetAllStep::Done(Box::new(self.finish_reset_all(pending, Ok(()))));
+        }
+        self.enqueue_settings_save(Some(ack));
+        ResetAllStep::Pending(pending)
+    }
+
+    /// 2단계(잠금 안): 모두 초기화 저장 결과 또는 실패 롤백을 반영한다.
+    pub fn finish_reset_all(&mut self, pending: PendingResetAll, write_res: Result<(), StoreError>) -> InkState {
+        let _inflight = self.inflight_guard(&[pending.rev]);
+        if write_res.is_err() {
+            // 그 사이 다른 키 변경·내부 업데이트 키를 지우지 않게 초기화가 바꾼 키만 마지막 디스크 값으로.
+            let prev = &pending.prev_settings;
+            let restored = self.restore_failed_keys(&pending.changed, pending.rev, &|k| settings_key_value(prev, k));
+            self.after_bulk_restore(&restored);
+            let mut stashed = pending.stashed_history;
+            let dropped = std::mem::take(&mut self.dropped_history);
+            stashed.retain(|(rev, _)| !dropped.contains(rev));
+            self.dropped_history = dropped.into_iter().filter(|rev| !stashed.iter().any(|(r, _)| r == rev)).collect();
+            let newer = std::mem::replace(&mut self.history, stashed);
+            for (rev, entry) in newer {
+                self.push_history(rev, entry);
+            }
+            self.resave_settings();
+            self.save_error_island();
+            return self.emit_and_return_state();
+        }
+        self.clear_kept_ink();
+        let kenv = self.keyboard_env.clone();
+        self.sync_keyboard_from_env(kenv);
+        self.reregister_all();
+        self.island(IslandEvent::new(IslandKind::Result, self.t("island.settings.reset")));
+        self.track(
+            crate::ports::TelemetryEvent::activity("settings_action", Some("system_ui"))
+                .prop("action", "reset_all"),
+        );
+        self.emit_and_return_state()
+    }
+
     /// 모두 처음으로(확인 시트 뒤). 첫 실행 안내·업데이트 내부 상태(`lastReleaseSeq`·`inflight`·`snooze` 등)는 보존한다.
     pub fn reset_all(&mut self) -> InkState {
         let onboarding = self.settings.get("onboarding.done").cloned();
@@ -2538,6 +3613,7 @@ impl InkService {
         let mut next = Settings::defaults(self.platform);
         next.preserve_internal_runtime_from(&self.settings);
         let prev = std::mem::replace(&mut self.settings, next);
+        self.touch_all_user_keys();
         let onboarding_val = match onboarding {
             Some(Value::Bool(true)) => Value::Bool(true),
             _ if onboarding_state != "pending" || !self.is_first_run() => Value::Bool(true),
@@ -2553,6 +3629,9 @@ impl InkService {
             self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
             return self.state();
         }
+        let rev = self.settings_revision;
+        let changed = changed_keys(&prev, &self.settings);
+        self.mark_changed_keys(&changed, rev);
         self.history.clear();
         self.clear_kept_ink();
         let kenv = self.keyboard_env.clone();
@@ -2572,19 +3651,313 @@ impl InkService {
         self.ports.store.location().path
     }
 
+    /// 지금까지 접수한 설정·기록 쓰기가 디스크에 반영될 때까지(상한 있음) 기다린다. 저장 워커는 계속 돈다 —
+    /// 설정 폴더 열기·업데이트 전 백업처럼 파일을 바로 읽어야 할 때 쓴다. 종료 때 워커를 멈추는 것은 `StoreHandle::flush_and_join`.
+    pub fn flush_store(&mut self) {
+        if let Err(e) = self.ports.store.flush() {
+            log::warn!("settings store flush failed: {e}");
+        }
+    }
+
     fn save(&mut self) -> Result<(), Failure> {
+        self.settings_revision += 1;
         if self.readonly {
-            self.settings_revision += 1;
             return Ok(());
         }
         let lang = self.lang();
-        self.ports
-            .store
-            .save_section("settings", &self.settings.to_data())
-            .map_err(|e| Failure { kind: FailureKind::Message(e.message(lang)), reason: e.message(lang), owner: None })?;
+        self.persist_settings_now()
+            .map_err(|e| Failure { kind: FailureKind::Message(e.message(lang)), reason: e.message(lang), owner: None })
+    }
+
+    /// 지금 메모리 설정을 저장한다. 저장 워커면 접수만 하고 돌아온다 — 디스크 쓰기가 실패하면 워커가 그 섹션을
+    /// 밀린 것으로 남겨 다시 쓴다. 동기 저장소면 바로 쓰고 성공 시 디스크 기준값을 갱신한다.
+    pub(crate) fn persist_settings_now(&mut self) -> Result<(), crate::ports::StoreError> {
+        if self.ports.store.is_async_worker() {
+            self.enqueue_settings_save(None);
+            return Ok(());
+        }
+        self.ports.store.save_section("settings", &self.settings.to_data())?;
         self.settings_persisted = true;
-        self.settings_revision += 1;
+        note_durable(&self.durable, self.settings_revision, self.settings.clone());
         Ok(())
+    }
+
+    /// 설정 구역 쓰기를 예약한다(개정 = 지금 `settings_revision`). 쓰기가 성공하면 저장 워커 스레드에서 바로
+    /// 그 스냅숏을 "마지막으로 디스크에 성공한 값"으로 남겨 실패 롤백 기준으로 쓴다.
+    pub(crate) fn enqueue_settings_save(&mut self, ack: Option<StoreAck>) {
+        let rev = self.settings_revision;
+        if ack.is_some() {
+            self.track_inflight(rev);
+        }
+        let snapshot = self.settings.clone();
+        let data = snapshot.to_data();
+        let durable = Arc::clone(&self.durable);
+        // 설정 구역 쓰기를 접수했다 — 창 배치·범위 기록이 설정 구역보다 먼저 디스크에 가지 않는다(저장소가 순서를 지킨다).
+        self.settings_persisted = true;
+        // 디스크에 들어간 때(실패 뒤 다시 쓰기로 들어가도) 그 스냅숏을 롤백 기준으로 남긴다.
+        let on_persisted: PersistHook = Box::new(move || note_durable(&durable, rev, snapshot));
+        // 완료를 기다리는 요청은 실패하면 호출자가 되돌리고 다시 저장한다 — 저장소가 실패한 값을 따로 다시 쓰면 안 된다.
+        let caller_rolls_back = ack.is_some();
+        self.ports.store.save_section_with("settings", data, SaveRequest { ack, on_persisted: Some(on_persisted), caller_rolls_back });
+    }
+
+    /// 쓰기 실패를 처리한 뒤 조건 없이 지금 메모리 스냅숏을 다시 저장한다(비대기).
+    /// 롤백한 값과 그 사이 다른 변경·내부 기록이 함께 디스크로 가 메모리와 디스크가 다시 같아진다.
+    pub(crate) fn resave_settings(&mut self) {
+        if self.readonly {
+            return;
+        }
+        self.settings_revision += 1;
+        self.enqueue_settings_save(None);
+    }
+
+    /// ack 쓰기 요청이 완료를 기다리기 시작함(그보다 앞선 기준 스냅숏을 지우지 않게).
+    fn track_inflight(&self, rev: u64) {
+        lock_durable(&self.durable).inflight.insert(rev);
+    }
+
+    /// ack 쓰기 요청의 완료 처리(`finish_*`)가 끝날 때 대기 표시를 지운다 — 롤백 기준을 다 쓴 뒤에 지워지게 가드로.
+    pub(crate) fn inflight_guard(&self, revs: &[u64]) -> InflightGuard {
+        InflightGuard { cell: Arc::clone(&self.durable), revs: revs.to_vec() }
+    }
+
+    /// 쓰기에 실패한 요청(`rev`)이 바꾼 키 가운데 아직 그 요청의 개정인 것만, 그 요청보다 앞서 디스크에 성공한
+    /// 마지막 값(모르면 `fallback`)으로 되돌린다. 그 사이 다른 요청이 같은 키를 바꿨으면 건드리지 않는다.
+    /// 단축키는 OS 등록도 맞춘다. 되돌린 키 목록을 돌려준다.
+    pub(crate) fn restore_failed_keys(&mut self, keys: &[String], rev: u64, fallback: &dyn Fn(&str) -> Option<Value>) -> Vec<String> {
+        let mut restored = Vec::new();
+        let mut shortcut_targets = Vec::new();
+        for key in keys {
+            if self.setting_key_rev.get(key) != Some(&rev) {
+                continue;
+            }
+            let durable = lock_durable(&self.durable).value_before(rev, key);
+            let Some(target) = durable.or_else(|| fallback(key)) else {
+                continue;
+            };
+            match key.strip_prefix("shortcuts.") {
+                Some(id) => shortcut_targets.push((id.to_string(), target.as_str().unwrap_or_default().to_string())),
+                None => {
+                    self.settings.values.insert(key.clone(), target);
+                }
+            }
+            restored.push(key.clone());
+        }
+        if !shortcut_targets.is_empty() {
+            let kept = self.restore_shortcut_set(&shortcut_targets);
+            if !kept.is_empty() {
+                restored.retain(|k| !kept.iter().any(|id| k.strip_prefix("shortcuts.") == Some(id.as_str())));
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.settings.shortcutKeptOnConflict")));
+                self.kept_conflict_island = true;
+            }
+        }
+        if !restored.is_empty() {
+            self.settings_revision += 1;
+            let now = self.settings_revision;
+            for key in &restored {
+                self.setting_key_rev.insert(key.clone(), now);
+            }
+        }
+        restored
+    }
+
+    /// 여러 단축키를 한꺼번에 되돌린다 — 바뀌는 칸의 등록을 먼저 모두 풀고 다시 등록해 맞바꾼 키도 서로 막지 않는다.
+    /// 이미 같은 키로 등록돼 있는 칸은 건드리지 않는다. 되돌릴 키를 그사이 다른 칸(함께 되돌리는 칸 제외)이 쓰고 있으면
+    /// 되돌리지 않고 지금 값을 둔다 — 두 칸이 같은 키를 가지면 다음 실행에서 둘 다 등록에 실패한다. 그런 칸 목록을 돌려준다.
+    fn restore_shortcut_set(&mut self, targets: &[(String, String)]) -> Vec<String> {
+        let restoring: BTreeSet<&str> = targets.iter().map(|(id, _)| id.as_str()).collect();
+        let mut kept = Vec::new();
+        let mut need = Vec::new();
+        for (id, combo) in targets {
+            let taken = !combo.is_empty()
+                && self
+                    .settings
+                    .shortcuts
+                    .iter()
+                    .any(|(other, c)| other != id && !restoring.contains(other.as_str()) && c == combo);
+            if taken {
+                kept.push(id.clone());
+                continue;
+            }
+            self.settings.shortcuts.insert(id.clone(), combo.clone());
+            self.offered.remove(id);
+            let want = if combo.is_empty() { None } else { to_accelerator(combo, self.platform) };
+            if want.is_some() && self.registered.get(id) == want.as_ref() && !self.failures.contains_key(id) {
+                continue;
+            }
+            if let Some(old) = self.registered.remove(id) {
+                self.ports.hotkeys.unregister(&old);
+            }
+            need.push((id.clone(), combo.clone()));
+        }
+        for (id, combo) in need {
+            let _ = self.register_slot(&id, &combo);
+        }
+        kept
+    }
+
+    /// 키 여러 개를 되돌린 뒤 메모리 효과(테두리·고정 스타일·확대·언어·기능 키)와 단축키 섬을 다시 맞춘다.
+    fn after_bulk_restore(&mut self, restored: &[String]) {
+        let mut any_shortcut = false;
+        for key in restored {
+            if key.starts_with("shortcuts.") {
+                any_shortcut = true;
+            } else {
+                self.apply_setting_in_memory_effects(key);
+            }
+        }
+        if any_shortcut {
+            self.refresh_cancel_esc_and_island();
+        }
+    }
+
+    /// 사용자 명령이 설정 전체(모두 처음으로·가져오기)를 대상으로 삼았음을 남긴다 — 내부 운영·시작 마법사 키를 뺀
+    /// 모든 값과 단축키. 값이 그대로인 키도 포함한다(회복 때 그 선택이 디스크 값보다 앞서게).
+    fn touch_all_user_keys(&mut self) {
+        let values: Vec<String> = self.settings.values.keys().filter(|k| !settings::is_internal_runtime_key(k)).cloned().collect();
+        let shortcuts: Vec<String> = self.settings.shortcuts.keys().map(|id| shortcut_key(id)).collect();
+        self.session_touched.extend(values);
+        self.session_touched.extend(shortcuts);
+    }
+
+    /// 저장 실패 뒤 안내. 롤백에서 '지금 키를 그대로 두었다'를 방금 띄웠으면 그 안내(더 구체적인 이유)를 남긴다.
+    fn save_error_island(&mut self) {
+        if std::mem::take(&mut self.kept_conflict_island) {
+            return;
+        }
+        self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
+    }
+
+    /// 되돌리기 기록을 개정 순서대로 넣는다(보통은 맨 뒤).
+    pub(crate) fn push_history(&mut self, rev: u64, entry: Undo) {
+        let pos = self.history.partition_point(|(r, _)| *r <= rev);
+        self.history.insert(pos, (rev, entry));
+    }
+
+    /// 저장에 실패한 요청의 되돌리기 기록을 뺀다. 이미 되돌리기로 꺼내져 있으면 그 되돌리기가 실패해도
+    /// 다시 넣지 않게 표시해 둔다.
+    fn drop_history(&mut self, rev: u64) {
+        if let Some(pos) = self.history.iter().position(|(r, _)| *r == rev) {
+            let (_, dropped) = self.history.remove(pos);
+            // 실패한 변경이 바꾼 키의 원래 값을 같은 키의 다음 기록으로 넘긴다 — 그 기록을 되돌리면 실패 전 값으로 간다.
+            for (key, prev) in undo_prevs(&dropped) {
+                if let Some((_, later)) = self.history[pos..].iter_mut().find(|(_, e)| undo_touches(e, &key)) {
+                    set_undo_prev(later, &key, &prev);
+                }
+            }
+        } else {
+            self.dropped_history.insert(rev);
+        }
+    }
+
+    /// 시작 읽기 I/O 오류로 읽기 전용이던 저장소가 원본을 다시 읽었으면 설정을 다시 싣고 쓰기 가능으로 돌아간다.
+    /// 주기 틱·설정 창 열기 때 부른다. 읽기 전용 동안 메모리에서만 바꾼 사용자 설정은 디스크 값으로 대신한다.
+    pub fn poll_store_recovery(&mut self) {
+        if !self.store_recovering {
+            return;
+        }
+        // 회복 표시를 먼저 읽는다. 저장소는 파일을 내려놓은 뒤에 표시를 끄므로, 꺼진 표시를 봤다면 파일은 이미 있다.
+        // 순서가 거꾸로면 '파일 없음'을 본 직후 표시가 꺼져 회복을 놓치고 그 실행 내내 읽기 전용으로 남는다.
+        let still_recovering = self.ports.store.recovering();
+        let Some(loaded) = self.ports.store.take_recovered() else {
+            if !still_recovering {
+                self.store_recovering = false;
+            }
+            return;
+        };
+        self.store_recovering = false;
+        if self.ports.store.location().read_only {
+            return;
+        }
+        self.readonly = false;
+        self.notices.retain(|n| {
+            !matches!(n, StartupNotice::ReadOnlyDir)
+                && !matches!(n, StartupNotice::KeyOrText(k) if k == crate::ports::STORE_NOTICE_READ_IO)
+        });
+        let base = self.recovery_base.take();
+        let before = self.settings.clone();
+        let mut save_window = None;
+        let file = loaded.file.as_ref();
+        if let Some(file) = file {
+            // 경고·검증 문구는 시작 로드와 같이 파일의 언어로 만든다.
+            let file_lang = peek_lang(file);
+            match settings::migrate(file) {
+                Ok(data) => {
+                    let (mut next, warnings) = Settings::from_data_for(&data, self.platform, file_lang);
+                    for w in warnings {
+                        log::warn!("recovered settings field: {w}");
+                    }
+                    // 시작 마법사 상태는 디스크 값을 기준으로 정리한다 — 잠김 동안 메모리에 둔 대체 값(완료 처리)이
+                    // 디스크의 '기다림'을 덮으면 새 사용자에게 마법사가 다시는 뜨지 않는다. 이번 실행은 계속 조용히 둔다.
+                    normalize_onboarding_from_disk(&data, &mut next, self.platform, file_lang);
+                    settings::migrate_share_compat_default_v2(&data, &mut next, self.platform, file_lang);
+                    // 다시 저장이 실패하면 시작 때 대체 값이 아니라 지금 디스크 값으로 되돌린다.
+                    *lock_durable(&self.durable) = DurableSettings::initial(self.settings_revision, next.clone());
+                    // 읽기 전용인 동안 사용자가 손댄 설정·단축키는 지킨다(손대지 않은 키는 디스크 값). 읽기 전용 중에는
+                    // 저장이 일어나지 않아 롤백도 없으므로 손댄 키 기록에는 사용자 명령만 남는다.
+                    let touched: BTreeSet<&String> = self.setting_key_rev.keys().chain(self.session_touched.iter()).collect();
+                    overlay_session_changes(&mut next, &self.settings, touched.into_iter());
+                    self.settings = next;
+                    self.settings_persisted = file.pointer("/sections/settings").is_some();
+                }
+                Err(e) => log::warn!("recovered settings unreadable, keeping memory values: {e:?}"),
+            }
+        }
+        // 다시 읽은 파일이 없어도(잠긴 사이 지워짐) 이번 실행의 범위 기록·창 배치는 디스크로 옮긴다.
+        let disk_ranges = file
+            .and_then(|f| f.pointer("/sections/history/data"))
+            .and_then(|v| serde_json::from_value::<ink_domain::history::History>(v.clone()).ok())
+            .unwrap_or_default();
+        let max = self.settings.get("capture.historyMax").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
+        let ranges = match base.as_ref() {
+            Some(base) => merge_session_ranges(&disk_ranges, &self.cap.ranges, &base.ranges, max),
+            None => disk_ranges.clone(),
+        };
+        let save_history = ranges != disk_ranges;
+        self.cap.ranges = ranges;
+        let disk_window = window_layout::parse_window_section(file);
+        let window_changed = std::mem::take(&mut self.window_saved_in_session);
+        *self.window_persist.lock().unwrap_or_else(|e| e.into_inner()) = WindowPersist {
+            persisted: disk_window.settings.clone(),
+            ..WindowPersist::default()
+        };
+        if window_changed && self.window_layout.settings != disk_window.settings {
+            save_window = self.window_layout.settings.clone();
+        } else {
+            self.window_layout = disk_window;
+        }
+        self.history.clear();
+        self.dropped_history.clear();
+        // 이제 디스크 값으로 돈다 — 보류했던 OS 효과를 지금 설정에 맞추게 알린다.
+        self.io_fallback_start = false;
+        self.runtime_resync = true;
+        let kenv = self.keyboard_env.clone();
+        self.sync_keyboard_from_env(kenv);
+        self.reregister_all();
+        // 백업·처음 값과 디스크 값이 다른 키의 메모리 효과(떠 있는 섬의 언어 등)를 지금 값으로 맞춘다.
+        let changed = changed_keys(&before, &self.settings);
+        self.after_bulk_restore(&changed);
+        // 설정 구역을 먼저 다시 쓰고(디스크 = 메모리), 합친 범위 기록·이번 실행 창 배치를 뒤따라 쓴다.
+        self.resave_settings();
+        if save_history {
+            if let Ok(v) = serde_json::to_value(&self.cap.ranges) {
+                self.ports.store.save_section_async("history", v, None);
+            }
+        }
+        if let Some(layout) = save_window {
+            let _ = self.save_settings_window_layout(layout);
+        }
+        match loaded.notice {
+            // 다시 읽은 원본이 손상이라 백업에서 되살렸거나 처음 값으로 시작했으면 그 안내를 알림 목록과 섬에 싣는다.
+            Some(notice) => {
+                let notice = StartupNotice::KeyOrText(notice);
+                let text = notice.render(self.lang());
+                self.notices.push(notice);
+                self.island(IslandEvent::new(IslandKind::Problem, text));
+            }
+            None => self.island(IslandEvent::new(IslandKind::Result, self.t("island.settings.storeRecovered"))),
+        }
+        self.emit_state();
     }
 
     /// 녹화 파일부터 닫은 뒤 화면 모드와 임시·전역 단축키를 한 번만 정리한다.

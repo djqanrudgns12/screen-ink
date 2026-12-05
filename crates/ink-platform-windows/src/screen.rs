@@ -398,6 +398,13 @@ pub fn alt_down() -> bool {
     unsafe { (GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000) != 0 }
 }
 
+/// ⇧(Shift)를 누르고 있는지.
+pub fn shift_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
+    // SAFETY: 키 상태 읽기.
+    unsafe { (GetAsyncKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0 }
+}
+
 /// 지역 시각(이름 규칙 {yyyy}…{ss}).
 pub fn local_time() -> ink_domain::naming::NameContext {
     use windows_sys::Win32::System::SystemInformation::GetLocalTime;
@@ -630,6 +637,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "실제 Windows 화면·GPU 세션 필요"]
     fn 이_pc의_모니터와_창과_캡처() {
         let l = monitor_layout();
         assert!(!l.monitors.is_empty());

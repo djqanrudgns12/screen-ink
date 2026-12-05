@@ -3,12 +3,14 @@
 //! `Ports` 구조체를 늘리지 않고 `InkService::set_*`로 꽂는다(기본 = `UnpackagedRuntime`·`NoopAutostart`·`NoopUpdater`).
 //! 맥·가짜 어댑터는 손대지 않고 그대로 빌드된다.
 
-use crate::ports::{AutostartControl, NoopAutostart, NoopUpdater, PackageRuntime, ReadyUpdate, UnpackagedRuntime, Updater};
+use crate::ports::{AutostartControl, NoopAutostart, NoopUpdater, PackageRuntime, ReadyUpdate, StoreAck, StoreError, UnpackagedRuntime, Updater};
 use crate::service::InkService;
+use crate::state::{IslandEvent, IslandKind};
 use ink_domain::package::{AutostartNotice, InstallChannel};
 use serde_json::Value;
 
 /// 사용자 설정과 별개로 업데이터가 기록하는 값.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateRecord {
     Checked { at: u64, release_seq: Option<u64> },
     LastReleaseSeq(u64),
@@ -17,34 +19,56 @@ pub enum UpdateRecord {
     CoexistenceNotified,
 }
 
+pub struct PendingUpdateRecord {
+    pub(crate) changes: Vec<(String, Value, u64)>,
+}
+
+pub enum UpdateRecordStep {
+    Done,
+    Pending(PendingUpdateRecord),
+}
+
 pub(crate) struct PackageState {
     pub(crate) runtime: Box<dyn PackageRuntime>,
+    /// 런타임을 꽂을 때 한 번 판정한 설치 채널. 상태를 보낼 때마다 OS 패키지 정보를 다시 묻지 않는다.
+    pub(crate) channel: InstallChannel,
     pub(crate) autostart: Box<dyn AutostartControl>,
     pub(crate) updater: Box<dyn Updater>,
     pub(crate) autostart_notice: Option<AutostartNotice>,
+    /// MSIX판 바탕화면 바로가기 유무(작업 스레드가 확인해 알려 준 값). 다루지 않는 판이면 `None`.
+    pub(crate) desktop_shortcut: Option<bool>,
+    /// 새 설치 마법사 첫 장에서 바로가기를 제안 중인지(기본 켜짐, 사용자가 '다음'을 누를 때 적용).
+    pub(crate) desktop_shortcut_offer: bool,
 }
 
 impl Default for PackageState {
     fn default() -> Self {
         Self {
             runtime: Box::new(UnpackagedRuntime),
+            channel: InstallChannel::Unpackaged,
             autostart: Box::new(NoopAutostart),
             updater: Box::new(NoopUpdater),
             autostart_notice: None,
+            desktop_shortcut: None,
+            desktop_shortcut_offer: false,
         }
     }
 }
 
 impl InkService {
-    /// 내부 기록을 한 번에 저장한다. 작업 스레드가 서비스 잠금 안에서 트레이·웹뷰 알림을 기다리면
-    /// 메인 스레드가 같은 잠금을 기다리는 동안 다음 업데이트 단계로 넘어갈 수 없다.
-    pub fn save_update_record(&mut self, record: UpdateRecord) -> Result<(), String> {
+    fn stage_update_record(&mut self, record: UpdateRecord) -> Result<Vec<(String, Value, u64)>, String> {
         if self.readonly {
             return Err(self.t("error.settings.readOnlyDir"));
         }
         let mut next = self.settings.clone();
         let lang = self.lang();
-        let mut set = |key, value| next.set_for(key, &value, self.platform, lang).map_err(|e| e.message(lang));
+        let mut touched: Vec<String> = Vec::new();
+        let mut set = |key: &str, value: Value| {
+            next.set_for(key, &value, self.platform, lang)
+                .map_err(|e| e.message(lang))?;
+            touched.push(key.to_string());
+            Ok::<_, String>(())
+        };
         match record {
             UpdateRecord::Checked { at, release_seq } => {
                 set("update.lastCheckAt", Value::String(at.to_string()))?;
@@ -69,16 +93,86 @@ impl InkService {
                 set("update.coexistenceNotified", Value::Bool(true))?;
             }
         }
-        if self.settings != next {
-            self.ports.store.save_section("settings", &next.to_data()).map_err(|e| e.message(lang))?;
-            self.ports.store.flush().map_err(|e| e.message(lang))?;
-            self.settings = next;
+        if self.settings == next {
+            return Ok(Vec::new());
+        }
+        self.settings_revision += 1;
+        let rev = self.settings_revision;
+        let mut rollback_entries = Vec::new();
+        for key in touched {
+            let prev_val = self.settings.get(&key).cloned().unwrap_or(Value::Null);
+            if next.get(&key) != Some(&prev_val) {
+                self.setting_key_rev.insert(key.clone(), rev);
+                rollback_entries.push((key, prev_val, rev));
+            }
+        }
+        self.settings = next;
+        Ok(rollback_entries)
+    }
+
+    /// 내부 기록을 한 번에 저장한다(동기/테스트용). 저장 워커면 디스크 반영(`flush`)까지 기다리고 오류를 돌려준다.
+    pub fn save_update_record(&mut self, record: UpdateRecord) -> Result<(), String> {
+        let lang = self.lang();
+        let prev = self.settings.clone();
+        let changes = self.stage_update_record(record)?;
+        if changes.is_empty() {
+            return Ok(());
+        }
+        if let Err(e) = self.persist_settings_now().and_then(|()| self.ports.store.flush()) {
+            self.settings = prev;
+            // 워커가 실패한 스냅숏을 나중에 다시 쓰지 않게 되돌린 메모리 값으로 바로 덮는다(디스크 = 메모리).
+            self.resave_settings();
+            return Err(e.message(lang));
         }
         Ok(())
     }
 
+    /// 1단계(잠금 안): 내부 업데이트 기록을 메모리에 반영하고 `StoreWorker`에 직렬 저장을 예약한다.
+    pub fn begin_update_record_with_ack(&mut self, record: UpdateRecord, ack: StoreAck) -> Result<UpdateRecordStep, String> {
+        if self.readonly {
+            // 저장할 수 없으니 메모리에도 올리지 않는다 — 실패 되돌림이 '이번 실행에서 손댄 키'로 남지 않게.
+            let lang = self.lang();
+            drop(ack);
+            return Err(StoreError::Io("read-only".into()).message(lang));
+        }
+        let changes = self.stage_update_record(record)?;
+        if changes.is_empty() {
+            return Ok(UpdateRecordStep::Done);
+        }
+        self.enqueue_settings_save(Some(ack));
+        Ok(UpdateRecordStep::Pending(PendingUpdateRecord { changes }))
+    }
+
+    /// 2단계(잠금 안): 워커 완료 결과를 반영한다. 실패 시 같은 키를 다른 변경이 덮지 않은 경우에만
+    /// 마지막으로 디스크에 성공한 값으로 롤백하고, 조건 없이 지금 메모리를 다시 저장한다.
+    pub fn finish_update_record(&mut self, pending: PendingUpdateRecord, write_res: Result<(), StoreError>) -> Result<(), String> {
+        let revs: Vec<u64> = pending.changes.iter().map(|(_, _, rev)| *rev).collect();
+        let _inflight = self.inflight_guard(&revs);
+        let lang = self.lang();
+        match write_res {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                for (key, prev_val, rev) in pending.changes {
+                    self.restore_failed_keys(std::slice::from_ref(&key), rev, &|_| Some(prev_val.clone()));
+                }
+                self.resave_settings();
+                Err(e.message(lang))
+            }
+        }
+    }
+
+    /// 메인 스레드에서 결과를 기다리지 않고 내부 업데이트 기록을 저장 워커에 적재한다.
+    pub fn enqueue_update_record_detached(&mut self, record: UpdateRecord) {
+        if let Ok(changes) = self.stage_update_record(record) {
+            if !changes.is_empty() {
+                self.enqueue_settings_save(None);
+            }
+        }
+    }
+
     /// 패키지 런타임 어댑터를 꽂는다(기본 = `UnpackagedRuntime`).
     pub fn set_package_runtime(&mut self, runtime: Box<dyn PackageRuntime>) {
+        self.pkg.channel = runtime.channel();
         self.pkg.runtime = runtime;
     }
 
@@ -94,7 +188,7 @@ impl InkService {
 
     /// 현재 설치 채널(`Unpackaged` | `MsixStore` | `MsixDirect`).
     pub fn install_channel(&self) -> InstallChannel {
-        self.pkg.runtime.channel()
+        self.pkg.channel
     }
 
     /// MSIX 패키지 모드 여부.
@@ -112,6 +206,48 @@ impl InkService {
         let next = notice.filter(|n| n.guidance_ko.is_some());
         if self.pkg.autostart_notice != next {
             self.pkg.autostart_notice = next;
+            self.emit_state();
+        }
+    }
+
+    /// 바탕화면 바로가기 유무를 기록하고 바뀌면 UI로 알린다. 패키지가 아니면 늘 `None`으로 둔다.
+    /// 바로가기를 실제로 만들고 지우는 일은 셸을 거쳐 느릴 수 있어 플러그인 작업 스레드가 잠금 밖에서 한다.
+    pub fn set_desktop_shortcut(&mut self, present: Option<bool>) {
+        let next = present.filter(|_| self.is_packaged());
+        if self.pkg.desktop_shortcut != next {
+            self.pkg.desktop_shortcut = next;
+            self.emit_state();
+        }
+    }
+
+    /// 새 설치 마법사 첫 장 제안이 아직 적용되지 않았는지(마법사 창이 그냥 닫힐 때 기본값을 적용할지 정한다).
+    pub fn desktop_shortcut_offer(&self) -> bool {
+        self.pkg.desktop_shortcut_offer
+    }
+
+    /// 기존 사용자에게 바로가기를 자동으로 만든 뒤 한 번 알린다(무엇을 했는지와 끄는 곳, 바로 지우는 단추).
+    pub fn notify_desktop_shortcut_created(&self) {
+        if !self.is_packaged() {
+            return;
+        }
+        let event = IslandEvent::new(IslandKind::Info, self.t("island.desktopShortcut.created"))
+            .detail(self.t("island.desktopShortcut.detail"))
+            .button(&self.t("island.desktopShortcut.remove"), "desktopShortcut.remove", None)
+            .duration_ms(12_000);
+        self.island(event);
+    }
+
+    /// 작업 스레드가 바로가기를 다룬 결과를 반영한다. `force_emit`이면 값이 같아도 다시 알린다 —
+    /// 화면이 스위치를 먼저 바꿔 두었는데 만들기가 막힌 경우(폴더 접근 제어 등) 실제 값으로 되돌리게 한다.
+    /// `offer`가 `None`이면 첫 장 제안 상태를 그대로 둔다(다시 확인만 한 경우).
+    pub fn report_desktop_shortcut(&mut self, present: Option<bool>, offer: Option<bool>, force_emit: bool) {
+        let packaged = self.is_packaged();
+        let next = present.filter(|_| packaged);
+        let next_offer = offer.unwrap_or(self.pkg.desktop_shortcut_offer) && packaged;
+        let changed = self.pkg.desktop_shortcut != next || self.pkg.desktop_shortcut_offer != next_offer;
+        self.pkg.desktop_shortcut = next;
+        self.pkg.desktop_shortcut_offer = next_offer;
+        if changed || force_emit {
             self.emit_state();
         }
     }
@@ -328,6 +464,45 @@ mod tests {
         // 업데이터 포트 연결 확인
         svc.set_updater(Box::new(StubUpdater));
         assert_eq!(svc.check_update(), Ok(Some(ReadyUpdate { version: "0.2.0.0".into(), channel: "store" })));
+    }
+
+    #[test]
+    fn 바탕화면_바로가기_상태는_패키지일_때만_싣고_바뀔_때만_알린다() {
+        let (mut svc, notifier) = make_service(false);
+        svc.set_desktop_shortcut(Some(true));
+        assert_eq!(svc.state().desktop_shortcut, None, "비패키지는 바로가기를 다루지 않는다");
+
+        svc.set_package_runtime(Box::new(StubMsixRuntime));
+        let before = *notifier.0.lock().unwrap();
+        svc.set_desktop_shortcut(Some(true));
+        assert_eq!(svc.state().desktop_shortcut, Some(true));
+        let after = *notifier.0.lock().unwrap();
+        assert!(after > before);
+
+        svc.set_desktop_shortcut(Some(true));
+        assert_eq!(*notifier.0.lock().unwrap(), after, "같은 값이면 다시 알리지 않는다");
+
+        svc.set_desktop_shortcut(Some(false));
+        assert_eq!(svc.state().desktop_shortcut, Some(false));
+        let json = serde_json::to_value(svc.state()).unwrap();
+        assert_eq!(json["desktopShortcut"], Value::Bool(false));
+        assert!(json.get("desktopShortcutOffer").is_none(), "제안 중이 아니면 싣지 않는다");
+
+        svc.report_desktop_shortcut(Some(false), Some(true), false);
+        assert_eq!(serde_json::to_value(svc.state()).unwrap()["desktopShortcutOffer"], Value::Bool(true));
+        let before = *notifier.0.lock().unwrap();
+        svc.report_desktop_shortcut(Some(false), None, true);
+        assert_eq!(serde_json::to_value(svc.state()).unwrap()["desktopShortcutOffer"], Value::Bool(true), "None은 제안 상태를 그대로 둔다");
+        assert!(*notifier.0.lock().unwrap() > before, "만들기가 막혀 값이 같아도 화면을 실제 값으로 되돌린다");
+    }
+
+    #[test]
+    fn 비패키지는_바로가기_제안을_싣지_않는다() {
+        let (mut svc, _notifier) = make_service(false);
+        svc.report_desktop_shortcut(Some(true), Some(true), true);
+        let json = serde_json::to_value(svc.state()).unwrap();
+        assert!(json.get("desktopShortcut").is_none());
+        assert!(json.get("desktopShortcutOffer").is_none());
     }
 
     #[test]

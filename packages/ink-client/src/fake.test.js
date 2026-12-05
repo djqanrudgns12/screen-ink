@@ -524,8 +524,8 @@ test('이동형 업데이트 팝업: 상태 조회 · 설치 진행 이벤트 ·
   assert.equal(initial.revision, 1);
   assert.equal(initial.actionKind, 'install');
   assert.ok(initial.offerId);
-  assert.equal(initial.currentVersion, '1.8.6');
-  assert.equal(initial.nextVersion, '1.8.6');
+  assert.equal(initial.currentVersion, '1.8.10');
+  assert.equal(initial.nextVersion, '1.8.10');
   assert.equal(initial.notes.highlights.length, 2);
 
   const checkFinished = [];
@@ -688,7 +688,8 @@ test('핀 8방향 리사이즈·100% 원복·선택 복사·외부 서식 툴바
   await c.captureInput({ type: 'move', x: 800, y: 500 });
   await c.captureInput({ type: 'command', name: 'pin' });
 
-  assert.equal(await c.pinResizeStart(1, 'se'), true);
+  assert.deepEqual(await c.pinResizeStart(1, 'se'), { ok: true, direct: false });
+  assert.deepEqual(await c.pinResizeStart(999, 'se'), { ok: false, direct: false });
   const step = await c.pinResizeStep(1, false);
   assert.ok(step.w > 720);
   assert.equal(step.aspectFree, false);

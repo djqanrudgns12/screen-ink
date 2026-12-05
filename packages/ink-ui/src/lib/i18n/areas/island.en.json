@@ -177,6 +177,8 @@
   "island.settings.shortcutsRestored": "Restored defaults",
   "island.settings.shortcutsRestoredPartial.one": "Defaults restored · 1 conflict",
   "island.settings.shortcutsRestoredPartial.other": "Defaults restored · {n} conflicts",
+  "island.settings.shortcutKeptOnConflict": "Couldn't save the shortcut · kept the current key because the previous one is now used by another action",
+  "island.settings.storeRecovered": "Settings file readable again · saving resumed",
   "island.window.noActive": "No current window",
   "island.window.none": "No window to capture",
   "island.window.pathWindow": "Window",
@@ -238,5 +240,8 @@
   "island.onboarding.legacyNudge": "Your existing settings are ready",
   "island.onboarding.legacyNudgeDetail": "Open to view the quick setup guide",
   "island.onboarding.autostartDeferred": "Started silently at login",
-  "island.onboarding.autostartDeferredDetail": "Open the first-run guide anytime"
+  "island.onboarding.autostartDeferredDetail": "Open the first-run guide anytime",
+  "island.desktopShortcut.created": "Added a ShookShok shortcut to your desktop",
+  "island.desktopShortcut.detail": "Turn it off in Settings › General",
+  "island.desktopShortcut.remove": "Remove"
 }

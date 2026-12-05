@@ -54,7 +54,7 @@ import {
   matchDrawKey,
   normalizeCombo,
 } from './drawKeys.js';
-import { advanceScale, createWheelReader, wheelTargetScale } from './zoomMotion.js';
+import { advanceScale, createWheelReader, viewportScaleSnap, wheelTargetScale } from './zoomMotion.js';
 
 import { INK_COLORS, INK_COLOR_CODES } from '../models/palette.js';
 import { translate } from '../i18n/core.js';
@@ -827,6 +827,8 @@ export class InkEngine {
     this.widthWheelAcc = 0;
     /** 휠이 정한 목표 배율 — 화면 배율이 다가가는 동안만 숫자(Alt+2 `LiveZoomView.target`), 닿으면 null. @type {number | null} */
     this.zoomTarget = null;
+    /** 유휴 뒤 첫 확대 프레임에 이전 rAF 공백을 몰아 쓰지 않는다. */
+    this.zoomFirstTick = false;
     /** 마지막 휠 자리(화면 CSS) — 커서를 모를 때(창 밖) 확대 고정점. @type {{ x: number, y: number } | null} */
     this.zoomAnchor = null;
     this.edgePushCooldownMs = this.config.zoomLinked ? EDGE_PUSH_SUPPRESS_MS : 0;
@@ -1399,7 +1401,9 @@ export class InkEngine {
   }
 
   undo() {
-    if (this.gesture) this.cancelGesture();
+    // 진행 중인 획·편집 제스처는 그것만 버린다. 놓친 놓기로 남은 보이지 않는 swallow는 치우고 직전 명령을 되돌린다.
+    if (this.gesture?.kind === 'swallow') this.cancelGesture();
+    else if (this.cancelGesture()) return true;
     if (this.editing) this.commitText();
     this.dropSuggestion();
     const cmd = this.undoStack.pop();
@@ -1537,6 +1541,7 @@ export class InkEngine {
   /** 휠 확대 움직임을 그 자리에서 멈춘다(목표를 버린다). */
   cancelZoomMotion() {
     this.zoomTarget = null;
+    this.zoomFirstTick = false;
     this.zoomAnchor = null;
   }
 
@@ -1562,10 +1567,21 @@ export class InkEngine {
   stepZoomMotion(dtSec) {
     const target = this.zoomTarget;
     if (target == null) return false;
-    const next = advanceScale(this.view.s, target, dtSec);
+    // 직전 rAF 이후 쉬었던 시간은 새 휠 모션의 진행 시간이 아니다.
+    const dt = this.zoomFirstTick ? Math.min(dtSec, 1 / 60) : dtSec;
+    this.zoomFirstTick = false;
+    const pivot = this.zoomPivot();
+    const snap = viewportScaleSnap(this.viewport, pivot, this.doc.scale);
+    const next = advanceScale(this.view.s, target, dt, snap);
     const changed =
-      Math.abs(next - this.view.s) >= EPS && this.setView(zoomAt(this.view, next, this.zoomPivot(), this.viewport, this.doc.docSize));
-    if (next === target) this.cancelZoomMotion();
+      Math.abs(next - this.view.s) >= EPS && this.setView(zoomAt(this.view, next, pivot, this.viewport, this.doc.docSize));
+    if (next === target) {
+      this.cancelZoomMotion();
+      // 큰 화면에서는 서브픽셀까지 감쇠하는 동안 기존 쿨다운이 끝날 수 있다.
+      // 확대 마지막 프레임에서 가장자리 자동 이동이 끼어들지 않도록 종료 시점부터 보호한다.
+      this.edgePushCooldownMs = EDGE_PUSH_SUPPRESS_MS;
+      this.cooldownLastTick = this.lastTick;
+    }
     return changed;
   }
 
@@ -1626,7 +1642,7 @@ export class InkEngine {
 
   /** @param {InkTool} tool */
   setTool(tool) {
-    if (this.gesture) this.cancelGesture();
+    this.finishStrokeBeforeSwitch();
     if (tool !== 'pan') {
       this.dropSuggestion();
       this.shapeTool = null;
@@ -1801,7 +1817,7 @@ export class InkEngine {
 
   /** 칠판 새 장(R-BOARD-2 · #18) — 현재 페이지 템플릿을 물려받는다. */
   addPage() {
-    if (this.gesture) this.cancelGesture();
+    this.finishStrokeBeforeSwitch();
     const prevBg = this.background;
     if (this.editing) this.commitText();
     this.pageSeq += 1;
@@ -1819,7 +1835,7 @@ export class InkEngine {
   /** @param {number} index */
   gotoPage(index) {
     if (index < 0 || index >= this.doc.pages.length || index === this.doc.activePage) return false;
-    if (this.gesture) this.cancelGesture();
+    this.finishStrokeBeforeSwitch();
     const prevBg = this.background;
     if (this.editing) this.commitText();
     this.dropSuggestion();
@@ -2496,12 +2512,9 @@ export class InkEngine {
   }
 
   /**
-   * @param {PointerSample} e
-   * @returns {InkEffect[]}
-   */
-  /**
-   * @param {PointerSample} e
+   * @param {PointerSample} [e] 전환으로 끝낼 때는 새 포인터 샘플이 없다.
    * @param {{ appendLast?: boolean }} [opts]  appendLast=false면 e 위치를 획에 더하지 않는다(놓친 pointerup 복구)
+   * @returns {InkEffect[]}
    */
   finishGesture(e, opts = {}) {
     const g = this.gesture;
@@ -2515,6 +2528,23 @@ export class InkEngine {
     this.gesture = null;
     this.revs.active++;
     return fx;
+  }
+
+  /** 도구나 쪽을 바꾸기 전에 현재 획을 마지막 샘플까지 확정한다. */
+  finishStrokeBeforeSwitch() {
+    if (this.gesture?.kind === 'draw' && this.doc.mode !== 'capture') {
+      // 전환 단축키에 붙은 수정 키(Shift·Ctrl·Alt)가 확정되는 모양(직선·도형·점선)을 바꾸지 않게,
+      // 마지막 포인터 표본 때의 수정 키로 확정한다.
+      const live = this.mods;
+      if (this.gesture.sampleMods) this.mods = { ...this.gesture.sampleMods };
+      try {
+        this.outbox.push(...this.finishGesture());
+      } finally {
+        this.mods = live;
+      }
+    } else {
+      this.cancelGesture();
+    }
   }
 
   cancelGesture() {
@@ -2541,6 +2571,7 @@ export class InkEngine {
     const sm = smoother.push({ ...pt, t: e.t });
     this.gesture = {
       kind: 'draw',
+      sampleMods: { ...this.mods },
       seq: ++this._gestureSeq,
       tool: this.tool,
       color: this.color,
@@ -2578,6 +2609,7 @@ export class InkEngine {
     const g = this.gesture;
     const last = g.raw[g.raw.length - 1];
     g.end = { x: d.x, y: d.y };
+    g.sampleMods = { ...this.mods };
     const segLen = Math.hypot(d.x - last.x, d.y - last.y);
     if (segLen > 1e-6) {
       g.rawLen += segLen;
@@ -2691,13 +2723,15 @@ export class InkEngine {
 
   /**
    * 획 끝: add(손획) → (보정이 있으면) correct(손획, 도형) 2명령(A §2.3).
-   * @param {PointerSample} e
+   * @param {PointerSample} [e]
    * @returns {InkEffect[]}
    */
   finishDraw(e, { appendLast = true } = {}) {
     const g = this.gesture;
-    const d = this.docPoint(e);
-    if (appendLast && Math.hypot(d.x - g.end.x, d.y - g.end.y) > 1e-6) this.addDrawSample(e, d);
+    if (e && appendLast) {
+      const d = this.docPoint(e);
+      if (Math.hypot(d.x - g.end.x, d.y - g.end.y) > 1e-6) this.addDrawSample(e, d);
+    }
     const dashed = this.mods.alt;
     const page = this.doc.activePage;
     /** @type {InkEffect[]} */
@@ -2732,7 +2766,7 @@ export class InkEngine {
         // 바로 바꾸기: add → correct 2명령(A §2.3)
         this.push({ type: 'correct', page, before: stroke, after: shaped });
         fx.push({ type: 'notice', text: this.undoNoticeOf(name) });
-      } else {
+      } else if (e) {
         // 제안형(기본): 손획은 그대로, Enter·섬 클릭으로 수락할 때까지 제안만 띄운다
         const text = this.suggestOf(name);
         this.suggestion = { strokeId: stroke.id, page, shaped, name, text, expiresAt: e.t + SUGGEST_TIMEOUT_MS };
@@ -2946,6 +2980,7 @@ export class InkEngine {
     const base = this.zoomTarget ?? this.view.s;
     const next = wheelTargetScale(base, w.notches, w.discrete);
     if (Math.abs(next - base) < EPS) return this.takeEffects();
+    if (this.zoomTarget == null) this.zoomFirstTick = true;
     this.zoomTarget = next;
     this.zoomAnchor = { x: e.x, y: e.y };
     this.edgePushCooldownMs = EDGE_PUSH_SUPPRESS_MS;
@@ -3118,7 +3153,7 @@ export class InkEngine {
       if (this.doc.mode === 'board') {
         const pageDir = matchBoardPageKey(e, this.keymap, this.platform);
         if (pageDir) {
-          if (e.repeat || this.gesture) return { handled: true, effects };
+          if (e.repeat || (this.gesture && this.gesture.kind !== 'draw')) return { handled: true, effects };
           const changed = pageDir === 'next' ? this.nextBoardPage() : this.prevBoardPage();
           if (changed) this.notify();
           return { handled: true, effects: [...effects, ...this.takeEffects()] };
@@ -3127,7 +3162,12 @@ export class InkEngine {
       return { handled: false, effects };
     }
     if (e.repeat && NO_REPEAT.has(id)) return { handled: true, effects };
-    if (this.gesture && !['d-exit', 'd-undo', 'd-redo'].includes(id)) return { handled: true, effects };
+    const switchesDrawTool =
+      !e.repeat &&
+      this.gesture?.kind === 'draw' &&
+      this.doc.mode !== 'capture' &&
+      (Object.hasOwn(DRAW_TOOL_KEYS, id) || Object.hasOwn(DRAW_SHAPE_KEYS, id));
+    if (this.gesture && !switchesDrawTool && !['d-exit', 'd-undo', 'd-redo'].includes(id)) return { handled: true, effects };
     const out = this.runAction(id);
     this.notify();
     return { handled: true, effects: [...effects, ...this.takeEffects(), ...out] };
@@ -3189,8 +3229,7 @@ export class InkEngine {
       case 'd-board-picker':
         return [{ type: 'toggleBoardPicker' }];
       case 'd-undo':
-        if (this.gesture) this.cancelGesture();
-        else this.undo();
+        this.undo();
         return [];
       case 'd-redo':
         if (!this.gesture) this.redo();

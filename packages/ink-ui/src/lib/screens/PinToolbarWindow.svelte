@@ -45,7 +45,7 @@
 
   /** @type {'font'|'size'|'color'|'bg'|'more'|null} */
   let openSub = $state(null);
-  let sysFonts = $state(/** @type {string[]} */ ([]));
+  let sysFonts = $state.raw(/** @type {string[]} */ ([]));
   let sysFontsLoaded = false;
   let sizeInputText = $state('13');
   let sizeInputEditing = $state(false);

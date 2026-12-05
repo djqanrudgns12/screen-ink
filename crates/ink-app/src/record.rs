@@ -130,6 +130,21 @@ impl InkService {
         }
     }
 
+    /// 녹화 시작에 쓸 마이크 권한. 탐지 일꾼이 읽어 둔 값을 쓰고, 아직 한 번도 못 읽었을 때만 직접 읽는다
+    /// (OS 권한 서비스가 멈추면 UI 스레드까지 멈추던 1.8.6 문제).
+    fn cached_mic_access(&mut self) -> MicAccess {
+        use crate::state::MicStatus;
+        let status = match self.microphone {
+            Some(s @ (MicStatus::Granted | MicStatus::NotDetermined | MicStatus::Denied)) => s,
+            None | Some(MicStatus::Unsupported) => self.refresh_microphone(),
+        };
+        match status {
+            MicStatus::Granted | MicStatus::Unsupported => MicAccess::Granted,
+            MicStatus::NotDetermined => MicAccess::NotDetermined,
+            MicStatus::Denied => MicAccess::Denied,
+        }
+    }
+
     /// 서비스 단조 시계(ms) — 틱·카운트다운 시험이 같은 시계로 시간을 앞당긴다.
     pub fn clock_ms(&self) -> u64 {
         self.epoch.elapsed().as_millis() as u64
@@ -184,7 +199,13 @@ impl InkService {
                 self.rec.hovered = None;
                 self.hover_window(cursor, true);
             }
-            CaptureKind::Record => self.rec.recorder.prepare(),
+            CaptureKind::Record => {
+                self.rec.recorder.prepare();
+                // 고르는 동안 탐지 일꾼이 마이크 권한을 새로 읽어 둔다(시작 때 UI 스레드에서 묻지 않게).
+                if self.settings.bool("record.mic") {
+                    self.request_env_refresh(crate::ports::EnvRefresh::Permissions);
+                }
+            }
             CaptureKind::Region | CaptureKind::Fixed | CaptureKind::Freehand | CaptureKind::Scroll => {}
         }
     }
@@ -274,7 +295,7 @@ impl InkService {
         let mic_wanted = self.settings.bool("record.mic");
         let mic_supported = self.rec.recorder.mic_supported();
         let mic_access = if mic_wanted && mic_supported {
-            let access = self.rec.recorder.mic_access();
+            let access = self.cached_mic_access();
             if access == MicAccess::NotDetermined {
                 self.rec.recorder.request_mic_access();
             }
@@ -580,6 +601,7 @@ impl InkService {
     }
 
     pub fn tick_at(&mut self, now: u64) {
+        self.poll_store_recovery();
         self.tick_topmost();
         self.expire_recent(now);
         self.expire_discarded_capture();

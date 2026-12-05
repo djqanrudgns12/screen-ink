@@ -74,6 +74,57 @@ pub trait SystemProbe: Send {
     }
 }
 
+/// 이 PC 사정을 다시 모을 범위. `Full`이 `Permissions`를 포함한다(요청을 합칠 때 큰 쪽이 남는다).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum EnvRefresh {
+    /// OS 권한·마이크·키보드만(권한 점검 화면의 주기 확인)
+    Permissions,
+    /// 실행 중인 앱·다른 앱의 전역 키까지(설정 창·트레이·마법사를 열 때)
+    Full,
+}
+
+/// 서비스 잠금과 UI 스레드 밖에서 모은 이 PC 사정. 서비스는 `apply_*`로 반영만 하고 운영체제에 묻지 않는다.
+/// OS 권한 조회는 다른 프로세스(camsvc·tccd 등)를 거치므로 UI 스레드에서 부르면 창 전체가 멈출 수 있다.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EnvSnapshot {
+    /// 맥 `(화면 기록, 손쉬운 사용)`. 권한 개념이 없는 플랫폼은 None
+    pub permissions: Option<(bool, bool)>,
+    /// 마이크 권한. None = 이번에는 읽지 않음(전에 읽은 값을 그대로 둔다)
+    pub mic: Option<MicAccess>,
+    pub keyboard: ink_domain::shortcuts::KeyboardEnv,
+    /// `Full`일 때만: 실행 중인 앱(소문자 실행 파일 이름)과 다른 앱 설정 파일의 전역 키
+    pub apps: Option<(Vec<String>, Option<Vec<LiveBinding>>)>,
+}
+
+impl EnvSnapshot {
+    /// 탐지 포트로 모은다. 마이크는 읽지 않는다(어댑터가 시간 제한을 두고 따로 채운다).
+    pub fn collect(probe: &dyn SystemProbe, scope: EnvRefresh) -> Self {
+        let permissions = probe.permissions();
+        match scope {
+            EnvRefresh::Permissions => Self { permissions, mic: None, keyboard: probe.keyboard_env(), apps: None },
+            EnvRefresh::Full => {
+                let running = probe.running_apps();
+                let live = probe.live_bindings_with(&running);
+                let keyboard = probe.keyboard_env_with(&running);
+                Self { permissions, mic: None, keyboard, apps: Some((running, live)) }
+            }
+        }
+    }
+}
+
+/// 잠금 밖 탐지 일꾼에게 다시 모으기를 부탁한다. 결과는 어댑터가 `InkService::apply_*`로 돌려준다.
+/// 서비스 잠금을 쥔 채 불려도 되도록, 구현은 기다리지 않고 바로 돌아와야 한다.
+pub trait EnvRefresher: Send {
+    fn request(&self, scope: EnvRefresh);
+}
+
+/// 일꾼이 없는 곳(시험·초기화 전): 아무것도 하지 않는다.
+pub struct NoEnvRefresher;
+
+impl EnvRefresher for NoEnvRefresher {
+    fn request(&self, _scope: EnvRefresh) {}
+}
+
 /// 모니터별 정지 이미지 한 장. `bgra` = 헤더 없는 BGRA(위→아래, 물리 px). 여러 곳(정지 화면 창·
 /// `ink://frame/…`·자르기)이 복사 없이 함께 쓰도록 `Arc`. base64로 바꾸지 않는다(03 §4 프레임 전송).
 #[derive(Clone, Debug)]
@@ -456,6 +507,10 @@ pub trait OverlayHost: Send {
     fn thumbnail(&mut self, _w: u32, _h: u32, _bgra: Vec<u8>) -> Option<String> {
         None
     }
+    /// 트레이 최근 캡처 썸네일 원본(`Arc<Vec<u8>>`)을 잠금 밖 인코딩 저장소에 등록한다.
+    fn put_recent_thumbnail(&mut self, _id: u64, _w: u32, _h: u32, _bgra: std::sync::Arc<Vec<u8>>) {}
+    /// 살아 있는 최근 캡처 ID 목록만 남기고 만료된 썸네일 참조를 해제한다.
+    fn retain_recent_thumbnails(&mut self, _ids: &[u64]) {}
     /// 판서·칠판(A §2.5): `session.monitor`의 오버레이 창 하나를 보이고 키를 받게 한다. 판서는 확대·이동과 같은
     /// 변환으로 배경을 움직여야 해서 네이티브 정지 창을 쓰지 않고, 웹뷰가 돌려준 주소의 이미지를 직접 그린다.
     /// `frame`이 없으면(칠판) 주소도 없음. 끝은 `hide(session)`. 못 하는 곳은 실패로 알린다(조용히 빈 모드가 되지 않게).
@@ -539,11 +594,84 @@ pub struct StoreLocation {
     pub read_only: bool,
 }
 
+/// 시작 읽기가 I/O 오류여서 이번 실행을 읽기 전용으로 시작했다는 저장소 알림 키(권한 없음 알림과 구분).
+pub const STORE_NOTICE_READ_IO: &str = "store.notice.readIoError";
+
+impl Loaded {
+    /// 저장소가 파일을 읽지 못했다(잠김·저장 워커 이상). 파일이 없다는 뜻이 아니므로 이전 사용 흔적이 있는 것으로 둔다 —
+    /// 기본값(`NotFound`)으로 두면 기존 사용자를 처음 설치로 판정한다.
+    pub fn unavailable() -> Self {
+        Loaded {
+            file: None,
+            notice: Some(STORE_NOTICE_READ_IO.to_string()),
+            outcome: LoadOutcome::IoError,
+            has_legacy_artifact: true,
+        }
+    }
+}
+
+/// 비동기 저장 워커 완료 알림 콜백(`StoreWorker` → 호출자).
+pub type StoreAck = Box<dyn FnOnce(Result<(), StoreError>) + Send>;
+
+/// 스냅숏이 디스크에 반영됐을 때(첫 시도든 다시 쓰기든) 한 번 부르는 후크.
+pub type PersistHook = Box<dyn FnOnce() + Send>;
+
+/// 비동기 저장 요청의 선택.
+#[derive(Default)]
+pub struct SaveRequest {
+    /// 첫 시도 결과를 받는 콜백
+    pub ack: Option<StoreAck>,
+    /// 디스크에 반영됐을 때 부르는 후크(실패 뒤 다시 쓰기로 반영돼도 부른다)
+    pub on_persisted: Option<PersistHook>,
+    /// 실패하면 호출자가 되돌리고 지금 값으로 다시 저장한다 — 저장소는 이 실패한 스냅숏을 다시 쓰지 않는다.
+    pub caller_rolls_back: bool,
+}
+
 /// 설정 파일(05 공통 규칙: 원자적 쓰기·백업 교대·손상 복구).
 pub trait SettingsStore: Send {
     fn load(&mut self) -> Loaded;
     fn save_section(&mut self, name: &str, data: &Value) -> Result<(), StoreError>;
+    /// 비동기 직렬 저장(기본 구현은 동기 `save_section` 실행 후 `ack` 호출).
+    fn save_section_async(&mut self, name: &str, data: Value, ack: Option<StoreAck>) {
+        self.save_section_with(name, data, SaveRequest { ack, ..SaveRequest::default() });
+    }
+    /// 선택을 붙인 비동기 저장(기본 구현은 동기 저장 뒤 성공이면 반영 후크, 그다음 `ack`).
+    fn save_section_with(&mut self, name: &str, data: Value, req: SaveRequest) {
+        let res = self.save_section(name, &data);
+        if res.is_ok() {
+            if let Some(hook) = req.on_persisted {
+                hook();
+            }
+        }
+        if let Some(cb) = req.ack {
+            cb(res);
+        }
+    }
+    /// 비동기 직렬 워커 백엔드인지 여부(`InkService`가 비블로킹 저장 여부를 판정한다).
+    fn is_async_worker(&self) -> bool {
+        false
+    }
+    /// 대기 중인 모든 비동기 쓰기를 완료하고 워커를 정리한다.
+    fn flush_and_join(&mut self) {}
+    /// 시작 읽기가 일시 I/O 오류여서 읽기 전용으로 시작했고, 아직 다시 읽기에 성공하지 못했는지.
+    fn recovering(&self) -> bool {
+        false
+    }
+    /// 읽기 전용 원인이 I/O 오류였던 저장소의 원본 파일을 다시 읽어 본다. 성공하면 쓰기 가능으로 바꾸고 파일을 돌려준다.
+    fn retry_load(&mut self) -> Option<Loaded> {
+        None
+    }
+    /// 백그라운드 다시 읽기에 성공한 파일(한 번만 돌려준다). 서비스가 받아 설정을 다시 싣는다.
+    fn take_recovered(&mut self) -> Option<Loaded> {
+        None
+    }
+    /// 다시 읽은 파일이 가져가기를 기다리는지(가져가지 않고 본다).
+    fn has_recovered(&self) -> bool {
+        false
+    }
     fn location(&self) -> StoreLocation;
+    /// 지금까지 받은 쓰기가 디스크에 반영될 때까지 기다린다(동기 저장소는 이미 반영됐으므로 바로 `Ok`).
+    /// 저장 워커는 시간 상한 안에 끝나지 않았거나 실패해 다시 쓰기를 기다리는 섹션이 있으면 오류를 돌려준다.
     fn flush(&mut self) -> Result<(), StoreError> {
         Ok(())
     }
@@ -571,6 +699,13 @@ pub trait Notifier: Send + Sync {
     fn capture_toast(&self, _event: Option<&crate::state::CaptureToastEvent>) {}
     /// 캡처 완료 찰칵 소리(설정이 켜졌을 때만 서비스가 부른다).
     fn play_shutter_sound(&self) {}
+    /// 워커가 없으면 소유권을 돌려주어 같은 렌더 경로를 동기로 실행한다.
+    fn spawn_rect_render(
+        &self,
+        job: crate::capture::RectRenderJob,
+    ) -> Result<(), crate::capture::RectRenderJob> {
+        Err(job)
+    }
     /// 백그라운드 스레드에서 이미지 인코딩·저장을 비동기로 실행할 수 있으면 `true`를 반환한다.
     fn spawn_image_save(&self, _ticket: crate::capture::ImageSaveTicket) -> bool {
         false

@@ -42,9 +42,13 @@ fn classify(before: &[u8], after: &[u8], i: usize) -> Px {
 /// 전·후 BGRA(위→아래, 같은 크기)에서 강조 사각형(이미지 좌표). `seed` = 커서 자리(이미지 좌표).
 /// 같은 화소가 없으면(전부 어두워짐) None. 씨앗이 없으면 가장 큰 같음 덩어리.
 pub fn detect_snipaste_highlight(before: &[u8], after: &[u8], w: u32, h: u32, seed: Option<(i32, i32)>) -> Option<PhysRect> {
-    let (w, h) = (w as i32, h as i32);
-    let n = (w as usize) * (h as usize);
-    if w <= 0 || h <= 0 || before.len() < n * 4 || after.len() < n * 4 {
+    let (w, h) = (i32::try_from(w).ok()?, i32::try_from(h).ok()?);
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let n = (w as usize).checked_mul(h as usize)?;
+    let need = n.checked_mul(4)?;
+    if before.len() < need || after.len() < need {
         return None;
     }
     let mask: Vec<Px> = (0..n).map(|i| classify(before, after, i)).collect();
@@ -349,5 +353,13 @@ mod tests {
         assert_eq!(detect_snipaste_highlight(&before, &before, W, H, Some((10, 10))), Some(PhysRect::new(0, 0, W as i32, H as i32)));
         assert_eq!(detect_snipaste_highlight(&before, &before, W, H, Some((-1, 10))), None, "씨앗이 화면 밖");
         assert_eq!(detect_snipaste_highlight(&before[..8], &before, W, H, None), None, "크기가 안 맞음");
+    }
+
+    #[test]
+    fn 영_크기와_극단_해상도는_패닉_없이_none을_반환한다() {
+        assert_eq!(detect_snipaste_highlight(&[], &[], 0, 10, None), None);
+        assert_eq!(detect_snipaste_highlight(&[], &[], 10, 0, None), None);
+        assert_eq!(detect_snipaste_highlight(&[], &[], u32::MAX, 2, None), None);
+        assert_eq!(detect_snipaste_highlight(&[], &[], 2, u32::MAX, None), None);
     }
 }

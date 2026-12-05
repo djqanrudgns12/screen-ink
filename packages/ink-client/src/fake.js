@@ -494,7 +494,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       platform, theme: settings['general.theme'], hotkeysEnabled, pinnedCount: 2, pins: pins.size, hiddenPins, recording: { active: false, elapsedMs: 0, micSupported: isMac },
       recentCaptures: recent.filter((entry) => Date.now() - entry.at < recentTtl)
         .map(({ id, at, thumbUrl }) => ({ id, capturedAt: Math.floor(at / 1000), thumbUrl })),
-      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.8.6',
+      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.8.10',
       conflicts: { count: bad.length, app: owners.length === 1 && owners[0] !== '슉쇽' ? owners[0] : undefined, combos: bad.map((x) => x.combo) },
       readonly: false,
       location: {
@@ -653,25 +653,25 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   /** @type {import('./index.js').UpdateState} */
   let updateState = {
     revision: 1,
-    offerId: `fake:1:1.8.6:${defaultUpdateChannel}`,
+    offerId: `fake:1:1.8.10:${defaultUpdateChannel}`,
     actionKind: defaultUpdateChannel === 'win-portable' ? 'downloadPortable' : 'install',
     status: 'available',
     channel: defaultUpdateChannel,
-    currentVersion: '1.8.6',
-    nextVersion: '1.8.6',
-    releaseDate: '2026-12-03',
+    currentVersion: '1.8.10',
+    nextVersion: '1.8.10',
+    releaseDate: '2026-12-04',
     sizeBytes: defaultTotalBytes,
     signatureState: 'trusted',
-    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.8.6',
+    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.8.10',
     notes: {
       highlights: [
-        '확대 중 빠르게 움직일 때 커서 모양이 늦게 따라오던 문제를 고쳤어요',
-        '시작 마법사가 다시 뜨거나 빠지던 문제와 자동 실행 동기화를 고쳤어요',
+        '첫 실행 마법사와 설정 창이 응답 없음으로 멈추던 문제를 고쳤어요',
+        '설정 파일이 깨져도 정상 백업에서 되살려 설정을 지켜요',
       ],
       changes: [
-        '핀 끌기 고착과 다른 창 신호를 잘못 받던 문제를 바로잡았어요',
-        '업데이트 파일 확인·통계 끄기·타이머 닫기를 더 안전하게 했어요',
-        '설정 창 오류 안내를 보강하고 공동 개발자 표기를 넣었어요',
+        '큰 화면에서 영역을 확정한 직후의 반응이 빨라졌어요',
+        '판서 중 도구·쪽을 바꿔도 긋던 획과 실행 취소가 정확해요',
+        '핀 크기 조절이 마우스를 더 부드럽게 따라와요',
       ],
     },
     progress: {
@@ -1631,11 +1631,11 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         p.baseH = height;
       }
     },
-    async pinResizeStart(id, dir) {
+    async pinResizeStart(id, dir, _insets, _direct) {
       const p = pins.get(id);
-      if (!p) return false;
+      if (!p) return { ok: false, direct: false };
       p.resizeDir = dir;
-      return true;
+      return { ok: true, direct: false };
     },
     async pinResizeStep(id, shiftFree) {
       const p = pins.get(id);

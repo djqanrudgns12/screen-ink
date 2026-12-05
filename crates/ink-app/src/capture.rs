@@ -521,18 +521,114 @@ impl PinRecord {
     }
 }
 
+/// 렌더 요청은 불변 프레임을 공유한다. 모니터의 겹침 순서도 캡처 시점 그대로다.
+struct RectSource {
+    frames: Vec<(PhysRect, Frame)>,
+    cursor: Option<image::CursorSprite>,
+    app: Option<String>,
+}
+
+impl RectSource {
+    fn render(
+        self,
+        rect: PhysRect,
+        layer: Option<&AnnotLayer>,
+    ) -> (u32, u32, Vec<u8>, Option<String>) {
+        let refs: Vec<_> = self
+            .frames
+            .iter()
+            .map(|(bounds, frame)| FrameRef {
+                bounds: *bounds,
+                w: frame.width,
+                h: frame.height,
+                bgra: &frame.bgra,
+            })
+            .collect();
+        let (w, h, mut px) = image::crop(&refs, rect);
+        if let Some(c) = self.cursor.as_ref() {
+            image::composite_cursor(&mut px, w, h, (rect.x, rect.y), c);
+        }
+        if let Some(layer) = layer {
+            layer.apply(&mut px, w, h);
+        }
+        (w, h, px, self.app)
+    }
+}
+
+pub(crate) struct PreparedRect {
+    w: u32,
+    h: u32,
+    pixels: Vec<u8>,
+    app: Option<String>,
+    hex: Option<String>,
+    has_alpha: bool,
+    previews: crate::recent::CapturePreviews,
+}
+
+impl PreparedRect {
+    pub(crate) fn new(
+        (w, h, pixels, app): (u32, u32, Vec<u8>, Option<String>),
+        masked: bool,
+    ) -> Self {
+        let (rgb, has_alpha) = if masked {
+            let scan = image::scan_bgra(w, h, &pixels);
+            (scan.uniform_rgb, scan.has_alpha)
+        } else {
+            (image::uniform_color(w, h, &pixels), false)
+        };
+        let hex = rgb.map(|[r, g, b]| format!("#{r:02X}{g:02X}{b:02X}"));
+        let previews = crate::recent::CapturePreviews::new(w, h, &pixels);
+        Self {
+            w,
+            h,
+            pixels,
+            app,
+            hex,
+            has_alpha,
+            previews,
+        }
+    }
+}
+
+/// 정지 프레임을 잠금 밖에서 렌더한 뒤 메인 루프에서 결과를 반영한다.
+pub struct RectRenderJob {
+    pub request_id: u64,
+    render: Box<dyn FnOnce() -> RectRenderCommit + Send>,
+}
+
+impl RectRenderJob {
+    pub fn render(self) -> RectRenderCommit {
+        (self.render)()
+    }
+}
+
+pub type RectRenderCommit = Box<dyn FnOnce(&mut InkService) + Send>;
+
 /// 작업 스레드는 바이트를 기록하고 메인 루프는 결과에 따른 상태 변경을 맡는다.
 pub type ClipboardCompletion = Box<dyn FnOnce(&mut InkService, Result<(), String>) + Send>;
 type ClipboardWriter = Box<dyn Fn(ClipboardJob) -> Result<(), ClipboardJob> + Send>;
 
 enum ClipboardContent {
-    Image { w: u32, h: u32, pixels: Arc<Vec<u8>>, alpha: bool },
+    Image {
+        w: u32,
+        h: u32,
+        pixels: Arc<Vec<u8>>,
+        alpha: Option<bool>,
+    },
     Text(String),
 }
 
 impl ClipboardContent {
     fn image(last: &LastCapture) -> Self {
-        Self::Image { w: last.w, h: last.h, pixels: last.bgra.clone(), alpha: last.has_alpha }
+        // 외부 클립보드에서 온 핀은 알파 정보가 없을 수 있다.
+        let alpha =
+            (last.has_alpha || last.source != CaptureToastSource::Pin).then_some(last.has_alpha);
+        Self::Image {
+            w: last.w,
+            h: last.h,
+            pixels: last.bgra.clone(),
+            alpha,
+        }
     }
 }
 
@@ -545,7 +641,7 @@ impl ClipboardJob {
     pub fn execute(self, clipboard: &mut dyn crate::Clipboard) -> (ClipboardCompletion, Result<(), String>) {
         let result = match self.content {
             ClipboardContent::Image { w, h, pixels, alpha } => {
-                if alpha || image::has_any_transparency(&pixels) {
+                if alpha.unwrap_or_else(|| image::has_any_transparency(&pixels)) {
                     clipboard.set_image_preserving_alpha(w, h, &pixels)
                 } else {
                     clipboard.set_image(w, h, &pixels)
@@ -560,6 +656,8 @@ impl ClipboardJob {
 #[derive(Default)]
 pub struct CaptureState {
     clipboard_writer: Option<ClipboardWriter>,
+    rect_request: u64,
+    pending_rect: Option<u64>,
     /// 첫 입력 전에는 네이티브 커서로 웹뷰에 아직 전달되지 않은 이동을 확인한다.
     #[cfg(windows)]
     native_move_pending: bool,
@@ -608,7 +706,7 @@ pub struct CaptureState {
     pub(crate) pin_seq: u64,
     pub(crate) pin_epoch: u64,
     pub(crate) pin_read_seq: u64,
-    pub(crate) pin_read_inflight: Option<u64>,
+    pub(crate) pin_read_inflight: Option<PendingOp<()>>,
     pub(crate) pin_theme_picker: pin_math::PinThemePicker,
     /// 캡처 주석(4.9): 오버레이가 알린 주석 개수·결과 부탁·지금 합칠 층
     pub(crate) annot: AnnotState,
@@ -927,6 +1025,7 @@ impl InkService {
 
     /// 모드 끝: 색인·전처리·이미지를 버린다.
     pub(crate) fn end_selection(&mut self) {
+        self.cap.pending_rect = None;
         if let Some(line) = self.cap.probe.line() {
             log::info!("{line}");
         }
@@ -1295,6 +1394,10 @@ impl InkService {
                     summary.channel_events
                 );
             }
+            return;
+        }
+        // 이미 확정한 선택은 결과가 도착할 때까지 추가 오버레이 입력으로 바꾸지 않는다.
+        if self.cap.pending_rect.is_some() {
             return;
         }
         #[cfg(windows)]
@@ -1955,7 +2058,48 @@ impl InkService {
         if self.cap.case_dir.is_some() {
             self.write_case(rect);
         }
+        if let Some(session) = self.session() {
+            if source == CaptureToastSource::Region
+                && polygon.is_none()
+                && !self.annotated()
+                && self.cap.annot.layer.is_none()
+            {
+                let Some(input) = self.rect_source(rect) else {
+                    return;
+                };
+                self.cap.rect_request += 1;
+                let request_id = self.cap.rect_request;
+                self.cap.pending_rect = Some(request_id);
+                let job = RectRenderJob {
+                    request_id,
+                    render: Box::new(move || {
+                        let prepared = PreparedRect::new(input.render(rect, None), false);
+                        Box::new(move |service| {
+                            if service.session() == Some(session)
+                                && service.cap.pending_rect == Some(request_id)
+                            {
+                                service.cap.pending_rect = None;
+                                service.finish_rendered_rect(
+                                    rect,
+                                    prepared,
+                                    save,
+                                    quick_policy,
+                                    source,
+                                    save_opts,
+                                    None,
+                                );
+                            }
+                        })
+                    }),
+                };
+                if let Err(job) = self.ports.notifier.spawn_rect_render(job) {
+                    job.render()(self);
+                }
+                return;
+            }
+        }
         let Some((w, h, mut px, app)) = self.render_rect(rect) else { return };
+        let masked = polygon.is_some();
         if let Some(points) = polygon.as_ref() {
             image::mask_polygon(&mut px, rect, points);
             if px.chunks_exact(4).all(|p| p[3] == 0) {
@@ -1964,6 +2108,40 @@ impl InkService {
                 return;
             }
         }
+        let prepared = PreparedRect::new((w, h, px, app), masked);
+        self.finish_rendered_rect(
+            rect,
+            prepared,
+            save,
+            quick_policy,
+            source,
+            save_opts,
+            polygon,
+        );
+    }
+
+    /// 종료하거나 다른 선택으로 넘어간 뒤 도착한 실패는 현재 캡처에 영향을 주지 않는다.
+    pub fn fail_rect_render(&mut self, request_id: u64) {
+        if self.cap.pending_rect == Some(request_id) {
+            self.end_capture();
+            self.island(IslandEvent::new(
+                IslandKind::Problem,
+                self.t("island.capture.screenError"),
+            ));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_rendered_rect(
+        &mut self,
+        rect: PhysRect,
+        prepared: PreparedRect,
+        save: bool,
+        quick_policy: bool,
+        source: CaptureToastSource,
+        save_opts: Option<SaveImageOverride>,
+        polygon: Option<Vec<PhysPoint>>,
+    ) {
         // 자유형의 바깥 사각형은 "직전 범위"(Shift+F1)로 남기지 않는다 — 모양 없이 사각형으로 다시 찍혀 놀라게 된다
         if polygon.is_none() {
             self.remember_range(rect);
@@ -1976,24 +2154,29 @@ impl InkService {
                 _ => RepeatTarget::Region { rect, layout: snap.layout.fingerprint(), source, quick_policy, polygon },
             });
         }
-        self.deliver_rect(rect, (w, h, px, app), save, quick_policy, source, save_opts, false);
+        self.deliver_rect(rect, prepared, save, quick_policy, source, save_opts, false);
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn deliver_rect(
         &mut self,
         rect: PhysRect,
-        rendered: (u32, u32, Vec<u8>, Option<String>),
+        prepared: PreparedRect,
         save: bool,
         quick_policy: bool,
         source: CaptureToastSource,
         save_opts: Option<SaveImageOverride>,
         partial: bool,
     ) {
-        let (w, h, px, app) = rendered;
-        let scan = image::scan_bgra(w, h, &px);
-        let hex = scan.uniform_rgb.map(|c| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
-
+        let PreparedRect {
+            w,
+            h,
+            pixels: px,
+            app,
+            hex,
+            has_alpha,
+            previews,
+        } = prepared;
         let is_overlay_capture = matches!(self.mode, Mode::Capture { .. });
         let was_annotated = self.annotated();
         let mosaic_used = self.cap.annot.layer.as_ref().is_some_and(|l| !l.mosaics.is_empty());
@@ -2008,7 +2191,6 @@ impl InkService {
             feedback_layout.nearest(PhysPoint { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 }).map(|m| m.id)
         });
         let (source_scale, scale_known, spans_mixed_dpi) = Self::capture_scale_for_rect(rect, &feedback_layout);
-        let has_alpha = scan.has_alpha;
         let bgra = Arc::new(px);
         self.cap.capture_seq += 1;
         let cap_id = self.cap.capture_seq;
@@ -2038,7 +2220,7 @@ impl InkService {
             scale_known,
             spans_mixed_dpi,
         };
-        let thumb_url = self.remember_capture_and_preview(&capture);
+        let thumb_url = self.remember_prepared_capture(&capture, previews);
         capture.thumb_url = Some(thumb_url);
         self.cap.last = Some(capture);
         // 화면을 먼저 돌려준다(클립보드·파일은 그 뒤)
@@ -2204,28 +2386,23 @@ impl InkService {
 
     /// 확정한 범위의 결과 그림(정지 이미지 자르기 + 커서 합성)과 그 자리 앱 이름(파일 이름 {app}).
     fn render_rect(&self, rect: PhysRect) -> Option<(u32, u32, Vec<u8>, Option<String>)> {
+        Some(
+            self.rect_source(rect)?
+                .render(rect, self.cap.annot.layer.as_ref()),
+        )
+    }
+
+    fn rect_source(&self, rect: PhysRect) -> Option<RectSource> {
         let snap = self.snapshot.as_ref()?;
-        let refs: Vec<FrameRef> = self
-            .cap
-            .frames
-            .iter()
-            .filter_map(|f| snap.layout.monitors.iter().find(|m| m.id == f.monitor_id).map(|m| FrameRef { bounds: m.bounds, w: f.width, h: f.height, bgra: &f.bgra }))
-            .collect();
-        let (w, h, mut px) = image::crop(&refs, rect);
-        // 커서 포함 = 설정("커서도 찍기") XOR 이번에 ` 키
+        let frames = self.cap.frames.iter().filter_map(|frame| {
+            let monitor = snap.layout.monitors.iter().find(|m| m.id == frame.monitor_id)?;
+            Some((monitor.bounds, frame.clone()))
+        }).collect();
         let toggled = self.cap.selector.as_ref().is_some_and(|s| s.cursor_included());
-        if self.settings.bool("capture.cursor") != toggled {
-            if let Some(c) = self.cap.cursor.as_ref() {
-                image::composite_cursor(&mut px, w, h, (rect.x, rect.y), c);
-            }
-        }
-        // 캡처 주석(4.9): 모자이크(원본 화소) → 주석 층 알파 합성. 결과·핀·저장 모두 이 그림을 쓴다
-        if let Some(layer) = self.cap.annot.layer.as_ref() {
-            layer.apply(&mut px, w, h);
-        }
+        let cursor = if self.settings.bool("capture.cursor") != toggled { self.cap.cursor.clone() } else { None };
         let center = PhysPoint { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 };
         let app = snap.window_at(center, true).map(|w| w.exe.trim_end_matches(".exe").to_string()).filter(|s| !s.is_empty());
-        Some((w, h, px, app))
+        Some(RectSource { frames, cursor, app })
     }
 
     /// 범위 기록(사각형만 — R·쉼표·마침표로 다시 고르기).
@@ -2233,10 +2410,9 @@ impl InkService {
         let Some(snap) = self.snapshot.as_ref() else { return };
         let mode_name = self.cap.selector.as_ref().map(|s| s.mode_name()).unwrap_or("drag");
         let layout = snap.layout.fingerprint();
-        let max = self.settings.get("capture.historyMax").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
+        let max = self.history_max_for_trim();
         self.cap.ranges.push(HistoryEntry { rect, layout, mode: mode_name.into(), at: self.ports.clock.unix() }, max);
-        if !self.readonly {
-            self.ensure_settings_persisted();
+        if self.ensure_settings_persisted() {
             if let Ok(v) = serde_json::to_value(&self.cap.ranges) {
                 let _ = self.ports.store.save_section("history", &v);
             }
@@ -2320,7 +2496,13 @@ impl InkService {
             self.emit_pin_limit_island(self.tf("island.pin.limitReached", &[("max", &pin_math::MAX_PINS)]));
             return crate::service::HotkeyOutcome::Pin;
         }
-        if self.cap.pin_read_inflight.is_some() {
+        let pressed_ms = pressed.saturating_duration_since(self.epoch).as_millis() as u64;
+        if self
+            .cap
+            .pin_read_inflight
+            .as_ref()
+            .is_some_and(|op| !op.is_expired(pressed_ms))
+        {
             return crate::service::HotkeyOutcome::Pin;
         }
 
@@ -2333,7 +2515,12 @@ impl InkService {
 
         self.cap.pin_read_seq += 1;
         let seq = self.cap.pin_read_seq;
-        self.cap.pin_read_inflight = Some(seq);
+        self.cap.pin_read_inflight = Some(PendingOp::new(
+            self.cap.pin_epoch,
+            seq,
+            pressed_ms.saturating_add(5_000),
+            (),
+        ));
         crate::service::HotkeyOutcome::PinFromClipboard(PinReadTicket {
             seq,
             epoch: self.cap.pin_epoch,
@@ -2346,7 +2533,8 @@ impl InkService {
 
     /// 비동기 클립보드 워커가 읽은 결과를 메인 스레드에서 검증 후 핀 창으로 생성한다.
     pub fn commit_clipboard_pin(&mut self, ticket: PinReadTicket, result: ClipboardPinRead) -> bool {
-        if self.cap.pin_read_inflight != Some(ticket.seq) {
+        let Some(op) = &self.cap.pin_read_inflight else { return false };
+        if !op.matches_response(ticket.epoch, ticket.seq) {
             return false;
         }
         self.cap.pin_read_inflight = None;
@@ -2767,6 +2955,9 @@ impl InkService {
 
     /// 8방향 드래그 리사이즈 확정 결과를 서비스 상태 원본에 반영한다(`natural_logical`은 불변 유지).
     pub fn pin_resize_commit(&mut self, id: u64, base_logical: (f64, f64)) {
+        if !base_logical.0.is_finite() || !base_logical.1.is_finite() {
+            return;
+        }
         if let Some(rec) = self.cap.pins.get_mut(&id) {
             rec.base_logical = base_logical;
         }
@@ -3647,10 +3838,12 @@ impl InkService {
             return 0;
         }
         let n = self.cap.ranges.entries.len();
-        self.ensure_settings_persisted();
+        let persist = self.ensure_settings_persisted();
         self.cap.ranges.entries.clear();
-        if let Ok(v) = serde_json::to_value(&self.cap.ranges) {
-            let _ = self.ports.store.save_section("history", &v);
+        if persist {
+            if let Ok(v) = serde_json::to_value(&self.cap.ranges) {
+                let _ = self.ports.store.save_section("history", &v);
+            }
         }
         if n > 0 {
             self.track(
@@ -3958,6 +4151,10 @@ impl InkService {
     pub fn capture_annotations_with_data(&mut self, session: u64, monitor: u32, items: u32, data: Option<serde_json::Value>) {
         if self.session() != Some(session) {
             return;
+        }
+        if items > 0 {
+            // 결과에는 뒤늦게 도착한 주석이 없으므로 원본 렌더 요청을 폐기한다.
+            self.cap.pending_rect = None;
         }
         let a = self.ensure_annot_session(session);
         if items == 0 {
@@ -4313,7 +4510,9 @@ impl InkService {
             .map(|p| Duration::from_millis(p.op.deadline_ms.saturating_sub(self.clock_ms())));
         let discarded = self.cap.discarded.as_ref().map(|d| CAPTURE_UNDO_TTL.saturating_sub(d.at.elapsed()));
         let recent = (!self.cap.recent.views(0).is_empty()).then_some(Duration::from_secs(60));
-        [annotation, discarded, recent].into_iter().flatten().min()
+        // 잠긴 설정 파일의 회복을 기다리는 동안은 주기 틱을 돌리지 않는다 — 저장소가 다시 읽으면 틱을 깨운다.
+        let store_recovery = (self.store_recovering && self.ports.store.has_recovered()).then_some(Duration::ZERO);
+        [annotation, discarded, recent, store_recovery].into_iter().flatten().min()
     }
 
     pub(crate) fn tick_annot_commit(&mut self, now: u64) {
@@ -4610,6 +4809,36 @@ mod tests {
             };
             InkService::new(ports, Platform::Mac, "test")
         };
+
+        let mut pin_svc = make_svc(&Fake::default());
+        pin_svc.cap.pins.insert(
+            1,
+            PinRecord {
+                content: PinContent::Text {
+                    full: "test".into(),
+                },
+                visible: true,
+                deferred_show: false,
+                natural_logical: (100.0, 50.0),
+                base_logical: (100.0, 50.0),
+                anchor_cursor: PhysPoint::default(),
+                target_monitor_id: 0,
+                fit_stage: FitStage::MeasuredFit,
+                theme_id: String::new(),
+                image_frame: String::new(),
+                layout_rev: 0,
+            },
+        );
+        pin_svc.pin_resize_commit(1, (120.0, 60.0));
+        assert_eq!(pin_svc.cap.pins[&1].base_logical, (120.0, 60.0));
+        for size in [
+            (f64::NAN, 60.0),
+            (120.0, f64::INFINITY),
+            (120.0, f64::NEG_INFINITY),
+        ] {
+            pin_svc.pin_resize_commit(1, size);
+            assert_eq!(pin_svc.cap.pins[&1].base_logical, (120.0, 60.0), "{size:?}");
+        }
 
         // 1) 주석이 없으면 지금처럼 그냥 닫힌다
         let rec = Fake::default();

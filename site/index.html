@@ -6,13 +6,13 @@
 <title>슉쇽 ShookShok — 슉, 잡고. 쇽, 그린다.</title>
 <meta name="description" content="수업·발표 화면을 단축키 한 번으로 캡처하고, 실시간으로 확대하고, 그 위에 바로 판서하는 무료 오픈소스 도구. Windows · macOS.">
 <meta name="theme-color" content="#050506">
-<link rel="canonical" href="https://ink.ssamuniverse.com/">
+<link rel="canonical" href="https://shookshok.link/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="슉쇽 ShookShok">
 <meta property="og:title" content="슉쇽 — 슉, 잡고. 쇽, 그린다.">
 <meta property="og:description" content="단축키 한 번으로 수업 화면을 캡처하고, 확대하고, 그 위에 바로 판서하세요. 무료 · 오픈소스 · Windows · macOS.">
-<meta property="og:url" content="https://ink.ssamuniverse.com/">
-<meta property="og:image" content="https://ink.ssamuniverse.com/assets/og.jpg">
+<meta property="og:url" content="https://shookshok.link/">
+<meta property="og:image" content="https://shookshok.link/assets/og.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
@@ -21,7 +21,9 @@
 <link rel="preload" href="assets/fonts/Paperlogy-7Bold.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="assets/fonts/Freesentation-4Regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="assets/landing.css">
-<script>document.documentElement.classList.add('js');</script>
+<script>document.documentElement.classList.add('js');
+/* 휴대폰·태블릿은 데스크톱 앱을 설치할 수 없다 → 큰 내려받기 단추 대신 'PC에서 받기' 안내(그리기 전에 정해 깜박임을 막는다) */
+(function (n) { var ua = n.userAgent || ''; if ((n.userAgentData && n.userAgentData.mobile) || /Android|iPhone|iPad|iPod/i.test(ua) || (/Macintosh/.test(ua) && n.maxTouchPoints > 1)) document.documentElement.classList.add('handheld'); })(navigator);</script>
 </head>
 <body>
 <a class="skip" href="#main">본문으로 건너뛰기</a>
@@ -100,6 +102,13 @@
           <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 5.5V3.75A1.75 1.75 0 1 0 3.75 5.5H5.5Zm0 0h5m-5 0v5m5-5V3.75A1.75 1.75 0 1 1 12.25 5.5H10.5Zm0 0v5m0 0h-5m5 0v1.75a1.75 1.75 0 1 0 1.75-1.75H10.5Zm-5 0v1.75A1.75 1.75 0 1 1 3.75 10.5H5.5Z" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
           macOS용 받기
         </a>
+        <div class="handheld-note">
+          <p><b>PC에서 쓰는 앱이에요</b>Windows · macOS 컴퓨터에서 받아 주세요.</p>
+          <button type="button" class="btn" data-share-link>
+            <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10V1.8M5 4.6 8 1.6l3 3M3.5 7.5v6h9v-6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span data-share-label>이 링크를 PC로 보내기</span>
+          </button>
+        </div>
       </div>
       <p class="hero__meta">무료 · 오픈소스(MIT) · 가입 없이 바로 <span class="ver" data-version></span></p>
     </div>
@@ -513,12 +522,19 @@
       </a>
       <a class="btn btn--lg" data-os-btn="mac" data-dl="mac" href="https://github.com/djqanrudgns12/screen-ink/releases/latest">
         <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 5.5V3.75A1.75 1.75 0 1 0 3.75 5.5H5.5Zm0 0h5m-5 0v5m5-5V3.75A1.75 1.75 0 1 1 12.25 5.5H10.5Zm0 0v5m0 0h-5m5 0v1.75a1.75 1.75 0 1 0 1.75-1.75H10.5Zm-5 0v1.75A1.75 1.75 0 1 1 3.75 10.5H5.5Z" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
-        <span><b>macOS용 받기</b><small>Apple Silicon · .dmg</small></span>
+        <span><b>macOS용 받기</b><small data-dl-note="mac">Apple Silicon · .dmg</small></span>
       </a>
+      <div class="handheld-note">
+        <p><b>PC에서 쓰는 앱이에요</b>Windows · macOS 컴퓨터에서 받아 주세요.</p>
+        <button type="button" class="btn" data-share-link>
+          <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10V1.8M5 4.6 8 1.6l3 3M3.5 7.5v6h9v-6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span data-share-label>이 링크를 PC로 보내기</span>
+        </button>
+      </div>
     </div>
     <p class="download__alt" data-reveal>
-      <a class="link" data-dl="exe" href="https://github.com/djqanrudgns12/screen-ink/releases/latest">Windows 설치 파일(.exe)</a>
-      <a class="link" data-dl="zip" href="https://github.com/djqanrudgns12/screen-ink/releases/latest">휴대용(.zip)</a>
+      <a class="link" data-dl="exe" href="https://github.com/djqanrudgns12/screen-ink/releases/latest">Windows 설치 파일(.exe)<small class="dl-note" data-dl-note="exe"></small></a>
+      <a class="link" data-dl="zip" href="https://github.com/djqanrudgns12/screen-ink/releases/latest">휴대용(.zip)<small class="dl-note" data-dl-note="zip"></small></a>
       <a class="link" href="https://github.com/djqanrudgns12/screen-ink/releases">모든 버전</a>
     </p>
     <p class="download__meta" data-reveal><span data-version-long>최신 버전</span> · 한국어 / English · MIT License</p>
@@ -544,6 +560,7 @@
   </div>
 </footer>
 
+<script src="assets/release-links.js" defer></script>
 <script src="assets/landing.js" defer></script>
 </body>
 </html>

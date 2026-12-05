@@ -1,12 +1,35 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { generateKeyPair, signData } from './lib/minisign.mjs';
 import { checkReleaseBinary, checkStorePe, checkTelemetryBinary, parseZipEntries, verifyLocalStage } from './release-verify.mjs';
 import { generateWinExeFeed } from './sign-release-feeds.mjs';
+
+test('release-verify: 소스의 버전을 검사하고 태그가 다르면 스테이징 검사 전에 중단한다', () => {
+  const script = fileURLToPath(new URL('./release-verify.mjs', import.meta.url));
+  const config = new URL('../apps/screen-ink/src-tauri/tauri.conf.json', import.meta.url);
+  const { version } = JSON.parse(fs.readFileSync(config, 'utf8'));
+  const wrongTag = `v${Number(version.split('.')[0]) + 1}.0.0`;
+  const verify = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+
+  const matching = verify('--check-version', '--tag', `v${version}`);
+  assert.equal(matching.status, 0, matching.stderr);
+  assert.ok(matching.stdout.includes(`v${version}`));
+
+  const mismatched = verify('--check-version', '--tag', wrongTag);
+  assert.equal(mismatched.status, 1, mismatched.stderr);
+  assert.match(mismatched.stderr, /버전 불일치/);
+  assert.ok(mismatched.stderr.includes(wrongTag));
+
+  const staging = verify('--local', '없는-스테이징-폴더', '--tag', wrongTag);
+  assert.equal(staging.status, 1, staging.stderr);
+  assert.match(staging.stderr, /버전 불일치/);
+});
 
 function makeMinimalZip(entries) {
   // PowerShell .NET ZipFile 또는 Node/Python 없이도 쓸 수 있게 테스트에서는 정식 ZIP 생성(node zlib stored 방식)

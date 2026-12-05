@@ -34,8 +34,8 @@
     onNavigateTab = undefined,
   } = $props();
 
-  let state = $state(null);
-  let updateState = $state(/** @type {Record<string, any> | null} */ (null));
+  let state = $state.raw(null);
+  let updateState = $state.raw(/** @type {Record<string, any> | null} */ (null));
   let resetSheetOpen = $state(false);
   let importSheetOpen = $state(false);
   let importPreview = $state(null);
@@ -183,6 +183,8 @@
   let platform = $derived(state?.platform ?? 'windows');
   let readonly = $derived(Boolean(state?.readonly));
   let autostartNotice = $derived(state?.autostartNotice ?? '');
+  // MSIX판에서만 실린다(앱이 바탕화면 바로가기를 만든다). 없으면 줄을 숨긴다.
+  let desktopShortcut = $derived(state?.desktopShortcut ?? null);
   let hasPendingUpdate = $derived(
     Boolean(
       updateState &&
@@ -213,10 +215,11 @@
   );
   let importWarnings = $derived(importPreview?.warnings ?? []);
 
+  /** 저장이 받아들여졌는지를 돌려준다(나눔 단추가 실패 때 원래 선택으로 되돌리는 데 쓴다). */
   function setSetting(path, value) {
-    if (readonly) return;
+    if (readonly) return Promise.resolve(false);
     actionError = '';
-    void safeCall(client, `general.updateSetting:${path}`, () => client.updateSetting(path, value), {
+    return safeCall(client, `general.updateSetting:${path}`, () => client.updateSetting(path, value), {
       fallbackMessage: t('error.store.saveFailed'),
       onError: (_err, msg) => {
         actionError = msg;
@@ -224,8 +227,16 @@
     }).then((r) => {
       if (r.ok && r.value && r.value.ok === false) {
         actionError = r.value.error || t('error.store.saveFailed');
+        return false;
       }
+      return r.ok;
     });
+  }
+
+  function setDesktopShortcut(enabled) {
+    if (!state) return;
+    state = { ...state, desktopShortcut: enabled };
+    fireAndLog(client, 'general.desktopShortcut', () => client.run('desktopShortcut.set', enabled ? 1 : 0));
   }
 
   async function handleResetAll() {
@@ -615,6 +626,15 @@
             onCheckedChange={(v) => setSetting('general.autostart', v)}
           />
         </Row>
+        {#if desktopShortcut != null}
+          <Row label={t('general.startup.desktopShortcut')} sub={t('general.startup.desktopShortcutSub')}>
+            <Switch
+              checked={desktopShortcut}
+              label={t('general.startup.desktopShortcut')}
+              onCheckedChange={setDesktopShortcut}
+            />
+          </Row>
+        {/if}
       </Group>
     </section>
 
@@ -757,7 +777,7 @@
             settingId="update.storeManaged"
             label={t('updateUi.versionLabel')}
             subLead={t('update.storeManaged')}
-            subCode={`v${state?.version ?? '1.8.6'}`}
+            subCode={`v${state?.version ?? '1.8.10'}`}
             stackOnNarrow={true}
           />
         {:else}
@@ -777,9 +797,9 @@
             settingId="update.check"
             label={t('updateUi.versionLabel')}
             subLead={hasPendingUpdate
-              ? t('update.available', { v: updateState?.nextVersion || state?.version || '1.8.6' })
+              ? t('update.available', { v: updateState?.nextVersion || state?.version || '1.8.10' })
               : (checkNotice || t('updateUi.checkSub'))}
-            subCode={`v${state?.version ?? '1.8.6'}`}
+            subCode={`v${state?.version ?? '1.8.10'}`}
             stackOnNarrow={true}
           >
             <div class="ink-upd-actions">

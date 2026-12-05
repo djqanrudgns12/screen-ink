@@ -264,6 +264,7 @@ impl<R: Runtime> TauriClipboard<R> {
 
 impl<R: Runtime> Clipboard for TauriClipboard<R> {
     fn set_image(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
+        ink_app::lock_guard::assert_no_ink_lock("TauriClipboard::set_image");
         let png = encode_png(w, h, bgra).ok();
         #[cfg(windows)]
         {
@@ -281,6 +282,7 @@ impl<R: Runtime> Clipboard for TauriClipboard<R> {
     }
 
     fn set_image_preserving_alpha(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
+        ink_app::lock_guard::assert_no_ink_lock("TauriClipboard::set_image_preserving_alpha");
         let png = encode_png_with(w, h, bgra, png::Compression::Fast, true).ok();
         #[cfg(windows)]
         {
@@ -298,6 +300,7 @@ impl<R: Runtime> Clipboard for TauriClipboard<R> {
     }
 
     fn set_text(&mut self, text: &str) -> Result<(), String> {
+        ink_app::lock_guard::assert_no_ink_lock("TauriClipboard::set_text");
         #[cfg(windows)]
         {
             ink_platform_windows::clipboard::set_text(self.owner(), text)
@@ -413,7 +416,11 @@ fn write_unique_checked(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> Resu
         let path = dir.join(name);
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut f) => {
-                std::io::Write::write_all(&mut f, bytes).map_err(SaveError::WriteFailed)?;
+                if let Err(e) = std::io::Write::write_all(&mut f, bytes) {
+                    drop(f);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(SaveError::WriteFailed(e));
+                }
                 return Ok(path);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -667,26 +674,154 @@ impl Clock for SystemClock {
 }
 
 /// (마지막 번호, 번호 → (폭, 높이, BGRA))
-type Thumbs = (u64, HashMap<u64, (u32, u32, Vec<u8>)>);
+type Thumbs = (u64, HashMap<u64, (u32, u32, Arc<Vec<u8>>)>);
 
-/// 결과 섬 썸네일(`ink://thumb/<id>`) — 마지막 몇 개만.
+#[derive(Default)]
+struct ThumbStoreInner {
+    thumbs: Thumbs,
+}
+
+/// 결과 섬 썸네일(`ink://thumb/<id>`) 독립 저장소(최근 캡처 썸네일은 `ink_app::RecentThumbStore`가 맡는다).
+/// `Ink::lock()` 밖에서 썸네일 축소·BMP 인코딩을 지연 수행해 전역 잠금 보유를 없앤다.
 #[derive(Default, Clone)]
-pub struct ThumbStore(Arc<Mutex<Thumbs>>);
+pub struct ThumbStore(Arc<Mutex<ThumbStoreInner>>);
 
 impl ThumbStore {
     pub fn put(&self, w: u32, h: u32, bgra: Vec<u8>) -> u64 {
         let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        g.0 += 1;
-        let id = g.0;
-        g.1.retain(|k, _| *k + 4 > id);
-        g.1.insert(id, (w, h, bgra));
+        g.thumbs.0 += 1;
+        let id = g.thumbs.0;
+        g.thumbs.1.retain(|k, _| *k + 4 > id);
+        g.thumbs.1.insert(id, (w, h, Arc::new(bgra)));
         id
     }
 
     pub fn bmp(&self, id: u64) -> Option<Vec<u8>> {
-        let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        g.1.get(&id).map(|(w, h, px)| ink_domain::bmp::encode(*w, *h, px))
+        let (w, h, px) = {
+            let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let (w, h, px) = g.thumbs.1.get(&id)?;
+            (*w, *h, Arc::clone(px))
+        };
+        Some(ink_domain::bmp::encode(w, h, &px))
     }
+}
+
+#[derive(Default)]
+struct RectRenders {
+    active: bool,
+    next: Option<ink_app::capture::RectRenderJob>,
+}
+
+/// 새 캡처는 대기 요청 하나를 교체한다. 앞 결과까지 반영한 뒤 다음 큰 버퍼를 만든다.
+pub(crate) fn render_rect<R: Runtime>(app: &AppHandle<R>, job: ink_app::capture::RectRenderJob) {
+    if app.try_state::<Mutex<RectRenders>>().is_none() {
+        app.manage(Mutex::new(RectRenders::default()));
+    }
+    let queue = app.state::<Mutex<RectRenders>>();
+    {
+        let mut queue = queue.lock().unwrap_or_else(|e| e.into_inner());
+        queue.next = Some(job);
+        if queue.active {
+            return;
+        }
+        queue.active = true;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let job = {
+                let queue = app.state::<Mutex<RectRenders>>();
+                let mut queue = queue.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(job) = queue.next.take() else {
+                    queue.active = false;
+                    return;
+                };
+                job
+            };
+            let request_id = job.request_id;
+            match tauri::async_runtime::spawn_blocking(move || job.render()).await {
+                Ok(commit) => match apply_rect_render(&app, commit).await {
+                    Ok(()) => continue,
+                    Err(e) => log::error!("영역 렌더 결과 전달 실패: {e}"),
+                },
+                Err(e) => log::error!("영역 렌더 실패: {e}"),
+            }
+            let fail = Box::new(move |service: &mut ink_app::InkService| {
+                service.fail_rect_render(request_id)
+            });
+            if let Err(e) = apply_rect_render(&app, fail).await {
+                log::error!("영역 렌더 실패 알림 전달 실패: {e}");
+            }
+        }
+    });
+}
+
+async fn apply_rect_render<R: Runtime>(
+    app: &AppHandle<R>,
+    commit: ink_app::capture::RectRenderCommit,
+) -> Result<(), String> {
+    crate::export::on_main_thread(app, move |h| {
+        if let Some(ink) = h.try_state::<crate::Ink>() {
+            commit_capture(|| commit(&mut ink.lock()));
+        }
+    })
+    .await
+}
+
+type DisplayAction = Box<dyn FnOnce()>;
+
+thread_local! {
+    static CAPTURE_DISPLAY: std::cell::RefCell<Option<Vec<DisplayAction>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// 메인 루프에서 상태 반영이 끝나고 서비스 가드가 풀린 뒤 표시 이벤트를 순서대로 보낸다.
+pub(crate) fn commit_capture(commit: impl FnOnce()) {
+    struct Restore(Option<Vec<DisplayAction>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CAPTURE_DISPLAY.with(|slot| slot.replace(self.0.take()));
+        }
+    }
+    let restore = Restore(CAPTURE_DISPLAY.with(|slot| slot.replace(Some(Vec::new()))));
+    commit();
+    let actions = CAPTURE_DISPLAY.with(|slot| slot.take().unwrap_or_default());
+    drop(restore);
+    for action in actions {
+        action();
+    }
+}
+
+pub(crate) fn display_capture<C: Clone + 'static, T: Clone + 'static>(
+    context: &C,
+    payload: &T,
+    show: impl FnOnce(&C, &T) + 'static,
+) {
+    if CAPTURE_DISPLAY.with_borrow(Option::is_none) {
+        show(context, payload);
+    } else {
+        let context = context.clone();
+        let payload = payload.clone();
+        CAPTURE_DISPLAY.with_borrow_mut(|slot| {
+            slot.as_mut()
+                .unwrap()
+                .push(Box::new(move || show(&context, &payload)));
+        });
+    }
+}
+
+#[test]
+fn 영역_결과_표시는_잠금을_놓은_뒤_예약한_순서로_실행한다() {
+    let state = Arc::new(Mutex::new(Vec::new()));
+    commit_capture(|| {
+        let guard = state.lock().unwrap();
+        for n in [1, 2] {
+            display_capture(&state, &n, |state, n| {
+                state.try_lock().expect("표시 중 서비스 접근").push(*n);
+            });
+        }
+        assert!(guard.is_empty());
+    });
+    assert_eq!(*state.lock().unwrap(), [1, 2]);
 }
 
 enum ClipboardTask {
@@ -734,7 +869,7 @@ impl ClipboardWorker {
                         let h = worker_app.clone();
                         let _ = worker_app.run_on_main_thread(move || {
                             if let Some(ink) = h.try_state::<crate::Ink>() {
-                                complete(&mut ink.lock(), result);
+                                commit_capture(|| complete(&mut ink.lock(), result));
                             }
                         });
                         continue;
@@ -1161,4 +1296,5 @@ mod tests {
         assert_eq!(stats.image_count, 4);
         let _ = std::fs::remove_dir_all(&base);
     }
+
 }

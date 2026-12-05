@@ -54,6 +54,8 @@ pub struct ProbeScene {
     pub permissions: Option<(bool, bool)>,
     /// 키보드·표준 기능 키 환경(None이면 기본값)
     pub keyboard: Option<KeyboardEnv>,
+    /// 이 PC 사정 읽기 횟수(실행 중 앱·설정 파일 키·권한·키보드). 잠금 안에서 OS를 부르지 않는지 시험한다.
+    pub env_reads: usize,
 }
 
 #[derive(Clone, Default)]
@@ -61,11 +63,15 @@ pub struct FakeProbe(pub Arc<Mutex<ProbeScene>>);
 
 impl SystemProbe for FakeProbe {
     fn running_apps(&self) -> Vec<String> {
-        self.0.lock().unwrap().running.clone()
+        let mut scene = self.0.lock().unwrap();
+        scene.env_reads += 1;
+        scene.running.clone()
     }
 
     fn live_bindings(&self) -> Option<Vec<LiveBinding>> {
-        self.0.lock().unwrap().live.clone()
+        let mut scene = self.0.lock().unwrap();
+        scene.env_reads += 1;
+        scene.live.clone()
     }
 
     fn secure_desktop(&self) -> bool {
@@ -77,11 +83,15 @@ impl SystemProbe for FakeProbe {
     }
 
     fn permissions(&self) -> Option<(bool, bool)> {
-        self.0.lock().unwrap().permissions
+        let mut scene = self.0.lock().unwrap();
+        scene.env_reads += 1;
+        scene.permissions
     }
 
     fn keyboard_env(&self) -> KeyboardEnv {
-        self.0.lock().unwrap().keyboard.clone().unwrap_or_default()
+        let mut scene = self.0.lock().unwrap();
+        scene.env_reads += 1;
+        scene.keyboard.clone().unwrap_or_default()
     }
 }
 
@@ -256,6 +266,7 @@ impl MonitorProbe for FakeScreen {
 
 #[derive(Debug, Default)]
 pub struct OverlayLog {
+    pub last_thumbnail: Option<(u32, u32, Vec<u8>)>,
     pub prepared: usize,
     /// 지금 보이는 세션과 쥔 이미지 수
     pub showing: Option<(u64, usize)>,
@@ -278,6 +289,8 @@ pub struct OverlayLog {
     pub keep_warm_log: Vec<bool>,
     /// 모니터별 가상 창 핸들
     pub overlay_handles: BTreeMap<u32, isize>,
+    /// 최근 캡처 썸네일 저장소 등록 현황(`id -> (w, h)`)
+    pub recent_thumbnails: BTreeMap<u64, (u32, u32)>,
 }
 
 #[derive(Clone, Default)]
@@ -309,8 +322,21 @@ impl OverlayHost for FakeOverlay {
         }
     }
 
-    fn thumbnail(&mut self, w: u32, h: u32, _bgra: Vec<u8>) -> Option<String> {
+    fn thumbnail(&mut self, w: u32, h: u32, bgra: Vec<u8>) -> Option<String> {
+        self.0.lock().unwrap().last_thumbnail = Some((w, h, bgra));
         Some(format!("fake://thumb/{w}x{h}"))
+    }
+
+    fn put_recent_thumbnail(&mut self, id: u64, w: u32, h: u32, _bgra: std::sync::Arc<Vec<u8>>) {
+        self.0.lock().unwrap().recent_thumbnails.insert(id, (w, h));
+    }
+
+    fn retain_recent_thumbnails(&mut self, ids: &[u64]) {
+        self.0
+            .lock()
+            .unwrap()
+            .recent_thumbnails
+            .retain(|id, _| ids.contains(id));
     }
 
     fn request_commit(&mut self, request: &ink_app::capture::CommitRequest) -> bool {
@@ -362,6 +388,9 @@ pub struct Disk {
     pub load_outcome: Option<ink_app::LoadOutcome>,
     pub load_notice: Option<String>,
     pub has_legacy_artifact: bool,
+    pub write_delay: std::time::Duration,
+    pub fail_on_write_index: Option<usize>,
+    pub write_attempts: usize,
 }
 
 #[derive(Clone, Default)]
@@ -386,8 +415,14 @@ impl SettingsStore for MemoryStore {
     }
 
     fn save_section(&mut self, name: &str, data: &Value) -> Result<(), StoreError> {
+        let delay = self.0.lock().unwrap().write_delay;
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
         let mut d = self.0.lock().unwrap();
-        if d.fail_writes || d.read_only {
+        d.write_attempts += 1;
+        let attempt = d.write_attempts;
+        if d.fail_writes || d.read_only || d.fail_on_write_index == Some(attempt) {
             return Err(StoreError::Io("disk full".into()));
         }
         let mut file = d.file.clone().unwrap_or_else(|| serde_json::json!({ "schemaVersion": 3, "sections": {} }));
@@ -405,6 +440,7 @@ impl SettingsStore for MemoryStore {
 
 #[derive(Debug, Default)]
 pub struct Inbox {
+    pub rect_renderer: Option<std::sync::mpsc::Sender<ink_app::capture::RectRenderJob>>,
     pub islands: Vec<IslandEvent>,
     pub states: usize,
     /// `screen-ink://capture`로 보낸 고르기 상태
@@ -470,6 +506,16 @@ impl Notifier for RecordingNotifier {
 
     fn play_shutter_sound(&self) {
         self.0.lock().unwrap().shutter_sounds += 1;
+    }
+
+    fn spawn_rect_render(
+        &self,
+        job: ink_app::capture::RectRenderJob,
+    ) -> Result<(), ink_app::capture::RectRenderJob> {
+        match &self.0.lock().unwrap().rect_renderer {
+            Some(sender) => sender.send(job).map_err(|e| e.0),
+            None => Err(job),
+        }
     }
 
     fn spawn_image_save(&self, ticket: ink_app::ImageSaveTicket) -> bool {
@@ -868,6 +914,14 @@ impl OverlayHost for TracedOverlay {
         self.0.thumbnail(w, h, bgra)
     }
 
+    fn put_recent_thumbnail(&mut self, id: u64, w: u32, h: u32, bgra: std::sync::Arc<Vec<u8>>) {
+        self.0.put_recent_thumbnail(id, w, h, bgra);
+    }
+
+    fn retain_recent_thumbnails(&mut self, ids: &[u64]) {
+        self.0.retain_recent_thumbnails(ids);
+    }
+
     fn show_draw(&mut self, session: &DrawSession, frame: Option<Frame>) -> Result<Option<String>, String> {
         self.1.push("overlay.show_draw");
         self.0.show_draw(session, frame)
@@ -1018,10 +1072,14 @@ impl FakeWorld {
     }
 
     pub fn ports(&self) -> Ports {
+        self.ports_with_store(Box::new(self.store.clone()))
+    }
+
+    pub fn ports_with_store(&self, store: Box<dyn SettingsStore>) -> Ports {
         Ports {
             hotkeys: Box::new(self.hotkeys.clone()),
             probe: Box::new(self.probe.clone()),
-            store: Box::new(self.store.clone()),
+            store,
             notifier: Box::new(self.notifier.clone()),
             screen: Box::new(TracedScreen(self.screen.clone(), self.timeline.clone())),
             windows: Box::new(self.screen.clone()),
@@ -1104,6 +1162,8 @@ pub struct RecBook {
     pub mic: bool,
     pub mic_access: ink_app::MicAccess,
     pub mic_requests: usize,
+    /// `mic_access` 읽기 횟수(실기기에서는 OS 권한 서비스를 거치는 호출)
+    pub mic_reads: usize,
     pub mic_active_override: Option<bool>,
     pub audio_inputs: Vec<(String, String)>,
     pub window_rect: Option<Option<PhysRect>>,
@@ -1133,6 +1193,7 @@ impl Default for RecBook {
             mic: false,
             mic_access: ink_app::MicAccess::Granted,
             mic_requests: 0,
+            mic_reads: 0,
             mic_active_override: None,
             audio_inputs: Vec::new(),
             window_rect: None,
@@ -1209,7 +1270,9 @@ impl ink_app::Recorder for FakeRecorder {
     }
 
     fn mic_access(&self) -> ink_app::MicAccess {
-        self.0.lock().unwrap().mic_access
+        let mut book = self.0.lock().unwrap();
+        book.mic_reads += 1;
+        book.mic_access
     }
 
     fn request_mic_access(&mut self) {

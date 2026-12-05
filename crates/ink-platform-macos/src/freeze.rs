@@ -257,14 +257,19 @@ pub fn hide_all() {
     if MainThreadMarker::new().is_none() {
         return;
     }
-    PANELS.with_borrow_mut(|panels| {
-        for p in panels.values_mut() {
-            p.window.orderOut(None);
-            p.window.setSharingType(NSWindowSharingType::None);
-            let (w, h) = p.layers.size;
-            p.layers.set_image(w, h, None);
-        }
+    let panels: Vec<_> = PANELS.with_borrow(|panels| {
+        panels
+            .values()
+            .map(|p| (p.window.clone(), p.layers.image.clone()))
+            .collect()
     });
+    // 창을 숨기는 동안 AppKit에서 콜백이 들어와도 패널 목록을 빌리고 있지 않다.
+    for (window, image) in panels {
+        window.orderOut(None);
+        window.setSharingType(NSWindowSharingType::None);
+        // SAFETY: None은 층에 붙은 내용을 비운다.
+        quiet(|| unsafe { image.setContents(None) });
+    }
 }
 
 /// 배치에 맞춰 창을 미리 만들어 숨겨 두고(첫 진입이 창 만들기를 기다리지 않게), 없어진 모니터의 창은 닫는다.

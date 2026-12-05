@@ -72,14 +72,14 @@
   let confirmCloseAllOpen = $state(false);
 
   let nowMs = $state(typeof performance !== 'undefined' ? performance.now() : Date.now());
-  let snap = $state(createTimerSnapshot({
+  let snap = $state.raw(createTimerSnapshot({
     face: initialQueryFace ?? 'aperture',
     defaultDurationSec: 300,
   }));
-  let prefs = $state(fromRustSettings(null));
+  let prefs = $state.raw(fromRustSettings(null));
 
   let flipQueue = createFlipQueue(['0', '5', '0', '0']);
-  let flipSlots = $state(flipQueue.snapshot());
+  let flipSlots = $state.raw(flipQueue.snapshot());
 
   let modeTracker = createWindowModeTracker();
   let tauriWindow = null;
