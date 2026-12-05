@@ -308,6 +308,21 @@ export function clampPredicted(p, sample, width, height) {
 }
 
 /**
+ * 모니터 논리 px로 외삽한 자리를 현재 HUD 웹뷰의 CSS px로 옮긴다.
+ * @param {{x: number, y: number}} predicted
+ * @param {{x: number, y: number}} sample
+ * @param {number} width HUD 너비(CSS px)
+ * @param {number} height HUD 높이(CSS px)
+ * @param {number | undefined} monitorScale
+ * @param {number} dpr
+ */
+export function projectHudCursor(predicted, sample, width, height, monitorScale, dpr) {
+  const ratio = (monitorScale ?? dpr) / dpr;
+  const p = clampPredicted(predicted, sample, width / ratio, height / ratio);
+  return { x: snapToDevicePixel(p.x * ratio, dpr), y: snapToDevicePixel(p.y * ratio, dpr) };
+}
+
+/**
  * 위치 지도 사각형이 같은지(값 비교).
  * @param {{x: number, y: number, w: number, h: number} | null | undefined} a
  * @param {{x: number, y: number, w: number, h: number} | null | undefined} b

@@ -117,6 +117,7 @@ mod tests {
             scale: 2.0,
             scale_label: "×2.0".into(),
             viewport: NormRect { x: 0.1, y: 0.2, w: 0.5, h: 0.5 },
+            monitor_scale: 1.0,
             cursor_css: Some(LogicalPoint { x: 100.0, y: 200.0 }),
             cursor_style: "brackets".into(),
             show_minimap: true,
