@@ -402,6 +402,10 @@ pub async fn run<R: Runtime>(
                 open_settings(&handle);
             });
         }
+        // MSIX판 바탕화면 바로가기 스위치(id 1 = 만들기, 0 = 지우기). 셸 호출은 작업 스레드에서 한다.
+        "desktopShortcut.set" => crate::desktop_shortcut::set(&app, id.unwrap_or(0) != 0),
+        // 기존 사용자 자동 생성 안내의 [지우기].
+        "desktopShortcut.remove" => crate::desktop_shortcut::set(&app, false),
         "wizard.relaunchForPerm" => {
             let step = id.unwrap_or(5).min(5) as u8;
             let handle = app.clone();

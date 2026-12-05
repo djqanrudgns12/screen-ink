@@ -524,8 +524,8 @@ test('이동형 업데이트 팝업: 상태 조회 · 설치 진행 이벤트 ·
   assert.equal(initial.revision, 1);
   assert.equal(initial.actionKind, 'install');
   assert.ok(initial.offerId);
-  assert.equal(initial.currentVersion, '1.8.7');
-  assert.equal(initial.nextVersion, '1.8.7');
+  assert.equal(initial.currentVersion, '1.8.10');
+  assert.equal(initial.nextVersion, '1.8.10');
   assert.equal(initial.notes.highlights.length, 2);
 
   const checkFinished = [];

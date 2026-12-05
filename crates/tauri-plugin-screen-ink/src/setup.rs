@@ -768,6 +768,8 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     app.manage(Ink(Mutex::new(service)));
     // 시작 때 건너뛴 마이크 권한을 채운다(반영은 이벤트 루프가 돌기 시작한 뒤).
     env_probe.request(ink_app::EnvRefresh::Full);
+    // MSIX판 바탕화면 바로가기: 첫 실행이면 만들고, 있는지 상태에 싣는다(작업 스레드).
+    crate::desktop_shortcut::sync_on_startup(app);
 
     // 창·트레이는 플러그인 초기화가 끝난 뒤 이벤트 루프에서 만든다. 플러그인 setup은 플러그인 목록
     // 잠금을 쥔 채 돌고, 창을 만들면 창 생성 훅이 같은 잠금을 잡아 교착된다. 다른 스레드에서
@@ -798,7 +800,7 @@ fn is_autostart_launch() -> bool {
     }
 }
 
-fn presentation_probe() -> std::sync::Arc<dyn ink_app::ports::PresentationProbe> {
+pub(crate) fn presentation_probe() -> std::sync::Arc<dyn ink_app::ports::PresentationProbe> {
     #[cfg(windows)]
     {
         std::sync::Arc::new(ink_platform_windows::package::WindowsPresentationProbe)

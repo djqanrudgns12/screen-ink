@@ -43,6 +43,8 @@
   "general.startup.autostartSub": "로그인 시 트레이에 조용히 실행",
   "general.startup.autostartSub~mac": "메뉴 막대에 조용히",
   "general.startup.autostartSub~win": "작업 표시줄에 조용히",
+  "general.startup.desktopShortcut": "바탕화면 바로가기",
+  "general.startup.desktopShortcutSub": "바탕화면에 슉쇽 아이콘을 둡니다",
   "general.startup.firstRun": "첫 실행 안내",
   "general.pin.title": "클립보드 붙이기",
   "general.pin.desc": "텍스트·캡처·색상을 화면에 붙일 노트 디자인 선택",

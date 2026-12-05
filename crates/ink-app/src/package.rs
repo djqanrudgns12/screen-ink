@@ -5,6 +5,7 @@
 
 use crate::ports::{AutostartControl, NoopAutostart, NoopUpdater, PackageRuntime, ReadyUpdate, StoreAck, StoreError, UnpackagedRuntime, Updater};
 use crate::service::InkService;
+use crate::state::{IslandEvent, IslandKind};
 use ink_domain::package::{AutostartNotice, InstallChannel};
 use serde_json::Value;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -58,6 +59,10 @@ pub(crate) struct PackageState {
     pub(crate) autostart_seq: Arc<AtomicU64>,
     pub(crate) updater: Box<dyn Updater>,
     pub(crate) autostart_notice: Option<AutostartNotice>,
+    /// MSIX판 바탕화면 바로가기 유무(작업 스레드가 확인해 알려 준 값). 다루지 않는 판이면 `None`.
+    pub(crate) desktop_shortcut: Option<bool>,
+    /// 새 설치 마법사 첫 장에서 바로가기를 제안 중인지(기본 켜짐, 사용자가 '다음'을 누를 때 적용).
+    pub(crate) desktop_shortcut_offer: bool,
 }
 
 impl Default for PackageState {
@@ -69,6 +74,8 @@ impl Default for PackageState {
             autostart_seq: Arc::new(AtomicU64::new(0)),
             updater: Box::new(NoopUpdater),
             autostart_notice: None,
+            desktop_shortcut: None,
+            desktop_shortcut_offer: false,
         }
     }
 }
@@ -224,6 +231,48 @@ impl InkService {
         let next = notice.filter(|n| n.guidance_ko.is_some());
         if self.pkg.autostart_notice != next {
             self.pkg.autostart_notice = next;
+            self.emit_state();
+        }
+    }
+
+    /// 바탕화면 바로가기 유무를 기록하고 바뀌면 UI로 알린다. 패키지가 아니면 늘 `None`으로 둔다.
+    /// 바로가기를 실제로 만들고 지우는 일은 셸을 거쳐 느릴 수 있어 플러그인 작업 스레드가 잠금 밖에서 한다.
+    pub fn set_desktop_shortcut(&mut self, present: Option<bool>) {
+        let next = present.filter(|_| self.is_packaged());
+        if self.pkg.desktop_shortcut != next {
+            self.pkg.desktop_shortcut = next;
+            self.emit_state();
+        }
+    }
+
+    /// 새 설치 마법사 첫 장 제안이 아직 적용되지 않았는지(마법사 창이 그냥 닫힐 때 기본값을 적용할지 정한다).
+    pub fn desktop_shortcut_offer(&self) -> bool {
+        self.pkg.desktop_shortcut_offer
+    }
+
+    /// 기존 사용자에게 바로가기를 자동으로 만든 뒤 한 번 알린다(무엇을 했는지와 끄는 곳, 바로 지우는 단추).
+    pub fn notify_desktop_shortcut_created(&self) {
+        if !self.is_packaged() {
+            return;
+        }
+        let event = IslandEvent::new(IslandKind::Info, self.t("island.desktopShortcut.created"))
+            .detail(self.t("island.desktopShortcut.detail"))
+            .button(&self.t("island.desktopShortcut.remove"), "desktopShortcut.remove", None)
+            .duration_ms(12_000);
+        self.island(event);
+    }
+
+    /// 작업 스레드가 바로가기를 다룬 결과를 반영한다. `force_emit`이면 값이 같아도 다시 알린다 —
+    /// 화면이 스위치를 먼저 바꿔 두었는데 만들기가 막힌 경우(폴더 접근 제어 등) 실제 값으로 되돌리게 한다.
+    /// `offer`가 `None`이면 첫 장 제안 상태를 그대로 둔다(다시 확인만 한 경우).
+    pub fn report_desktop_shortcut(&mut self, present: Option<bool>, offer: Option<bool>, force_emit: bool) {
+        let packaged = self.is_packaged();
+        let next = present.filter(|_| packaged);
+        let next_offer = offer.unwrap_or(self.pkg.desktop_shortcut_offer) && packaged;
+        let changed = self.pkg.desktop_shortcut != next || self.pkg.desktop_shortcut_offer != next_offer;
+        self.pkg.desktop_shortcut = next;
+        self.pkg.desktop_shortcut_offer = next_offer;
+        if changed || force_emit {
             self.emit_state();
         }
     }
@@ -459,6 +508,45 @@ mod tests {
         // 업데이터 포트 연결 확인
         svc.set_updater(Box::new(StubUpdater));
         assert_eq!(svc.check_update(), Ok(Some(ReadyUpdate { version: "0.2.0.0".into(), channel: "store" })));
+    }
+
+    #[test]
+    fn 바탕화면_바로가기_상태는_패키지일_때만_싣고_바뀔_때만_알린다() {
+        let (mut svc, notifier) = make_service(false);
+        svc.set_desktop_shortcut(Some(true));
+        assert_eq!(svc.state().desktop_shortcut, None, "비패키지는 바로가기를 다루지 않는다");
+
+        svc.set_package_runtime(Box::new(StubMsixRuntime));
+        let before = *notifier.0.lock().unwrap();
+        svc.set_desktop_shortcut(Some(true));
+        assert_eq!(svc.state().desktop_shortcut, Some(true));
+        let after = *notifier.0.lock().unwrap();
+        assert!(after > before);
+
+        svc.set_desktop_shortcut(Some(true));
+        assert_eq!(*notifier.0.lock().unwrap(), after, "같은 값이면 다시 알리지 않는다");
+
+        svc.set_desktop_shortcut(Some(false));
+        assert_eq!(svc.state().desktop_shortcut, Some(false));
+        let json = serde_json::to_value(svc.state()).unwrap();
+        assert_eq!(json["desktopShortcut"], Value::Bool(false));
+        assert!(json.get("desktopShortcutOffer").is_none(), "제안 중이 아니면 싣지 않는다");
+
+        svc.report_desktop_shortcut(Some(false), Some(true), false);
+        assert_eq!(serde_json::to_value(svc.state()).unwrap()["desktopShortcutOffer"], Value::Bool(true));
+        let before = *notifier.0.lock().unwrap();
+        svc.report_desktop_shortcut(Some(false), None, true);
+        assert_eq!(serde_json::to_value(svc.state()).unwrap()["desktopShortcutOffer"], Value::Bool(true), "None은 제안 상태를 그대로 둔다");
+        assert!(*notifier.0.lock().unwrap() > before, "만들기가 막혀 값이 같아도 화면을 실제 값으로 되돌린다");
+    }
+
+    #[test]
+    fn 비패키지는_바로가기_제안을_싣지_않는다() {
+        let (mut svc, _notifier) = make_service(false);
+        svc.report_desktop_shortcut(Some(true), Some(true), true);
+        let json = serde_json::to_value(svc.state()).unwrap();
+        assert!(json.get("desktopShortcut").is_none());
+        assert!(json.get("desktopShortcutOffer").is_none());
     }
 
     #[test]

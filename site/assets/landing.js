@@ -1,5 +1,5 @@
 /* 슉쇽(ShookShok) 랜딩 — 바깥 라이브러리 없이 스크롤 장면·체험판을 그린다.
- * 바깥 요청은 GitHub 최신 릴리스 조회 한 번뿐(쿠키 없음, 실패하면 릴리스 페이지 링크 그대로). */
+ * 바깥 요청은 GitHub 릴리스 조회 한 번뿐(release-links.js — 쿠키 없음, 30분 저장, 실패하면 릴리스 페이지 링크 그대로). */
 (() => {
   'use strict';
 
@@ -41,28 +41,64 @@
   setOS(detectedMac ? 'mac' : 'win');
   $$('[data-os-set]').forEach((el) => el.addEventListener('click', () => setOS(el.dataset.osSet)));
 
-  /* ── 최신 릴리스: 직접 받기 링크와 버전 ─────────── */
-  (async () => {
-    const KEY = 'shookshok-release';
-    let rel = null;
-    try { rel = JSON.parse(sessionStorage.getItem(KEY) || 'null'); } catch (e) { rel = null; }
-    if (!rel) {
+  /* ── 휴대폰·태블릿: 이 링크를 PC로 보내기(공유 시트, 없으면 복사) ── */
+  const SHARE_URL = ($('link[rel="canonical"]') || {}).href || `${location.origin}/`;
+  $$('[data-share-link]').forEach((btn) => btn.addEventListener('click', async () => {
+    const label = $('[data-share-label]', btn);
+    const say = (text) => { if (label) label.textContent = text; };
+    if (navigator.share) {
       try {
-        const res = await fetch('https://api.github.com/repos/djqanrudgns12/screen-ink/releases/latest', { headers: { Accept: 'application/vnd.github+json' } });
-        if (!res.ok) return;
-        const j = await res.json();
-        rel = { tag: j.tag_name, date: j.published_at, assets: (j.assets || []).map((a) => [a.name, a.browser_download_url]) };
-        try { sessionStorage.setItem(KEY, JSON.stringify(rel)); } catch (e) { /* 저장 안 돼도 그만 */ }
-      } catch (e) { return; }
+        await navigator.share({ title: '슉쇽 ShookShok', text: '수업·발표 화면 도구 슉쇽 — PC에서 열어 설치하세요.', url: SHARE_URL });
+        return;
+      } catch (e) {
+        if (e && e.name === 'AbortError') return; // 사용자가 닫음
+      }
     }
-    const pick = (re) => (rel.assets.find(([n]) => re.test(n)) || [])[1];
-    const urls = { mac: pick(/_aarch64\.dmg$/), exe: pick(/_x64-setup\.exe$/), zip: pick(/_x64-portable\.zip$/) };
-    $$('[data-dl]').forEach((a) => { if (urls[a.dataset.dl]) a.href = urls[a.dataset.dl]; });
-    if (rel.tag) {
-      $$('[data-version]').forEach((el) => { el.textContent = rel.tag; });
-      const d = rel.date ? new Date(rel.date) : null;
+    try {
+      await navigator.clipboard.writeText(SHARE_URL);
+      say('링크를 복사했어요');
+    } catch (e) {
+      say(SHARE_URL.replace(/^https?:\/\//, '').replace(/\/$/, ''));
+    }
+  }));
+
+  /* ── 최신 릴리스: 채널별 직접 받기 링크·판·크기(release-links.js) ─────────── */
+  (async () => {
+    const RL = window.ShookshokReleaseLinks;
+    if (!RL) return;
+    let storage = null;
+    try { storage = window.localStorage; } catch (e) { storage = null; }
+    // 인텔 Mac은 DMG(Apple Silicon 전용)를 쓸 수 없다 — 알 수 있는 브라우저(Chromium 계열)에서만 안내한다.
+    const uaData = navigator.userAgentData;
+    const intelMac = detectedMac && uaData && uaData.getHighEntropyValues
+      ? uaData.getHighEntropyValues(['architecture']).then((v) => v.architecture === 'x86').catch(() => false)
+      : Promise.resolve(false);
+    const [{ picks }, intel] = await Promise.all([RL.load({ fetch: window.fetch.bind(window), storage }), intelMac]);
+    const LABEL = { exe: 'Windows 설치 파일', zip: 'Windows 휴대용', mac: 'macOS(Apple Silicon)' };
+    const detail = (ch) => {
+      const p = picks[ch];
+      if (!p) return '';
+      const size = RL.formatSize(p.size);
+      return `v${p.version}${size ? ` · ${size}` : ''}${ch === 'mac' && intel ? ' · 인텔 Mac 미지원' : ''}`;
+    };
+    $$('[data-dl]').forEach((a) => {
+      const ch = a.dataset.dl;
+      if (!picks[ch]) return;
+      a.href = picks[ch].url;
+      a.title = `${LABEL[ch] || ''} ${detail(ch)}`.trim();
+    });
+    $$('[data-dl-note]').forEach((el) => {
+      const text = detail(el.dataset.dlNote);
+      if (!text) return;
+      if (el.dataset.base == null) el.dataset.base = el.textContent.trim();
+      el.textContent = el.dataset.base ? `${el.dataset.base} · ${text}` : text;
+    });
+    const top = RL.newest(picks);
+    if (top) {
+      $$('[data-version]').forEach((el) => { el.textContent = `v${top.version}`; });
+      const d = top.date ? new Date(top.date) : null;
       const when = d && !isNaN(d) ? ` · ${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.` : '';
-      $$('[data-version-long]').forEach((el) => { el.textContent = `최신 ${rel.tag}${when}`; });
+      $$('[data-version-long]').forEach((el) => { el.textContent = `최신 v${top.version}${when}`; });
     }
   })();
 
