@@ -743,6 +743,22 @@ impl ThumbStore {
     }
 }
 
+/// 영역 확정 뒤 렌더가 이 시간 안에 끝나지 않으면 그 캡처를 실패로 끝낸다.
+/// 렌더 중에는 첫 복사를 지키려고 Esc·추가 확정을 받지 않으므로, 렌더가 멈추면 이것이 유일한 탈출구다.
+const RECT_RENDER_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// 막는 작업을 작업 스레드에서 돌리고 상한 안에 끝난 결과만 돌려준다(늦게 끝난 결과는 버린다).
+async fn render_within<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+    limit: std::time::Duration,
+) -> Result<T, String> {
+    match tokio::time::timeout(limit, tauri::async_runtime::spawn_blocking(work)).await {
+        Ok(Ok(done)) => Ok(done),
+        Ok(Err(e)) => Err(format!("영역 렌더 실패: {e}")),
+        Err(_) => Err(format!("영역 렌더가 {} ms 안에 끝나지 않음", limit.as_millis())),
+    }
+}
+
 #[derive(Default)]
 struct RectRenders {
     active: bool,
@@ -776,12 +792,12 @@ pub(crate) fn render_rect<R: Runtime>(app: &AppHandle<R>, job: ink_app::capture:
                 job
             };
             let request_id = job.request_id;
-            match tauri::async_runtime::spawn_blocking(move || job.render()).await {
+            match render_within(move || job.render(), RECT_RENDER_LIMIT).await {
                 Ok(commit) => match apply_rect_render(&app, commit).await {
                     Ok(()) => continue,
                     Err(e) => log::error!("영역 렌더 결과 전달 실패: {e}"),
                 },
-                Err(e) => log::error!("영역 렌더 실패: {e}"),
+                Err(e) => log::error!("{e}"),
             }
             let fail = Box::new(move |service: &mut ink_app::InkService| {
                 service.fail_rect_render(request_id)
@@ -1027,6 +1043,24 @@ impl ClipboardWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 영역_렌더가_상한_안에_끝나면_결과를_상한을_넘기면_실패를_준다() {
+        let quick = tauri::async_runtime::block_on(render_within(|| 7, std::time::Duration::from_secs(2)));
+        assert_eq!(quick, Ok(7));
+        let started = Instant::now();
+        let stuck = tauri::async_runtime::block_on(render_within(
+            || std::thread::sleep(std::time::Duration::from_millis(600)),
+            std::time::Duration::from_millis(40),
+        ));
+        assert!(stuck.unwrap_err().contains("40 ms"));
+        assert!(started.elapsed() < std::time::Duration::from_millis(500), "상한에서 바로 돌아와야 한다");
+        let panicked = tauri::async_runtime::block_on(render_within(
+            || -> u8 { panic!("렌더 실패 흉내") },
+            std::time::Duration::from_secs(2),
+        ));
+        assert!(panicked.unwrap_err().starts_with("영역 렌더 실패"));
+    }
 
     #[test]
     fn png는_rgb로_줄고_다시_읽힌다() {

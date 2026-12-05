@@ -2,3 +2,5 @@ User-agent: *
 Allow: /
 
 Sitemap: https://shookshok.link/sitemap.xml
+
+#DaumWebMasterTool:f0e840d3c503ae67c4a39a253314b6f687c80d12779b32428eb809f5c665b49b:/LuF4reHt4HNqzRw5Ko4bw==

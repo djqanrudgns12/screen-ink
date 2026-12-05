@@ -435,7 +435,9 @@ impl InkService {
         if self.secure_blocked() {
             return;
         }
-        self.end_zoom_settled();
+        if !self.prepare_zoom_for_capture() {
+            return;
+        }
         self.end_capture();
         self.end_draw_for_switch();
         let layout = self.ports.monitors.layout();
@@ -461,7 +463,9 @@ impl InkService {
             RepeatTarget::QuickScreen => self.capture_quick_screen(),
             RepeatTarget::ActiveWindow { quick_policy } => self.capture_active_window_with(fallback_handle, quick_policy),
             RepeatTarget::Window { handle, pid, quick_policy } => {
-                self.end_zoom_settled();
+                if !self.prepare_zoom_for_capture() {
+                    return;
+                }
                 self.end_capture();
                 self.end_draw_for_switch();
                 let layout = self.ports.monitors.layout();
@@ -478,7 +482,9 @@ impl InkService {
                     self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.displayChanged")));
                     return;
                 }
-                self.end_zoom_settled();
+                if !self.prepare_zoom_for_capture() {
+                    return;
+                }
                 self.end_capture();
                 self.end_draw_for_switch();
                 self.capture_shape_now(rect, current, quick_policy, source, polygon);
@@ -489,7 +495,9 @@ impl InkService {
                     self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.displayChanged")));
                     return;
                 }
-                self.end_zoom_settled();
+                if !self.prepare_zoom_for_capture() {
+                    return;
+                }
                 self.end_capture();
                 self.end_draw_for_switch();
                 if !self.scroll_needs_permission() {
