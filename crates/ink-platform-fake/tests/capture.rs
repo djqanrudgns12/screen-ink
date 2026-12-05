@@ -1921,3 +1921,46 @@ fn 스크롤_워커_단계중_패닉시_세션이_고착되지_않고_정리된�
         assert_eq!(w.screen.0.lock().unwrap().cursor, original);
     }
 }
+
+#[test]
+fn 지연_촬영_중은_활성_세션이다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+
+    assert!(!s.has_active_session_or_recording(), "유휴 상태는 활성 세션이 아니다");
+
+    // 1) 지연 촬영 시작 → 활성 세션으로 판정되고 임시 Esc가 잡힌다
+    s.on_hotkey("delay");
+    assert!(s.delay_pending().is_some());
+    assert!(esc_registered(&w));
+    assert!(
+        s.has_active_session_or_recording(),
+        "지연 촬영 카운트다운 중에는 활성 세션으로 포함되어야 한다"
+    );
+
+    // 2) 같은 키 재입력 → 중복 시작 없이 취소되고 활성 세션과 임시 Esc가 해제된다
+    s.on_hotkey("delay");
+    assert!(s.delay_pending().is_none());
+    assert!(!esc_registered(&w));
+    assert!(!s.has_active_session_or_recording());
+
+    // 3) 지연 촬영 중 다른 모드(판서·영역 캡처) 진입 시 지연을 조용히 취소해 겹치지 않는다
+    s.on_hotkey("delay");
+    assert!(s.delay_pending().is_some());
+    assert_eq!(s.on_hotkey("draw"), HotkeyOutcome::Draw);
+    assert!(s.delay_pending().is_none(), "판서 진입 시 대기 중 지연 촬영은 취소되어야 한다");
+    assert!(!esc_registered(&w));
+    assert!(s.has_active_session_or_recording());
+    s.on_hotkey("draw");
+    assert_eq!(s.mode(), Mode::Idle);
+    assert!(!s.has_active_session_or_recording());
+
+    s.on_hotkey("delay");
+    assert!(s.delay_pending().is_some());
+    assert_eq!(s.on_hotkey("region"), HotkeyOutcome::Captured);
+    assert!(s.delay_pending().is_none(), "영역 캡처 진입 시 대기 중 지연 촬영은 취소되어야 한다");
+    assert!(!esc_registered(&w));
+    assert!(s.has_active_session_or_recording());
+    s.end_capture();
+    assert!(!s.has_active_session_or_recording());
+}

@@ -3445,8 +3445,8 @@ impl InkService {
     }
 
     pub fn has_active_session_or_recording(&self) -> bool {
-        // 스크롤 캡처는 모드가 Idle인 채 커서·휠을 쥐고 있다 — 업데이트 재시작이 끼어들면 안 된다
-        self.mode != Mode::Idle || self.recording_busy() || self.cap.scroll.is_some()
+        // 스크롤 캡처·지연 촬영은 모드가 Idle인 채 커서·휠·취소 키를 쥐고 있다 — 업데이트 재시작이 끼어들면 안 된다
+        self.mode != Mode::Idle || self.recording_busy() || self.cap.scroll.is_some() || self.rec.delay.is_some()
     }
 
     /// 업데이트 적용 직전 실행 실패 시 해제했던 전역 단축키와 훅 상태를 복원한다(`B-18`).
