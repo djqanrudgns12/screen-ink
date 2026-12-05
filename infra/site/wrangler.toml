@@ -1,4 +1,4 @@
-# 공식 안내 사이트 https://shookshok.link — Cloudflare 정적 Worker(서버 코드 없음, 저장소의 site/ 폴더를 그대로 올림).
+# 공식 안내 사이트 https://shookshok.link — Cloudflare Worker. site/ 정적 파일을 그대로 올리고, worker.mjs는 www → 대표 주소 301 이동만 한다.
 # 배포: .github/workflows/site-deploy.yml(main의 site/ 변경 시 자동) 또는 `npx wrangler@4.170.0 deploy --config infra/site/wrangler.toml`.
 # 지금 올라가 있는 Worker 설정(이름·연결 도메인·compatibility_date·주소 처리)과 맞춘 값이다 — infra/site/README.md.
 name = "shookshok-site"
@@ -6,9 +6,14 @@ compatibility_date = "2026-11-01"
 # 공식 주소만 쓴다(workers.dev·미리보기 주소 끔).
 workers_dev = false
 preview_urls = false
+# www 주소를 대표 주소로 보내는 작은 코드(그 밖의 요청은 정적 파일로 넘긴다).
+main = "worker.mjs"
 
 [assets]
 directory = "../../site"
+binding = "ASSETS"
+# 모든 요청이 먼저 worker.mjs를 거쳐야 www 주소를 가려 보낼 수 있다.
+run_worker_first = true
 # /privacy → /privacy/ 처럼 폴더 주소로 맞추고, 없는 주소는 404 상태 코드와 함께 site/404.html(검색 제외)을 보여 준다.
 html_handling = "auto-trailing-slash"
 not_found_handling = "404-page"

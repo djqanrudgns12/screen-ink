@@ -1,0 +1,23 @@
+# 슉쇽 ShookShok
+
+> 단축키 하나로 화면 위 판서(Alt+1), 스마트 화면 캡처(F1), 실시간 화면 확대 1~8배(Alt+2), 화면 녹화 MP4(F3), 칠판 10종·교실 타이머를 쓰는 무료 오픈소스(MIT) 데스크톱 프로그램이다. Windows 10/11과 Apple Silicon Mac을 지원하고, 계정·광고가 없으며 캡처·판서 내용은 컴퓨터 밖으로 나가지 않는다. 초등교사 찰떡쌤과 스파크쌤이 함께 만들었고, 수업하는 선생님뿐 아니라 발표·회의하는 직장인, 강의 영상을 만드는 강사도 쓴다.
+
+ShookShok is a free, open-source (MIT) desktop tool for Windows and macOS: draw on any screen, zoom live up to 8×, capture smart screenshots, and record MP4 — each with one shortcut. Made by two elementary school teachers for classrooms, presentations and video meetings.
+
+## 안내
+- [공식 사이트](https://shookshok.link/): 기능 소개와 내려받기
+- [화면 위에 판서하기](https://shookshok.link/guides/screen-annotation/): PPT·PDF·영상 위 판서
+- [무료 화면 캡처](https://shookshok.link/guides/screen-capture/): 커서 아래 요소 자동 인식, 스크롤·지연 캡처
+- [화면 확대](https://shookshok.link/guides/screen-zoom/): 커서를 따라 1~8배 실시간 확대
+- [화면 녹화](https://shookshok.link/guides/screen-recording/): 범위·모니터 전체 MP4 녹화
+- [선생님 수업 도구](https://shookshok.link/guides/classroom/): 칠판 10종, 교실 타이머 4종
+- [발표·회의에 쓰기](https://shookshok.link/guides/presentation/): PPT 발표, 화상회의 화면 공유, 회의록 캡처
+- [Mac에서 쓰기](https://shookshok.link/guides/mac/): 설치와 권한 설정
+- [단축키 모음](https://shookshok.link/guides/shortcuts/): Windows·macOS 전체 단축키
+- [English](https://shookshok.link/en/)
+
+## 받기
+- [Microsoft Store (Windows)](https://apps.microsoft.com/detail/9p6txtxncl95)
+- [GitHub Releases (Windows .exe·.zip, macOS .dmg)](https://github.com/djqanrudgns12/screen-ink/releases)
+- [소스 코드](https://github.com/djqanrudgns12/screen-ink)
+- [개인정보 처리방침](https://shookshok.link/privacy/)
