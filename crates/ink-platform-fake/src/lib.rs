@@ -1270,6 +1270,8 @@ pub struct RecBook {
     pub panic_on_start: bool,
     /// 다음 `stop`이 패닉을 일으킨다(워커 단절 복구 시험용).
     pub panic_on_stop: bool,
+    /// 다음 `reset_preserving_temp`가 패닉을 일으킨다(교체 워커 초기화 패닉 시험용).
+    pub panic_on_reset: bool,
     /// 다음 `start`가 이 오류로 실패
     pub fail_start: Option<String>,
     /// 다음 `stop`이 이 오류로 실패(임시 파일은 남김)
@@ -1319,6 +1321,7 @@ impl Default for RecBook {
             panic_on_prepare: false,
             panic_on_start: false,
             panic_on_stop: false,
+            panic_on_reset: false,
             fail_start: None,
             fail_stop: None,
             failure: None,
@@ -1452,6 +1455,10 @@ impl ink_app::Recorder for FakeRecorder {
         let gate = self.0.lock().unwrap_or_else(|e| e.into_inner()).reset_gate.clone();
         wait_rec_gate(gate, std::time::Duration::ZERO);
         let mut b = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if b.panic_on_reset {
+            drop(b);
+            panic!("simulated recorder reset panic");
+        }
         b.active = false;
         b.failure = None;
         b.window_rect = None;

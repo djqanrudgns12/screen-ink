@@ -690,3 +690,54 @@ fn 확대회귀_버린_주석_복원은_숨김_실패시_원본을_유지한다(
     w.magnifier.0.lock().unwrap().hide_unconfirmed = false;
     assert!(s.restore_discarded_capture());
 }
+
+#[test]
+fn 숨김_실패_뒤_비동기_녹화_starting_중_f3_중지가_작동한다() {
+    use ink_domain::recording::RecPhase;
+    use std::sync::{Arc, Condvar, Mutex};
+
+    let w = world();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    w.recorder.0.lock().unwrap().start_gate = Some(gate.clone());
+    let mut s = service(&w);
+    w.install_recorder(&mut s);
+    s.set_record_async(true);
+    s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+    s.on_hotkey("record");
+    s.capture_input(CaptureInput::Down { x: 400, y: 300, button: 0 });
+    s.capture_input(CaptureInput::Up { x: 400, y: 300, button: 0 });
+    assert_eq!(s.mode(), Mode::Idle);
+    assert_eq!(s.state().recording.phase, RecPhase::Starting);
+    assert!(s.recording_active());
+
+    {
+        let mut m = w.magnifier.0.lock().unwrap();
+        m.fail_start = Some("zoom fail".into());
+        m.hide_unconfirmed = true;
+    }
+    s.on_hotkey("zoom");
+    assert_eq!(s.mode(), Mode::Idle);
+    assert_eq!(s.state().recording.phase, RecPhase::Starting);
+
+    assert_eq!(s.on_hotkey("record"), HotkeyOutcome::Captured);
+    assert_eq!(s.state().recording.phase, RecPhase::Finalizing);
+
+    {
+        let (lock, cv) = &*gate;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while (s.has_pending_record_work() || s.has_ready_record_work()) && Instant::now() < deadline {
+        s.poll_record_worker();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    s.poll_record_worker();
+
+    assert_eq!(s.state().recording.phase, RecPhase::Idle);
+    assert!(!s.recording_active());
+    let b = w.recorder.0.lock().unwrap();
+    assert!(!b.active);
+    assert_eq!(b.kept.len(), 1);
+}

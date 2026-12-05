@@ -597,6 +597,7 @@ pub struct RecordState {
     last_stats: RecStats,
     recovering_leftovers: bool,
     force_spawn_fail: bool,
+    wait_reset_before_retry: bool,
     pub(crate) scroll_worker: Option<crate::capture_extra::ScrollWorker>,
     pub(crate) phase: RecPhase,
     pub(crate) target: Option<RecTarget>,
@@ -655,6 +656,7 @@ impl Default for RecordState {
             last_stats: RecStats::default(),
             recovering_leftovers: false,
             force_spawn_fail: false,
+            wait_reset_before_retry: false,
             scroll_worker: None,
             phase: RecPhase::Idle,
             target: None,
@@ -823,6 +825,12 @@ impl InkService {
         if fail {
             self.rec.worker = None;
         }
+    }
+
+    /// 시험용: 워커 교체 재송신 직전 어댑터 초기화 완료까지 대기한다.
+    #[doc(hidden)]
+    pub fn wait_record_reset_before_retry(&mut self, wait: bool) {
+        self.rec.wait_reset_before_retry = wait;
     }
 
     /// 진행 중인 녹화 워커 작업이 있는지(시험 폴링용).
@@ -1627,9 +1635,16 @@ impl InkService {
             self.recover_disconnected_worker_with(effects, Some(&job));
             if self.rec.try_ensure_worker().is_none() || !self.rec.enqueue_adapter_reset_if_needed() {
                 failed_job = Some(job);
-            } else if let Err(returned2) = self.rec.send_job_to_worker(job) {
-                self.rec.worker = None;
-                failed_job = Some(*returned2);
+            } else {
+                if self.rec.wait_reset_before_retry {
+                    if let Some(waiter) = self.record_waiter() {
+                        let _ = waiter.wait_timeout(Duration::from_secs(3));
+                    }
+                }
+                if let Err(returned2) = self.rec.send_job_to_worker(job) {
+                    self.rec.worker = None;
+                    failed_job = Some(*returned2);
+                }
             }
         } else if let Err(returned) = self.rec.send_job_to_worker(job) {
             log::warn!("record worker channel closed on send; recovering and respawning worker");
@@ -1639,9 +1654,16 @@ impl InkService {
             self.recover_disconnected_worker_with(effects, Some(&returned));
             if self.rec.try_ensure_worker().is_none() || !self.rec.enqueue_adapter_reset_if_needed() {
                 failed_job = Some(*returned);
-            } else if let Err(returned2) = self.rec.send_job_to_worker(*returned) {
-                self.rec.worker = None;
-                failed_job = Some(*returned2);
+            } else {
+                if self.rec.wait_reset_before_retry {
+                    if let Some(waiter) = self.record_waiter() {
+                        let _ = waiter.wait_timeout(Duration::from_secs(3));
+                    }
+                }
+                if let Err(returned2) = self.rec.send_job_to_worker(*returned) {
+                    self.rec.worker = None;
+                    failed_job = Some(*returned2);
+                }
             }
         }
         let Some(job) = failed_job else {

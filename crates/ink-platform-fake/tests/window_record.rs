@@ -925,13 +925,16 @@ fn starting_중_f3_연타_버리기_종료_잠금_동시_주입() {
         let b = w.recorder.0.lock().unwrap();
         assert_eq!(b.duplicate_starts, 0, "중복 start가 발생하면 안 된다");
         assert_eq!(b.empty_handle_stops, 0, "Starting 중 빈 핸들 stop 호출이 없어야 한다");
+        assert_eq!(b.aborted, 0, "F3 중지 예약 후 discard_recording은 무시되고 파일을 삭제하면 안 된다");
+        assert_eq!(b.stopped, 1);
+        assert_eq!(b.kept.len(), 1);
         assert!(!b.active, "취소된 세션이 늦게 활성화되면 안 된다");
         drop(b);
         assert!(!s.recording_active());
         assert_eq!(s.state().recording.phase, ink_domain::recording::RecPhase::Idle);
     }
 
-    // 2) Starting 중 SystemEvent::Lock → 늦은 시작 0, 빈 핸들 0
+    // 2) Starting 중 SystemEvent::Lock → 늦은 시작 0, 빈 핸들 0, 저장 1
     {
         let w = FakeWorld::new();
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
@@ -947,13 +950,16 @@ fn starting_중_f3_연타_버리기_종료_잠금_동시_주입() {
         let b = w.recorder.0.lock().unwrap();
         assert_eq!(b.duplicate_starts, 0);
         assert_eq!(b.empty_handle_stops, 0);
+        assert_eq!(b.aborted, 0);
+        assert_eq!(b.stopped, 1);
+        assert_eq!(b.kept.len(), 1);
         assert!(!b.active);
         drop(b);
         assert!(!s.recording_active());
         assert_eq!(s.state().recording.phase, ink_domain::recording::RecPhase::Idle);
     }
 
-    // 3) Starting 중 shutdown() → 빈 핸들 0, 늦은 시작 0
+    // 3) Starting 중 shutdown() → 빈 핸들 0, 늦은 시작 0, 저장 1
     {
         let w = FakeWorld::new();
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
@@ -973,6 +979,9 @@ fn starting_중_f3_연타_버리기_종료_잠금_동시_주입() {
         let b = w.recorder.0.lock().unwrap();
         assert_eq!(b.duplicate_starts, 0);
         assert_eq!(b.empty_handle_stops, 0);
+        assert_eq!(b.aborted, 0);
+        assert_eq!(b.stopped, 1);
+        assert_eq!(b.kept.len(), 1);
         assert!(!b.active);
     }
 }
@@ -2411,4 +2420,264 @@ fn 녹화_도중_프레임이_기록된_뒤_오류가_나도_임시_파일을_�
     assert!(s2.record_waiter().unwrap().wait_timeout(Duration::from_secs(3)));
     wait_record_async_idle(&mut s2);
     assert_eq!(w2.recorder.0.lock().unwrap().aborted, 1);
+}
+
+#[test]
+fn starting_중_start_성공후_중지_종료는_저장하고_명시적_버리기만_폐기한다() {
+    use ink_domain::recording::RecPhase;
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
+
+    let release_gate = |g: &Arc<(Mutex<bool>, Condvar)>| {
+        let (lock, cv) = &**g;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    };
+
+    // (a) rec.start()가 게이트에 들어가 대기하는 동안 F3 중지 → start() 성공 직후 abort 금지, StopAndKeep 저장
+    {
+        let w = FakeWorld::new();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        w.recorder.0.lock().unwrap().start_gate = Some(gate.clone());
+        let mut s = service(&w);
+        s.set_record_async(true);
+        s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        assert_eq!(s.state().recording.phase, RecPhase::Starting);
+
+        s.on_hotkey("record");
+        assert_eq!(s.state().recording.phase, RecPhase::Finalizing);
+        release_gate(&gate);
+        wait_record_async_idle(&mut s);
+
+        let b = w.recorder.0.lock().unwrap();
+        assert_eq!(b.aborted, 0, "F3 중지는 start() 성공 후 임시 파일을 삭제하면 안 된다");
+        assert_eq!(b.stopped, 1);
+        assert_eq!(b.kept.len(), 1);
+        assert!(!b.active);
+        drop(b);
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+    }
+
+    // (b) rec.start() 내부 대기 중 shutdown_with_budget() → start() 성공 직후 abort 금지, StopAndKeep 저장
+    {
+        let w = FakeWorld::new();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        w.recorder.0.lock().unwrap().start_gate = Some(gate.clone());
+        let mut s = service(&w);
+        s.set_record_async(true);
+        s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        assert_eq!(s.state().recording.phase, RecPhase::Starting);
+
+        let gate_rel = gate.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            release_gate(&gate_rel);
+        });
+        s.shutdown_with_budget(Duration::from_secs(3));
+        t.join().unwrap();
+
+        let b = w.recorder.0.lock().unwrap();
+        assert_eq!(b.aborted, 0, "종료 중에도 start() 성공 후 임시 파일을 삭제하면 안 된다");
+        assert_eq!(b.stopped, 1);
+        assert_eq!(b.kept.len(), 1);
+        assert!(!b.active);
+        drop(b);
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+    }
+
+    // (c) rec.start() 내부 대기 중 명시적 버리기(discard_recording) → abort로 폐기
+    {
+        let w = FakeWorld::new();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        w.recorder.0.lock().unwrap().start_gate = Some(gate.clone());
+        let mut s = service(&w);
+        s.set_record_async(true);
+        s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        assert_eq!(s.state().recording.phase, RecPhase::Starting);
+
+        s.discard_recording();
+        assert_eq!(s.state().recording.phase, RecPhase::Finalizing);
+        release_gate(&gate);
+        wait_record_async_idle(&mut s);
+
+        let b = w.recorder.0.lock().unwrap();
+        assert_eq!(b.aborted, 1, "명시적 버리기만 abort로 폐기해야 한다");
+        assert_eq!(b.stopped, 0);
+        assert!(b.kept.is_empty());
+        assert!(!b.active);
+        drop(b);
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+        let last = w.last_island().unwrap();
+        assert_eq!(last.kind, IslandKind::Info);
+        assert_eq!(last.text, "녹화를 버렸어요");
+    }
+}
+
+#[test]
+fn 교체_워커_초기화_패닉후_재송신_실패시_대기_카운터가_정산되고_종료가_보류되지_않는다() {
+    use ink_domain::recording::{RecPhase, RecTarget};
+    use ink_platform_fake::FAKE_TEMP_DIR;
+    use std::time::Duration;
+
+    // (a) StopAndKeep 패닉 후 recover_leftovers(true) 재송신 시 교체 워커 ResetAdapter 패닉 → 재송신 실패 정산
+    {
+        let w = FakeWorld::new();
+        let layout = w.screen.0.lock().unwrap().layout.clone();
+        let leftover_path = format!("{FAKE_TEMP_DIR}/rec-prev-reset-panic.mp4");
+        {
+            let mut b = w.recorder.0.lock().unwrap();
+            b.temp_files.insert(leftover_path.clone(), 2048);
+            b.leftovers.push(Leftover { path: leftover_path, bytes: 2048, playable: true });
+        }
+        let mut s = service(&w);
+        s.set_record_async(true);
+        s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+        s.start_recording(RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) }, &layout);
+        wait_record_async_idle(&mut s);
+        assert_eq!(s.state().recording.phase, RecPhase::Recording);
+
+        w.recorder.0.lock().unwrap().panic_on_stop = true;
+        s.stop_recording();
+        assert!(s.record_waiter().expect("StopAndKeep 대기 핸들").wait_timeout(Duration::from_secs(3)));
+
+        {
+            let mut b = w.recorder.0.lock().unwrap();
+            b.panic_on_stop = false;
+            b.panic_on_reset = true;
+        }
+        s.wait_record_reset_before_retry(true);
+        s.recover_leftovers(true);
+
+        assert!(!s.has_pending_record_work(), "두 번째 송신 실패 후 pending_jobs가 0으로 정산되어야 한다");
+        assert!(!s.has_ready_record_work());
+        assert!(s.record_waiter().is_none());
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+        assert!(s.begin_shutdown().is_none(), "대기 작업이 남아 종료를 보류하면 안 된다");
+
+        // 보류 해제 및 초기화 정상화 뒤 새 녹화도 정상 동작해야 한다
+        s.cancel_shutdown();
+        w.recorder.0.lock().unwrap().panic_on_reset = false;
+        s.wait_record_reset_before_retry(false);
+        s.start_recording(RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) }, &layout);
+        wait_record_async_idle(&mut s);
+        assert_eq!(s.state().recording.phase, RecPhase::Recording);
+        s.stop_recording();
+        wait_record_async_idle(&mut s);
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+        assert_eq!(w.recorder.0.lock().unwrap().kept.len(), 1);
+    }
+
+    // (b) Prepare 패닉 후 start_recording 재송신 시 교체 워커 ResetAdapter 패닉 → 대기 카운터 0 정산
+    {
+        let w = FakeWorld::new();
+        let layout = w.screen.0.lock().unwrap().layout.clone();
+        let mut s = service(&w);
+        s.set_record_async(true);
+        s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+        w.recorder.0.lock().unwrap().panic_on_prepare = true;
+        s.on_hotkey("record");
+        assert!(s.record_waiter().expect("Prepare 대기 핸들").wait_timeout(Duration::from_secs(3)));
+
+        {
+            let mut b = w.recorder.0.lock().unwrap();
+            b.panic_on_prepare = false;
+            b.panic_on_reset = true;
+        }
+        s.wait_record_reset_before_retry(true);
+        s.start_recording(RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) }, &layout);
+
+        assert!(!s.has_pending_record_work(), "Prepare 후 ResetAdapter 패닉에서도 pending_jobs가 남으면 안 된다");
+        assert!(!s.has_ready_record_work());
+        assert!(s.record_waiter().is_none());
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+        assert!(s.begin_shutdown().is_none());
+    }
+}
+
+#[test]
+fn 별도_폴링_경로도_시작_완료와_즉시_실패가_겹치면_오래된_시작_안내와_프레임을_발행하지_않는다() {
+    use ink_domain::geometry::PhysRect;
+    use ink_domain::recording::{RecPhase, RecTarget};
+    use std::time::Duration;
+
+    // (a) REC_ENCODER_FAILED: spawn_record_poll 경로(poll_record_worker_effects)가 Started + 즉시 실패를 함께 확인
+    {
+        let w = FakeWorld::new();
+        let mut s = service(&w);
+        s.set_record_async(true);
+        s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+        s.start_recording(
+            RecTarget::Window { handle: 1, rect: PhysRect::new(100, 100, 640, 480) },
+            &w.screen.0.lock().unwrap().layout.clone(),
+        );
+        assert!(s.record_waiter().unwrap().wait_timeout(Duration::from_secs(3)));
+
+        {
+            let mut b = w.recorder.0.lock().unwrap();
+            b.window_rect = Some(Some(PhysRect::new(120, 140, 640, 480)));
+            b.failure = Some(ink_app::REC_ENCODER_FAILED.into());
+        }
+        let effects = s.poll_record_worker_effects().expect("폴링 경로 효과가 있어야 한다");
+        s.apply_record_effects(effects);
+
+        assert_eq!(s.state().recording.phase, RecPhase::Finalizing);
+        assert!(
+            w.notifier.0.lock().unwrap().islands.iter().all(|ev| ev.kind != IslandKind::Mode),
+            "별도 폴링 경로에서도 즉시 실패 시 녹화 중(Mode) 안내를 발행하면 안 된다"
+        );
+        assert!(
+            w.notifier.0.lock().unwrap().record_frames.iter().all(|r| r.is_none()),
+            "별도 폴링 경로에서도 즉시 실패 시 창 추적 프레임을 발행하면 안 된다"
+        );
+        wait_record_async_idle(&mut s);
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+        assert_eq!(w.recorder.0.lock().unwrap().aborted, 1);
+    }
+
+    // (b) REC_WINDOW_CLOSED: 별도 폴링 경로에서도 StopAndKeep 예약 후 오래된 시작 안내·프레임 제거
+    {
+        let w = FakeWorld::new();
+        let mut s = service(&w);
+        s.set_record_async(true);
+        s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+        s.start_recording(
+            RecTarget::Window { handle: 1, rect: PhysRect::new(100, 100, 640, 480) },
+            &w.screen.0.lock().unwrap().layout.clone(),
+        );
+        assert!(s.record_waiter().unwrap().wait_timeout(Duration::from_secs(3)));
+
+        {
+            let mut b = w.recorder.0.lock().unwrap();
+            b.window_rect = Some(Some(PhysRect::new(120, 140, 640, 480)));
+            b.failure = Some(ink_app::REC_WINDOW_CLOSED.into());
+        }
+        let effects = s.poll_record_worker_effects().expect("창 닫힘 폴링 효과가 있어야 한다");
+        s.apply_record_effects(effects);
+
+        assert_eq!(s.state().recording.phase, RecPhase::Finalizing);
+        assert!(
+            w.notifier.0.lock().unwrap().islands.iter().all(|ev| ev.kind != IslandKind::Mode),
+            "별도 폴링 경로에서도 창 닫힘 즉시 실패 시 녹화 중(Mode) 안내를 발행하면 안 된다"
+        );
+        assert!(
+            w.notifier.0.lock().unwrap().record_frames.iter().all(|r| r.is_none()),
+            "별도 폴링 경로에서도 창 닫힘 즉시 실패 시 창 추적 프레임을 발행하면 안 된다"
+        );
+        wait_record_async_idle(&mut s);
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+        assert_eq!(w.recorder.0.lock().unwrap().kept.len(), 1);
+    }
 }
