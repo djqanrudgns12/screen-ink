@@ -22,8 +22,14 @@ use std::time::Instant;
 /// 스크롤 캡처 워커 스레드가 잠금 밖에서 한 스텝의 대상 준비·영역 캡처·휠 스크롤을 수행하기 위한 포트.
 pub trait ScrollStepPort: Send + 'static {
     fn prepare_scroll_target(&mut self) -> Result<(), String>;
+    fn prepare_scroll_target_at(&mut self, _expected_cursor: ink_domain::geometry::PhysPoint, _slop: u32) -> Result<(), String> {
+        self.prepare_scroll_target()
+    }
     fn capture_region(&mut self, monitor: &ink_domain::geometry::Monitor, rect: ink_domain::geometry::PhysRect) -> Result<Vec<u8>, String>;
     fn scroll_down(&mut self) -> Result<bool, String>;
+    fn scroll_down_at(&mut self, _expected_cursor: ink_domain::geometry::PhysPoint, _slop: u32) -> Result<bool, String> {
+        self.scroll_down()
+    }
 }
 
 /// 화면 포트 한 몸(`ScreenSource` + `MonitorProbe` — Windows `WindowsScreen`·맥 `MacScreen`)을 스크롤 워커 포트로 쓴다.
@@ -35,12 +41,20 @@ impl<T: crate::ports::ScreenSource + crate::ports::MonitorProbe + 'static> Scrol
         crate::ports::MonitorProbe::prepare_scroll_target(&self.0)
     }
 
+    fn prepare_scroll_target_at(&mut self, expected_cursor: ink_domain::geometry::PhysPoint, slop: u32) -> Result<(), String> {
+        crate::ports::MonitorProbe::prepare_scroll_target_at(&self.0, expected_cursor, slop)
+    }
+
     fn capture_region(&mut self, monitor: &ink_domain::geometry::Monitor, rect: ink_domain::geometry::PhysRect) -> Result<Vec<u8>, String> {
         crate::ports::ScreenSource::capture_region(&mut self.0, monitor, rect)
     }
 
     fn scroll_down(&mut self) -> Result<bool, String> {
         crate::ports::MonitorProbe::scroll_down(&self.0)
+    }
+
+    fn scroll_down_at(&mut self, expected_cursor: ink_domain::geometry::PhysPoint, slop: u32) -> Result<bool, String> {
+        crate::ports::MonitorProbe::scroll_down_at(&self.0, expected_cursor, slop)
     }
 }
 
@@ -1707,11 +1721,12 @@ impl InkService {
     }
 
     /// 마이크 값을 반영한다. `None`은 "이번에는 못 읽음" — 앞 값을 그대로 둔다.
-    fn apply_microphone(&mut self, access: Option<crate::ports::MicAccess>) -> Option<crate::state::MicStatus> {
+    pub(crate) fn apply_microphone(&mut self, access: Option<crate::ports::MicAccess>) -> Option<crate::state::MicStatus> {
         use crate::state::MicStatus;
         if !self.rec.recorder_mic_supported() {
             self.microphone = Some(MicStatus::Unsupported);
         } else if let Some(access) = access {
+            self.rec.set_cached_mic_access(Some(access));
             self.microphone = Some(match access {
                 crate::ports::MicAccess::Granted => MicStatus::Granted,
                 crate::ports::MicAccess::NotDetermined => MicStatus::NotDetermined,
@@ -1726,6 +1741,15 @@ impl InkService {
 
     /// 잠금 밖에서 조회한 마이크 권한 상태를 서비스 상태에 반영한다.
     pub fn apply_microphone_status(&mut self, status: crate::state::MicStatus) {
+        let access = match status {
+            crate::state::MicStatus::Granted => Some(crate::ports::MicAccess::Granted),
+            crate::state::MicStatus::NotDetermined => Some(crate::ports::MicAccess::NotDetermined),
+            crate::state::MicStatus::Denied => Some(crate::ports::MicAccess::Denied),
+            crate::state::MicStatus::Unsupported => None,
+        };
+        if access.is_some() {
+            self.rec.set_cached_mic_access(access);
+        }
         if self.microphone != Some(status) {
             self.microphone = Some(status);
             self.emit_state();
@@ -4040,10 +4064,23 @@ impl InkService {
         self.shutdown_with_budget(Self::SHUTDOWN_RECORD_WAIT);
     }
 
-    /// 지정한 녹화 마무리 대기 상한 안에서 종료 정리를 수행한다.
+    /// 지정한 녹화 마무리 대기 상한 안에서 종료 정리를 수행한다(`Starting -> Started -> StopAndKeep` 연쇄 포함).
     pub fn shutdown_with_budget(&mut self, record_wait: std::time::Duration) {
+        let deadline = std::time::Instant::now() + record_wait;
         if let Some(waiter) = self.begin_shutdown() {
-            waiter.wait_timeout(record_wait);
+            let _ = waiter.wait_timeout(record_wait);
+        }
+        loop {
+            self.poll_record_worker();
+            let Some(waiter) = self.record_waiter() else {
+                break;
+            };
+            let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                break;
+            };
+            if rem.is_zero() || !waiter.wait_timeout(rem) {
+                break;
+            }
         }
         self.complete_shutdown();
     }

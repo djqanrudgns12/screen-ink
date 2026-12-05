@@ -185,3 +185,57 @@ fn 설치_채널은_런타임을_꽂을_때_한_번만_판정한다() {
     }
     assert_eq!(calls.load(Ordering::SeqCst), 1, "상태를 보낼 때마다 패키지 정보를 다시 묻지 않는다");
 }
+
+#[test]
+fn 녹화기_장착시_마이크_권한을_동기_조회하지_않고_탐지_결과로_갱신한다() {
+    use ink_domain::geometry::PhysRect;
+    use ink_domain::recording::{RecPhase, RecTarget};
+
+    let w = FakeWorld::new();
+    {
+        let mut r = w.recorder.0.lock().unwrap();
+        r.mic = true;
+        r.mic_access = MicAccess::Denied;
+    }
+    let mut s = InkService::new(w.ports(), Platform::Win, "test");
+    s.start();
+    reset_reads(&w);
+    w.install_recorder(&mut s);
+
+    assert_eq!(w.recorder.0.lock().unwrap().mic_reads, 0, "set_recorder는 마이크 권한을 동기 조회하면 안 된다");
+    assert_eq!(s.state().microphone, None, "탐지 일꾼 결과 전까지 마이크 권한은 미확인(None)이어야 한다");
+
+    // 탐지 일꾼이 읽어 온 결과로 갱신
+    assert!(s.apply_environment(snapshot(Some(MicAccess::Denied), &[])));
+    assert_eq!(s.state().microphone, Some(MicStatus::Denied));
+    assert_eq!(w.recorder.0.lock().unwrap().mic_reads, 0);
+
+    // 미확인(None) 상태에서 비동기 녹화를 시작해도 잠금 안에서 mic_access()를 부르지 않고 워커가 잠금 밖에서 읽는다
+    let w2 = FakeWorld::new();
+    {
+        let mut r = w2.recorder.0.lock().unwrap();
+        r.mic = true;
+        r.mic_access = MicAccess::Granted;
+    }
+    let layout = w2.screen.0.lock().unwrap().layout.clone();
+    let mut s2 = InkService::new(w2.ports(), Platform::Win, "test");
+    s2.start();
+    w2.install_recorder(&mut s2);
+    s2.set_record_async(true);
+    assert!(s2.update_setting("record.mic", &serde_json::json!(true)).ok);
+    reset_reads(&w2);
+
+    s2.start_recording(RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) }, &layout);
+    assert_eq!(w2.recorder.0.lock().unwrap().mic_reads, 0, "start_recording 잠금 안에서 마이크 권한을 동기 조회하면 안 된다");
+    let waiter = s2.record_waiter().expect("시작 작업 대기 핸들");
+    assert!(waiter.wait_timeout(std::time::Duration::from_secs(3)));
+    while s2.poll_record_worker() {}
+    assert_eq!(s2.state().recording.phase, RecPhase::Recording);
+    assert_eq!(s2.state().microphone, Some(MicStatus::Granted));
+    assert_eq!(w2.recorder.0.lock().unwrap().mic_reads, 1, "워커 스레드에서만 1회 조회해야 한다");
+    s2.stop_recording();
+    if let Some(waiter) = s2.record_waiter() {
+        assert!(waiter.wait_timeout(std::time::Duration::from_secs(3)));
+    }
+    while s2.poll_record_worker() {}
+}

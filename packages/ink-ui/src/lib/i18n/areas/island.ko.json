@@ -135,6 +135,7 @@
   "island.record.deleteError": "녹화를 지우지 못했어요",
   "island.record.discarded": "녹화를 버렸어요",
   "island.record.finalizeError": "녹화를 마무리하지 못했어요",
+  "island.record.finalizing": "녹화를 마무리하는 중...",
   "island.record.firstHint": "그리기도 녹화 · 안내는 제외",
   "island.record.lowDisk.one": "남은 공간이 1분 정도예요",
   "island.record.lowDisk.other": "남은 공간이 {n}분 정도예요",

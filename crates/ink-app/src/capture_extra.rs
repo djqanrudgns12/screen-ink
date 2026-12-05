@@ -110,12 +110,14 @@ impl ScrollStitcher {
 enum ScrollJob {
     Prepare {
         gen: u64,
+        expected_cursor: PhysPoint,
         cancel: Arc<AtomicBool>,
     },
     Step {
         gen: u64,
         monitor: Monitor,
         rect: PhysRect,
+        expected_cursor: PhysPoint,
         stitcher: ScrollStitcher,
         skipped: bool,
         steps: u32,
@@ -175,11 +177,13 @@ impl ScrollWorker {
                 while let Ok(job) = job_rx.recv() {
                     let mut panicked = false;
                     let done = match job {
-                        ScrollJob::Prepare { gen, cancel } => {
+                        ScrollJob::Prepare { gen, expected_cursor, cancel } => {
                             if cancel.load(Ordering::Acquire) {
                                 ScrollDone::Prepared { gen, result: Ok(()) }
                             } else {
-                                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| port.prepare_scroll_target())) {
+                                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    port.prepare_scroll_target_at(expected_cursor, SCROLL_CURSOR_SLOP)
+                                })) {
                                     Ok(result) => ScrollDone::Prepared { gen, result },
                                     Err(_) => {
                                         panicked = true;
@@ -193,6 +197,7 @@ impl ScrollWorker {
                             gen,
                             monitor,
                             rect,
+                            expected_cursor,
                             mut stitcher,
                             skipped,
                             steps,
@@ -238,7 +243,9 @@ impl ScrollWorker {
                                                         && !cancel.load(Ordering::Acquire)
                                                         && !finish.load(Ordering::Acquire);
                                                     if need_scroll {
-                                                        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| port.scroll_down())) {
+                                                        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                                            port.scroll_down_at(expected_cursor, SCROLL_CURSOR_SLOP)
+                                                        })) {
                                                             Ok(res) => ScrollDone::Step {
                                                                 gen,
                                                                 stitcher,
@@ -861,6 +868,7 @@ impl InkService {
             if !session.armed {
                 let job = ScrollJob::Prepare {
                     gen: session.gen,
+                    expected_cursor: session.cursor,
                     cancel: session.cancel.clone(),
                 };
                 self.submit_scroll_job(session, job);
@@ -874,6 +882,7 @@ impl InkService {
                 gen: session.gen,
                 monitor: session.monitor.clone(),
                 rect: session.rect,
+                expected_cursor: session.cursor,
                 stitcher,
                 skipped: session.skipped,
                 steps: session.steps,
@@ -886,7 +895,7 @@ impl InkService {
 
         // 동기 경로(워커 포트 미연결 시험 호환)
         if !session.armed {
-            match self.ports.monitors.prepare_scroll_target() {
+            match self.ports.monitors.prepare_scroll_target_at(session.cursor, SCROLL_CURSOR_SLOP) {
                 Ok(()) => {
                     session.armed = true;
                     session.due_ms = now.max(self.clock_ms()) + SCROLL_SETTLE_MS;
@@ -942,7 +951,7 @@ impl InkService {
             self.deliver_scroll(session, true);
             return;
         }
-        match self.ports.monitors.scroll_down() {
+        match self.ports.monitors.scroll_down_at(session.cursor, SCROLL_CURSOR_SLOP) {
             Ok(true) => {
                 session.steps += 1;
                 session.skipped = false;

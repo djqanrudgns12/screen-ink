@@ -1964,3 +1964,49 @@ fn 지연_촬영_중은_활성_세션이다() {
     s.end_capture();
     assert!(!s.has_active_session_or_recording());
 }
+
+#[test]
+fn 스크롤_워커_캡처중_포인터가_이동하면_휠을_보내지_않고_건너뛴다() {
+    use std::sync::{Arc, Condvar, Mutex};
+
+    let (w, mut s, _) = scroll_world();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    w.screen.0.lock().unwrap().capture_region_gate = Some(gate.clone());
+    w.install_scroll_worker(&mut s);
+    start_scroll_only(&w, &mut s);
+    let base_captures = w.screen.0.lock().unwrap().captures;
+
+    // 1) armed 전이(prepare_scroll_target 완료) 후 첫 Step이 capture_region 게이트에 멈출 때까지 진행
+    let mut now = s.clock_ms() + 500;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        now = now.max(s.clock_ms() + 500);
+        s.tick_at(now);
+        if !s.has_pending_scroll_work() && w.screen.0.lock().unwrap().captures == base_captures {
+            now += 500;
+            s.tick_at(now);
+            if s.has_pending_scroll_work() {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(s.has_pending_scroll_work(), "워커 Step이 게이트에서 대기 중이어야 한다");
+
+    // 2) 워커 Step 도중(scroll_down 직전) 사용자가 포인터를 다른 창 자리로 이동
+    w.screen.0.lock().unwrap().cursor = ink_domain::geometry::PhysPoint { x: 900, y: 900 };
+    {
+        let (lock, cv) = &*gate;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+
+    let wait_deadline = Instant::now() + Duration::from_secs(3);
+    while s.has_pending_scroll_work() && Instant::now() < wait_deadline {
+        s.tick_at(now + 100);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!s.has_pending_scroll_work());
+    assert_eq!(w.screen.0.lock().unwrap().scrolls, 0, "포인터가 이동했으면 휠을 보내지 않고 건너뛰어야 한다");
+    s.cancel_scroll_capture();
+}

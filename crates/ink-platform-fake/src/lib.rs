@@ -313,6 +313,13 @@ impl ink_app::service::ScrollStepPort for FakeScreen {
         MonitorProbe::prepare_scroll_target(self)
     }
 
+    fn prepare_scroll_target_at(&mut self, expected_cursor: PhysPoint, slop: u32) -> Result<(), String> {
+        if self.0.lock().unwrap().panic_on_scroll_prepare {
+            panic!("injected scroll prepare panic");
+        }
+        MonitorProbe::prepare_scroll_target_at(self, expected_cursor, slop)
+    }
+
     fn capture_region(&mut self, monitor: &Monitor, rect: PhysRect) -> Result<Vec<u8>, String> {
         if self.0.lock().unwrap().panic_on_scroll_step {
             panic!("injected scroll step panic");
@@ -322,6 +329,10 @@ impl ink_app::service::ScrollStepPort for FakeScreen {
 
     fn scroll_down(&mut self) -> Result<bool, String> {
         MonitorProbe::scroll_down(self)
+    }
+
+    fn scroll_down_at(&mut self, expected_cursor: PhysPoint, slop: u32) -> Result<bool, String> {
+        MonitorProbe::scroll_down_at(self, expected_cursor, slop)
     }
 }
 
@@ -1251,6 +1262,10 @@ pub struct RecBook {
     /// 비정상 상태 경합 카운터: `!active`에서 `stop()` 호출 / `active`에서 `start()` 호출
     pub empty_handle_stops: usize,
     pub duplicate_starts: usize,
+    /// 다음 `start`가 패닉을 일으킨다(워커 단절 복구 시험용).
+    pub panic_on_start: bool,
+    /// 다음 `stop`이 패닉을 일으킨다(워커 단절 복구 시험용).
+    pub panic_on_stop: bool,
     /// 다음 `start`가 이 오류로 실패
     pub fail_start: Option<String>,
     /// 다음 `stop`이 이 오류로 실패(임시 파일은 남김)
@@ -1295,6 +1310,8 @@ impl Default for RecBook {
             stop_gate: None,
             empty_handle_stops: 0,
             duplicate_starts: 0,
+            panic_on_start: false,
+            panic_on_stop: false,
             fail_start: None,
             fail_stop: None,
             failure: None,
@@ -1351,6 +1368,10 @@ impl ink_app::Recorder for FakeRecorder {
         };
         wait_rec_gate(gate, delay);
         let mut b = self.0.lock().unwrap();
+        if b.panic_on_start {
+            drop(b);
+            panic!("simulated recorder start panic");
+        }
         if b.active {
             b.duplicate_starts += 1;
             return Err("already recording".into());
@@ -1382,6 +1403,10 @@ impl ink_app::Recorder for FakeRecorder {
         wait_rec_gate(gate, delay);
         let stats = self.stats();
         let mut b = self.0.lock().unwrap();
+        if b.panic_on_stop {
+            drop(b);
+            panic!("simulated recorder stop panic");
+        }
         if !b.active {
             b.empty_handle_stops += 1;
             return Err("not recording".into());

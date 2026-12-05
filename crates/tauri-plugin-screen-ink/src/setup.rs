@@ -1127,11 +1127,20 @@ fn start_ticker<R: Runtime>(app: &AppHandle<R>) {
             let h = handle.clone();
             if handle.run_on_main_thread(move || {
                 let _guard = guard;
-                let resync = h.try_state::<Ink>().is_some_and(|ink| {
+                let (effects, snapshot, resync) = h.try_state::<Ink>().map_or((None, None, false), |ink| {
                     let mut service = ink.lock();
-                    if service.next_tick_delay().is_some() { service.tick(); }
-                    service.take_runtime_resync()
+                    let effects = if service.next_tick_delay().is_some() {
+                        service.tick_deferred()
+                    } else {
+                        None
+                    };
+                    let snapshot = effects.as_ref().filter(|e| e.emit_state).map(|_| service.state());
+                    let resync = service.take_runtime_resync();
+                    (effects, snapshot, resync)
                 });
+                if let Some(effects) = effects {
+                    crate::actions::emit_record_effects(&h, effects, snapshot);
+                }
                 // 저장소가 회복되면 OS 효과를 디스크 값에 맞춘다(서비스 잠금을 푼 뒤).
                 if resync {
                     crate::runtime_sync::reconcile(&h, false);

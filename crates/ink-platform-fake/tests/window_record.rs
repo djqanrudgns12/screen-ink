@@ -1641,3 +1641,434 @@ fn 비동기_남은_녹화_복구와_첫_녹화_안내를_정확히_반영한다
         assert!(!new_islands.iter().any(|ev| ev.text == "그리기도 녹화 · 안내는 제외"));
     }
 }
+
+#[test]
+fn 시작_완료_직후_poll전_중지_버리기_잠금시_녹화가_멈추고_저장_또는_폐기된다() {
+    use ink_domain::recording::RecPhase;
+    use std::time::Duration;
+
+    // (a) F3 중지 → Finalizing 상태에서 뒤늦게 Started가 도착해도 정확히 한 번 StopAndKeep 예약
+    {
+        let w = FakeWorld::new();
+        let mut s = service(&w);
+        s.set_record_async(true);
+        s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        let waiter = s.record_waiter().expect("시작 작업 대기 핸들");
+        assert!(waiter.wait_timeout(Duration::from_secs(3)), "워커의 Start가 끝나야 한다");
+        // poll_record_worker() 직전에 F3 중지
+        s.on_hotkey("record");
+        assert_eq!(s.state().recording.phase, RecPhase::Finalizing);
+        assert!(s.poll_record_worker(), "Started 결과를 꺼내 마무리 예약을 걸어야 한다");
+        wait_record_async_idle(&mut s);
+
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+        {
+            let b = w.recorder.0.lock().unwrap();
+            assert!(!b.active, "실제 녹화가 멈춰 있어야 한다");
+            assert_eq!(b.stopped, 1, "마무리가 정확히 한 번 실행되어야 한다");
+            assert_eq!(b.kept.len(), 1, "녹화 파일이 저장되어야 한다");
+            assert_eq!(b.empty_handle_stops, 0);
+        }
+
+        // 이후 새 녹화가 정상 시작되어야 한다
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        wait_record_async_idle(&mut s);
+        assert_eq!(s.state().recording.phase, RecPhase::Recording);
+        s.stop_recording();
+        wait_record_async_idle(&mut s);
+    }
+
+    // (b) 버리기 → Finalizing 상태에서 Started 도착 시 정확히 한 번 Abort 예약
+    {
+        let w = FakeWorld::new();
+        let mut s = service(&w);
+        s.set_record_async(true);
+        s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        let waiter = s.record_waiter().expect("시작 작업 대기 핸들");
+        assert!(waiter.wait_timeout(Duration::from_secs(3)));
+        s.discard_recording();
+        assert_eq!(s.state().recording.phase, RecPhase::Finalizing);
+        assert!(s.poll_record_worker());
+        wait_record_async_idle(&mut s);
+
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+        let b = w.recorder.0.lock().unwrap();
+        assert!(!b.active, "버리기 후 실제 녹화가 멈춰 있어야 한다");
+        assert_eq!(b.aborted, 1, "폐기가 정확히 한 번 실행되어야 한다");
+        assert!(b.kept.is_empty());
+        drop(b);
+        let last = w.last_island().unwrap();
+        assert_eq!(last.kind, IslandKind::Info);
+        assert_eq!(last.text, "녹화를 버렸어요");
+    }
+
+    // (c) 화면 잠금 → Finalizing 상태에서 Started 도착 시 잠금 사유로 저장 예약
+    {
+        let w = FakeWorld::new();
+        let mut s = service(&w);
+        s.set_record_async(true);
+        s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        let waiter = s.record_waiter().expect("시작 작업 대기 핸들");
+        assert!(waiter.wait_timeout(Duration::from_secs(3)));
+        s.on_system_event(SystemEvent::Lock);
+        assert_eq!(s.state().recording.phase, RecPhase::Finalizing);
+        assert!(s.poll_record_worker());
+        wait_record_async_idle(&mut s);
+
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+        let b = w.recorder.0.lock().unwrap();
+        assert!(!b.active);
+        assert_eq!(b.stopped, 1);
+        assert_eq!(b.kept.len(), 1);
+        drop(b);
+        let last = w.last_island().unwrap();
+        assert_eq!(last.kind, IslandKind::Result);
+        assert!(last.detail.as_deref().unwrap_or("").contains("화면 잠김"));
+    }
+}
+
+#[test]
+fn 시작_대기중_버리기_또는_잠금후_시작실패시_시작실패_대신_취소사유를_반영한다() {
+    use ink_domain::recording::RecPhase;
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
+
+    let open = |g: &Arc<(Mutex<bool>, Condvar)>| {
+        *g.0.lock().unwrap() = true;
+        g.1.notify_all();
+    };
+
+    // (a) Starting 대기 중 버리기 → 이후 start() 실패 반환 시 '녹화를 버렸어요' + record_discarded
+    {
+        let w = FakeWorld::new();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        {
+            let mut b = w.recorder.0.lock().unwrap();
+            b.start_gate = Some(gate.clone());
+            b.fail_start = Some("init failed".into());
+        }
+        let telemetry = TelemetryLog::default();
+        let mut s = service(&w);
+        s.set_telemetry(Arc::new(telemetry.clone()));
+        s.set_record_async(true);
+
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        assert_eq!(s.state().recording.phase, RecPhase::Starting);
+
+        s.discard_recording();
+        assert_eq!(s.state().recording.phase, RecPhase::Finalizing);
+        open(&gate);
+        wait_record_async_idle(&mut s);
+
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+        let last = w.last_island().expect("취소 안내 섬이 떠야 한다");
+        assert_eq!(last.kind, IslandKind::Info);
+        assert_eq!(last.text, "녹화를 버렸어요");
+        let events = telemetry.0.lock().unwrap().clone();
+        assert!(events.iter().any(|e| e.name == "record_discarded"));
+        assert!(!events.iter().any(|e| e.name == "app_error"));
+    }
+
+    // (b) Starting 대기 중 화면 잠금 → 이후 start() 실패 반환 시 '화면 잠김' 안내
+    {
+        let w = FakeWorld::new();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        {
+            let mut b = w.recorder.0.lock().unwrap();
+            b.start_gate = Some(gate.clone());
+            b.fail_start = Some("init failed".into());
+        }
+        let mut s = service(&w);
+        s.set_record_async(true);
+
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        assert_eq!(s.state().recording.phase, RecPhase::Starting);
+
+        s.on_system_event(SystemEvent::Lock);
+        assert_eq!(s.state().recording.phase, RecPhase::Finalizing);
+        open(&gate);
+        assert!(s.record_waiter().unwrap().wait_timeout(Duration::from_secs(3)));
+        wait_record_async_idle(&mut s);
+
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+        let last = w.last_island().expect("잠금 안내 섬이 떠야 한다");
+        assert_eq!(last.kind, IslandKind::Info);
+        assert_eq!(last.text, "화면 잠김");
+    }
+}
+
+#[test]
+fn 녹화_워커_패닉시_세션을_정리하고_임시파일을_보존하며_다음_녹화가_재개된다() {
+    use ink_domain::recording::RecPhase;
+    use std::time::Duration;
+
+    // 1) Start 작업 중 워커 패닉 → 대기자 해제, Idle 복구, Problem 섬 발행, 이후 워커 재생성으로 정상 녹화
+    {
+        let w = FakeWorld::new();
+        w.recorder.0.lock().unwrap().panic_on_start = true;
+        let mut s = service(&w);
+        s.set_record_async(true);
+        s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        assert_eq!(s.state().recording.phase, RecPhase::Starting);
+        let waiter = s.record_waiter().expect("시작 작업 대기 핸들");
+        assert!(waiter.wait_timeout(Duration::from_secs(3)), "패닉으로 워커가 종료되어도 대기자가 깨어나야 한다");
+        wait_record_async_idle(&mut s);
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+        assert!(!s.has_pending_record_work());
+        assert!(!s.has_ready_async_work());
+        let last = w.last_island().expect("시작 실패 안내 섬이 떠야 한다");
+        assert_eq!(last.kind, IslandKind::Problem);
+
+        w.recorder.0.lock().unwrap().panic_on_start = false;
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        wait_record_async_idle(&mut s);
+        assert_eq!(s.state().recording.phase, RecPhase::Recording, "워커를 다시 띄워 새 녹화가 되어야 한다");
+        s.stop_recording();
+        wait_record_async_idle(&mut s);
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+    }
+
+    // 2) StopAndKeep 작업 중 워커 패닉 → 임시 파일 보존(삭제 금지), Idle 복구, 마무리 실패 안내 후 다음 녹화 가능
+    {
+        let w = FakeWorld::new();
+        let mut s = service(&w);
+        s.set_record_async(true);
+        s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        wait_record_async_idle(&mut s);
+        assert_eq!(s.state().recording.phase, RecPhase::Recording);
+        let temp_path = s.active_recording_temp_path().expect("임시 파일 경로");
+        let temp_key = temp_path.to_string_lossy().into_owned();
+
+        w.recorder.0.lock().unwrap().panic_on_stop = true;
+        s.stop_recording();
+        assert_eq!(s.state().recording.phase, RecPhase::Finalizing);
+        let waiter = s.record_waiter().expect("마무리 작업 대기 핸들");
+        assert!(waiter.wait_timeout(Duration::from_secs(3)), "패닉으로 워커가 종료되어도 대기자가 깨어나야 한다");
+        assert!(s.poll_record_worker(), "단절 시 세션을 정리해야 한다");
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+        assert!(!s.has_pending_record_work());
+        assert!(!s.has_ready_async_work());
+        {
+            let b = w.recorder.0.lock().unwrap();
+            assert!(!b.deleted.contains(&temp_key), "워커 패닉 시 임시 파일을 지우면 안 된다");
+            assert!(b.temp_files.contains_key(&temp_key), "임시 파일이 복구 가능하게 남아 있어야 한다");
+        }
+        let last = w.last_island().expect("마무리 실패 안내 섬이 떠야 한다");
+        assert_eq!(last.kind, IslandKind::Problem);
+        assert_eq!(last.text, "녹화를 마무리하지 못했어요");
+
+        {
+            let mut b = w.recorder.0.lock().unwrap();
+            b.panic_on_stop = false;
+            b.active = false;
+        }
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        wait_record_async_idle(&mut s);
+        assert_eq!(s.state().recording.phase, RecPhase::Recording);
+        s.stop_recording();
+        wait_record_async_idle(&mut s);
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+        assert_eq!(w.recorder.0.lock().unwrap().kept.len(), 1);
+    }
+}
+
+#[test]
+fn 녹화_워커_생성_실패시_starting에_고착되지_않고_복구된다() {
+    use ink_domain::geometry::PhysRect;
+    use ink_domain::recording::{RecPhase, RecTarget};
+
+    let w = FakeWorld::new();
+    let layout = w.screen.0.lock().unwrap().layout.clone();
+    let mut s = service(&w);
+    s.set_record_async(true);
+    s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+    s.simulate_record_worker_spawn_failure(true);
+    s.start_recording(RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) }, &layout);
+
+    assert_eq!(s.state().recording.phase, RecPhase::Idle, "워커 생성 실패 시 Starting에 고착되면 안 된다");
+    assert!(!s.has_pending_record_work());
+    let last = w.last_island().expect("실패 안내 섬이 떠야 한다");
+    assert_eq!(last.kind, IslandKind::Problem);
+
+    // 생성 가능 상태로 돌아오면 정상 녹화 시작
+    s.simulate_record_worker_spawn_failure(false);
+    s.start_recording(RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) }, &layout);
+    wait_record_async_idle(&mut s);
+    assert_eq!(s.state().recording.phase, RecPhase::Recording);
+    s.stop_recording();
+    wait_record_async_idle(&mut s);
+    assert_eq!(s.state().recording.phase, RecPhase::Idle);
+}
+
+#[test]
+fn 정기_틱_녹화_완료_알림은_서비스_잠금_밖에서_발행된다() {
+    use ink_app::{InkState, IslandEvent, Notifier};
+    use ink_domain::recording::RecPhase;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, TryLockError};
+    use std::time::Duration;
+
+    #[derive(Clone)]
+    struct LockCheckingNotifier {
+        inner: ink_platform_fake::RecordingNotifier,
+        svc_ref: Arc<Mutex<Option<Arc<Mutex<InkService>>>>>,
+        locked_during_notify: Arc<AtomicUsize>,
+    }
+
+    impl LockCheckingNotifier {
+        fn check_unlocked(&self) {
+            if let Some(svc) = self.svc_ref.lock().unwrap().as_ref() {
+                if matches!(svc.try_lock(), Err(TryLockError::WouldBlock)) {
+                    self.locked_during_notify.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        }
+    }
+
+    impl Notifier for LockCheckingNotifier {
+        fn state(&self, state: &InkState) {
+            self.check_unlocked();
+            self.inner.state(state);
+        }
+        fn island(&self, event: &IslandEvent) {
+            self.check_unlocked();
+            self.inner.island(event);
+        }
+        fn capture(&self, view: &ink_app::CaptureView) {
+            self.inner.capture(view);
+        }
+        fn draw(&self, session: &ink_app::DrawSession) {
+            self.inner.draw(session);
+        }
+        fn zoom(&self, state: Option<&ink_app::LiveZoomState>) {
+            self.inner.zoom(state);
+        }
+        fn record_frame(&self, rect: Option<PhysRect>) {
+            self.check_unlocked();
+            self.inner.record_frame(rect);
+        }
+    }
+
+    let w = FakeWorld::new();
+    let svc_ref: Arc<Mutex<Option<Arc<Mutex<InkService>>>>> = Arc::new(Mutex::new(None));
+    let locked_during_notify = Arc::new(AtomicUsize::new(0));
+    let notifier = LockCheckingNotifier {
+        inner: w.notifier.clone(),
+        svc_ref: svc_ref.clone(),
+        locked_during_notify: locked_during_notify.clone(),
+    };
+
+    let mut ports = w.ports();
+    ports.notifier = Box::new(notifier.clone());
+    let mut s = InkService::new(ports, Platform::Win, "test");
+    s.start();
+    w.install_recorder(&mut s);
+    s.set_record_async(true);
+    s.update_setting("record.firstHintDone", &serde_json::json!(true));
+    let svc = Arc::new(Mutex::new(s));
+    *svc_ref.lock().unwrap() = Some(svc.clone());
+
+    {
+        let mut g = svc.lock().unwrap();
+        g.on_hotkey("record");
+        click(&mut g, 400, 300);
+    }
+    loop {
+        let waiter = svc.lock().unwrap().record_waiter();
+        if let Some(waiter) = waiter {
+            assert!(waiter.wait_timeout(Duration::from_secs(3)));
+        }
+        let mut g = svc.lock().unwrap();
+        if !g.poll_record_worker() && !g.has_pending_record_work() {
+            break;
+        }
+    }
+    assert_eq!(svc.lock().unwrap().state().recording.phase, RecPhase::Recording);
+
+    // 화면 잠금으로 자동 중지 → 정기 틱(tick_deferred)이 완료를 거두기 직전 상태
+    {
+        let mut g = svc.lock().unwrap();
+        g.on_system_event(SystemEvent::Lock);
+        assert_eq!(g.state().recording.phase, RecPhase::Finalizing);
+    }
+    let waiter = svc.lock().unwrap().record_waiter().expect("마무리 작업 대기 핸들");
+    assert!(waiter.wait_timeout(Duration::from_secs(3)));
+
+    locked_during_notify.store(0, Ordering::SeqCst);
+    let (effects, snapshot) = {
+        let mut g = svc.lock().unwrap();
+        let effects = g.tick_deferred();
+        let snapshot = effects.as_ref().filter(|e| e.emit_state).map(|_| g.state());
+        (effects, snapshot)
+    };
+    assert_eq!(
+        locked_during_notify.load(Ordering::SeqCst),
+        0,
+        "tick_deferred는 Ink 잠금을 쥔 채 상태·섬 알림을 발행하면 안 된다"
+    );
+    let effects = effects.expect("정기 틱이 녹화 마무리 완료 효과를 반환해야 한다");
+    assert!(effects.emit_state);
+    assert!(effects.islands.iter().any(|ev| ev.kind == IslandKind::Result && ev.detail.as_deref().unwrap_or("").contains("화면 잠김")));
+
+    // 잠금 해제 뒤 알림 발행
+    if let Some(ref st) = snapshot {
+        notifier.state(st);
+    }
+    if let Some(rect) = effects.record_frame {
+        notifier.record_frame(rect);
+    }
+    for ev in &effects.islands {
+        notifier.island(ev);
+    }
+    assert_eq!(locked_during_notify.load(Ordering::SeqCst), 0);
+    assert_eq!(svc.lock().unwrap().state().recording.phase, RecPhase::Idle);
+    assert!(w.last_island().is_some_and(|ev| ev.kind == IslandKind::Result));
+}
+
+#[test]
+fn starting중_종료시_시작완료후_마무리까지_연속_대기한다() {
+    use ink_domain::geometry::PhysRect;
+    use ink_domain::recording::{RecPhase, RecTarget};
+    use std::time::Duration;
+
+    let w = FakeWorld::new();
+    let layout = w.screen.0.lock().unwrap().layout.clone();
+    w.recorder.0.lock().unwrap().stop_delay = Duration::from_millis(80);
+    let mut s = service(&w);
+    s.set_record_async(true);
+    s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+    s.start_recording(RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) }, &layout);
+    assert_eq!(s.state().recording.phase, RecPhase::Starting);
+    let start_waiter = s.record_waiter().expect("시작 작업 대기 핸들");
+    assert!(start_waiter.wait_timeout(Duration::from_secs(3)));
+
+    // 워커가 Started를 보냈지만 poll_record_worker()가 아직 거두기 전(Starting 상태)에 종료 요청
+    s.shutdown_with_budget(Duration::from_secs(3));
+    assert_eq!(s.state().recording.phase, RecPhase::Idle);
+    assert!(!s.has_pending_record_work());
+    let b = w.recorder.0.lock().unwrap();
+    assert!(!b.active, "종료 후 실제 녹화가 멈춰 있어야 한다");
+    assert_eq!(b.kept.len(), 1, "Starting 중 종료여도 시작 완료 뒤 마무리 저장까지 기다려야 한다");
+}

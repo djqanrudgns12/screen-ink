@@ -30,6 +30,26 @@ use tauri::Emitter;
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
+/// 서비스 잠금 밖에서 녹화 워커 완료 알림(상태·트레이·녹화 프레임·섬)을 발행한다.
+pub(crate) fn emit_record_effects<R: Runtime>(
+    app: &AppHandle<R>,
+    effects: ink_app::record::DeferredRecordEffects,
+    snapshot: Option<ink_app::InkState>,
+) {
+    if let Some(notifier) = app.try_state::<std::sync::Arc<crate::notifier::TauriNotifier<R>>>() {
+        use ink_app::Notifier;
+        if let Some(ref st) = snapshot {
+            notifier.state(st);
+        }
+        if let Some(rect) = effects.record_frame {
+            notifier.record_frame(rect);
+        }
+        for ev in &effects.islands {
+            notifier.island(ev);
+        }
+    }
+}
+
 /// 비동기 녹화 워커가 끝나면 메인 스레드에서 상태를 반영하고 알림은 잠금 밖에서 발행한다.
 fn spawn_record_poll<R: Runtime>(app: &AppHandle<R>, waiter: Option<ink_app::record::RecordWaiter>) {
     let Some(waiter) = waiter else { return };
@@ -46,18 +66,7 @@ fn spawn_record_poll<R: Runtime>(app: &AppHandle<R>, waiter: Option<ink_app::rec
                 (effects, snapshot)
             };
             if let Some(effects) = effects {
-                if let Some(notifier) = app_main.try_state::<std::sync::Arc<crate::notifier::TauriNotifier<R>>>() {
-                    use ink_app::Notifier;
-                    if let Some(ref st) = snapshot {
-                        notifier.state(st);
-                    }
-                    if let Some(rect) = effects.record_frame {
-                        notifier.record_frame(rect);
-                    }
-                    for ev in &effects.islands {
-                        notifier.island(ev);
-                    }
-                }
+                emit_record_effects(&app_main, effects, snapshot);
             }
         });
     });
@@ -81,8 +90,44 @@ impl Default for ShutdownBudget {
     }
 }
 
+impl ShutdownBudget {
+    /// 사용자 종료·재시작 시 macOS 작성기 마무리(최대 15초) + 스트림 정지(3초)까지 실제로 기다리는 예산.
+    pub(crate) fn user_shutdown() -> Self {
+        Self {
+            total: Duration::from_secs(21),
+            record_wait: Duration::from_secs(18),
+            store_flush: Duration::from_millis(1_500),
+        }
+    }
+}
+
+static SHUTDOWN_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn drive_record_shutdown_wait(
+    mut waiter: Option<ink_app::record::RecordWaiter>,
+    max_wait: Duration,
+    mut poll_next: impl FnMut() -> Option<ink_app::record::RecordWaiter>,
+) -> bool {
+    let deadline = Instant::now() + max_wait;
+    while let Some(w) = waiter {
+        let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+            log::warn!("shutdown record finalize timed out; leftover recovery will handle it on next launch");
+            return false;
+        };
+        if rem.is_zero() || !w.wait_timeout(rem) {
+            log::warn!("shutdown record finalize timed out; leftover recovery will handle it on next launch");
+            return false;
+        }
+        waiter = poll_next();
+    }
+    true
+}
+
 /// 종료·재시작 요청이 겹쳐도 녹화 마무리를 기다리는 시간은 한 번으로 제한한다.
 pub(crate) fn finish_shutdown<R: Runtime>(app: &AppHandle<R>, restart: bool) {
+    if SHUTDOWN_DONE.load(Ordering::Acquire) {
+        return;
+    }
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let budget = ShutdownBudget::default();
@@ -98,8 +143,15 @@ pub(crate) fn finish_shutdown<R: Runtime>(app: &AppHandle<R>, restart: bool) {
         let waiter = app.try_state::<Ink>().and_then(|ink| ink.lock().begin_shutdown());
         // 녹화 마무리를 기다리는 동안 설정 저장 워커도 병렬로 먼저 플러시한다.
         capture_and_flush_settings(app);
-        if let Some(w) = waiter {
-            w.wait_timeout(budget.record_wait);
+        let finished = drive_record_shutdown_wait(waiter, budget.record_wait, || {
+            app.try_state::<Ink>().and_then(|ink| {
+                let mut s = ink.lock();
+                s.poll_record_worker();
+                s.record_waiter()
+            })
+        });
+        if !finished {
+            log::warn!("forced shutdown proceeded before recording finalize completed");
         }
         if let Some(ink) = app.try_state::<Ink>() {
             ink.lock().complete_shutdown();
@@ -113,18 +165,94 @@ pub(crate) fn finish_shutdown<R: Runtime>(app: &AppHandle<R>, restart: bool) {
                 log::warn!("settings flush before exit incomplete");
             }
         }
+        SHUTDOWN_DONE.store(true, Ordering::Release);
         drop(done);
     });
 }
 
-/// 앱이 직접 요청한 종료에서는 OS 설정 워커가 끝날 때까지 이벤트 루프를 계속 돌린다.
+/// 앱이 직접 요청한 종료·재시작은 이벤트 루프를 살려 녹화 마무리가 실제로 끝난 뒤 종료한다.
 fn request_shutdown<R: Runtime>(app: &AppHandle<R>, restart: bool) {
     static REQUESTED: std::sync::Once = std::sync::Once::new();
     REQUESTED.call_once(|| {
-        finish_shutdown(app, restart);
+        let budget = ShutdownBudget::user_shutdown();
+        let (waiter, finalizing_notice) = app.try_state::<Ink>().map_or((None, None), |ink| {
+            let mut s = ink.lock();
+            let was_busy = s.recording_busy();
+            let waiter = s.begin_shutdown();
+            let notice = (was_busy || waiter.is_some()).then(|| {
+                let lang = s.lang();
+                IslandEvent::new(IslandKind::Info, tr_for(lang, "island.record.finalizing"))
+                    .duration_ms(budget.record_wait.as_millis() as u32)
+            });
+            (waiter, notice)
+        });
+        if let Some(ev) = finalizing_notice {
+            if let Some(notifier) = app.try_state::<std::sync::Arc<crate::notifier::TauriNotifier<R>>>() {
+                use ink_app::Notifier;
+                notifier.island(&ev);
+            }
+        }
+        let _ = app.global_shortcut().unregister_all();
+        capture_and_flush_settings(app);
+
         let handle = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
+            let (done, wait) = std::sync::mpsc::channel::<()>();
+            let h_watch = handle.clone();
+            let _ = std::thread::Builder::new().name("shookshok-user-exit-timeout".into()).spawn(move || {
+                if matches!(wait.recv_timeout(budget.total), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+                    log::warn!("사용자 종료 정리 제한 시간 초과");
+                    if restart { tauri::process::restart(&h_watch.env()); }
+                    std::process::exit(0);
+                }
+            });
+            let _finished = drive_record_shutdown_wait(waiter, budget.record_wait, || {
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                let h_main = handle.clone();
+                if handle
+                    .run_on_main_thread(move || {
+                        let (effects, snapshot, next_waiter) = h_main
+                            .try_state::<Ink>()
+                            .map_or((None, None, None), |ink| {
+                                let mut s = ink.lock();
+                                let effects = s.poll_record_worker_effects();
+                                let snapshot = effects.as_ref().filter(|e| e.emit_state).map(|_| s.state());
+                                let next = s.record_waiter();
+                                (effects, snapshot, next)
+                            });
+                        if let Some(effects) = effects {
+                            emit_record_effects(&h_main, effects, snapshot);
+                        }
+                        let _ = tx.send(next_waiter);
+                    })
+                    .is_err()
+                {
+                    return None;
+                }
+                rx.recv_timeout(Duration::from_secs(2)).ok().flatten()
+            });
+            let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
+            let h_complete = handle.clone();
+            if handle
+                .run_on_main_thread(move || {
+                    if let Some(ink) = h_complete.try_state::<Ink>() {
+                        ink.lock().complete_shutdown();
+                    }
+                    capture_and_flush_settings(&h_complete);
+                    let _ = done_tx.send(());
+                })
+                .is_ok()
+            {
+                let _ = done_rx.recv_timeout(Duration::from_secs(2));
+            }
+            if let Some(store) = handle.try_state::<ink_store::StoreHandle>() {
+                if !(store.flush_timeout(budget.store_flush) && !store.has_unsaved()) {
+                    log::warn!("settings flush before user exit incomplete");
+                }
+            }
             crate::setup::drain_autostart(&handle);
+            SHUTDOWN_DONE.store(true, Ordering::Release);
+            drop(done);
             if restart { handle.request_restart(); } else { handle.exit(0); }
         });
     });
@@ -931,5 +1059,63 @@ mod tests {
         assert!(b.record_wait <= Duration::from_millis(3_000));
         assert!(b.store_flush >= Duration::from_millis(1_500));
         assert!(b.record_wait + b.store_flush <= b.total);
+    }
+
+    #[test]
+    fn 사용자_종료는_녹화_마무리_완료까지_기다리고_진행_안내를_보낸다() {
+        use ink_domain::geometry::PhysRect;
+        use ink_domain::recording::{RecPhase, RecTarget};
+        use ink_domain::shortcuts::Platform;
+        use ink_platform_fake::FakeWorld;
+
+        let u = ShutdownBudget::user_shutdown();
+        assert!(u.record_wait >= Duration::from_secs(15), "macOS 작성기 최대 대기와 같거나 커야 한다");
+        assert!(u.record_wait + u.store_flush <= u.total);
+        assert!(!tr_for(ink_domain::i18n::Lang::Ko, "island.record.finalizing").is_empty());
+        assert!(!tr_for(ink_domain::i18n::Lang::En, "island.record.finalizing").is_empty());
+
+        // Starting 중 Start 완료 직후 사용자 종료 시 Started → StopAndKeep 연쇄 마무리 완료까지 기다린다
+        let w = FakeWorld::new();
+        let layout = w.screen.0.lock().unwrap().layout.clone();
+        w.recorder.0.lock().unwrap().stop_delay = Duration::from_millis(80);
+        let mut s = ink_app::InkService::new(w.ports(), Platform::Mac, "test");
+        s.start();
+        w.install_recorder(&mut s);
+        s.set_record_async(true);
+        s.update_setting("record.firstHintDone", &serde_json::json!(true));
+        s.start_recording(RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) }, &layout);
+        let start_waiter = s.record_waiter().expect("시작 작업 대기 핸들");
+        assert!(start_waiter.wait_timeout(Duration::from_secs(3)));
+
+        let waiter = s.begin_shutdown();
+        let ok = drive_record_shutdown_wait(waiter, Duration::from_secs(3), || {
+            s.poll_record_worker();
+            s.record_waiter()
+        });
+        assert!(ok, "연쇄 마무리 완료 시 true를 반환해야 한다");
+        s.complete_shutdown();
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+        assert_eq!(w.recorder.0.lock().unwrap().kept.len(), 1);
+
+        // 상한 초과 시에는 false를 반환하며 무한 대기하지 않는다
+        let w2 = FakeWorld::new();
+        let layout2 = w2.screen.0.lock().unwrap().layout.clone();
+        w2.recorder.0.lock().unwrap().stop_delay = Duration::from_millis(400);
+        let mut s2 = ink_app::InkService::new(w2.ports(), Platform::Mac, "test");
+        s2.start();
+        w2.install_recorder(&mut s2);
+        s2.set_record_async(true);
+        s2.start_recording(RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) }, &layout2);
+        while s2.has_pending_record_work() {
+            s2.poll_record_worker();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let waiter2 = s2.begin_shutdown();
+        let timed_out = !drive_record_shutdown_wait(waiter2, Duration::from_millis(40), || {
+            s2.poll_record_worker();
+            s2.record_waiter()
+        });
+        assert!(timed_out, "상한을 넘기면 false로 빠져나와야 한다");
+        s2.complete_shutdown();
     }
 }

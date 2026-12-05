@@ -200,10 +200,26 @@ pub trait MonitorProbe: Send {
     fn prepare_scroll_target(&self) -> Result<(), String> {
         Err("scrolling capture not supported".into())
     }
+    /// 준비 당시 기대 포인터 좌표를 확인한 뒤 스크롤 대상을 준비한다.
+    fn prepare_scroll_target_at(&self, expected_cursor: PhysPoint, slop: u32) -> Result<(), String> {
+        let cur = self.cursor();
+        if cur.x.abs_diff(expected_cursor.x) > slop || cur.y.abs_diff(expected_cursor.y) > slop {
+            return Err("pointer moved before scroll prepare".into());
+        }
+        self.prepare_scroll_target()
+    }
     /// 현재 포인터 아래 콘텐츠를 한 단계 아래로 스크롤한다.
     /// `Ok(false)` = 이번 단계는 잠시 건너뜀(보조 키를 누르고 있음 등) — 다음 단계에서 다시 시도한다.
     fn scroll_down(&self) -> Result<bool, String> {
         Err("scrolling capture not supported".into())
+    }
+    /// 휠 전송 직전에 기대 포인터 좌표를 다시 대조하고 이동했으면 건너뛴다(`Ok(false)`).
+    fn scroll_down_at(&self, expected_cursor: PhysPoint, slop: u32) -> Result<bool, String> {
+        let cur = self.cursor();
+        if cur.x.abs_diff(expected_cursor.x) > slop || cur.y.abs_diff(expected_cursor.y) > slop {
+            return Ok(false);
+        }
+        self.scroll_down()
     }
     /// 휠 한 칸(`scroll_down`)의 예상 세로 이동량(물리 px).
     /// 고정 픽셀 델타를 보내는 플랫폼(macOS: 72 pt × 배율)만 힌트를 제공하고, 그 밖은 `None`(전수 탐색).

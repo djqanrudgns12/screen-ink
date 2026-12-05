@@ -1186,15 +1186,78 @@ pub fn scan_leftovers_excluding(dir: &Path, excluded: &[PathBuf]) -> Vec<Leftove
     out
 }
 
-fn copy_into_atomic_with(
+fn create_unique_part_file(dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    static PART_SEQ: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    for _ in 0..1024 {
+        let seq = PART_SEQ.fetch_add(1, Ordering::Relaxed);
+        let part = dir.join(format!(".shookshok-{pid}-{seq}.mp4.part"));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&part) {
+            Ok(file) => return Ok((part, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "failed to allocate unique part file",
+    ))
+}
+
+fn commit_no_overwrite(from: &Path, to: &Path) -> std::io::Result<()> {
+    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
+    use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVE_FILE_FLAGS};
+    // SAFETY: 두 경로는 살아 있는 HSTRING, 덮어쓰기 플래그(MOVEFILE_REPLACE_EXISTING) 없이 이동한다.
+    match unsafe { MoveFileExW(&HSTRING::from(from.as_os_str()), &HSTRING::from(to.as_os_str()), MOVE_FILE_FLAGS(0)) } {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let code = e.code();
+            if code == ERROR_ALREADY_EXISTS.into() || code == ERROR_FILE_EXISTS.into() {
+                Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, e.message()))
+            } else {
+                Err(std::io::Error::from_raw_os_error((code.0 as u32 & 0xFFFF) as i32))
+            }
+        }
+    }
+}
+
+fn commit_unique_in(
+    dir: &Path,
+    stem: &str,
+    mut try_commit: impl FnMut(&Path) -> std::io::Result<()>,
+) -> std::io::Result<PathBuf> {
+    for i in 1..10_000u32 {
+        let candidate = if i == 1 {
+            format!("{stem}.mp4")
+        } else {
+            format!("{stem} ({i}).mp4")
+        };
+        let dest = dir.join(candidate);
+        if dest.exists() {
+            continue;
+        }
+        match try_commit(&dest) {
+            Ok(()) => return Ok(dest),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "no unique destination file name available",
+    ))
+}
+
+fn copy_into_atomic_in_with(
     temp: &Path,
-    dest: &Path,
+    dir: &Path,
+    stem: &str,
     copy_fn: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
     remove_temp_fn: impl FnOnce(&Path) -> std::io::Result<()>,
-) -> std::io::Result<()> {
+) -> std::io::Result<PathBuf> {
     let expected = std::fs::metadata(temp)?.len();
-    let part = dest.with_extension("mp4.part");
-    let _ = std::fs::remove_file(&part);
+    let (part, handle) = create_unique_part_file(dir)?;
+    drop(handle);
     if let Err(e) = copy_fn(temp, &part) {
         let _ = std::fs::remove_file(&part);
         return Err(e);
@@ -1210,23 +1273,27 @@ fn copy_into_atomic_with(
         let _ = std::fs::remove_file(&part);
         return Err(std::io::Error::other("copy size mismatch"));
     }
-    if let Err(e) = std::fs::rename(&part, dest) {
-        let _ = std::fs::remove_file(&part);
-        return Err(e);
-    }
+    let dest = match commit_unique_in(dir, stem, |dest| commit_no_overwrite(&part, dest)) {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            return Err(e);
+        }
+    };
     if let Err(e) = remove_temp_fn(temp) {
         log::warn!("failed to remove temporary recording file after copy: {e}");
     }
-    Ok(())
+    Ok(dest)
 }
 
-fn copy_into_atomic(temp: &Path, dest: &Path) -> std::io::Result<()> {
-    copy_into_atomic_with(
+fn copy_into_atomic_in(temp: &Path, dir: &Path, stem: &str) -> std::io::Result<PathBuf> {
+    copy_into_atomic_in_with(
         temp,
-        dest,
+        dir,
+        stem,
         |src, part| {
             let mut reader = std::fs::File::open(src)?;
-            let mut writer = std::fs::File::create(part)?;
+            let mut writer = std::fs::OpenOptions::new().write(true).truncate(true).open(part)?;
             std::io::copy(&mut reader, &mut writer)?;
             writer.sync_all()
         },
@@ -1239,14 +1306,11 @@ fn move_into(temp: &Path, dir: &Path, stem: &str) -> std::io::Result<PathBuf> {
     let dir_s = dir.to_string_lossy();
     let stem = naming::fit_path_checked(&dir_s, stem, "mp4")
         .ok_or_else(|| std::io::Error::other("path too long"))?;
-    let name = naming::unique_file_name(&stem, "mp4", |n| dir.join(n).exists());
-    let dest = dir.join(name);
-    if std::fs::rename(temp, &dest).is_ok() {
+    if let Ok(dest) = commit_unique_in(dir, &stem, |dest| commit_no_overwrite(temp, dest)) {
         return Ok(dest);
     }
-    // 다른 드라이브: 임시 파일(.mp4.part)에 복사·동기화·크기 확인 → 원자 이름 바꾸기 → 원본 정리
-    copy_into_atomic(temp, &dest)?;
-    Ok(dest)
+    // 다른 드라이브: 작업별 고유 임시 파일에 복사·동기화·크기 확인 → 비덮어쓰기 확정 → 원본 정리
+    copy_into_atomic_in(temp, dir, &stem)
 }
 
 /// 저장 폴더로(빈 값·쓸 수 없는 폴더면 기본 폴더 + `fell_back`). 오류 문구에 경로를 넣지 않는다.
@@ -1587,13 +1651,18 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let dir = fixture.path();
         let src = dir.join("rec-1.mp4");
-        let dest = dir.join("out.mp4");
-        let part = dest.with_extension("mp4.part");
         std::fs::write(&src, b"original-video-bytes").unwrap();
+        let has_part = || {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .any(|e| e.file_name().to_string_lossy().ends_with(".mp4.part"))
+        };
 
-        let err = copy_into_atomic_with(
+        let err = copy_into_atomic_in_with(
             &src,
-            &dest,
+            dir,
+            "out",
             |_s, p| {
                 std::fs::write(p, b"partial")?;
                 Err(std::io::Error::other("disk full"))
@@ -1602,20 +1671,21 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::Other);
-        assert!(!dest.exists());
-        assert!(!part.exists());
+        assert!(!dir.join("out.mp4").exists());
+        assert!(!has_part());
         assert_eq!(std::fs::read(&src).unwrap(), b"original-video-bytes");
 
-        let err = copy_into_atomic_with(
+        let err = copy_into_atomic_in_with(
             &src,
-            &dest,
+            dir,
+            "out",
             |_s, p| std::fs::write(p, b"short"),
             |s| std::fs::remove_file(s),
         )
         .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::Other);
-        assert!(!dest.exists());
-        assert!(!part.exists());
+        assert!(!dir.join("out.mp4").exists());
+        assert!(!has_part());
         assert_eq!(std::fs::read(&src).unwrap(), b"original-video-bytes");
     }
 
@@ -1624,13 +1694,12 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let dir = fixture.path();
         let src = dir.join("rec-2.mp4");
-        let dest = dir.join("final.mp4");
-        let part = dest.with_extension("mp4.part");
         std::fs::write(&src, b"complete-video-bytes").unwrap();
 
-        copy_into_atomic_with(
+        let dest = copy_into_atomic_in_with(
             &src,
-            &dest,
+            dir,
+            "final",
             |s, p| {
                 std::fs::copy(s, p)?;
                 Ok(())
@@ -1639,8 +1708,72 @@ mod tests {
         )
         .expect("임시 파일 삭제가 실패해도 복사는 성공으로 처리해야 한다");
 
+        assert_eq!(dest, dir.join("final.mp4"));
         assert_eq!(std::fs::read(&dest).unwrap(), b"complete-video-bytes");
-        assert!(!part.exists());
+        assert!(
+            !std::fs::read_dir(dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .any(|e| e.file_name().to_string_lossy().ends_with(".mp4.part"))
+        );
         assert!(src.exists());
+    }
+
+    #[test]
+    fn 기존_part_파일이_있어도_삭제하지_않고_고유_임시파일로_복사한다() {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        let src = dir.join("rec-3.mp4");
+        let existing_part = dir.join("수업.mp4.part");
+        std::fs::write(&src, b"new-video-bytes").unwrap();
+        std::fs::write(&existing_part, b"existing-part-keep").unwrap();
+
+        let dest = copy_into_atomic_in(&src, dir, "수업").expect("고유 임시 파일로 복사가 성공해야 한다");
+
+        assert_eq!(dest, dir.join("수업.mp4"));
+        assert_eq!(std::fs::read(&existing_part).unwrap(), b"existing-part-keep");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new-video-bytes");
+        assert!(!src.exists());
+    }
+
+    #[test]
+    fn 복사_도중_최종_이름이_생기면_덮어쓰지_않고_다음_순번으로_저장한다() {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        let src = dir.join("rec-4.mp4");
+        let raced_dest = dir.join("수업.mp4");
+        std::fs::write(&src, b"copied-video-bytes").unwrap();
+
+        let dest = copy_into_atomic_in_with(
+            &src,
+            dir,
+            "수업",
+            |s, p| {
+                std::fs::copy(s, p)?;
+                std::fs::write(&raced_dest, b"concurrent-other-file")?;
+                Ok(())
+            },
+            |s| std::fs::remove_file(s),
+        )
+        .expect("충돌 시 다음 순번으로 저장되어야 한다");
+
+        assert_eq!(dest, dir.join("수업 (2).mp4"));
+        assert_eq!(std::fs::read(&raced_dest).unwrap(), b"concurrent-other-file");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"copied-video-bytes");
+    }
+
+    #[test]
+    fn 같은_볼륨_확정도_기존_파일을_덮어쓰지_않는다() {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        let src = dir.join("rec-5.mp4");
+        let dest = dir.join("기존.mp4");
+        std::fs::write(&src, b"incoming-bytes").unwrap();
+        std::fs::write(&dest, b"do-not-overwrite").unwrap();
+
+        let err = commit_no_overwrite(&src, &dest).expect_err("기존 파일 덮어쓰기는 거부되어야 한다");
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"do-not-overwrite");
+        assert_eq!(std::fs::read(&src).unwrap(), b"incoming-bytes");
     }
 }

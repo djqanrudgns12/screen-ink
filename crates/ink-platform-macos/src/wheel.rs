@@ -9,23 +9,26 @@ use crate::coords::Space;
 use ink_domain::geometry::{PhysPoint, PhysRect};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{mpsc, Arc, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 type CFTypeRef = *const c_void;
-/// 스크롤 캡처 준비: 입력 보내기 권한(손쉬운 사용)과 포인터 아래 창이 우리 앱 창이 아닌지 확인한다.
-pub(crate) fn prepare_scroll_target() -> Result<(), String> {
-    if !objc2_core_graphics::CGPreflightPostEventAccess() {
-        return Err(format!(
-            "{}: posting scroll events needs accessibility",
-            ink_app::NO_ACCESSIBILITY_PERMISSION
-        ));
-    }
-    let space = crate::space();
-    let cursor = crate::display::cursor(&space);
-    let own_pid = std::process::id();
-    let hit = crate::windows::top_windows(&space).into_iter().find(|w| {
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PreparedScrollTarget {
+    window_handle: u64,
+    cursor: PhysPoint,
+}
+
+static SCROLL_TARGET: Mutex<Option<PreparedScrollTarget>> = Mutex::new(None);
+
+fn find_scroll_target_window(
+    windows: &[ink_domain::snapshot::RawWindow],
+    cursor: PhysPoint,
+    own_pid: u32,
+) -> Result<u64, String> {
+    let hit = windows.iter().find(|w| {
         // 우리 앱의 떠 있는 패널(모드 섬 등)이나 완전 투명 창은 건너뛰어 아래 대상 창을 찾는다.
         if w.pid == own_pid && w.topmost {
             return false;
@@ -38,8 +41,62 @@ pub(crate) fn prepare_scroll_target() -> Result<(), String> {
     match hit {
         None => Err("no window under the pointer".into()),
         Some(w) if w.pid == own_pid => Err("scroll target is our own window".into()),
-        Some(_) => Ok(()),
+        Some(w) => Ok(w.handle),
     }
+}
+
+fn verify_scroll_target_at(
+    prepared: Option<PreparedScrollTarget>,
+    expected_cursor: PhysPoint,
+    slop: u32,
+    current_cursor: PhysPoint,
+    current_window: Result<u64, String>,
+) -> Result<bool, String> {
+    let Some(target) = prepared else {
+        return Err("scroll target was not prepared".into());
+    };
+    let moved_expected = current_cursor.x.abs_diff(expected_cursor.x) > slop
+        || current_cursor.y.abs_diff(expected_cursor.y) > slop;
+    let moved_prepared = current_cursor.x.abs_diff(target.cursor.x) > slop
+        || current_cursor.y.abs_diff(target.cursor.y) > slop;
+    if moved_expected || moved_prepared {
+        return Ok(false);
+    }
+    let handle = current_window?;
+    if handle != target.window_handle {
+        return Err("scroll target changed".into());
+    }
+    Ok(true)
+}
+
+/// 스크롤 캡처 준비: 입력 보내기 권한(손쉬운 사용)과 포인터 아래 창이 우리 앱 창이 아닌지 확인하고 대상과 좌표를 기록한다.
+pub(crate) fn prepare_scroll_target_at(expected_cursor: PhysPoint, slop: u32) -> Result<(), String> {
+    *SCROLL_TARGET.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    if !objc2_core_graphics::CGPreflightPostEventAccess() {
+        return Err(format!(
+            "{}: posting scroll events needs accessibility",
+            ink_app::NO_ACCESSIBILITY_PERMISSION
+        ));
+    }
+    let space = crate::space();
+    let cursor = crate::display::cursor(&space);
+    if cursor.x.abs_diff(expected_cursor.x) > slop || cursor.y.abs_diff(expected_cursor.y) > slop {
+        return Err("pointer moved before scroll prepare".into());
+    }
+    let windows = crate::windows::top_windows(&space);
+    let handle = find_scroll_target_window(&windows, cursor, std::process::id())?;
+    *SCROLL_TARGET.lock().unwrap_or_else(|e| e.into_inner()) = Some(PreparedScrollTarget {
+        window_handle: handle,
+        cursor,
+    });
+    Ok(())
+}
+
+/// 스크롤 캡처 준비: 현재 커서 위치 기준으로 대상을 확인·기록한다(`scroll_probe` 등 직접 호출용).
+pub(crate) fn prepare_scroll_target() -> Result<(), String> {
+    let space = crate::space();
+    let cursor = crate::display::cursor(&space);
+    prepare_scroll_target_at(cursor, u32::MAX)
 }
 
 /// 맥 스크롤 캡처 휠 한 칸 크기(포인트).
@@ -51,8 +108,8 @@ pub(crate) fn scroll_step_px(monitor: &ink_domain::geometry::Monitor) -> Option<
         .then(|| (f64::from(SCROLL_STEP_PT) * monitor.scale).round() as u32)
 }
 
-/// 커서 위치에 아래로 72 pt 스크롤 사건을 보낸다. 보조 키를 누르는 중이면 이번 단계는 건너뛴다(`Ok(false)`).
-pub(crate) fn scroll_down() -> Result<bool, String> {
+/// 준비 당시 대상과 기대 포인터 좌표를 직전에 다시 대조하고, 일치할 때만 아래로 72 pt 스크롤 사건을 보낸다.
+pub(crate) fn scroll_down_at(expected_cursor: PhysPoint, slop: u32) -> Result<bool, String> {
     use objc2_core_foundation::CGPoint;
     use objc2_core_graphics::{
         CGEvent, CGEventFlags, CGEventTapLocation, CGPreflightPostEventAccess, CGScrollEventUnit,
@@ -67,7 +124,14 @@ pub(crate) fn scroll_down() -> Result<bool, String> {
     if crate::display::any_modifier_down() {
         return Ok(false);
     }
+    let prepared = *SCROLL_TARGET.lock().unwrap_or_else(|e| e.into_inner());
+    let space = crate::space();
+    let cur_phys = crate::display::cursor(&space);
     let (x, y) = crate::display::cursor_pt();
+    let cur_win = find_scroll_target_window(&crate::windows::top_windows(&space), cur_phys, std::process::id());
+    if !verify_scroll_target_at(prepared, expected_cursor, slop, cur_phys, cur_win)? {
+        return Ok(false);
+    }
     let event =
         CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, -SCROLL_STEP_PT, 0, 0)
             .ok_or_else(|| "could not create scroll event".to_string())?;
@@ -76,6 +140,13 @@ pub(crate) fn scroll_down() -> Result<bool, String> {
     CGEvent::set_location(Some(&event), CGPoint { x, y });
     CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
     Ok(true)
+}
+
+/// 커서 위치에 아래로 72 pt 스크롤 사건을 보낸다(`scroll_probe` 등 직접 호출용).
+pub(crate) fn scroll_down() -> Result<bool, String> {
+    let prepared = *SCROLL_TARGET.lock().unwrap_or_else(|e| e.into_inner());
+    let expected = prepared.map_or_else(|| crate::display::cursor(&crate::space()), |t| t.cursor);
+    scroll_down_at(expected, 3)
 }
 
 type Callback = Arc<dyn Fn(TapEvent) + Send + Sync>;
@@ -1281,5 +1352,63 @@ mod tests {
             Duration::from_millis(900),
             Duration::from_millis(450),
         );
+    }
+
+    #[test]
+    fn 스크롤_휠_직전_포인터나_대상창이_바뀌면_건너뛰거나_중단한다() {
+        let own_pid = 100;
+        let target = PhysPoint { x: 200, y: 200 };
+        let windows = vec![
+            ink_domain::snapshot::RawWindow {
+                handle: 1,
+                pid: own_pid,
+                rect: PhysRect::new(0, 0, 400, 400),
+                visible: true,
+                topmost: true,
+                ..Default::default()
+            },
+            ink_domain::snapshot::RawWindow {
+                handle: 10,
+                pid: 200,
+                rect: PhysRect::new(0, 0, 500, 500),
+                visible: true,
+                ..Default::default()
+            },
+            ink_domain::snapshot::RawWindow {
+                handle: 20,
+                pid: 300,
+                rect: PhysRect::new(600, 0, 500, 500),
+                visible: true,
+                ..Default::default()
+            },
+        ];
+
+        let prepared = PreparedScrollTarget {
+            window_handle: find_scroll_target_window(&windows, target, own_pid).unwrap(),
+            cursor: target,
+        };
+        assert_eq!(prepared.window_handle, 10);
+
+        // 1) 허용 오차(slop=3) 이내 + 같은 창 → 전송 허용
+        let cur_win = find_scroll_target_window(&windows, PhysPoint { x: 202, y: 198 }, own_pid);
+        assert_eq!(
+            verify_scroll_target_at(Some(prepared), target, 3, PhysPoint { x: 202, y: 198 }, cur_win),
+            Ok(true)
+        );
+
+        // 2) 포인터가 다른 창(handle=20)으로 이동 → 휠 전송 건너뜀(Ok(false))
+        let moved = PhysPoint { x: 700, y: 200 };
+        let moved_win = find_scroll_target_window(&windows, moved, own_pid);
+        assert_eq!(
+            verify_scroll_target_at(Some(prepared), target, 3, moved, moved_win),
+            Ok(false)
+        );
+
+        // 3) 포인터는 그대로인데 아래 창이 다른 창으로 바뀜 → 오류로 중단
+        let changed_win = Ok(99);
+        assert!(verify_scroll_target_at(Some(prepared), target, 3, target, changed_win).is_err());
+
+        // 4) 준비되지 않은 상태 → 오류
+        assert!(verify_scroll_target_at(None, target, 3, target, Ok(10)).is_err());
     }
 }

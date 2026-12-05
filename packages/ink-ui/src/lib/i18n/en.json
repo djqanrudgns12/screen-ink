@@ -902,6 +902,7 @@
   "island.record.deleteError": "Couldn't delete recording",
   "island.record.discarded": "Recording discarded",
   "island.record.finalizeError": "Couldn't finish recording",
+  "island.record.finalizing": "Finishing recording...",
   "island.record.firstHint": "Drawings recorded · bar hidden",
   "island.record.lowDisk.one": "About 1 min of space left",
   "island.record.lowDisk.other": "About {n} mins of space left",

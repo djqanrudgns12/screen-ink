@@ -174,8 +174,16 @@ mod mac {
             autoreleased(crate::wheel::prepare_scroll_target)
         }
 
+        fn prepare_scroll_target_at(&self, expected_cursor: PhysPoint, slop: u32) -> Result<(), String> {
+            autoreleased(|| crate::wheel::prepare_scroll_target_at(expected_cursor, slop))
+        }
+
         fn scroll_down(&self) -> Result<bool, String> {
             autoreleased(crate::wheel::scroll_down)
+        }
+
+        fn scroll_down_at(&self, expected_cursor: PhysPoint, slop: u32) -> Result<bool, String> {
+            autoreleased(|| crate::wheel::scroll_down_at(expected_cursor, slop))
         }
 
         fn scroll_step_px(&self, monitor: &ink_domain::geometry::Monitor) -> Option<u32> {
