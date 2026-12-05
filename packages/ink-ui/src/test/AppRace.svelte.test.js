@@ -14,14 +14,9 @@ const getCurrentWindowSpy = vi.fn(() => ({
   setSize: async () => {},
 }));
 
-vi.mock('@tauri-apps/api/window', () => ({
+vi.mock('@tauri-apps/api/window', async (importOriginal) => ({
+  ...await importOriginal(),
   getCurrentWindow: () => getCurrentWindowSpy(),
-  LogicalSize: class LogicalSize {
-    constructor(w, h) {
-      this.w = w;
-      this.h = h;
-    }
-  },
 }));
 
 const listenSpy = vi.fn(async () => () => {});
@@ -372,3 +367,37 @@ test('Tauri 밖에서는 섬·녹화·대기 핀을 구독하지 않고 맥 핀�
   }
 }, 20000);
 
+
+test('트레이를 다른 배율의 화면에서 열면 줄어든 카드 폭을 물리 픽셀로 복구한다', async () => {
+  const setSize = vi.fn(async () => {});
+  const win = getCurrentWindowSpy();
+  getCurrentWindowSpy.mockReturnValue({ ...win, setSize });
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
+  vi.stubGlobal('devicePixelRatio', 1);
+  vi.stubGlobal('innerWidth', 60);
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(60);
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(438);
+  try {
+    const { findByRole } = render(App, { props: { client: createFakeClient(), view: 'popover' } });
+    await findByRole('menu', {}, { timeout: 15000 });
+    await vi.waitFor(() => expect(setSize).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'Physical', width: 252, height: 438 }),
+    ));
+
+    vi.stubGlobal('devicePixelRatio', 1.5);
+    window.dispatchEvent(new Event('resize'));
+    await vi.waitFor(() => expect(setSize).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'Physical', width: 378, height: 657 }),
+    ));
+
+    // 같은 모니터에서 창이 다시 줄어든 채 포커스를 받아도 이전 요청 캐시로 건너뛰지 않는다.
+    setSize.mockClear();
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(setSize).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'Physical', width: 378, height: 657 }),
+    ));
+  } finally {
+    getCurrentWindowSpy.mockReturnValue(win);
+    vi.unstubAllGlobals();
+  }
+}, 20000);
