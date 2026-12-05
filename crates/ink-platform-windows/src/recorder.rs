@@ -12,7 +12,7 @@
 use crate::gpu::{self, Gpu};
 use crate::microphone::{self, Microphone};
 use crate::screen::{cloaked, frame_bounds};
-use ink_app::{MicAccess, RecStartOpts, RecStats, Recorder, SavedFile, REC_ENCODER_FAILED, REC_WINDOW_CLOSED};
+use ink_app::{MicAccess, RecStartOpts, RecStats, Recorder, SavedFile, REC_ENCODER_FAILED, REC_MEDIA_FEATURE_PACK_MISSING, REC_WINDOW_CLOSED};
 use ink_domain::geometry::PhysRect;
 use ink_domain::naming;
 use ink_domain::recording::{self, Leftover, RecTarget};
@@ -57,10 +57,27 @@ fn hr(what: &str) -> impl Fn(windows::core::Error) -> String + '_ {
     move |e| format!("{what}: {:#010x}", e.code().0)
 }
 
+/// 두 시스템 DLL을 프로세스 수명 동안 잡아 둔다. 일부 기능만 설치된 PC에서도
+/// 지연 가져오기 도우미가 없는 DLL을 열다 예외를 일으키기 전에 돌려보낸다.
+pub(crate) fn media_foundation_available() -> bool {
+    use windows::core::w;
+    use windows::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        [w!("mfplat.dll"), w!("mfreadwrite.dll")].into_iter().all(|name| {
+            // SAFETY: 고정한 NUL 종료 이름, 검색 범위는 System32. 참조는 앱 종료 때 해제된다.
+            unsafe { LoadLibraryExW(name, None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.is_ok()
+        })
+    })
+}
+
 /// MF는 프로세스에 한 번 시작하고 끄지 않는다(시작 비용을 녹화마다 내지 않게).
 fn ensure_mf() -> Result<(), String> {
     static MF: OnceLock<Result<(), String>> = OnceLock::new();
     MF.get_or_init(|| {
+        if !media_foundation_available() {
+            return Err(REC_MEDIA_FEATURE_PACK_MISSING.into());
+        }
         // SAFETY: 프로세스 수명 동안 한 번.
         unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }.map_err(hr("MFStartup"))
     })
@@ -201,11 +218,11 @@ impl Recorder for WinRecorder {
     }
 
     fn mic_access(&self) -> MicAccess {
-        if self.live.is_some() && self.shared.mic_denied.load(Ordering::Acquire) {
-            MicAccess::Denied
-        } else {
-            microphone::access()
-        }
+        microphone::access()
+    }
+
+    fn mic_start_denied(&self) -> bool {
+        self.live.is_some() && self.shared.mic_denied.load(Ordering::Acquire)
     }
 
     fn mic_active(&self) -> Option<bool> {
@@ -248,6 +265,9 @@ impl Recorder for WinRecorder {
     fn start(&mut self, opts: RecStartOpts) -> Result<(), String> {
         if self.live.is_some() {
             return Err("already recording".into());
+        }
+        if !media_foundation_available() {
+            return Err(REC_MEDIA_FEATURE_PACK_MISSING.into());
         }
         wait_warm_up();
         self.drain_timed_out(true);

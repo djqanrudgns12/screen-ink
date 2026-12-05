@@ -432,6 +432,13 @@ fn 시작_실패_스스로_멈춤_버리기_마이크_공간_안내() {
     assert!(!s.state().recording.active);
     assert_eq!(s.mode(), Mode::Idle);
 
+    w.recorder.0.lock().unwrap().fail_start = Some(ink_app::REC_MEDIA_FEATURE_PACK_MISSING.into());
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    assert_eq!(s.mode(), Mode::Idle);
+    assert!(!s.recording_active());
+    assert!(w.last_island().unwrap().text.contains("선택적 기능에서 미디어 기능 팩을 설치"));
+
     // 창이 닫혀 녹화기가 스스로 멈춤 → 저장
     s.on_hotkey("record");
     click(&mut s, 400, 300);
@@ -515,6 +522,7 @@ fn 마이크_켬_권한없음_장치없음_흐름() {
     let mut s = InkService::new(w.ports(), Platform::Mac, "test");
     s.start();
     w.install_recorder(&mut s);
+    s.poll_permissions();
     assert_eq!(s.audio_inputs(), vec![("usb-1".into(), "USB 마이크".into())]);
     assert!(s.state().recording.mic_supported);
     assert!(s.update_setting("record.mic", &serde_json::json!(true)).ok);

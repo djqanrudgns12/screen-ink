@@ -89,6 +89,59 @@ function makeMinimalZip(entries) {
   return Buffer.concat([...localParts, cdBuf, eocd]);
 }
 
+// PE32/PE32+의 일반 가져오기와 지연 가져오기가 같은 섹션에 있는 작은 이미지.
+function makeImportPe(regular, delayed, plus = true) {
+  const pe = Buffer.alloc(1024);
+  const nt = 0x40;
+  const optional = nt + 24;
+  const directories = optional + (plus ? 112 : 96);
+  const section = directories + 16 * 8;
+  pe.write('MZ');
+  pe.writeUInt32LE(nt, 0x3c);
+  pe.write('PE', nt);
+  pe.writeUInt16LE(1, nt + 6);
+  pe.writeUInt16LE(section - optional, nt + 20);
+  pe.writeUInt16LE(plus ? 0x20b : 0x10b, optional);
+  pe.writeUInt32LE(16, directories - 4);
+  pe.writeUInt32LE(0x1000, directories + 8);
+  pe.writeUInt32LE(40, directories + 12);
+  pe.writeUInt32LE(0x1040, directories + 13 * 8);
+  pe.writeUInt32LE(64, directories + 13 * 8 + 4);
+  pe.writeUInt32LE(512, section + 8);
+  pe.writeUInt32LE(0x1000, section + 12);
+  pe.writeUInt32LE(512, section + 16);
+  pe.writeUInt32LE(512, section + 20);
+  pe.writeUInt32LE(0x1100, 512 + 12);
+  pe.writeUInt32LE(1, 576);
+  pe.writeUInt32LE(0x1140, 576 + 4);
+  pe.write(regular, 768);
+  pe.write(delayed, 832);
+  return pe;
+}
+
+test('Windows N 검사에서 일반 가져오기만 차단하고 손상된 PE는 거부한다', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'media-imports-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const script = fileURLToPath(new URL('./release-verify.mjs', import.meta.url));
+  function check(filename, data) {
+    const target = path.join(tmp, filename);
+    fs.writeFileSync(target, data);
+    return spawnSync(process.execPath, [script, '--check-no-media-imports', target], { encoding: 'utf8' });
+  }
+  const good = makeImportPe('KERNEL32.dll', 'mfplat.dll');
+  const clean = check('portable.zip', makeMinimalZip([['Shookshok.exe', good]]));
+  assert.equal(clean.status, 0, clean.stderr);
+  for (const dll of ['MFPLAT.dll', 'mfreadwrite.dll', 'mf.dll']) {
+    const bad = makeImportPe(dll, 'USER32.dll', false);
+    const result = check('store.msix', makeMinimalZip([['screen-ink.exe', bad]]));
+    assert.equal(result.status, 1);
+    assert.ok(result.stderr.includes(dll), result.stderr);
+  }
+  good.writeUInt32LE(0x3000, 512 + 12);
+  assert.equal(check('broken.exe', good).status, 1);
+  assert.equal(check('truncated.exe', good.subarray(0, 100)).status, 1);
+});
+
 function makeFakePe(extraText = '') {
   const header = Buffer.alloc(128);
   header.writeUInt16LE(0x5a4d, 0);
