@@ -25,6 +25,7 @@
     "windows": {
       "nsis": {
         "installMode": "currentUser",
+        "languages": ["English", "Korean"],
         "installerHooks": "packaging/nsis/hooks.nsh"
       }
     },

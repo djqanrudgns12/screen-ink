@@ -1979,16 +1979,14 @@ mod tests {
             first >= Duration::from_millis(15),
             "120 Hz 첫 wait_hidden은 15 ms 이상 대기해야 한다 (실제: {first:?})"
         );
-        assert!(
-            first <= Duration::from_millis(120),
-            "120 Hz wait_hidden 상한 초과: {first:?}"
-        );
+        // 상한은 실제 시계로 재지 않는다(공유 CI 실행기는 sleep이 수십 ms 늦게 깬다) — 계산값은 위 시험이 고정한다.
+        assert!(mag.pending_hide_wait_hz.is_none(), "첫 대기가 예약을 소비해야 한다");
 
         let t1 = Instant::now();
         mag.wait_hidden();
         let second = t1.elapsed();
         assert!(
-            second < Duration::from_millis(15),
+            second < wait_hidden_duration(120.0),
             "두 번째 wait_hidden은 대기하지 않아야 한다 (실제: {second:?})"
         );
     }
