@@ -236,6 +236,8 @@ fn pointer_button_down() -> bool {
 
 enum HubMsg<R: Runtime> {
     Register {
+        #[cfg(windows)]
+        contact_surface: Option<isize>,
         label: String,
         window: WebviewWindow<R>,
         stopped: Arc<AtomicBool>,
@@ -280,6 +282,8 @@ fn ensure_hit_hub<R: Runtime>(app: &AppHandle<R>) -> std::io::Result<Sender<HubM
 
 struct WindowEntry<R: Runtime> {
     window: WebviewWindow<R>,
+    #[cfg(windows)]
+    contact_surface: Option<isize>,
     bodies: Vec<Body>,
     draw_buttons: bool,
     placement: Option<Origin>,
@@ -294,6 +298,8 @@ impl<R: Runtime> WindowEntry<R> {
     fn new(window: WebviewWindow<R>, stopped: Arc<AtomicBool>) -> Self {
         Self {
             window,
+            #[cfg(windows)]
+            contact_surface: None,
             bodies: Vec::new(),
             draw_buttons: false,
             placement: None,
@@ -339,6 +345,8 @@ fn schedule_set_ignore<R: Runtime>(entry: &mut WindowEntry<R>, next_receiving: b
         return;
     }
     let window = entry.window.clone();
+    #[cfg(windows)]
+    let surface = entry.contact_surface;
     let desired = Arc::clone(&entry.desired_ignore);
     let scheduled = Arc::clone(&entry.apply_scheduled);
     let failed = Arc::clone(&entry.apply_failed);
@@ -353,7 +361,13 @@ fn schedule_set_ignore<R: Runtime>(entry: &mut WindowEntry<R>, next_receiving: b
             }
             let target = desired.load(Ordering::SeqCst);
             match apply_ignore_on_main(&window, target) {
-                Ok(()) => failed.store(false, Ordering::SeqCst),
+                Ok(()) => {
+                    failed.store(false, Ordering::SeqCst);
+                    #[cfg(windows)]
+                    if let Some(surface) = surface {
+                        ink_platform_windows::contact_surface::owner_input_changed(surface);
+                    }
+                }
                 Err(err) => {
                     failed.store(true, Ordering::SeqCst);
                     log::warn!("섬 창 마우스 입력 전환 실패: {err}");
@@ -370,6 +384,30 @@ fn schedule_set_ignore<R: Runtime>(entry: &mut WindowEntry<R>, next_receiving: b
     }
 }
 
+#[cfg(windows)]
+fn place_contact_surface<R: Runtime>(entry: &WindowEntry<R>, mode: Mode) {
+    let Some(surface) = entry.contact_surface else { return };
+    let rects: Vec<_> = if entry.placement.is_some() && accepts_input(mode, entry.draw_buttons)
+        && ink_platform_windows::contact_surface::has_digitizer()
+    {
+        entry.bodies.iter().map(|b| ink_domain::geometry::LogicalRect {
+            x: b.x, y: b.y, w: b.width, h: b.height,
+        }).collect()
+    } else {
+        Vec::new()
+    };
+    let stopped = entry.stopped.clone();
+    if let Err(e) = entry.window.run_on_main_thread(move || {
+        if !stopped.load(Ordering::Acquire) {
+            if let Err(e) = ink_platform_windows::contact_surface::place(surface, &rects) {
+                log::warn!("접촉 영역 배치 실패: {e}");
+            }
+        }
+    }) {
+        log::warn!("접촉 영역 배치 예약 실패: {e}");
+    }
+}
+
 fn apply_hub_msg<R: Runtime>(
     entries: &mut HashMap<String, WindowEntry<R>>,
     mode: &mut Mode,
@@ -377,24 +415,39 @@ fn apply_hub_msg<R: Runtime>(
 ) {
     match msg {
         HubMsg::Register {
+            #[cfg(windows)]
+            contact_surface,
             label,
             window,
             stopped,
         } => {
-            entries.insert(label, WindowEntry::new(window, stopped));
+            let entry = WindowEntry::new(window, stopped);
+            #[cfg(windows)]
+            let entry = WindowEntry { contact_surface, ..entry };
+            entries.insert(label, entry);
         }
         HubMsg::Body { label, payload } => {
             if let Some(entry) = entries.get_mut(&label) {
                 entry.bodies = payload.rects;
                 entry.draw_buttons = payload.draw_buttons;
+                #[cfg(windows)]
+                place_contact_surface(entry, *mode);
             }
         }
         HubMsg::Placement { label, origin } => {
             if let Some(entry) = entries.get_mut(&label) {
                 entry.placement = origin;
+                #[cfg(windows)]
+                place_contact_surface(entry, *mode);
             }
         }
         HubMsg::Mode(next) => {
+            #[cfg(windows)]
+            for entry in entries.values() {
+                if accepts_input(*mode, entry.draw_buttons) != accepts_input(next, entry.draw_buttons) {
+                    place_contact_surface(entry, next);
+                }
+            }
             *mode = next;
         }
         HubMsg::Unregister { label } => {
@@ -496,7 +549,25 @@ pub fn install_for<R: Runtime>(w: &WebviewWindow<R>, bounds_event: &'static str)
     let label = w.label().to_string();
     let stopped = Arc::new(AtomicBool::new(false));
 
+    #[cfg(windows)]
+    let contact_surface = if matches!(w.label(), crate::ISLAND | crate::CAPTURE_TOAST) {
+        use tauri::Emitter;
+        let window = w.clone();
+        match ink_platform_windows::contact_surface::create(w.hwnd()?.0 as isize, move |phase, x, y| {
+            let _ = window.emit_to(window.label(), "screen-ink://contact", serde_json::json!({ "phase": phase, "x": x, "y": y }));
+        }) {
+            Ok(surface) => Some(surface),
+            Err(err) => {
+                log::warn!("첫 접촉 입력 창 준비 실패: {err}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let _ = tx.send(HubMsg::Register {
+        #[cfg(windows)]
+        contact_surface,
         label: label.clone(),
         window: w.clone(),
         stopped: Arc::clone(&stopped),
@@ -522,7 +593,7 @@ pub fn install_for<R: Runtime>(w: &WebviewWindow<R>, bounds_event: &'static str)
     let destroy_tx = tx;
     let label_for_destroy = label;
     w.on_window_event(move |event| match event {
-        WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. }
+        WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
             if window.is_visible().unwrap_or(false) =>
         {
             shown(&window)

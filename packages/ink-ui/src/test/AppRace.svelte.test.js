@@ -401,3 +401,34 @@ test('트레이를 다른 배율의 화면에서 열면 줄어든 카드 폭을 
     vi.unstubAllGlobals();
   }
 }, 20000);
+
+test.each(['island', 'capture-toast'])('%s의 첫 접촉은 호버 없이 같은 단추에서 뗄 때 한 번 실행된다', async (view) => {
+  window.__TAURI_INTERNALS__ = {};
+  const button = document.createElement('button');
+  const click = vi.fn();
+  button.addEventListener('click', click);
+  const originalHit = document.elementFromPoint;
+  document.elementFromPoint = (x) => x === 48 ? button : null;
+  listenSpy.mockClear();
+  const { unmount } = render(App, { props: { client: createFakeClient(), view } });
+  try {
+    await tick();
+    const listener = listenSpy.mock.calls.find(([name]) => name === 'screen-ink://contact')?.[1];
+    expect(listener).toBeTypeOf('function');
+    const contact = (phase, x) => listener({ payload: { phase, x, y: 12 } });
+    contact('down', 48);
+    expect(click).toHaveBeenCalledTimes(0);
+    contact('up', 48);
+    contact('up', 48);
+    contact('down', 48);
+    contact('up', 92);
+    contact('down', 48);
+    contact('cancel', 48);
+    contact('up', 48);
+    expect(click).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    document.elementFromPoint = originalHit;
+    delete window.__TAURI_INTERNALS__;
+  }
+});
