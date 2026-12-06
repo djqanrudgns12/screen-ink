@@ -17,7 +17,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetCursorPos, GetLayeredWindowAttributes, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsHungAppWindow, IsIconic,
+    GetClassNameW, GetCursorPos, GetLayeredWindowAttributes, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsHungAppWindow, IsIconic,
     IsWindowVisible, IsZoomed, GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
@@ -130,7 +130,7 @@ pub fn top_windows() -> Vec<RawWindow> {
     let mut handles: Vec<HWND> = Vec::new();
     // SAFETY: 콜백은 이 호출 동안만 `handles`를 쓴다.
     unsafe {
-        EnumWindows(Some(collect_window), &mut handles as *mut _ as LPARAM);
+        crate::events::enum_top_windows(Some(collect_window), &mut handles as *mut _ as LPARAM);
     }
     let exe_of = process_exe_map();
     handles

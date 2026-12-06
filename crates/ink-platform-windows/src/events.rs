@@ -310,10 +310,21 @@ impl ForegroundWindow {
     }
 }
 
+static OWN_EXCLUDED: crate::magnifier::ExcludedWindowRegistry = crate::magnifier::ExcludedWindowRegistry::new();
+
+/// 직접 `SetWindowDisplayAffinity`를 다루는 모듈에서 캡처 제외 창 등록 상태를 동기화한다.
+pub fn record_capture_excluded(hwnd: isize, exclude: bool) {
+    OWN_EXCLUDED.record(hwnd, exclude);
+}
+
 /// 창을 화면 캡처·녹화에서 뺀다(Windows 10 2004+). 섬·팝오버·녹화 테두리·고정 테두리에 쓴다.
 pub fn exclude_from_capture(hwnd: isize, exclude: bool) -> bool {
     // SAFETY: 창 핸들 하나에 표시 속성만 바꾼다.
-    unsafe { SetWindowDisplayAffinity(hwnd as HWND, if exclude { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) != 0 }
+    let ok = unsafe { SetWindowDisplayAffinity(hwnd as HWND, if exclude { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) != 0 };
+    if ok {
+        OWN_EXCLUDED.record(hwnd, exclude);
+    }
+    ok
 }
 
 /// Phase 0 실측용 Win32 커서·히트 창 진단 표본(핫패스 외 진입/종료/1Hz 샘플링에만 사용).
@@ -382,11 +393,44 @@ pub fn cursor_probe() -> CursorProbe {
     }
 }
 
-/// 현재 프로세스의 모든 최상위 창 중 `GetWindowDisplayAffinity != WDA_NONE`인 창(캡처 제외 창)을 수집한다.
-/// `WC_MAGNIFIER`가 WDA 우회 확대를 하지 않도록 `MagSetWindowFilterList` 동적 제외 목록에 넣는다.
-pub fn own_capture_excluded_hwnds() -> Vec<isize> {
+fn is_own_excluded_window(hwnd: isize, my_pid: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowDisplayAffinity, GetWindowThreadProcessId, IsWindow};
+    if hwnd == 0 {
+        return false;
+    }
+    // SAFETY: 단일 창 핸들의 생존 여부·소유 PID·표시 제외 속성만 읽기 전용으로 확인한다.
+    unsafe {
+        let h = hwnd as HWND;
+        if IsWindow(h) == 0 {
+            return false;
+        }
+        let mut pid = 0u32;
+        let _ = GetWindowThreadProcessId(h, &mut pid);
+        if pid != my_pid {
+            return false;
+        }
+        let mut aff = WDA_NONE;
+        GetWindowDisplayAffinity(h, &mut aff) != 0 && aff != WDA_NONE
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static ENUM_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 호출 중 콜백과 그 데이터가 유효해야 한다.
+pub(crate) unsafe fn enum_top_windows(callback: windows_sys::Win32::UI::WindowsAndMessaging::WNDENUMPROC, data: LPARAM) {
+    #[cfg(test)]
+    ENUM_CALLS.set(ENUM_CALLS.get() + 1);
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::EnumWindows(callback, data) };
+}
+
+/// 현재 프로세스의 모든 최상위 창 중 `GetWindowDisplayAffinity != WDA_NONE`인 창(캡처 제외 창)을 OS 열거로 수집한다.
+#[cfg(test)]
+pub(crate) fn enum_own_capture_excluded_hwnds_via_os() -> Vec<isize> {
     use windows_sys::Win32::Foundation::BOOL;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowDisplayAffinity, GetWindowThreadProcessId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowDisplayAffinity, GetWindowThreadProcessId};
     struct Ctx {
         pid: u32,
         out: Vec<isize>,
@@ -409,9 +453,16 @@ pub fn own_capture_excluded_hwnds() -> Vec<isize> {
     let mut ctx = Ctx { pid: std::process::id(), out: Vec::new() };
     // SAFETY: 콜백 완료까지 `ctx`는 스택에 고정된다.
     unsafe {
-        let _ = EnumWindows(Some(collect), (&mut ctx as *mut Ctx) as LPARAM);
+        enum_top_windows(Some(collect), (&mut ctx as *mut Ctx) as LPARAM);
     }
     ctx.out
+}
+
+/// 현재 프로세스의 캡처 제외 등록 창 중 지금도 유효한 핸들을 수집한다(외부 프로세스 창 열거 0회).
+/// `WC_MAGNIFIER`가 WDA 우회 확대를 하지 않도록 `MagSetWindowFilterList` 동적 제외 목록에 넣는다.
+pub fn own_capture_excluded_hwnds() -> Vec<isize> {
+    let me = std::process::id();
+    OWN_EXCLUDED.snapshot_verified(|h| is_own_excluded_window(h, me))
 }
 
 /// 핀 창을 Alt+Tab 전환 목록에서 제외한다(`WS_EX_TOOLWINDOW`, macOS `IgnoresCycle` 대칭).
@@ -966,7 +1017,79 @@ mod tests {
     fn 커서_프로브와_캡처제외_창수집은_안전하게_동작한다() {
         let probe = super::cursor_probe();
         assert!(matches!(probe.kind, "Hidden" | "Arrow" | "IBeam" | "Hand" | "AppStarting" | "Wait" | "Other" | "Err"));
+        let before = super::ENUM_CALLS.get();
         let _excluded = super::own_capture_excluded_hwnds();
+        assert_eq!(super::ENUM_CALLS.get(), before);
+        super::enum_own_capture_excluded_hwnds_via_os();
+        assert_eq!(super::ENUM_CALLS.get(), before + 1);
+    }
+
+    #[test]
+    fn own_excluded_등록부는_enumwindows와_같다() {
+        use std::collections::BTreeSet;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, WS_EX_TOOLWINDOW, WS_POPUP,
+        };
+        struct TempWin(super::HWND);
+        impl Drop for TempWin {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    unsafe {
+                        let _ = DestroyWindow(self.0);
+                    }
+                }
+            }
+        }
+        let cls = super::wide("ScreenInkOwnExcludedTestWin");
+        let hwnd = unsafe {
+            let inst = super::GetModuleHandleW(std::ptr::null());
+            let wc = super::WNDCLASSW {
+                lpfnWndProc: Some(DefWindowProcW),
+                hInstance: inst,
+                lpszClassName: cls.as_ptr(),
+                ..std::mem::zeroed()
+            };
+            let _ = RegisterClassW(&wc);
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                cls.as_ptr(),
+                cls.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                inst,
+                std::ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null(), "test window creation failed");
+        let win = TempWin(hwnd);
+        let h = win.0 as isize;
+        let applied = super::exclude_from_capture(h, true);
+
+        let reg_set: BTreeSet<isize> = super::own_capture_excluded_hwnds().into_iter().collect();
+        let os_set: BTreeSet<isize> = super::enum_own_capture_excluded_hwnds_via_os().into_iter().collect();
+        assert_eq!(reg_set, os_set, "제외 창 등록부와 OS 열거 결과가 일치해야 한다");
+        if applied {
+            assert!(reg_set.contains(&h));
+        }
+
+        let _ = super::exclude_from_capture(h, false);
+        let reg_after: BTreeSet<isize> = super::own_capture_excluded_hwnds().into_iter().collect();
+        let os_after: BTreeSet<isize> = super::enum_own_capture_excluded_hwnds_via_os().into_iter().collect();
+        assert_eq!(reg_after, os_after);
+        assert!(!reg_after.contains(&h));
+
+        // 파괴 전 다시 제외 등록해 둔 뒤 창 파괴 시 자동 정리되는지 확인
+        let _ = super::exclude_from_capture(h, true);
+        drop(win);
+        let reg_destroyed: BTreeSet<isize> = super::own_capture_excluded_hwnds().into_iter().collect();
+        let os_destroyed: BTreeSet<isize> = super::enum_own_capture_excluded_hwnds_via_os().into_iter().collect();
+        assert_eq!(reg_destroyed, os_destroyed);
+        assert!(!reg_destroyed.contains(&h));
     }
 
     #[test]

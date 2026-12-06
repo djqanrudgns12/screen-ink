@@ -747,6 +747,9 @@ pub enum SystemEvent {
 /// `Magnifier::start` 오류가 이 말로 시작하면 이 운영체제·빌드에는 실시간 확대가 없다는 뜻(맥 1차·가짜 기본).
 pub const ZOOM_UNSUPPORTED: &str = "unsupported:live-zoom";
 
+/// 직전 확대 창의 숨김을 아직 확인할 수 없어 다음 표시를 보류했다.
+pub const ZOOM_HIDE_PENDING: &str = "zoom:hide-pending";
+
 /// 실시간 확대(03 §3 `Magnifier`, R-ZOOM-1·4): 모니터를 덮는 돋보기 창을 띄우고 원본 사각형·배율만 바꾼다.
 /// 연속 좌표 `ViewportF`와 고정 상태 `locked`를 함께 넘겨 실수 서브픽셀 렌더와 고정 모드를 지원한다.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -796,8 +799,10 @@ pub trait Magnifier: Send {
     fn stop(&mut self);
     /// `stop` 뒤 곧바로 정지 캡처를 할 때(5.3 판서 이어받기·확대 중 캡처 키) 숨긴 돋보기가 화면에서 실제로
     /// 사라질 때까지(화면 갱신 한 번) 기다린다 — 확대 화면이 캡처에 찍히지 않게.
-    /// 기본 = 기다리지 않음(가짜·미지원, 또는 `stop`이 이미 기다리는 어댑터 — Windows `WinMagnifier`는 숨긴 뒤 `DwmFlush`).
-    fn wait_hidden(&mut self) {}
+    /// 숨김과 합성을 확인하지 못하면 오류를 반환한다. 이미 숨김을 마친 어댑터는 즉시 성공한다.
+    fn wait_hidden(&mut self) -> Result<(), String> {
+        Ok(())
+    }
     /// 지금 돋보기에 표시한 마지막 완전한 원본. 앱 창·커서를 제외한 모니터 전체를 물리 해상도로 돌려준다.
     fn original_frame(&self) -> Option<Frame> {
         None
@@ -981,6 +986,8 @@ pub struct WindowShot {
 
 /// `Recorder::start` 오류가 이 말로 시작하면 이 플랫폼에는 아직 녹화가 없다.
 pub const REC_UNSUPPORTED: &str = "recording not supported";
+/// Windows의 선택적 미디어 기능이 설치되지 않음.
+pub const REC_MEDIA_FEATURE_PACK_MISSING: &str = "media feature pack missing";
 /// 녹화하던 창이 닫혀 스스로 멈춤(`Recorder::take_failure`).
 pub const REC_WINDOW_CLOSED: &str = "rec:window-closed";
 /// 인코더를 만들지 못해 녹화가 시작되지 못함(`Recorder::take_failure`) — 저장할 것이 없다.
@@ -1048,6 +1055,10 @@ pub trait Recorder: Send {
     /// 시작 직후 실제로 마이크 트랙이 붙었는지(없거나 장치 분리로 영상만 녹화하면 `Some(false)`).
     fn mic_active(&self) -> Option<bool> {
         None
+    }
+    /// 이번 녹화에서 장치를 열 때 접근을 거부당했는지(이미 받은 결과만 반환).
+    fn mic_start_denied(&self) -> bool {
+        false
     }
     /// 마이크 장치 목록 `[(id, 이름)]`(설정 창).
     fn audio_inputs(&self) -> Vec<(String, String)> {

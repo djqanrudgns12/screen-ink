@@ -252,7 +252,7 @@ mod win {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
-    use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, Runtime};
+    use tauri::{AppHandle, Manager, Runtime};
 
     /// 서비스 틱 간격(≈60 Hz). 돋보기 다시 그리기는 돋보기 스레드가 따로 한다.
     const TICK: Duration = Duration::from_millis(16);
@@ -340,17 +340,16 @@ mod win {
 
         fn spawn_ticks(&self) {
             let gen = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
-            let (g, app) = (self.gen.clone(), self.app.clone());
-            let timing = self
-                .last_monitor
-                .map(ink_platform_windows::wgc_magnifier::monitor_refresh_period);
-            let (tick, refresh_source) = match timing {
-                Some(t) => (t.period, Some(t.source)),
-                None => (TICK, None),
-            };
-            let first_lead = (tick / 3).max(Duration::from_millis(2));
+            let (g, app, monitor) = (self.gen.clone(), self.app.clone(), self.last_monitor);
             let pending = Arc::new(AtomicBool::new(false));
             let spawned = std::thread::Builder::new().name("ink-zoom-tick".into()).spawn(move || {
+                // 주사 주기 조회는 잠금 밖 틱 스레드에서 캐시로 읽어 진입 경로 정지를 막는다.
+                let timing = monitor.map(ink_platform_windows::wgc_magnifier::cached_refresh_period);
+                let (tick, refresh_source) = match timing {
+                    Some(t) => (t.period, Some(t.source)),
+                    None => (TICK, None),
+                };
+                let first_lead = (tick / 3).max(Duration::from_millis(2));
                 let mut next = Instant::now() + first_lead;
                 let mut gaps_us = [0u32; 512];
                 let mut gap_len = 0usize;
@@ -427,14 +426,18 @@ mod win {
 
         fn show_hud(&mut self, monitor: PhysRect) {
             let Some(w) = self.app.get_webview_window(LABEL) else { return };
-            if self.hud_monitor != Some(monitor) {
-                crate::chrome::apply_class_b(&w, true);
-                // 위치 먼저(그 모니터 배율을 받게) → 크기
-                let _ = w.set_position(PhysicalPosition::new(monitor.x, monitor.y));
-                let _ = w.set_size(PhysicalSize::new(monitor.w.max(1) as u32, monitor.h.max(1) as u32));
-                self.hud_monitor = Some(monitor);
-            }
             if let Ok(h) = w.hwnd() {
+                if self.hud_monitor != Some(monitor) {
+                    crate::chrome::apply_class_b(&w, true);
+                    let hwnd = h.0 as isize;
+                    // 도착 모니터의 WM_DPICHANGED가 창을 옮길 수 있어 크기와 원점을 함께 확정한다.
+                    ink_platform_windows::events::move_window_to(hwnd, monitor.x, monitor.y);
+                    if ink_platform_windows::events::set_window_rect_atomic(hwnd, monitor.x, monitor.y, monitor.w, monitor.h, true) {
+                        self.hud_monitor = Some(monitor);
+                    } else {
+                        self.hud_monitor = None;
+                    }
+                }
                 // 맨 위 무리의 맨 앞 = 돋보기 호스트 위
                 set_window_shown(h.0 as isize, true);
             }
@@ -540,8 +543,8 @@ mod win {
             self.last_monitor = None;
         }
 
-        fn wait_hidden(&mut self) {
-            self.inner.wait_hidden();
+        fn wait_hidden(&mut self) -> Result<(), String> {
+            self.inner.wait_hidden()
         }
 
         fn original_frame(&self) -> Option<Frame> {
@@ -834,8 +837,8 @@ mod mac {
             self.last_monitor = None;
         }
 
-        fn wait_hidden(&mut self) {
-            self.inner.wait_hidden();
+        fn wait_hidden(&mut self) -> Result<(), String> {
+            self.inner.wait_hidden()
         }
 
         fn original_frame(&self) -> Option<Frame> {
@@ -942,6 +945,7 @@ mod tests {
                 w: 0.5,
                 h: 0.5,
             },
+            monitor_scale: 1.0,
             cursor_css: Some(LogicalPoint { x, y }),
             cursor_style: "brackets".into(),
             show_minimap,

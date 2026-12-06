@@ -32,7 +32,7 @@ pub use ports::{
     SystemProbe, UnpackagedRuntime, Updater, VisionSource, WindowCatalog, NO_ACCESSIBILITY_PERMISSION, NO_SCREEN_PERMISSION,
 };
 pub use ports::{EnvRefresh, EnvRefresher, EnvSnapshot, NoEnvRefresher};
-pub use ports::{MicAccess, NoRecorder, RecStartOpts, RecStats, Recorder, WindowShot, REC_ENCODER_FAILED, REC_UNSUPPORTED, REC_WINDOW_CLOSED, WINDOW_PROTECTED};
+pub use ports::{MicAccess, NoRecorder, RecStartOpts, RecStats, Recorder, WindowShot, REC_ENCODER_FAILED, REC_MEDIA_FEATURE_PACK_MISSING, REC_UNSUPPORTED, REC_WINDOW_CLOSED, WINDOW_PROTECTED};
 pub use quick::Delay;
 pub use recent::RecentThumbStore;
 pub use capture::{CaptureInput, ImageSaveTicket, PendingSaveAs, SaveTicketKind};
@@ -56,6 +56,6 @@ pub use state::{
 pub use live_zoom::{ZoomHandoff, ZoomInput};
 pub use ports::{
     after_ms_bucket, duration_bucket_secs, scale_bucket, strokes_bucket, Magnifier, MagnifierFrame, NoMagnifier, NoopTelemetry, PauseOutcome, TelemetryEvent, TelemetrySink,
-    ZOOM_UNSUPPORTED,
+    ZOOM_HIDE_PENDING, ZOOM_UNSUPPORTED,
 };
 pub use state::{LiveZoomState, MicStatus};

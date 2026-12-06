@@ -991,9 +991,9 @@ impl ink_app::Magnifier for TracedMagnifier {
         self.0.stop();
     }
 
-    fn wait_hidden(&mut self) {
+    fn wait_hidden(&mut self) -> Result<(), String> {
         self.1.push("magnifier.wait_hidden");
-        self.0.wait_hidden();
+        self.0.wait_hidden()
     }
 
     fn original_frame(&self) -> Option<Frame> {
@@ -1355,6 +1355,7 @@ pub struct MagnifierLog {
     /// 숨겼지만 화면 합성에는 아직 남아 있음(`stop` 뒤 `wait_hidden` 전) — 이때 찍으면 확대 화면이 찍힌다
     pub on_screen: bool,
     pub waits: usize,
+    pub hide_unconfirmed: bool,
     pub paused_view: Option<(PhysRect, PhysRect, f64)>,
     pub pauses: usize,
     pub hide_paused_calls: usize,
@@ -1443,12 +1444,16 @@ impl ink_app::Magnifier for FakeMagnifier {
         m.last_frame = None;
     }
 
-    fn wait_hidden(&mut self) {
+    fn wait_hidden(&mut self) -> Result<(), String> {
         let mut m = self.0.lock().unwrap();
         m.waits += 1;
+        if m.hide_unconfirmed {
+            return Err("hide acknowledgement pending".into());
+        }
         if m.running.is_none() {
             m.on_screen = false;
         }
+        Ok(())
     }
 
     fn original_frame(&self) -> Option<Frame> {

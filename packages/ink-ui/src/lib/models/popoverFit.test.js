@@ -87,3 +87,17 @@ test('computePopoverFit: 유효하지 않은 치수는 null을 반환한다', ()
   assert.equal(computePopoverFit({ cardWidth: 252, cardHeight: -1 }), null);
   assert.equal(computePopoverFit({ cardWidth: NaN, cardHeight: 400 }), null);
 });
+
+test('좁아진 뷰포트에서 다시 열어도 트레이 메뉴의 설계 폭을 복구한다', () => {
+  const fit = computePopoverFit({ cardWidth: 60, cardHeight: 438, availWidth: 1920 });
+  assert.deepEqual(fit, { width: 252, height: 438, capped: false });
+});
+
+test('웹뷰 배율이 바뀌어도 252 CSS px 메뉴 전체가 들어가는 물리 크기를 요청한다', () => {
+  for (const [dpr, width, height] of [
+    [1, 252, 438], [1.25, 315, 548], [1.5, 378, 657], [1.75, 441, 767], [2, 504, 876],
+  ]) {
+    const fit = computePopoverFit({ cardWidth: 252, cardHeight: 438, availWidth: 1280, dpr });
+    assert.deepEqual(fit, { width, height, capped: false }, `웹뷰 배율 ${dpr}`);
+  }
+});

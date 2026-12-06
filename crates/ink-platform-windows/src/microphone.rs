@@ -122,7 +122,11 @@ fn device_info(device: IMMDevice) -> Result<(String, String)> {
 
 /// `Ink::lock()` 없이 백그라운드 스레드에서 직접 호출 가능한 입력 장치 열거.
 pub fn list_input_devices() -> Vec<(String, String)> {
-    inputs().unwrap_or_default()
+    if crate::recorder::require_media_foundation().is_ok() {
+        inputs().unwrap_or_default()
+    } else {
+        Vec::new()
+    }
 }
 
 pub(crate) fn inputs() -> Result<Vec<(String, String)>> {

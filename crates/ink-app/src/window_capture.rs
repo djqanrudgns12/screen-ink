@@ -145,7 +145,9 @@ impl InkService {
         if self.secure_blocked() {
             return;
         }
-        self.end_zoom_settled();
+        if !self.prepare_zoom_for_capture() {
+            return;
+        }
         self.end_capture();
         self.end_draw_for_switch();
         self.ports.overlay.cancel_afterimage();
