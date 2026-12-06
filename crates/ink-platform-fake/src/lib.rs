@@ -1189,6 +1189,8 @@ pub struct RecBook {
     pub kept: Vec<(String, String, String)>,
     pub deleted: Vec<String>,
     pub leftovers: Vec<ink_domain::recording::Leftover>,
+    /// 지정 폴더 쓰기 실패 시 대체 저장되는 실제 폴더(비어 있지 않으면 대체 저장 시뮬레이션).
+    pub fallback_dir: Option<String>,
 }
 
 impl Default for RecBook {
@@ -1216,6 +1218,7 @@ impl Default for RecBook {
             kept: Vec::new(),
             deleted: Vec::new(),
             leftovers: Vec::new(),
+            fallback_dir: None,
         }
     }
 }
@@ -1321,8 +1324,18 @@ impl ink_app::Recorder for FakeRecorder {
         if b.temp_files.remove(&t).is_none() && !b.leftovers.iter().any(|l| l.path == t) {
             return Err("no such temp file".into());
         }
-        b.kept.push((t, folder.into(), stem.into()));
-        Ok(ink_app::SavedFile { name: format!("{stem}.mp4"), path: format!("{folder}/{stem}.mp4"), fell_back: folder.is_empty(), bytes: 0 })
+        let (actual_folder, fell_back) = if let Some(fb) = b.fallback_dir.clone() {
+            (fb, true)
+        } else {
+            (folder.to_string(), folder.is_empty())
+        };
+        b.kept.push((t, actual_folder.clone(), stem.into()));
+        Ok(ink_app::SavedFile {
+            name: format!("{stem}.mp4"),
+            path: format!("{}/{stem}.mp4", actual_folder.trim_end_matches(['/', '\\'])),
+            fell_back,
+            bytes: 0,
+        })
     }
 
     fn keep_file_in(&mut self, temp: &std::path::Path, folder: &str, date_dir: Option<&str>, stem: &str) -> Result<ink_app::SavedFile, String> {

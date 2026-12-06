@@ -475,6 +475,28 @@
   });
 
   // 섬 도킹 위치(top | bottom): Rust가 회피 여부에 따라 알린다
+  // 호버가 없는 Windows 입력 창에서 받은 접촉을 같은 단추에서 뗐을 때만 실행한다.
+  onMount(() => {
+    if ((view !== 'island' && view !== 'capture-toast') || !window.__TAURI_INTERNALS__) return;
+    let pressed = null;
+    let alive = true;
+    const off = listen('screen-ink://contact', ({ payload: { phase, x, y } }) => {
+      if (!alive) return;
+      const button = phase === 'cancel' ? null : document.elementFromPoint(x, y)?.closest('button');
+      if (phase === 'down') {
+        pressed = button;
+        return;
+      }
+      const activate = phase === 'up' && pressed && pressed === button;
+      pressed = null;
+      if (activate) button.click();
+    }).catch((err) => logUiError(client, 'app.contact', err));
+    return () => {
+      alive = false;
+      void off.then((unlisten) => unlisten?.());
+    };
+  });
+
   let islandDock = $state(/** @type {'top' | 'bottom'} */ ('top'));
   onMount(() => {
     if (view !== 'island') return;

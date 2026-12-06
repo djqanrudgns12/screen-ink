@@ -1964,7 +1964,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       }
       saveSeq += 1;
       const name = `수업_20260304_${saveSeq}.png`;
-      island({ kind: 'result', variant: 'result', text: '저장했어요', detail: name, button: { label: '폴더 열기', action: 'folder.open' } });
+      island({ kind: 'result', variant: 'result', text: '저장했어요', detail: name, button: { label: '폴더 열기', action: 'folder.openSaved' } });
       return { ok: true, name };
     },
     async drawIsland(patch) {
@@ -2007,7 +2007,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         }
         return;
       }
-      if (action === 'captureToast.pause' || action === 'captureToast.resume' || action === 'capture.openLastSaved' || action === 'folder.openQuick' || action === 'pdf.open' || action === 'logs.open') return;
+      if (action === 'captureToast.pause' || action === 'captureToast.resume' || action === 'capture.openLastSaved' || action === 'folder.openSaved' || action === 'folder.openQuick' || action === 'pdf.open' || action === 'logs.open') return;
       if (action === 'capture.reopen') {
         const entry = recent.find((e) => e.id === id && Date.now() - e.at < recentTtl);
         if (entry) {

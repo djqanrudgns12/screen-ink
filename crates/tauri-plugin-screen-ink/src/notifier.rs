@@ -77,7 +77,7 @@ fn should_emit_state_to_label(label: &str, ctx: StateFilterCtx) -> bool {
     if label == zoom_hud::LABEL {
         return ctx.settings_changed || ctx.zoom_mode_edge;
     }
-    if label == rec_frame::REC_FRAME {
+    if rec_frame::is_rec_frame_label(label) {
         return ctx.settings_changed || ctx.recording_active;
     }
     if label == UPDATE {
@@ -895,6 +895,24 @@ mod tests {
         assert!(should_emit_state_to_label(
             zoom_hud::LABEL,
             StateFilterCtx { zoom_mode_edge: true, ..Default::default() }
+        ));
+        assert!(!should_emit_state_to_label(
+            "ink-rec-frame-1",
+            StateFilterCtx::default()
+        ));
+        assert!(should_emit_state_to_label(
+            "ink-rec-frame-1",
+            StateFilterCtx {
+                recording_active: true,
+                ..Default::default()
+            }
+        ));
+        assert!(should_emit_state_to_label(
+            "ink-rec-frame-1",
+            StateFilterCtx {
+                settings_changed: true,
+                ..Default::default()
+            }
         ));
     }
 

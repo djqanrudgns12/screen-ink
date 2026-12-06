@@ -2557,4 +2557,62 @@
       transition: none !important;
     }
   }
+
+  /* 작은 화면(1366×768@125% · 1280×720@150% · 1280×800@200%)에서는 본문을 스크롤하고 하단 버튼을 항상 노출한다. */
+  @media (max-height: 580px), (max-width: 820px) {
+    .wiz-header {
+      height: 44px;
+      padding: 0 14px;
+      gap: 10px;
+    }
+
+    .wiz-stage {
+      padding: 12px 16px;
+      overflow-y: auto;
+      overflow-x: hidden;
+    }
+
+    .wiz-slide {
+      height: auto;
+      min-height: 100%;
+    }
+
+    .wiz-grid-welcome,
+    .wiz-grid-feature,
+    .wiz-grid-ready,
+    .wiz-grid-shortcuts {
+      height: auto;
+      gap: 16px;
+      align-items: start;
+    }
+
+    .wiz-shortcuts-wrap {
+      height: auto;
+    }
+
+    .wiz-panel,
+    .wiz-practice-col,
+    .wiz-recap-col {
+      justify-content: flex-start;
+      overflow-y: visible;
+    }
+
+    .wiz-footer {
+      height: 48px;
+      padding: 0 16px;
+    }
+  }
+
+  @media (max-width: 720px) {
+    .wiz-grid-welcome,
+    .wiz-grid-feature,
+    .wiz-grid-ready,
+    .wiz-grid-shortcuts {
+      grid-template-columns: 1fr;
+    }
+
+    .wiz-panel-head.is-wide {
+      flex-wrap: wrap;
+    }
+  }
 </style>
