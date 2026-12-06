@@ -986,6 +986,8 @@ pub struct WindowShot {
 
 /// `Recorder::start` 오류가 이 말로 시작하면 이 플랫폼에는 아직 녹화가 없다.
 pub const REC_UNSUPPORTED: &str = "recording not supported";
+/// Windows의 선택적 미디어 기능이 설치되지 않음.
+pub const REC_MEDIA_FEATURE_PACK_MISSING: &str = "media feature pack missing";
 /// 녹화하던 창이 닫혀 스스로 멈춤(`Recorder::take_failure`).
 pub const REC_WINDOW_CLOSED: &str = "rec:window-closed";
 /// 인코더를 만들지 못해 녹화가 시작되지 못함(`Recorder::take_failure`) — 저장할 것이 없다.
@@ -1053,6 +1055,10 @@ pub trait Recorder: Send {
     /// 시작 직후 실제로 마이크 트랙이 붙었는지(없거나 장치 분리로 영상만 녹화하면 `Some(false)`).
     fn mic_active(&self) -> Option<bool> {
         None
+    }
+    /// 이번 녹화에서 장치를 열 때 접근을 거부당했는지(이미 받은 결과만 반환).
+    fn mic_start_denied(&self) -> bool {
+        false
     }
     /// 마이크 장치 목록 `[(id, 이름)]`(설정 창).
     fn audio_inputs(&self) -> Vec<(String, String)> {

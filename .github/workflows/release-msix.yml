@@ -137,6 +137,8 @@ jobs:
         run: |
           node scripts/release-verify.mjs --check-store-pe target-store/release/screen-ink.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/release-verify.mjs --check-no-media-imports target-store/release/screen-ink.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/release-verify.mjs --check-telemetry-binary target-store/release/screen-ink.exe --telemetry-endpoint "$env:TELEMETRY_ENDPOINT"
 
       - name: Microsoft Store용 무서명 MSIX 포장 및 검증
@@ -170,6 +172,8 @@ jobs:
           $msix = Get-ChildItem -Path dist/msix/store -Filter '*.msix' -File | Select-Object -First 1
           if (-not $msix) { throw 'Store MSIX 산출물이 없습니다.' }
           node scripts/release-verify.mjs --check-store-pe $msix.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/release-verify.mjs --check-no-media-imports $msix.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/release-verify.mjs --check-telemetry-binary $msix.FullName --telemetry-endpoint "$env:TELEMETRY_ENDPOINT"
 
@@ -249,6 +253,8 @@ jobs:
           $features = if ($env:SIGNPATH_ENABLED -eq 'true') { 'exe-updater,require-authenticode,telemetry' } else { 'exe-updater,telemetry' }
           npm.cmd run tauri -w @screen-ink/app -- build --no-bundle --features $features --config "$config"
           if ($LASTEXITCODE -ne 0) { throw "exe-updater 빌드 실패 ($LASTEXITCODE)" }
+          node scripts/release-verify.mjs --check-no-media-imports target/release/screen-ink.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/release-verify.mjs --check-telemetry-binary target/release/screen-ink.exe --telemetry-endpoint "$env:TELEMETRY_ENDPOINT"
 
       - name: Portable ZIP 포장 (NSIS 패치 전 순수 PE)

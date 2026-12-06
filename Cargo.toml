@@ -16,7 +16,7 @@ members = [
 tao = { path = "patches/tao" }
 
 [workspace.package]
-version = "1.9.0"
+version = "1.9.1"
 edition = "2021"
 rust-version = "1.80"
 license = "MIT"

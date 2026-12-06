@@ -3,6 +3,7 @@
  *
  * 모드:
  *   --check-version [--tag vX.Y.Z]       앱 소스·잠금 파일 버전과 선택한 태그가 일치하는지 검사
+ *   --check-no-media-imports <exe|msix|zip>   Windows N 미디어 DLL 일반 가져오기 검사
  *   --check-store-pe <exe-or-msix>       Store PE/MSIX 내 외부 업데이터 문자열 0건 검사
  *   --local <dir> --tag vX.Y.Z           스테이징된 로컬 산출물 전체 검증
  *   --draft <tag>                        GitHub Draft 릴리스 다운로드 후 전체 검증
@@ -185,6 +186,59 @@ function readExecutableBytes(targetPath, { verifyStoreManifest = false } = {}) {
     return extractZipEntryBuffer(raw, exeEntry);
   }
   return raw;
+}
+
+/** PE32/PE32+ 일반 가져오기 디렉터리만 읽는다. 지연 가져오기나 문자열 리터럴은 허용한다. */
+function regularPeImports(pe) {
+  if (pe.length < 64 || pe.readUInt16LE(0) !== 0x5a4d) throw new Error('잘못된 DOS 헤더');
+  const nt = pe.readUInt32LE(0x3c);
+  if (nt + 24 > pe.length || pe.readUInt32LE(nt) !== 0x4550) throw new Error('잘못된 PE 헤더');
+  const optional = nt + 24;
+  const sections = optional + pe.readUInt16LE(nt + 20);
+  const count = pe.readUInt16LE(nt + 6);
+  if (sections + 40 * count > pe.length) throw new Error('잘린 PE 섹션 표');
+  const magic = pe.readUInt16LE(optional);
+  if (magic !== 0x10b && magic !== 0x20b) throw new Error('알 수 없는 PE 형식');
+  const directories = optional + (magic === 0x20b ? 112 : 96);
+  if (directories > sections) throw new Error('잘린 PE 선택 헤더');
+  const directoryCount = pe.readUInt32LE(directories - 4);
+  if (directories + directoryCount * 8 > sections) throw new Error('잘린 PE 디렉터리 표');
+  if (directoryCount < 2) return [];
+
+  const imports = pe.readUInt32LE(directories + 8);
+  const size = pe.readUInt32LE(directories + 12);
+  if (!imports && !size) return [];
+  // RVA를 파일 안의 범위로 바꾼다. 디스크에 저장되지 않은 가상 주소는 거부한다.
+  function sectionBytes(rva) {
+    for (let i = 0; i < count; i++) {
+      const header = sections + 40 * i;
+      const delta = rva - pe.readUInt32LE(header + 12);
+      const rawSize = pe.readUInt32LE(header + 16);
+      if (delta < 0 || delta >= rawSize) continue;
+      const raw = pe.readUInt32LE(header + 20);
+      if (raw + rawSize > pe.length) throw new Error('잘린 PE 섹션');
+      return pe.subarray(raw + delta, raw + rawSize);
+    }
+    throw new Error('PE 가져오기 주소가 섹션 밖에 있습니다');
+  }
+  const table = sectionBytes(imports);
+  if (size > table.length) throw new Error('잘린 PE 가져오기 표');
+  const names = [];
+  for (let offset = 0; offset + 20 <= size; offset += 20) {
+    const descriptor = table.subarray(offset, offset + 20);
+    if (descriptor.every((byte) => byte === 0)) return names;
+    const name = sectionBytes(descriptor.readUInt32LE(12));
+    const end = name.indexOf(0);
+    if (end <= 0) throw new Error('잘못된 PE 가져오기 이름');
+    names.push(name.toString('latin1', 0, end));
+  }
+  throw new Error('끝 표시가 없는 PE 가져오기 표');
+}
+
+function checkNoMediaImports(targetPath) {
+  const imports = regularPeImports(readExecutableBytes(targetPath));
+  const media = imports.filter((name) => /^(?:mfplat|mfreadwrite|mf|mfcore)\.dll$/i.test(name));
+  if (media.length) throw new Error(`Windows 미디어 DLL 일반 가져오기 발견: ${media.join(', ')}`);
 }
 
 /**
@@ -587,6 +641,11 @@ if (isMain) {
       console.log(`[release:verify] 소스 버전 v${version} 일치`);
       return;
     }
+    if (flags['check-no-media-imports']) {
+      checkNoMediaImports(flags['check-no-media-imports']);
+      console.log(`[release:verify] Windows 미디어 DLL 일반 가져오기 0건 (${flags['check-no-media-imports']})`);
+      return;
+    }
     if (flags['check-store-pe']) {
       const r = checkStorePe(flags['check-store-pe']);
       console.log(`[release:verify] Store 격리 검사 통과 (${flags['check-store-pe']}, ${r.sizeBytes} bytes)`);
@@ -623,7 +682,7 @@ if (isMain) {
       return;
     }
     console.error(
-      '사용법: --check-version [--tag vX.Y.Z] | --check-store-pe <path> | --check-release-binary <path> | --check-telemetry-binary <path> [--telemetry-endpoint <url>] | --local <dir> --tag vX.Y.Z | --draft vX.Y.Z | --live vX.Y.Z',
+      '사용법: --check-version [--tag vX.Y.Z] | --check-no-media-imports <exe|msix|zip> | --check-store-pe <path> | --check-release-binary <path> | --check-telemetry-binary <path> [--telemetry-endpoint <url>] | --local <dir> --tag vX.Y.Z | --draft vX.Y.Z | --live vX.Y.Z',
     );
     process.exit(1);
   })().catch((err) => {

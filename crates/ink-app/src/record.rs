@@ -4,9 +4,9 @@
 //! 녹화 중에도 F1·판서·확대에 들어가고, 그 모드가 끝나면 `Mode::Recording`으로 돌아온다(`rest_mode`).
 //! 잠금·절전·녹화하던 모니터가 사라지면 자동 중지·저장, 마무리하지 못한 임시 파일은 다음 시작 때 복구를 제안한다.
 
-use crate::ports::{MicAccess, NoRecorder, RecStartOpts, Recorder, SystemEvent, REC_ENCODER_FAILED, REC_UNSUPPORTED, REC_WINDOW_CLOSED};
+use crate::ports::{NoRecorder, RecStartOpts, Recorder, SystemEvent, REC_ENCODER_FAILED, REC_MEDIA_FEATURE_PACK_MISSING, REC_UNSUPPORTED, REC_WINDOW_CLOSED};
 use crate::service::{HotkeyOutcome, InkService};
-use crate::state::{IslandButton, IslandEvent, IslandKind, Recording};
+use crate::state::{IslandButton, IslandEvent, IslandKind, MicStatus, Recording};
 use ink_domain::geometry::{MonitorLayout, PhysPoint, PhysRect};
 use ink_domain::mode::Mode;
 use ink_domain::naming;
@@ -57,11 +57,19 @@ impl StopReason {
     }
 }
 
+/// 확인을 누른 뒤에도 권한 결과가 도착하지 않았을 때만 서비스 틱에서 이어 간다.
+struct PendingMicStart {
+    target: RecTarget,
+    layout: MonitorLayout,
+    deadline_ms: u64,
+}
+
 /// 녹화·바로 캡처·F2 고르기의 서비스 쪽 상태(단계 6). 녹화기는 어댑터가 `set_recorder`로 끼운다.
 pub struct RecordState {
     pub(crate) recorder: Box<dyn Recorder>,
     pub(crate) phase: RecPhase,
     pub(crate) target: Option<RecTarget>,
+    pending_mic: Option<PendingMicStart>,
     pub(crate) temp: Option<PathBuf>,
     /// 서비스 시계(ms)로 녹화를 시작한 때
     pub(crate) started_ms: u64,
@@ -97,6 +105,7 @@ impl Default for RecordState {
             recorder: Box::new(NoRecorder),
             phase: RecPhase::Idle,
             target: None,
+            pending_mic: None,
             temp: None,
             started_ms: 0,
             last_status_ms: 0,
@@ -130,21 +139,6 @@ impl InkService {
         }
     }
 
-    /// 녹화 시작에 쓸 마이크 권한. 탐지 일꾼이 읽어 둔 값을 쓰고, 아직 한 번도 못 읽었을 때만 직접 읽는다
-    /// (OS 권한 서비스가 멈추면 UI 스레드까지 멈추던 1.8.6 문제).
-    fn cached_mic_access(&mut self) -> MicAccess {
-        use crate::state::MicStatus;
-        let status = match self.microphone {
-            Some(s @ (MicStatus::Granted | MicStatus::NotDetermined | MicStatus::Denied)) => s,
-            None | Some(MicStatus::Unsupported) => self.refresh_microphone(),
-        };
-        match status {
-            MicStatus::Granted | MicStatus::Unsupported => MicAccess::Granted,
-            MicStatus::NotDetermined => MicAccess::NotDetermined,
-            MicStatus::Denied => MicAccess::Denied,
-        }
-    }
-
     /// 서비스 단조 시계(ms) — 틱·카운트다운 시험이 같은 시계로 시간을 앞당긴다.
     pub fn clock_ms(&self) -> u64 {
         self.epoch.elapsed().as_millis() as u64
@@ -166,7 +160,7 @@ impl InkService {
 
     /// 모드가 끝났을 때 돌아갈 곳 — 녹화 중이면 녹화.
     pub(crate) fn rest_mode(&self) -> Mode {
-        if self.recording_active() {
+        if self.rec.phase == RecPhase::Recording {
             Mode::Recording { started_ms: self.rec.started_ms }
         } else {
             Mode::Idle
@@ -270,6 +264,20 @@ impl InkService {
         self.cancel_delay_quiet();
         self.clear_discarded_capture();
         self.rec.pending_resume_island = None;
+        if self.settings.bool("record.mic") && self.rec.recorder.mic_supported()
+            && matches!(self.microphone, None | Some(MicStatus::Unsupported))
+        {
+            self.rec.phase = RecPhase::Starting;
+            self.rec.pending_mic = Some(PendingMicStart { target, layout: layout.clone(), deadline_ms: self.clock_ms() + 3_000 });
+            self.request_env_refresh(crate::ports::EnvRefresh::Permissions);
+            self.island(IslandEvent::new(IslandKind::Info, self.t("island.record.micChecking")));
+            self.emit_state();
+            return;
+        }
+        self.start_encoder(target, layout);
+    }
+
+    fn start_encoder(&mut self, target: RecTarget, layout: &MonitorLayout) {
         let fps = self.settings.get("record.fps").and_then(|v| v.as_u64()).unwrap_or(30) as u32;
         let rec_quality = ink_domain::output::RecordQuality::from_str_lossy(self.settings.str("record.quality")).unwrap_or_default();
         let rec_max_res = ink_domain::output::RecordMaxResolution::from_str_lossy(self.settings.str("record.maxResolution")).unwrap_or_default();
@@ -294,16 +302,11 @@ impl InkService {
         let temp = dir.join(recording::temp_name(id));
         let mic_wanted = self.settings.bool("record.mic");
         let mic_supported = self.rec.recorder.mic_supported();
-        let mic_access = if mic_wanted && mic_supported {
-            let access = self.cached_mic_access();
-            if access == MicAccess::NotDetermined {
-                self.rec.recorder.request_mic_access();
-            }
-            access
-        } else {
-            MicAccess::Granted
-        };
-        let mic_on = mic_wanted && mic_supported && mic_access == MicAccess::Granted;
+        let mic_access = self.microphone;
+        if mic_wanted && mic_supported && mic_access == Some(MicStatus::NotDetermined) {
+            self.rec.recorder.request_mic_access();
+        }
+        let mic_on = mic_wanted && mic_supported && mic_access == Some(MicStatus::Granted);
         let opts = RecStartOpts {
             target: target.clone(),
             temp_path: temp.clone(),
@@ -319,15 +322,18 @@ impl InkService {
             log::warn!("recording start failed: {e}");
             self.rec.phase = RecPhase::Idle;
             self.rec.app = None;
-            let err_code = if e.starts_with(REC_UNSUPPORTED) { "unsupported" } else { "start_failed" };
-            self.track_error("record", err_code);
-            let text = if e.starts_with(REC_UNSUPPORTED) { self.t("island.record.unsupported") } else { self.t("island.record.startError") };
-            self.island(IslandEvent::new(IslandKind::Problem, text));
+            let (code, key) = if e == REC_MEDIA_FEATURE_PACK_MISSING {
+                ("unsupported", "island.record.mediaFeaturePack")
+            } else if e.starts_with(REC_UNSUPPORTED) {
+                ("unsupported", "island.record.unsupported")
+            } else {
+                ("start_failed", "island.record.startError")
+            };
+            self.track_error("record", code);
+            self.island(IslandEvent::new(IslandKind::Problem, self.t(key)));
             return;
         }
         let actual_mic = if mic_on { self.rec.recorder.mic_active().unwrap_or(true) } else { false };
-        #[cfg(windows)]
-        let mic_access = if self.platform == Platform::Win && mic_on && !actual_mic { self.rec.recorder.mic_access() } else { mic_access };
         let now = self.clock_ms();
         self.rec.phase = RecPhase::Recording;
         self.rec.monitor_bounds = target.monitor_id().and_then(|id| layout.monitors.iter().find(|m| m.id == id)).map(|m| m.bounds);
@@ -385,7 +391,10 @@ impl InkService {
             self.rec.mic_notice_done = true;
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.record.micPending")).detail(self.t("island.record.videoOnly")));
             self.rec.quiet_until = self.rec.quiet_until.max(now + NOTICE_MS);
-        } else if mic_wanted && mic_supported && mic_access != MicAccess::Granted {
+        } else if mic_wanted && mic_supported && matches!(mic_access, None | Some(MicStatus::Unsupported)) {
+            self.island(IslandEvent::new(IslandKind::Info, self.t("island.record.micChecking")).detail(self.t("island.record.videoOnly")));
+            self.rec.quiet_until = self.rec.quiet_until.max(now + NOTICE_MS);
+        } else if mic_wanted && mic_supported && (mic_access != Some(MicStatus::Granted) || self.rec.recorder.mic_start_denied()) {
             let mut ev = IslandEvent::new(IslandKind::Info, self.t("island.record.micDenied")).detail(self.t("island.record.videoOnly"));
             if self.platform == Platform::Mac {
                 ev = ev.button(&self.t("island.perm.openScreenBtn"), crate::ACTION_PERM_MIC, None);
@@ -396,7 +405,7 @@ impl InkService {
             }
             self.island(ev);
             self.rec.quiet_until = self.rec.quiet_until.max(now + NOTICE_MS);
-        } else if mic_wanted && mic_supported && mic_access == MicAccess::Granted && !actual_mic {
+        } else if mic_on && !actual_mic {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.record.micUnavailable")).detail(self.t("island.record.videoOnly")));
             self.rec.quiet_until = self.rec.quiet_until.max(now + NOTICE_MS);
         }
@@ -424,7 +433,7 @@ impl InkService {
     pub(crate) fn recording_view(&self) -> Recording {
         let active = self.recording_active();
         let mic_supported = self.rec.recorder.mic_supported();
-        if !active {
+        if !active || self.rec.pending_mic.is_some() {
             return Recording { phase: self.rec.phase, mic_supported, ..Default::default() };
         }
         let stats = self.rec.recorder.stats();
@@ -460,7 +469,7 @@ impl InkService {
 
     /// 마무리 → 이름 규칙으로 저장 폴더에 옮김 → "녹화를 저장했어요 · 길이 · 크기"(05 §8 U→C).
     fn finish_recording(&mut self, why: Option<StopReason>) {
-        if !self.recording_active() {
+        if self.cancel_pending_mic() || !self.recording_active() {
             return;
         }
         self.rec.phase = RecPhase::Finalizing;
@@ -521,7 +530,7 @@ impl InkService {
 
     /// 녹화 섬 [버리기](05 §8 D).
     pub fn discard_recording(&mut self) {
-        if !self.recording_active() {
+        if self.cancel_pending_mic() || !self.recording_active() {
             return;
         }
         self.rec.recorder.abort();
@@ -530,6 +539,16 @@ impl InkService {
         self.reset_recording();
         self.track(crate::ports::TelemetryEvent::activity("record_discarded", Some("record")));
         self.island(IslandEvent::new(IslandKind::Info, self.t("island.record.discarded")));
+    }
+
+    fn cancel_pending_mic(&mut self) -> bool {
+        if self.rec.pending_mic.take().is_none() {
+            return false;
+        }
+        self.rec.app = None;
+        self.reset_recording();
+        self.island(IslandEvent::new(IslandKind::End, ""));
+        true
     }
 
     fn reset_recording(&mut self) {
@@ -584,11 +603,12 @@ impl InkService {
             SystemEvent::Lock => self.finish_recording(Some(StopReason::Lock)),
             SystemEvent::Suspend => self.finish_recording(Some(StopReason::Suspend)),
             SystemEvent::DisplayChange => {
-                // WM_SETTINGCHANGE도 여기로 온다 — 그 모니터가 그대로면 계속 녹화
-                if let Some(b) = self.rec.monitor_bounds {
-                    if !self.ports.monitors.layout().monitors.iter().any(|m| m.bounds == b) {
-                        self.finish_recording(Some(StopReason::DisplayChanged));
-                    }
+                // WM_SETTINGCHANGE도 여기로 온다 — 배치가 그대로면 대기·녹화를 계속한다.
+                let layout = self.ports.monitors.layout();
+                if self.rec.pending_mic.as_ref().is_some_and(|p| p.layout != layout)
+                    || self.rec.monitor_bounds.is_some_and(|b| !layout.monitors.iter().any(|m| m.bounds == b))
+                {
+                    self.finish_recording(Some(StopReason::DisplayChanged));
                 }
             }
             _ => {}
@@ -609,6 +629,15 @@ impl InkService {
         self.tick_annot_commit(now);
         self.tick_delay(now);
         self.tick_scroll_capture(now);
+        let permission_known = matches!(self.microphone, Some(MicStatus::Granted | MicStatus::Denied | MicStatus::NotDetermined));
+        if let Some(pending) = self.rec.pending_mic.take_if(|p| permission_known || now >= p.deadline_ms) {
+            self.rec.phase = RecPhase::Idle;
+            self.start_encoder(pending.target, &pending.layout);
+            if self.rec.phase == RecPhase::Idle {
+                self.emit_state();
+            }
+            return;
+        }
         if self.rec.leftovers_pending && self.rec.phase == RecPhase::Idle && self.mode == Mode::Idle {
             self.rec.leftovers_pending = false;
             self.announce_leftovers();

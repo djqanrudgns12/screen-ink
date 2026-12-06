@@ -1328,6 +1328,7 @@ impl InkService {
             scale: view.scale,
             scale_label: self.zoom.cached_scale_label.clone(),
             viewport,
+            monitor_scale: dpi,
             cursor_css,
             cursor_style: cfg.cursor_style.to_string(),
             show_minimap: cfg.show_minimap,

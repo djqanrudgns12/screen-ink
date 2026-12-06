@@ -570,7 +570,7 @@
       </span>
       <div class="ink-brand-meta" data-tauri-drag-region="deep">
         <p class="ink-brand-name" data-tauri-drag-region="deep">{t('settings.brand')}</p>
-        <p class="ink-brand-ver ink-mono" data-tauri-drag-region="deep">{state?.version ?? '1.9.0'}</p>
+        <p class="ink-brand-ver ink-mono" data-tauri-drag-region="deep">{state?.version ?? '1.9.1'}</p>
       </div>
     </div>
 
