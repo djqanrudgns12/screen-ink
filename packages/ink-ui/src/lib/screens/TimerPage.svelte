@@ -24,9 +24,9 @@
 
   /**
    * 타이머 설정 페이지 (v5 — 19개 `timer.*` 키 전수 + 실사진 4종 베젤 + WAV 미리듣기).
-   * @type {{ client: any }}
+   * @type {{ client: any, onShortcutRecordingChange?: (recording: boolean) => void }}
    */
-  let { client } = $props();
+  let { client, onShortcutRecordingChange = undefined } = $props();
 
   const DURATION_PRESETS = [
     { sec: 60, key: 'page.timer.preset.1m' },
@@ -165,6 +165,9 @@
     icon="timer"
     title={t('page.timer.title')}
     subtitle={t('page.timer.subtitle')}
+    {client}
+    shortcutIds={['timer']}
+    {onShortcutRecordingChange}
     {scrolled}
   >
     {#snippet actions()}

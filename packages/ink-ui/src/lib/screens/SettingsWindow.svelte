@@ -798,17 +798,17 @@
     {/if}
 
     {#if activeTab === 'capture'}
-      <CapturePage {client} />
+      <CapturePage {client} onShortcutRecordingChange={(v) => (isRecordingShortcut = v)} />
     {:else if activeTab === 'recording'}
-      <RecordingPage {client} />
+      <RecordingPage {client} onShortcutRecordingChange={(v) => (isRecordingShortcut = v)} />
     {:else if activeTab === 'draw'}
-      <DrawBoardPage {client} />
+      <DrawBoardPage {client} onShortcutRecordingChange={(v) => (isRecordingShortcut = v)} />
     {:else if activeTab === 'zoom'}
-      <ZoomPage {client} />
+      <ZoomPage {client} onShortcutRecordingChange={(v) => (isRecordingShortcut = v)} />
     {:else if activeTab === 'pin'}
-      <PinPage {client} />
+      <PinPage {client} onShortcutRecordingChange={(v) => (isRecordingShortcut = v)} />
     {:else if activeTab === 'timer'}
-      <TimerPage {client} />
+      <TimerPage {client} onShortcutRecordingChange={(v) => (isRecordingShortcut = v)} />
     {:else if activeTab === 'storage'}
       <StoragePage {client} />
     {:else if activeTab === 'shortcuts'}
