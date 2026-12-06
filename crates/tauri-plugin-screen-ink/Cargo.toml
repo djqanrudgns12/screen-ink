@@ -44,6 +44,8 @@ windows = { version = "0.62", features = ["Win32_System_Memory", "Win32_UI_Shell
 
 [target.'cfg(target_os = "macos")'.dependencies]
 ink-platform-macos.workspace = true
+# 이미지 '다른 이름으로 저장'을 부모 창 없는 runModal로 띄운다(대화상자 플러그인과 같은 판)
+rfd = { version = "0.17", default-features = false }
 
 [build-dependencies]
 tauri-plugin = { version = "2", features = ["build"] }

@@ -473,47 +473,19 @@ pub(crate) async fn run_draw_save_as<R: Runtime>(
 
     let mut restore_guard = hid_overlay.then(|| DrawDialogRestoreGuard::new(&app, target_session, target_monitor));
 
-    #[cfg(windows)]
-    use ink_domain::output::ImageFormat;
-    use tauri_plugin_dialog::DialogExt;
-
-    let mut dialog = app.dialog().file().set_file_name(&req.file_name);
-    #[cfg(windows)]
-    {
-        let ordered = match req.opts.format {
-            ImageFormat::Png => [("PNG", &["png"][..]), ("JPEG", &["jpg", "jpeg"]), ("WebP", &["webp"])],
-            ImageFormat::Jpg => [("JPEG", &["jpg", "jpeg"][..]), ("PNG", &["png"]), ("WebP", &["webp"])],
-            ImageFormat::Webp => [("WebP", &["webp"][..]), ("PNG", &["png"]), ("JPEG", &["jpg", "jpeg"])],
-        };
-        for (label, exts) in ordered {
-            dialog = dialog.add_filter(label, exts);
+    let path = match pick_image_save_path(&app, &req.file_name, req.opts.format, start_dir).await {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            if let Some(g) = restore_guard.as_mut() {
+                g.restore().await;
+            }
+            return Ok(ink_app::DrawExported { ok: false, name: None, error: Some("cancelled".into()) });
         }
-    }
-    #[cfg(not(windows))]
-    {
-        dialog = dialog.add_filter("Image", &["png", "jpg", "jpeg", "webp"]);
-    }
-    if let Some(dir) = start_dir {
-        dialog = dialog.set_directory(dir);
-    }
-
-    let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
-        .await
-        .map_err(|e| e.to_string())?;
-    let Some(picked) = picked else {
-        if let Some(g) = restore_guard.as_mut() {
-            g.restore().await;
-        }
-        return Ok(ink_app::DrawExported { ok: false, name: None, error: Some("cancelled".into()) });
-    };
-
-    let path = match picked.into_path() {
-        Ok(p) => p.to_string_lossy().into_owned(),
         Err(e) => {
             if let Some(g) = restore_guard.as_mut() {
                 g.restore().await;
             }
-            return Err(e.to_string());
+            return Err(e);
         }
     };
 
@@ -659,12 +631,68 @@ pub(crate) async fn run_toolbar_save_as<R: Runtime>(app: AppHandle<R>, req: ink_
     }
 }
 
+/// 이미지 '다른 이름으로 저장' 대화상자 → 고른 경로(취소 = `None`). 작업 스레드에서 막고 기다린다.
+/// 맥은 부모 창 없이 `runModal`로 띄운다: 대화상자 플러그인의 비동기 경로는 부모가 없으면 앱의 첫 창에 시트로 붙이는데,
+/// 그 창이 숨은 오버레이면 패널이 화면에 나오지 않은 채 결과만 기다렸다.
+pub(crate) async fn pick_image_save_path<R: Runtime>(
+    app: &AppHandle<R>,
+    file_name: &str,
+    format: ink_domain::output::ImageFormat,
+    start_dir: Option<std::path::PathBuf>,
+) -> Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (app, format);
+        let name = file_name.to_string();
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            let mut dialog = rfd::FileDialog::new().set_file_name(&name).add_filter("Image", &["png", "jpg", "jpeg", "webp"]);
+            if let Some(dir) = start_dir {
+                dialog = dialog.set_directory(dir);
+            }
+            dialog.save_file()
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(picked.map(|p| p.to_string_lossy().into_owned()))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        #[cfg(windows)]
+        use ink_domain::output::ImageFormat;
+        use tauri_plugin_dialog::DialogExt;
+        let mut dialog = app.dialog().file().set_file_name(file_name);
+        #[cfg(windows)]
+        {
+            let ordered = match format {
+                ImageFormat::Png => [("PNG", &["png"][..]), ("JPEG", &["jpg", "jpeg"]), ("WebP", &["webp"])],
+                ImageFormat::Jpg => [("JPEG", &["jpg", "jpeg"][..]), ("PNG", &["png"]), ("WebP", &["webp"])],
+                ImageFormat::Webp => [("WebP", &["webp"][..]), ("PNG", &["png"]), ("JPEG", &["jpg", "jpeg"])],
+            };
+            for (label, exts) in ordered {
+                dialog = dialog.add_filter(label, exts);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = format;
+            dialog = dialog.add_filter("Image", &["png", "jpg", "jpeg", "webp"]);
+        }
+        if let Some(dir) = start_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
+            .await
+            .map_err(|e| e.to_string())?;
+        match picked {
+            None => Ok(None),
+            Some(p) => p.into_path().map(|p| Some(p.to_string_lossy().into_owned())).map_err(|e| e.to_string()),
+        }
+    }
+}
+
 /// 시작 폴더를 정하고 OS 저장 대화상자를 연다. 고르면 그 경로에 쓰고 `complete_image_save`로 돌려준 뒤 `Ok(true)`,
 /// 취소면 `Ok(false)`.
 async fn save_as_with_dialog<R: Runtime>(app: &AppHandle<R>, req: ink_app::capture::SaveAsRequest) -> Result<bool, String> {
-    #[cfg(windows)]
-    use ink_domain::output::ImageFormat;
-    use tauri_plugin_dialog::DialogExt;
     let ink_app::capture::SaveAsRequest {
         mut ticket,
         file_name,
@@ -685,38 +713,15 @@ async fn save_as_with_dialog<R: Runtime>(app: &AppHandle<R>, req: ink_app::captu
     })
     .await
     .map_err(|e| e.to_string())?;
-    let mut dialog = app.dialog().file().set_file_name(&file_name);
-    #[cfg(windows)]
-    {
-        let ordered = match ticket.opts.format {
-            ImageFormat::Png => [("PNG", &["png"][..]), ("JPEG", &["jpg", "jpeg"]), ("WebP", &["webp"])],
-            ImageFormat::Jpg => [("JPEG", &["jpg", "jpeg"][..]), ("PNG", &["png"]), ("WebP", &["webp"])],
-            ImageFormat::Webp => [("WebP", &["webp"][..]), ("PNG", &["png"]), ("JPEG", &["jpg", "jpeg"])],
-        };
-        for (label, exts) in ordered {
-            dialog = dialog.add_filter(label, exts);
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        dialog = dialog.add_filter("Image", &["png", "jpg", "jpeg", "webp"]);
-    }
-    if let Some(dir) = start_dir {
-        dialog = dialog.set_directory(dir);
-    }
     // 맥: 전체 화면 오버레이를 막 닫은 직후라 패널이 다른 앱 뒤에 깔리지 않게 앱을 앞으로
     #[cfg(target_os = "macos")]
     let _ = on_main_thread(app, |_| {
         ink_platform_macos::window::activate_app();
     })
     .await;
-    let Some(picked) = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
-        .await
-        .map_err(|e| e.to_string())?
-    else {
+    let Some(path) = pick_image_save_path(app, &file_name, ticket.opts.format, start_dir).await? else {
         return Ok(false);
     };
-    let path = picked.into_path().map_err(|e| e.to_string())?.to_string_lossy().into_owned();
     let t_ticket = ticket.clone();
     let save_res = match tauri::async_runtime::spawn_blocking(move || adapters::run_image_save_to_path_blocking(&path, &t_ticket)).await {
         Ok(r) => r,
