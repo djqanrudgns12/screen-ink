@@ -9,17 +9,15 @@
   import Switch from '../components/Switch.svelte';
   import PinStyleSection from '../components/PinStyleSection.svelte';
   import { t } from '../i18n/index.svelte.js';
-  import { formatComboReadable } from '../models/shortcutDisplay.js';
   import { createOptimisticSettingUpdater, fireAndLog, logUiError } from '../models/safeCall.js';
 
   /**
    * 클립보드 붙이기 설정 페이지 (v6 — Studio Craft 헤더·중복 콜아웃 제거·Windows 창 항상 위 통합).
-   * @type {{ client: any }}
+   * @type {{ client: any, onShortcutRecordingChange?: (recording: boolean) => void }}
    */
-  let { client } = $props();
+  let { client, onShortcutRecordingChange = undefined } = $props();
 
   let settings = $state(/** @type {Record<string, any>} */ ({}));
-  let shortcuts = $state(/** @type {Array<{ id: string, combo?: string }>} */ ([]));
   let platform = $state('windows');
   let pinnedCount = $state(0);
   let readonly = $state(false);
@@ -54,7 +52,6 @@
         if (!alive) return;
         settingUpdater.markSynced();
         settings = s.settings ?? {};
-        shortcuts = s.shortcuts ?? [];
         platform = s.platform ?? 'windows';
         pinnedCount = Number(s.pinnedCount ?? 0);
         readonly = Boolean(s.readonly);
@@ -65,7 +62,6 @@
       if (e.type === 'state' && e.state) {
         settingUpdater.markSynced();
         settings = e.state.settings ?? settings;
-        shortcuts = e.state.shortcuts ?? shortcuts;
         platform = e.state.platform ?? platform;
         pinnedCount = Number(e.state.pinnedCount ?? pinnedCount);
         readonly = Boolean(e.state.readonly);
@@ -81,8 +77,6 @@
     void settingUpdater.set(path, value);
   }
 
-  let pinKey = $derived(formatComboReadable(shortcuts.find((s) => s.id === 'pin')?.combo || '', platform));
-  let pinToggleKey = $derived(formatComboReadable(shortcuts.find((s) => s.id === 'pinToggle')?.combo || '', platform));
   let topmostBorder = $derived(Number(settings['topmost.border'] ?? 4));
   let topmostSound = $derived(Boolean(settings['topmost.sound'] ?? true));
 </script>
@@ -92,7 +86,9 @@
     icon="pin"
     title={t('page.pin.title')}
     subtitle={t('page.pin.subtitle')}
-    keys={[pinKey, pinToggleKey].filter(Boolean)}
+    {client}
+    shortcutIds={['pin', 'pinToggle']}
+    {onShortcutRecordingChange}
     {scrolled}
   />
 

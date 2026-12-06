@@ -17,9 +17,9 @@
 
   /**
    * 화면 캡처 설정 페이지 (v6 — Studio Craft 헤더·Lucide 섹션·인라인 키캡·공유 버튼).
-   * @type {{ client: any }}
+   * @type {{ client: any, onShortcutRecordingChange?: (recording: boolean) => void }}
    */
-  let { client } = $props();
+  let { client, onShortcutRecordingChange = undefined } = $props();
 
   let settings = $state(/** @type {Record<string, any>} */ ({}));
   let shortcuts = $state(/** @type {Array<{ id: string, combo?: string }>} */ ([]));
@@ -142,7 +142,6 @@
   let magnet = $derived(Boolean(settings['capture.magnet'] ?? true));
   let excluded = $derived(Array.isArray(settings['capture.excluded']) ? settings['capture.excluded'] : []);
 
-  let regionKey = $derived(formatComboReadable(shortcutFor('region'), platform));
   let quickKey = $derived(formatComboReadable(shortcutFor('window'), platform));
   let cursorKey = $derived(formatComboReadable(shortcutFor('c-cursor') || 'C', platform) || 'C');
   let rawDelayKey = $derived(shortcutFor('delay'));
@@ -176,7 +175,9 @@
     icon="region"
     title={t('page.capture.title')}
     subtitle={t('page.capture.subtitle')}
-    keys={[regionKey, quickKey].filter(Boolean)}
+    {client}
+    shortcutIds={['region', 'window']}
+    {onShortcutRecordingChange}
     {scrolled}
   />
 
