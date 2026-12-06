@@ -79,6 +79,7 @@ fn accepts_input(mode: Mode, draw_buttons: bool) -> bool {
 }
 
 fn receives_next(
+    exact_bounds: bool,
     mode: Mode,
     draw_buttons: bool,
     bodies: &[Body],
@@ -96,6 +97,20 @@ fn receives_next(
     if matches!(mode, Mode::Draw { .. }) && pointer_pressed && !currently_receiving {
         return false;
     }
+    hover_hits(exact_bounds, bodies, x, y)
+}
+
+fn contact_label(label: &str) -> bool {
+    matches!(label, crate::ISLAND | crate::CAPTURE_TOAST)
+}
+
+fn hover_hits(exact_bounds: bool, bodies: &[Body], x: f64, y: f64) -> bool {
+    // 접촉 창 바깥에서 소유 웹뷰가 마우스를 받으면 그림자를 눌러도 아래 창에 닿지 않는다.
+    if exact_bounds {
+        return bodies
+            .iter()
+            .any(|b| (b.x..b.x + b.width).contains(&x) && (b.y..b.y + b.height).contains(&y));
+    }
     const MARGIN: f64 = 2.0;
     bodies.iter().any(|b| {
         b.width > 0.0
@@ -109,7 +124,7 @@ fn receives_next(
 
 #[cfg(test)]
 fn receives(mode: Mode, bodies: &[Body], cursor: Option<(f64, f64)>) -> bool {
-    receives_next(mode, false, bodies, cursor, false, false)
+    receives_next(false, mode, false, bodies, cursor, false, false)
 }
 
 fn next_poll_interval(mode: Mode, targets: impl IntoIterator<Item = PollTarget>) -> Option<Duration> {
@@ -497,6 +512,7 @@ fn run_hit_worker<R: Runtime>(_app: AppHandle<R>, mut mode: Mode, rx: mpsc::Rece
                 .filter(|_| !entry.bodies.is_empty() && accepts_input(mode, entry.draw_buttons))
                 .and_then(|p| cursor_for_window(&entry.window, p, global_cursor));
             let next_receiving = receives_next(
+                cfg!(windows) && contact_label(entry.window.label()),
                 mode,
                 entry.draw_buttons,
                 &entry.bodies,
@@ -550,7 +566,7 @@ pub fn install_for<R: Runtime>(w: &WebviewWindow<R>, bounds_event: &'static str)
     let stopped = Arc::new(AtomicBool::new(false));
 
     #[cfg(windows)]
-    let contact_surface = if matches!(w.label(), crate::ISLAND | crate::CAPTURE_TOAST) {
+    let contact_surface = if contact_label(w.label()) {
         use tauri::Emitter;
         let window = w.clone();
         match ink_platform_windows::contact_surface::create(w.hwnd()?.0 as isize, move |phase, x, y| {
@@ -614,6 +630,25 @@ pub fn install_for<R: Runtime>(w: &WebviewWindow<R>, bounds_event: &'static str)
 mod tests {
     use super::*;
     use ink_domain::snapshot::CaptureKind;
+
+    #[test]
+    fn 접촉_창_그림자에서_마우스를_받지_않는다() {
+        let card = [Body {
+            x: 10.0,
+            y: 10.0,
+            width: 80.0,
+            height: 32.0,
+        }];
+        for label in [crate::ISLAND, crate::CAPTURE_TOAST] {
+            assert!(hover_hits(contact_label(label), &card, 10.0, 10.0));
+            for (x, y) in [(9.0, 20.0), (50.0, 9.0), (90.0, 20.0), (50.0, 42.0)] {
+                assert!(
+                    !hover_hits(contact_label(label), &card, x, y),
+                    "{label} ({x}, {y})"
+                );
+            }
+        }
+    }
 
     #[test]
     fn body_margin_and_mode() {
@@ -763,21 +798,77 @@ mod tests {
             },
         ] {
             // draw_buttons=false면 버튼 사각형 위여도 통과(레이스 차단)
-            assert!(!receives_next(mode, false, &btn, Some((350.0, 35.0)), false, false));
+            assert!(!receives_next(
+                true,
+                mode,
+                false,
+                &btn,
+                Some((350.0, 35.0)),
+                false,
+                false
+            ));
 
             // draw_buttons=true면 버튼 안 10회 연속 클릭 수신
             for _ in 0..10 {
-                assert!(receives_next(mode, true, &btn, Some((350.0, 35.0)), false, false));
-                assert!(receives_next(mode, true, &btn, Some((350.0, 35.0)), true, true));
+                assert!(receives_next(
+                    true,
+                    mode,
+                    true,
+                    &btn,
+                    Some((350.0, 35.0)),
+                    false,
+                    false
+                ));
+                assert!(receives_next(
+                    true,
+                    mode,
+                    true,
+                    &btn,
+                    Some((350.0, 35.0)),
+                    true,
+                    true
+                ));
             }
             // 버튼 밖(섬 텍스트 영역 등)은 통과
-            assert!(!receives_next(mode, true, &btn, Some((200.0, 35.0)), false, false));
+            assert!(!receives_next(
+                true,
+                mode,
+                true,
+                &btn,
+                Some((200.0, 35.0)),
+                false,
+                false
+            ));
             // 끌기 중(pointer_pressed=true, currently_receiving=false) 버튼 위로 진입하면 통과 유지
-            assert!(!receives_next(mode, true, &btn, Some((350.0, 35.0)), true, false));
+            assert!(!receives_next(
+                true,
+                mode,
+                true,
+                &btn,
+                Some((350.0, 35.0)),
+                true,
+                false
+            ));
             // 끌기 종료 후 정지하면 입력 허용
-            assert!(receives_next(mode, true, &btn, Some((350.0, 35.0)), false, false));
+            assert!(receives_next(
+                true,
+                mode,
+                true,
+                &btn,
+                Some((350.0, 35.0)),
+                false,
+                false
+            ));
             // 버튼 사라지면 통과
-            assert!(!receives_next(mode, true, &[], Some((350.0, 35.0)), false, false));
+            assert!(!receives_next(
+                true,
+                mode,
+                true,
+                &[],
+                Some((350.0, 35.0)),
+                false,
+                false
+            ));
         }
     }
 
@@ -853,14 +944,14 @@ mod tests {
         let mut receiving = false;
         for step in 0..10 {
             let x = 330.0 + f64::from(step) * 8.0;
-            receiving = receives_next(mode, true, &btn, Some((x, 38.0)), true, receiving);
+            receiving = receives_next(true, mode, true, &btn, Some((x, 38.0)), true, receiving);
             assert!(!receiving, "끌기 중 step={step}에서 포인터 통과가 끊기면 안 된다");
         }
         // 버튼 안 10/10 클릭 수신
         let mut clicked = 0;
         for _ in 0..10 {
-            let hovered = receives_next(mode, true, &btn, Some((380.0, 38.0)), false, false);
-            let down = receives_next(mode, true, &btn, Some((380.0, 38.0)), true, hovered);
+            let hovered = receives_next(true, mode, true, &btn, Some((380.0, 38.0)), false, false);
+            let down = receives_next(true, mode, true, &btn, Some((380.0, 38.0)), true, hovered);
             if hovered && down {
                 clicked += 1;
             }
@@ -869,7 +960,15 @@ mod tests {
         // 버튼 밖 10/10 통과
         for step in 0..10 {
             let x = 100.0 + f64::from(step) * 20.0;
-            assert!(!receives_next(mode, true, &btn, Some((x, 38.0)), false, false));
+            assert!(!receives_next(
+                true,
+                mode,
+                true,
+                &btn,
+                Some((x, 38.0)),
+                false,
+                false
+            ));
         }
     }
 }
