@@ -17,7 +17,7 @@
    */
   let { client, onNavigateTab = undefined } = $props();
 
-  let version = $state('1.9.1');
+  let version = $state('1.9.9');
   let appChannel = $state('');
   let telemetryEnabled = $state(true);
   let updateState = $state(/** @type {Record<string, any> | null} */ (null));
@@ -45,7 +45,7 @@
     c.getState()
       .then((s) => {
         if (!alive) return;
-        version = s.version ?? '1.9.1';
+        version = s.version ?? '1.9.9';
         appChannel = s.channel ?? '';
         telemetryEnabled = s.settings?.['telemetry.enabled'] ?? true;
       })
