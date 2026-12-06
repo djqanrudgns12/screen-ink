@@ -738,6 +738,18 @@ pub struct CaptureState {
     pub(crate) dismissed_toast_ids: VecDeque<u64>,
     /// 툴바 `다른 이름으로 저장…`으로 확정 중인 고르기 세션 — 결과를 낼 때 지정 폴더 저장 대신 대화상자를 연다.
     pub(crate) save_as_session: Option<u64>,
+    /// `F1` 종료·취소 후 자동으로 복귀할 원 모드(`Draw` / `ZoomDraw` / `Board` / `LiveZoom`)
+    pub(crate) return_target: Option<CaptureReturnTarget>,
+    /// `F1 → 다른 이름으로 저장…` 시 OS 대화상자가 닫힐 때까지 원 모드 복귀를 미룬 슬롯 `(capture_id, target)`
+    pub(crate) deferred_return_for_save_as: Option<(u64, CaptureReturnTarget)>,
+    /// 확대·칠판 합성 프레임이 들어 있는 모니터 — 하부 창·UIA·`{app}` 추출을 끈다.
+    pub(crate) synthetic_monitors: BTreeSet<u32>,
+}
+
+/// `F1` 영역 캡처가 끝난 뒤 돌아갈 원 모드 상태.
+pub(crate) enum CaptureReturnTarget {
+    LiveZoom,
+    Draw(Box<crate::draw::SuspendedDraw>),
 }
 
 /// 한 번의 고르기 동안 잰 것(08 §4.7 "첫 강조 ≤ 진입 + 30 ms", "커서 이동 질의 ≤ 5 ms").
@@ -797,12 +809,15 @@ struct Ctx<'a> {
     ranges: &'a History,
     /// 마지막 사슬의 계측 숫자(R2-CAP-6)
     metrics: &'a mut Option<Vec<RecogMetrics>>,
+    /// 확대·칠판 합성 프레임 모니터 ID(하부 창/UIA 억제)
+    synthetic_monitors: &'a BTreeSet<u32>,
 }
 
 impl Context for Ctx<'_> {
     fn chain_at(&mut self, p: PhysPoint, elements_on: bool) -> (Vec<Node>, Option<u64>) {
-        let w = self.snap.window_at(p, true);
         let monitor_info = self.snap.layout.nearest(p);
+        let synthetic = monitor_info.is_some_and(|m| self.synthetic_monitors.contains(&m.id));
+        let w = if synthetic { None } else { self.snap.window_at(p, true) };
         let monitor = monitor_info.map(|m| m.bounds).unwrap_or_default();
         let scale = monitor_info.map(|m| m.scale).unwrap_or(1.0);
         let virt = self.snap.layout.virtual_bounds();
@@ -871,11 +886,18 @@ impl Context for Ctx<'_> {
             self.snap.layout.monitors.iter().flat_map(|m| [m.bounds.x, m.bounds.right(), m.work.x, m.work.right()]).chain(xs),
             self.snap.layout.monitors.iter().flat_map(|m| [m.bounds.y, m.bounds.bottom(), m.work.y, m.work.bottom()]).chain(ys),
         );
-        let mut spatial: Vec<PhysRect> = self.snap.windows.iter().map(|w| w.rect).collect();
-        if let Some(w) = self.snap.window_at(around, true) {
-            spatial.extend(self.elements.rects(w.handle));
-            if let Some(kids) = self.children.get(&w.handle) {
-                spatial.extend(kids.iter().copied());
+        let synthetic = self.snap.layout.nearest(around).is_some_and(|m| self.synthetic_monitors.contains(&m.id));
+        let mut spatial: Vec<PhysRect> = if synthetic {
+            Vec::new()
+        } else {
+            self.snap.windows.iter().map(|w| w.rect).collect()
+        };
+        if !synthetic {
+            if let Some(w) = self.snap.window_at(around, true) {
+                spatial.extend(self.elements.rects(w.handle));
+                if let Some(kids) = self.children.get(&w.handle) {
+                    spatial.extend(kids.iter().copied());
+                }
             }
         }
         e.set_rects(spatial);
@@ -917,6 +939,7 @@ macro_rules! ctx {
             self_dom: &mut $s.cap.self_dom,
             ranges: &$s.cap.ranges,
             metrics: &mut $s.cap.metrics,
+            synthetic_monitors: &$s.cap.synthetic_monitors,
         }
     }};
 }
@@ -952,7 +975,8 @@ impl InkService {
 
     /// 근거 준비 시작(배경): 커서 아래 창 UIA 색인·자식창 캐시(자기 창 제외 0회) + V 전처리. 정지 화면을 띄우기 **전에** 부른다.
     pub(crate) fn warm_evidence(&mut self, snap: &Snapshot, frames: &[Frame], cursor: PhysPoint) {
-        if self.settings.bool("capture.element") {
+        let on_synthetic = snap.layout.nearest(cursor).is_some_and(|m| self.cap.synthetic_monitors.contains(&m.id));
+        if !on_synthetic && self.settings.bool("capture.element") {
             if let Some(w) = snap.window_at(cursor, true) {
                 if w.is_self_surface {
                     let windows = self.ports.windows.as_ref();
@@ -2252,16 +2276,23 @@ impl InkService {
         let thumb_url = self.remember_prepared_capture(&capture, previews);
         capture.thumb_url = Some(thumb_url);
         self.cap.last = Some(capture);
+        if is_overlay_capture && save_as {
+            if let Some(target) = self.cap.return_target.take() {
+                self.cap.deferred_return_for_save_as = Some((cap_id, target));
+            }
+        }
         // 화면을 먼저 돌려준다(클립보드·파일은 그 뒤)
         if is_overlay_capture {
             self.end_capture();
         } else {
             self.emit_state();
         }
-        if use_shutter_flash {
-            self.ports.overlay.flash_shutter(feedback_session, rect, &feedback_layout);
-        } else {
-            self.ports.overlay.flash_afterimage(feedback_session, rect, &feedback_layout);
+        if !matches!(self.mode, Mode::Draw { .. } | Mode::LiveZoom { .. }) {
+            if use_shutter_flash {
+                self.ports.overlay.flash_shutter(feedback_session, rect, &feedback_layout);
+            } else {
+                self.ports.overlay.flash_afterimage(feedback_session, rect, &feedback_layout);
+            }
         }
         self.maybe_play_shutter_sound();
         let to_draw = handoff.is_some();
@@ -2442,7 +2473,12 @@ impl InkService {
         let toggled = self.cap.selector.as_ref().is_some_and(|s| s.cursor_included());
         let cursor = if self.settings.bool("capture.cursor") != toggled { self.cap.cursor.clone() } else { None };
         let center = PhysPoint { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 };
-        let app = snap.window_at(center, true).map(|w| w.exe.trim_end_matches(".exe").to_string()).filter(|s| !s.is_empty());
+        let on_synth = snap.layout.nearest(center).is_some_and(|m| self.cap.synthetic_monitors.contains(&m.id));
+        let app = if on_synth {
+            None
+        } else {
+            snap.window_at(center, true).map(|w| w.exe.trim_end_matches(".exe").to_string()).filter(|s| !s.is_empty())
+        };
         Some(RectSource { frames, cursor, app })
     }
 
@@ -3539,6 +3575,9 @@ impl InkService {
                     }
                 } else {
                     // 이미 더 새로운 캡처로 교체된 경우 토스트/최신 상태를 덮어쓰지 않고 조용히 끝낸다(`SIM-6`).
+                    if ticket.kind == SaveTicketKind::SaveAs {
+                        self.resume_deferred_return_for_save_as(ticket.capture_id);
+                    }
                     return;
                 }
 
@@ -3549,15 +3588,26 @@ impl InkService {
                             && ticket.expected_toast_id.map_or(true, |exp| exp == t.id)
                     });
                     if !toast_matches {
+                        if ticket.kind == SaveTicketKind::SaveAs {
+                            self.resume_deferred_return_for_save_as(ticket.capture_id);
+                        }
                         return;
                     }
                 }
 
-                let Some(snapshot) = self.cap.last.clone() else { return };
+                let Some(snapshot) = self.cap.last.clone() else {
+                    if ticket.kind == SaveTicketKind::SaveAs {
+                        self.resume_deferred_return_for_save_as(ticket.capture_id);
+                    }
+                    return;
+                };
                 let kind = if ticket.copied || snapshot.copied { CaptureToastKind::Both } else { CaptureToastKind::Save };
                 let can_draw = if ticket.is_toast_trigger { self.cap.handoff.is_some() } else { ticket.can_draw };
                 let ev = self.make_toast_event(kind, &snapshot, saved.fell_back, ticket.is_toast_trigger, can_draw);
                 self.emit_capture_toast(ev);
+                if ticket.kind == SaveTicketKind::SaveAs {
+                    self.resume_deferred_return_for_save_as(ticket.capture_id);
+                }
             }
             Err(e) => {
                 log::warn!("save failed: {e}");
@@ -3718,10 +3768,23 @@ impl InkService {
         if from_toast {
             return;
         }
-        let Some(last) = self.cap.last.clone().filter(|l| l.id == capture_id && l.saved_path.is_none()) else { return };
-        let can_draw = self.cap.handoff.is_some();
-        let ev = self.make_toast_event(CaptureToastKind::Unsaved, &last, false, false, can_draw);
-        self.emit_capture_toast(ev);
+        if let Some(last) = self.cap.last.clone().filter(|l| l.id == capture_id && l.saved_path.is_none()) {
+            let can_draw = self.cap.handoff.is_some();
+            let ev = self.make_toast_event(CaptureToastKind::Unsaved, &last, false, false, can_draw);
+            self.emit_capture_toast(ev);
+        }
+        self.resume_deferred_return_for_save_as(capture_id);
+    }
+
+    fn resume_deferred_return_for_save_as(&mut self, capture_id: u64) {
+        let Some((id, target)) = self.cap.deferred_return_for_save_as.take() else {
+            return;
+        };
+        if id != capture_id || !matches!(self.mode, Mode::Idle | Mode::Recording { .. }) {
+            self.discard_capture_return_target(target);
+            return;
+        }
+        self.resume_capture_return_target(target);
     }
 
     /// 다른 이름으로 저장에 실제로 쓴 폴더를 기억한다(`None` = 기억 지우기). 기준 = 지금 지정 폴더 설정값 —
@@ -4093,7 +4156,7 @@ struct CommitPart {
     overlay: Vec<u8>,
 }
 
-fn parent_folder_of(path: &str) -> Option<String> {
+pub(crate) fn parent_folder_of(path: &str) -> Option<String> {
     let native = std::path::Path::new(path)
         .parent()
         .map(|p| p.to_string_lossy().into_owned())

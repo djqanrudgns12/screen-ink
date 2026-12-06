@@ -2,14 +2,14 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { encodeAnnotatedCommit } from './index.js';
+import { encodeAnnotatedCommit, encodeDrawCaptureReply } from './index.js';
 import { primeDrawFrameListener, readDrawFrame } from './drawFrame.js';
 import { createEventHub } from './hub.js';
 
 /**
  * 판서 내보내기: 원본 바이트를 그대로 본문으로(base64 없음), 크기·동작은 머리글로(draw_export).
  * Uint8ClampedArray(getImageData)도 복사 없이 Uint8Array로 본다.
- * @param {'copy'|'save'} action
+ * @param {'copy'|'save'|'saveAs'} action
  * @param {ArrayBuffer|ArrayBufferView} bytes
  * @param {import('./index.js').DrawExportMeta} meta
  */
@@ -37,6 +37,7 @@ const VIEW_EVENTS = Object.freeze({
     'screen-ink://capture-command',
     'screen-ink://draw',
     'screen-ink://draw-command',
+    'screen-ink://draw-capture-request',
     'screen-ink://afterimage',
     'screen-ink://capture-commit',
   ],
@@ -245,6 +246,7 @@ export function createTauriClient(opts = {}) {
       const { body, headers } = exportRequest(action, bytes, meta);
       return callCmd('draw_export', body, { headers });
     },
+    drawCaptureReady: (header, rgba) => invokeFn('plugin:screen-ink|draw_capture_ready', encodeDrawCaptureReply(header, rgba)),
     drawIsland: (patch) => callCmd('draw_island', { patch }),
     drawPenMetrics: (sample) => callCmd('draw_pen_metrics', { sample }),
     zoomInput: (input) => callCmd('zoom_input', { input }),

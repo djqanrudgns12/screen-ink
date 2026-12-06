@@ -50,6 +50,7 @@ permissions = [
   "allow-draw-restore",
   "allow-draw-export",
   "allow-draw-export-reserve",
+  "allow-draw-capture-ready",
   "allow-draw-island",
   "allow-draw-pen-metrics",
   "allow-zoom-input",

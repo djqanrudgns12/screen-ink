@@ -719,6 +719,10 @@ pub trait Notifier: Send + Sync {
     fn request_save_as(&self, req: crate::capture::SaveAsRequest) -> Result<(), Box<crate::capture::SaveAsRequest>> {
         Err(Box::new(req))
     }
+    /// 판서/칠판 중 F1/F2 요청: 대상 오버레이 창에 현재 확대·판서 화면 합성을 비동기로 부탁한다.
+    fn request_draw_capture(&self, _req: crate::draw::DrawCaptureRequest) -> bool {
+        false
+    }
 }
 
 pub struct Ports {

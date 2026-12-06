@@ -26,7 +26,8 @@
   } from '../ink/drawKeys.js';
   import { createPenLatencyMeter } from '../ink/penMetrics.js';
   import { setLang, setOs, t } from '../i18n/index.svelte.js';
-  import { comboMap } from '../models/captureToolbar.js';
+  import { comboMap, placeSaveMenu, saveMenuHints } from '../models/captureToolbar.js';
+  import { computeTopIslandRect } from '../models/popoverPlacement.js';
   import { computeCursorRing, ringCursor, shouldEmitDrawFirstPaint } from '../models/drawUi.js';
   import {
     DRAW_TOOLBAR_IDLE_MS,
@@ -50,6 +51,7 @@
   import BoardPickerPanel from './BoardPickerPanel.svelte';
   import ColorWidthPanel from './ColorWidthPanel.svelte';
   import DrawToolbar from './DrawToolbar.svelte';
+  import SaveMenu from './SaveMenu.svelte';
   import TextOverlayControl from './TextOverlayControl.svelte';
 
   /**
@@ -72,6 +74,7 @@
    *   styleState?: import('../models/inkSize.js').AnnotateStyleState | null,
    *   recentBoards?: ReadonlyArray<string>,
    *   defaultBoardId?: string,
+   *   saveHints?: { designated: string | null, designatedTitle: string, recent: string | null, recentTitle: string },
    *   fontFamily?: string,
    *   fontWeight?: number,
    *   recentFonts?: ReadonlyArray<string>,
@@ -107,6 +110,7 @@
     styleState = null,
     recentBoards = [],
     defaultBoardId = DEFAULT_BOARD_ID,
+    saveHints = saveMenuHints(null),
     fontFamily = DEFAULT_FONT_FAMILY,
     fontWeight = DEFAULT_FONT_WEIGHT,
     recentFonts = [],
@@ -190,18 +194,24 @@
   let panelOpen = $state(false);
   let boardPickerOpen = $state(false);
   let overBoardPicker = $state(false);
+  let saveMenuOpen = $state(false);
+  let overSaveMenu = $state(false);
   let eyedropperActive = $state(false);
   let canEyedropper = $state(false);
   /** @type {number | null} */
   let styleAnchorX = $state(null);
   /** @type {number | null} */
   let boardAnchorX = $state(null);
+  /** @type {number | null} */
+  let saveAnchorX = $state(null);
   let pageIndex = $state(0);
   let pageCount = $state(1);
   let panelW = $state(284);
   let panelH = $state(216);
   let boardPickerW = $state(468);
   let boardPickerH = $state(320);
+  let saveMenuW = $state(0);
+  let saveMenuH = $state(0);
   let viewportW = $state(1280);
   let viewportH = $state(720);
   let barTick = $state(0);
@@ -750,10 +760,32 @@
   function resetToolbarIdle() {
     if (toolbarIdleTimer !== null) clearTimeout(toolbarIdleTimer);
     toolbarIdleDim = false;
-    if (!toolbar || toolbarHidden || overToolbar || overPanel || overBoardPicker || panelOpen || boardPickerOpen || nearToolbar) return;
+    if (
+      !toolbar ||
+      toolbarHidden ||
+      overToolbar ||
+      overPanel ||
+      overBoardPicker ||
+      overSaveMenu ||
+      panelOpen ||
+      boardPickerOpen ||
+      saveMenuOpen ||
+      nearToolbar
+    ) {
+      return;
+    }
     toolbarIdleTimer = setTimeout(() => {
       toolbarIdleTimer = null;
-      if (!overToolbar && !overPanel && !overBoardPicker && !panelOpen && !boardPickerOpen && !nearToolbar) {
+      if (
+        !overToolbar &&
+        !overPanel &&
+        !overBoardPicker &&
+        !overSaveMenu &&
+        !panelOpen &&
+        !boardPickerOpen &&
+        !saveMenuOpen &&
+        !nearToolbar
+      ) {
         toolbarIdleDim = true;
       }
     }, DRAW_TOOLBAR_IDLE_MS);
@@ -890,6 +922,10 @@
       boardPickerOpen = false;
       overBoardPicker = false;
     }
+    if (saveMenuOpen) {
+      saveMenuOpen = false;
+      overSaveMenu = false;
+    }
     if (rootEl) rootRect = rootEl.getBoundingClientRect();
     if (eyedropperActive) {
       ev.preventDefault();
@@ -989,7 +1025,7 @@
       schedule();
     }
     moveRing(ev);
-    if (!overToolbar && !overPanel && !overBoardPicker && !overTextBar && !eyedropperActive) ringVisible = true;
+    if (!overToolbar && !overPanel && !overBoardPicker && !overSaveMenu && !overTextBar && !eyedropperActive) ringVisible = true;
     if (engine.needsTick()) schedule();
   }
 
@@ -1027,7 +1063,7 @@
     }
     emit(engine.pointerUp({ ...sampleOf(ev), button: upButton }));
     moveRing(ev);
-    if (!overToolbar && !overPanel && !overBoardPicker && !overTextBar && !eyedropperActive) ringVisible = true;
+    if (!overToolbar && !overPanel && !overBoardPicker && !overSaveMenu && !overTextBar && !eyedropperActive) ringVisible = true;
     schedule();
   }
 
@@ -1052,7 +1088,7 @@
       engine.pointerCancel();
       schedule();
     }
-    if (hasRingPos && !overToolbar && !overPanel && !overBoardPicker && !overTextBar && !eyedropperActive) {
+    if (hasRingPos && !overToolbar && !overPanel && !overBoardPicker && !overSaveMenu && !overTextBar && !eyedropperActive) {
       ringVisible = true;
     }
     resetToolbarIdle();
@@ -1100,7 +1136,7 @@
     if (isAwaitingNativeCoverFrame()) return;
     if (rootEl) rootRect = rootEl.getBoundingClientRect();
     moveRing(ev);
-    if (!overToolbar && !overPanel && !overBoardPicker && !overTextBar && !eyedropperActive) ringVisible = true;
+    if (!overToolbar && !overPanel && !overBoardPicker && !overSaveMenu && !overTextBar && !eyedropperActive) ringVisible = true;
     emit(
       engine.wheel({
         x: ev.clientX - rootRect.left,
@@ -1140,10 +1176,12 @@
     if (toolbarHidden) {
       panelOpen = false;
       boardPickerOpen = false;
+      saveMenuOpen = false;
       eyedropperActive = false;
       overToolbar = false;
       overPanel = false;
       overBoardPicker = false;
+      overSaveMenu = false;
       rootEl?.focus?.();
       emit([
         {
@@ -1170,12 +1208,31 @@
     resetToolbarIdle();
   }
 
+  function closeSaveMenu({ restoreFocus = false } = {}) {
+    if (!saveMenuOpen) return;
+    saveMenuOpen = false;
+    overSaveMenu = false;
+    if (restoreFocus) {
+      if (toolbarHidden) rootEl?.focus?.();
+      else toolbarRef?.focusSaveButton?.();
+    }
+    resetToolbarIdle();
+  }
+
   /** @param {KeyboardEvent} ev */
   function handleKeyDown(ev) {
     if (disabled || !keyboard) return;
     if ((ev.isComposing || ev.keyCode === 229) && (ev.code === 'Escape' || ev.key === 'Escape')) return;
     if (toolbar && !ev.isComposing && ev.keyCode !== 229) {
       const esc = ev.code === 'Escape' || ev.key === 'Escape';
+      if (saveMenuOpen && esc && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey) {
+        ev.preventDefault();
+        closeSaveMenu({ restoreFocus: true });
+        return;
+      }
+      if (saveMenuOpen && ev.code === 'Tab') {
+        return;
+      }
       if (boardPickerOpen && esc && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey) {
         ev.preventDefault();
         closeBoardPicker({ restoreFocus: true });
@@ -1202,7 +1259,7 @@
         toggleToolbarHidden();
         return;
       }
-      if (!engine.editing && !engine.gesture && !boardPickerOpen) {
+      if (!engine.editing && !engine.gesture && !boardPickerOpen && !saveMenuOpen) {
         const bracket = matchDrawSizeBracketKey(ev, engine.keymap, engine.platform);
         if (bracket) {
           ev.preventDefault();
@@ -1281,6 +1338,8 @@
   /** @param {any} toolItem */
   function handleToolbarTool(toolItem) {
     eyedropperActive = false;
+    saveMenuOpen = false;
+    overSaveMenu = false;
     if (toolItem.kind === 'shape' && toolItem.shape) {
       if (engine.tool === 'pen' && engine.shapeTool === toolItem.shape) {
         engine.setShapeTool(null);
@@ -1308,6 +1367,8 @@
       onUiEvent?.('stylePanel');
       boardPickerOpen = false;
       overBoardPicker = false;
+      saveMenuOpen = false;
+      overSaveMenu = false;
       barTick += 1;
     } else {
       eyedropperActive = false;
@@ -1321,12 +1382,29 @@
       closeBoardPicker({ restoreFocus: true });
       return;
     }
-    // 상호 배타 매트릭스: 스포이트·색패널을 닫고 피커를 연다(툴바 숨김 상태에서도 단독 오픈).
+    // 상호 배타 매트릭스: 스포이트·색패널·저장 메뉴를 닫고 피커를 연다(툴바 숨김 상태에서도 단독 오픈).
     eyedropperActive = false;
     panelOpen = false;
     overPanel = false;
+    saveMenuOpen = false;
+    overSaveMenu = false;
     boardPickerOpen = true;
     onUiEvent?.('boardPicker');
+    barTick += 1;
+    resetToolbarIdle();
+  }
+
+  function handleSaveMenuToggle() {
+    if (saveMenuOpen) {
+      closeSaveMenu({ restoreFocus: false });
+      return;
+    }
+    eyedropperActive = false;
+    panelOpen = false;
+    overPanel = false;
+    boardPickerOpen = false;
+    overBoardPicker = false;
+    saveMenuOpen = true;
     barTick += 1;
     resetToolbarIdle();
   }
@@ -1454,6 +1532,10 @@
   function handleToolbarClose() {
     panelOpen = false;
     overPanel = false;
+    boardPickerOpen = false;
+    overBoardPicker = false;
+    saveMenuOpen = false;
+    overSaveMenu = false;
     eyedropperActive = false;
     emit([{ type: 'exit', reason: 'esc' }]);
   }
@@ -1598,6 +1680,8 @@
       activeButton = -1;
       pressing = false;
       ringVisible = false;
+      saveMenuOpen = false;
+      overSaveMenu = false;
     }
   });
 
@@ -1689,7 +1773,7 @@
     }),
   );
   let ringAllowed = $derived(
-    Boolean(cursorRing && ring && !overToolbar && !overPanel && !overBoardPicker && !overTextBar && !eyedropperActive && !hoverCursor),
+    Boolean(cursorRing && ring && !overToolbar && !overPanel && !overBoardPicker && !overSaveMenu && !overTextBar && !eyedropperActive && !hoverCursor),
   );
   let activeRingCursor = $derived(ringAllowed ? ringCursor(ring) : null);
   let showDomRing = $derived(Boolean(activeRingCursor?.dom && ringVisible && hasRingPos));
@@ -1728,8 +1812,8 @@
       hidden: toolbarHidden,
       drawing: toolbarDrawing,
       idleDim: toolbarIdleDim,
-      hovering: overToolbar || overPanel || overBoardPicker || overTextBar,
-      panelOpen: panelOpen || boardPickerOpen,
+      hovering: overToolbar || overPanel || overBoardPicker || overSaveMenu || overTextBar,
+      panelOpen: panelOpen || boardPickerOpen || saveMenuOpen,
       nearToolbar,
     }),
   );
@@ -1784,6 +1868,26 @@
       anchor,
     );
   });
+  let saveMenuPos = $derived.by(() => {
+    void barTick;
+    void saveMenuOpen;
+    const vw = viewportW || 1280;
+    const vh = viewportH || 720;
+    const rect = toolbarRef?.getBarRect?.();
+    const barRect = rect && rect.width > 0
+      ? { left: rect.left - rootRect.left, top: rect.top - rootRect.top, width: rect.width, height: rect.height }
+      : { left: Math.max(8, (vw - 440) / 2), top: Math.max(8, vh - 60), width: 440, height: 42 };
+    const anchor = typeof saveAnchorX === 'number' && rect && rect.width > 0 ? saveAnchorX - rect.left : null;
+    const topIsland = computeTopIslandRect({ left: 0, top: 0, w: vw, h: vh }, null);
+    return placeSaveMenu(
+      { x: barRect.left, y: barRect.top, side: 'below' },
+      { w: barRect.width, h: barRect.height },
+      { w: saveMenuW || 212, h: saveMenuH || 96 },
+      { w: vw, h: vh },
+      anchor,
+      { avoidRects: topIsland ? [topIsland] : [] },
+    );
+  });
 </script>
 
 <svelte:window onkeydown={handleKeyDown} onkeyup={handleKeyUp} onblur={handleBlur} />
@@ -1831,7 +1935,7 @@
     platform={platformState}
     {gestureKind}
     {resizingFontPx}
-    hideBar={eyedropperActive || boardPickerOpen}
+    hideBar={eyedropperActive || boardPickerOpen || saveMenuOpen}
     focusDetail="draw-text"
     ariaLabel={t('draw.canvas.textLabel')}
     avoidRects={textBarAvoidRects}
@@ -1886,6 +1990,7 @@
         {hasItems}
         {panelOpen}
         {boardPickerOpen}
+        {saveMenuOpen}
         dimmed={toolbarVis.dimmed}
         interactive={toolbarVis.interactive}
         platform={platformState}
@@ -1896,6 +2001,7 @@
         onRedo={handleToolbarRedo}
         onBoardToggle={handleBoardToggle}
         onBoardPickerToggle={handleBoardPickerToggle}
+        onSaveToggle={handleSaveMenuToggle}
         onClear={handleToolbarClear}
         onClose={handleToolbarClose}
         onHover={(v) => {
@@ -1905,7 +2011,47 @@
         }}
         onStyleAnchorChange={(cx) => (styleAnchorX = cx)}
         onBoardAnchorChange={(cx) => (boardAnchorX = cx)}
+        onSaveAnchorChange={(cx) => (saveAnchorX = cx)}
       />
+
+      {#if saveMenuOpen}
+        <div
+          class="ink-draw-panel-wrap ink-draw-ui"
+          role="presentation"
+          onpointerdown={(e) => e.stopPropagation()}
+          onpointermove={(e) => e.stopPropagation()}
+          onpointerup={(e) => e.stopPropagation()}
+          ondblclick={(e) => e.stopPropagation()}
+          onwheel={(e) => e.stopPropagation()}
+        >
+          <SaveMenu
+            x={saveMenuPos.x}
+            y={saveMenuPos.y}
+            side={saveMenuPos.side}
+            arrowX={saveMenuPos.arrowX}
+            designated={saveHints.designated}
+            designatedTitle={saveHints.designatedTitle}
+            recent={saveHints.recent}
+            recentTitle={saveHints.recentTitle}
+            bind:boxWidth={saveMenuW}
+            bind:boxHeight={saveMenuH}
+            onSaveDesignated={() => {
+              closeSaveMenu();
+              onEffect?.({ type: 'save' });
+            }}
+            onSaveAs={() => {
+              closeSaveMenu();
+              onEffect?.({ type: 'saveAs' });
+            }}
+            onClose={() => closeSaveMenu({ restoreFocus: true })}
+            onHover={(v) => {
+              overSaveMenu = v;
+              if (v) ringVisible = false;
+              resetToolbarIdle();
+            }}
+          />
+        </div>
+      {/if}
 
       {#if panelOpen}
         <div
@@ -2146,7 +2292,8 @@
     z-index: 24;
   }
 
-  .ink-draw-panel-wrap :global(.ink-cw-panel) {
+  .ink-draw-panel-wrap :global(.ink-cw-panel),
+  .ink-draw-panel-wrap :global(.ink-save-menu) {
     z-index: 25;
   }
 

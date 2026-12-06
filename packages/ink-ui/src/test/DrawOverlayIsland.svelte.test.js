@@ -106,3 +106,188 @@ test('판서 내보내기 캔버스 읽기 실패 및 IPC 거부 시 console.war
     warnSpy.mockRestore();
   }
 });
+
+test('drawCaptureRequest 수신 시 현재 확대·판서 화면을 합성해 drawCaptureReady를 보내고, resumeOnOpen이면 F1 복귀 상태를 무공지 복원한다', async () => {
+  const base = createFakeClient();
+  /** @type {(e: any) => void} */
+  let emit = () => {};
+  /** @type {Array<{ header: any, bytes: number }>} */
+  const readyCalls = [];
+  const w = 120;
+  const h = 80;
+  const docW = Math.max(800, typeof window !== 'undefined' ? window.innerWidth || 0 : 1024);
+  const docH = Math.max(600, typeof window !== 'undefined' ? window.innerHeight || 0 : 768);
+  const resumeState = {
+    document: {
+      schemaVersion: 1,
+      docSize: { w: docW, h: docH },
+      physSize: { w, h },
+      pages: [
+        {
+          id: 'p1',
+          background: 'green-chalk',
+          items: [
+            {
+              id: 's1',
+              kind: 'stroke',
+              tool: 'pen',
+              color: 'Y',
+              width: 6,
+              opacity: 1,
+              dashed: false,
+              points: [{ x: 10, y: 20, p: 0.5, t: 0 }, { x: 80, y: 50, p: 0.5, t: 16 }],
+            },
+          ],
+        },
+      ],
+      activePage: 0,
+      view: { s: 2, tx: -30, ty: -15 },
+    },
+    view: { s: 2, tx: -30, ty: -15 },
+    tool: 'marker',
+    prevTool: 'pen',
+    shapeTool: 'rect',
+    color: 'G',
+    userPenColor: 'B',
+    userMarkerColor: 'G',
+    boardUserPenColor: 'W',
+    boardUserMarkerColor: 'G',
+    preBoardPenColor: 'R',
+    preBoardMarkerColor: 'Y',
+    hasUserColorInput: true,
+    widthPx: 8,
+    textAlign: 'center',
+    textBgStyle: 'filled',
+    undoStack: [{ type: 'clear' }],
+    redoStack: [],
+  };
+
+  const islandSpy = vi.fn();
+  const client = {
+    ...base,
+    subscribe(fn) {
+      const off = base.subscribe(fn);
+      emit = fn;
+      return off;
+    },
+    async drawReady() {},
+    async drawIsland(p) {
+      islandSpy(p);
+    },
+    async drawRestore() {
+      return { status: 'none', resume: resumeState };
+    },
+    async drawCaptureReady(header, rgba) {
+      readyCalls.push({ header, bytes: rgba?.byteLength ?? 0 });
+    },
+  };
+
+  const session = {
+    session: 11,
+    board: true,
+    zoomLinked: false,
+    resumeOnOpen: true,
+    monitor: { id: 0, bounds: { x: 0, y: 0, w, h }, scale: 1 },
+    initialView: { s: 2, tx: -30, ty: -15 },
+  };
+
+  // OffscreenCanvas 2D 목업: node/jsdom 환경에서도 exportDrawDocumentRgba 픽셀 읽기 경로를 실제 검증
+  const origOffscreen = globalThis.OffscreenCanvas;
+  globalThis.OffscreenCanvas = /** @type {any} */ (
+    class MockOffscreenCanvas {
+      constructor(cw, ch) {
+        this.width = cw;
+        this.height = ch;
+      }
+      getContext() {
+        const cw = this.width;
+        const ch = this.height;
+        const noop = () => {};
+        return {
+          setTransform: noop,
+          fillRect: noop,
+          clearRect: noop,
+          strokeRect: noop,
+          beginPath: noop,
+          closePath: noop,
+          moveTo: noop,
+          lineTo: noop,
+          quadraticCurveTo: noop,
+          rect: noop,
+          ellipse: noop,
+          arc: noop,
+          setLineDash: noop,
+          stroke: noop,
+          fill: noop,
+          fillText: noop,
+          save: noop,
+          restore: noop,
+          clip: noop,
+          scale: noop,
+          translate: noop,
+          drawImage: noop,
+          createPattern: () => null,
+          measureText: (/** @type {string} */ s) => ({ width: String(s).length * 8 }),
+          createImageData: (/** @type {number} */ iw, /** @type {number} */ ih) => ({
+            data: new Uint8ClampedArray(iw * ih * 4),
+            width: iw,
+            height: ih,
+          }),
+          createRadialGradient: () => ({ addColorStop: noop }),
+          createLinearGradient: () => ({ addColorStop: noop }),
+          getImageData: () => ({ data: new Uint8ClampedArray(cw * ch * 4) }),
+          putImageData: noop,
+          fillStyle: '#000',
+          strokeStyle: '#000',
+          lineWidth: 1,
+          lineCap: 'round',
+          lineJoin: 'round',
+          globalAlpha: 1,
+          globalCompositeOperation: 'source-over',
+          imageSmoothingEnabled: true,
+          imageSmoothingQuality: 'high',
+        };
+      }
+    }
+  );
+
+  try {
+    const { container, unmount } = render(DrawOverlay, { props: { client, session, monitorId: 0 } });
+    await flushClientState();
+    // 1) resumeOnOpen 복원 시 도구(형광펜)와 확대 배율(×2.0)이 복원되고 복원 안내 문구(notice)는 없어야 함
+    await vi.waitFor(
+      () => expect(container.querySelector('button[data-tool="marker"]')?.getAttribute('aria-pressed')).toBe('true'),
+      { timeout: 2000 },
+    );
+    const noticed = islandSpy.mock.calls.some(([p]) => Boolean(/** @type {any} */ (p)?.notice));
+    expect(noticed).toBe(false);
+
+    // 2) region 요청 → 확대 뷰·칠판 플래그·resume 상태 + 물리 픽셀 크기 그대로 drawCaptureReady 호출
+    emit({ type: 'drawCaptureRequest', seq: 42, session: 11, monitorId: 0, kind: 'region' });
+    await vi.waitFor(() => expect(readyCalls.length).toBe(1), { timeout: 2000 });
+    expect(readyCalls[0].header).toMatchObject({
+      seq: 42,
+      session: 11,
+      ok: true,
+      w,
+      h,
+      zoomed: true,
+      board: true,
+      format: 'rgba',
+    });
+    expect(readyCalls[0].header.resume?.tool).toBe('marker');
+    expect(readyCalls[0].header.resume?.view).toEqual({ s: 2, tx: -30, ty: -15 });
+    expect(readyCalls[0].bytes).toBe(w * h * 4);
+
+    // 3) quickScreen 요청 → resume 페이로드는 생략하고 픽셀만 전송
+    emit({ type: 'drawCaptureRequest', seq: 43, session: 11, monitorId: 0, kind: 'quickScreen' });
+    await vi.waitFor(() => expect(readyCalls.length).toBe(2), { timeout: 2000 });
+    expect(readyCalls[1].header.ok).toBe(true);
+    expect(readyCalls[1].header.resume).toBeUndefined();
+    expect(readyCalls[1].bytes).toBe(w * h * 4);
+
+    unmount();
+  } finally {
+    globalThis.OffscreenCanvas = origOffscreen;
+  }
+});

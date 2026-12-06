@@ -2354,6 +2354,92 @@ pub fn downscale_opaque_bgra(
     out
 }
 
+/// 실시간 확대 뷰포트 `(ox, oy, scale)` 기준으로 원본 모니터 BGRA 프레임(`src_size`)에서 `dst_size` 확대 프레임을 샘플링한다.
+/// `zoom::screen_of`의 역변환(`src = ox + (dst + 0.5) / scale - 0.5`)으로 양선형 보간하며, 출력 알파는 항상 `255`로 정규화한다.
+pub fn sample_viewport_bgra(
+    src_bgra: &[u8],
+    src_size: (u32, u32),
+    viewport: (f64, f64, f64),
+    dst_size: (u32, u32),
+) -> Vec<u8> {
+    let (src_w, src_h) = src_size;
+    let (ox, oy, scale) = viewport;
+    let (dst_w, dst_h) = dst_size;
+    if src_w == 0
+        || src_h == 0
+        || dst_w == 0
+        || dst_h == 0
+        || !ox.is_finite()
+        || !oy.is_finite()
+        || !scale.is_finite()
+        || scale <= 0.0
+    {
+        return Vec::new();
+    }
+    let Some(src_bytes) = (src_w as usize).checked_mul(src_h as usize).and_then(|px| px.checked_mul(4)) else {
+        return Vec::new();
+    };
+    if src_bgra.len() < src_bytes {
+        return Vec::new();
+    }
+    let Some(dst_bytes) = (dst_w as usize).checked_mul(dst_h as usize).and_then(|px| px.checked_mul(4)) else {
+        return Vec::new();
+    };
+    if (scale - 1.0).abs() < 1e-6 && ox.abs() < 1e-6 && oy.abs() < 1e-6 && dst_w == src_w && dst_h == src_h {
+        let mut out = src_bgra[..dst_bytes].to_vec();
+        for px in out.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        return out;
+    }
+
+    let max_x = (src_w - 1) as f64;
+    let max_y = (src_h - 1) as f64;
+    let src_max_x = src_w as usize - 1;
+    let src_max_y = src_h as usize - 1;
+    let inv_scale = 1.0 / scale;
+
+    let mut x_lut = Vec::with_capacity(dst_w as usize);
+    for dx in 0..dst_w {
+        let fx = (ox + (dx as f64 + 0.5) * inv_scale - 0.5).clamp(0.0, max_x);
+        let ix0 = (fx.floor() as usize).min(src_max_x);
+        let ix1 = (ix0 + 1).min(src_max_x);
+        let wx = ((fx - ix0 as f64) * 256.0).round().clamp(0.0, 256.0) as u32;
+        x_lut.push((ix0 * 4, ix1 * 4, wx));
+    }
+
+    let src_stride = src_w as usize * 4;
+    let dst_stride = dst_w as usize * 4;
+    let mut out = vec![0u8; dst_bytes];
+
+    for dy in 0..dst_h {
+        let fy = (oy + (dy as f64 + 0.5) * inv_scale - 0.5).clamp(0.0, max_y);
+        let iy0 = (fy.floor() as usize).min(src_max_y);
+        let iy1 = (iy0 + 1).min(src_max_y);
+        let wy = ((fy - iy0 as f64) * 256.0).round().clamp(0.0, 256.0) as u32;
+        let inv_wy = 256 - wy;
+
+        let row0 = &src_bgra[iy0 * src_stride..(iy0 + 1) * src_stride];
+        let row1 = &src_bgra[iy1 * src_stride..(iy1 + 1) * src_stride];
+        let dst_row = &mut out[dy as usize * dst_stride..(dy as usize + 1) * dst_stride];
+
+        for (dx, &(ox0, ox1, wx)) in x_lut.iter().enumerate() {
+            let inv_wx = 256 - wx;
+            let w00 = inv_wx * inv_wy;
+            let w01 = wx * inv_wy;
+            let w10 = inv_wx * wy;
+            let w11 = wx * wy;
+            let di = dx * 4;
+            dst_row[di] = ((row0[ox0] as u32 * w00 + row0[ox1] as u32 * w01 + row1[ox0] as u32 * w10 + row1[ox1] as u32 * w11 + 32_768) >> 16) as u8;
+            dst_row[di + 1] = ((row0[ox0 + 1] as u32 * w00 + row0[ox1 + 1] as u32 * w01 + row1[ox0 + 1] as u32 * w10 + row1[ox1 + 1] as u32 * w11 + 32_768) >> 16) as u8;
+            dst_row[di + 2] = ((row0[ox0 + 2] as u32 * w00 + row0[ox1 + 2] as u32 * w01 + row1[ox0 + 2] as u32 * w10 + row1[ox1 + 2] as u32 * w11 + 32_768) >> 16) as u8;
+            dst_row[di + 3] = 255;
+        }
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod alpha_tests {
     use super::*;
@@ -2431,5 +2517,49 @@ mod alpha_tests {
         let mut two_pts = vec![255u8; 4 * 4 * 4];
         mask_polygon(&mut two_pts, PhysRect::new(0, 0, 4, 4), &[PhysPoint { x: 0, y: 0 }, PhysPoint { x: 3, y: 3 }]);
         assert!(two_pts.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn sample_viewport_bgra_항등_확대_경계_비정상_입력을_정확히_처리한다() {
+        // 1) 항등 빠른 경로: A=255 강제
+        let src_id = vec![10, 20, 30, 0, 40, 50, 60, 128, 70, 80, 90, 255, 1, 2, 3, 4];
+        let out_id = sample_viewport_bgra(&src_id, (2, 2), (0.0, 0.0, 1.0), (2, 2));
+        assert_eq!(out_id, vec![10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 1, 2, 3, 255]);
+
+        // 2) 4x4 입력에서 (ox=1, oy=1, scale=2.0) 4x4 샘플링 → 픽셀 (1,1)~(2,2) 영역 확대 + 양선형 보간
+        let mut grad = vec![0u8; 4 * 4 * 4];
+        for y in 0..4u32 {
+            for x in 0..4u32 {
+                let i = (y as usize * 4 + x as usize) * 4;
+                grad[i] = (x * 40) as u8;
+                grad[i + 1] = (y * 60) as u8;
+                grad[i + 2] = ((x + y) * 30) as u8;
+                grad[i + 3] = 0;
+            }
+        }
+        let zoomed = sample_viewport_bgra(&grad, (4, 4), (1.0, 1.0, 2.0), (4, 4));
+        assert_eq!(zoomed.len(), 4 * 4 * 4);
+        assert!(zoomed.chunks_exact(4).all(|px| px[3] == 255));
+        // dx=0 center -> fx = 1 + 0.5/2 - 0.5 = 0.75 (px 0..1 사이), dx=3 -> fx = 1 + 3.5/2 - 0.5 = 2.25
+        // 모노토닉 증가 확인
+        let row0_b: Vec<u8> = (0..4).map(|x| zoomed[x * 4]).collect();
+        assert!(row0_b.windows(2).all(|w| w[0] < w[1]), "가로 보간 단조 증가: {row0_b:?}");
+        // dx=1, dy=1 -> fx=1.25 -> 0.75*40 + 0.25*80 = 50; fy=1.25 -> 0.75*60 + 0.25*120 = 75
+        let i11 = (4 + 1) * 4;
+        assert!((zoomed[i11] as i32 - 50).abs() <= 1, "B={}", zoomed[i11]);
+        assert!((zoomed[i11 + 1] as i32 - 75).abs() <= 1, "G={}", zoomed[i11 + 1]);
+
+        // 3) 비정수 ox, oy + 경계 클램프 패닉 없음
+        let clamped = sample_viewport_bgra(&grad, (4, 4), (3.8, 3.8, 4.0), (6, 6));
+        assert_eq!(clamped.len(), 6 * 6 * 4);
+        assert_eq!(&clamped[0..4], &[120, 180, 180, 255]);
+
+        // 4) 0 크기 · 짧은 버퍼 · NaN · 비양수 scale 방어
+        assert!(sample_viewport_bgra(&grad, (0, 4), (0.0, 0.0, 1.0), (4, 4)).is_empty());
+        assert!(sample_viewport_bgra(&grad, (4, 4), (0.0, 0.0, 1.0), (0, 4)).is_empty());
+        assert!(sample_viewport_bgra(&grad[..12], (4, 4), (0.0, 0.0, 1.0), (4, 4)).is_empty());
+        assert!(sample_viewport_bgra(&grad, (4, 4), (f64::NAN, 0.0, 2.0), (4, 4)).is_empty());
+        assert!(sample_viewport_bgra(&grad, (4, 4), (0.0, 0.0, 0.0), (4, 4)).is_empty());
+        assert!(sample_viewport_bgra(&grad, (4, 4), (0.0, 0.0, -1.5), (4, 4)).is_empty());
     }
 }

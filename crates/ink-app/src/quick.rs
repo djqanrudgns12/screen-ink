@@ -94,6 +94,22 @@ impl InkService {
         self.capture_shape_now(rect, layout, quick_policy, source, None);
     }
 
+    pub(crate) fn capture_rect_with_frames(
+        &mut self,
+        rect: PhysRect,
+        layout: MonitorLayout,
+        frames: Vec<crate::Frame>,
+        quick_policy: bool,
+        source: CaptureToastSource,
+        synthetic: bool,
+    ) {
+        self.cancel_delay_quiet();
+        self.clear_discarded_capture();
+        self.prepare_overlays();
+        self.ports.overlay.cancel_afterimage();
+        self.deliver_rect_frames(rect, layout, frames, quick_policy, source, None, None, synthetic);
+    }
+
     pub(crate) fn capture_shape_now(
         &mut self,
         rect: PhysRect,
@@ -123,15 +139,43 @@ impl InkService {
                 return;
             }
         };
-        self.cap.cursor = self.ports.screen.cursor_sprite();
-        let raw = self.ports.windows.windows();
-        let excluded: Vec<ExcludedApp> = self.settings.get("capture.excluded").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
-        let windows = filter_windows_with_surfaces(&raw, &layout, std::process::id(), &excluded, &surfaces, false);
+        self.deliver_rect_frames(rect, layout, frames, quick_policy, source, polygon, Some(surfaces), false);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn deliver_rect_frames(
+        &mut self,
+        rect: PhysRect,
+        layout: MonitorLayout,
+        frames: Vec<crate::Frame>,
+        quick_policy: bool,
+        source: CaptureToastSource,
+        polygon: Option<Vec<ink_domain::geometry::PhysPoint>>,
+        prefetched_surfaces: Option<ink_domain::snapshot::SurfaceSnapshot>,
+        synthetic: bool,
+    ) {
+        self.cap.cursor = if synthetic { None } else { self.ports.screen.cursor_sprite() };
+        let windows = if synthetic {
+            Vec::new()
+        } else {
+            let surfaces = prefetched_surfaces.unwrap_or_else(|| self.ports.windows.surfaces());
+            let raw = self.ports.windows.windows();
+            let excluded: Vec<ExcludedApp> = self.settings.get("capture.excluded").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+            filter_windows_with_surfaces(&raw, &layout, std::process::id(), &excluded, &surfaces, false)
+        };
         let cursor = self.ports.monitors.cursor();
+        let saved_synthetic = std::mem::take(&mut self.cap.synthetic_monitors);
+        if synthetic {
+            let center = ink_domain::geometry::PhysPoint { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 };
+            if let Some(m) = layout.monitor_at(center).or_else(|| layout.nearest(center)) {
+                self.cap.synthetic_monitors.insert(m.id);
+            }
+        }
         self.session_seq += 1;
         self.snapshot = Some(Snapshot { id: self.session_seq, kind: CaptureKind::Region, layout, windows, cursor });
         self.cap.frames = frames;
         self.finish_shape(rect, false, quick_policy, source, polygon);
+        self.cap.synthetic_monitors = saved_synthetic;
         // 빠른 캡처 통계는 F2 화면·Shift+F1 직전 범위만 — 모든 모니터·반복 캡처를 "screen"으로 잘못 세지 않는다
         let quick_mode = match source {
             CaptureToastSource::QuickScreen => Some("screen"),

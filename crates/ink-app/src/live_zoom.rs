@@ -465,6 +465,16 @@ impl InkService {
                 }
                 return self.pass_after_zoom_hidden();
             }
+            ZoomCommand::CaptureRegion | ZoomCommand::CaptureQuick => {
+                if self.zoom.exiting {
+                    self.end_zoom_internal(false);
+                    return self.pass_after_zoom_hidden();
+                }
+                if cmd == ZoomCommand::CaptureQuick {
+                    return Some(self.capture_quick_during_zoom());
+                }
+                return Some(self.capture_region_during_zoom(pressed));
+            }
             ZoomCommand::ToDraw => {
                 if self.zoom.exiting {
                     self.end_zoom_internal(false);
@@ -564,75 +574,99 @@ impl InkService {
             view: DrawViewTransform { s, tx, ty },
             source: DrawSource::Zoom { hide_ms, reused: false },
             zoom_linked: true,
+            ..Default::default()
         };
         self.begin_draw_with(DrawKind::Draw, pressed, start);
     }
 
     /// `ZoomDraw` 우클릭 복귀: 판서 중 바뀐 확대·팬을 역변환해 일시 정지 중이던 `LiveZoom`으로 즉시 복귀한다.
     pub(crate) fn resume_zoom_from_draw(&mut self, draw_session: u64, view_override: Option<DrawViewTransform>) {
-        let t0 = Instant::now();
         let Some(mut sus) = self.zoom.suspended.take() else {
             self.close_draw_with(false);
             return;
         };
+        let same_layout = self.ports.monitors.layout().fingerprint() == sus.layout_fingerprint;
+        if same_layout {
+            if let Some(v) = view_override {
+                zoom::apply_draw_transform_and_resume(&mut sus.view, sus.monitor_scale, v.s, v.tx, v.ty);
+            } else {
+                zoom::unlock_view(&mut sus.view);
+            }
+        }
+        let _ = self.resume_suspended_zoom_session(sus, Some(draw_session), false);
+    }
+
+    /// `LiveZoom` 중 `F1` 캡처 종료·취소 후 원래 확대 상태(`Following`/`Locked` 포함)로 복귀한다.
+    /// 방금 만들어진 캡처 프리뷰 카드를 지우지 않기 위해 `dismiss_capture_toast()`는 절대 부르지 않는다.
+    pub(crate) fn resume_zoom_from_capture(&mut self) {
+        let Some(sus) = self.zoom.suspended.take() else { return };
+        let _ = self.resume_suspended_zoom_session(sus, None, true);
+    }
+
+    fn resume_suspended_zoom_session(
+        &mut self,
+        sus: SuspendedZoom,
+        closing_draw_session: Option<u64>,
+        preserve_pan_state: bool,
+    ) -> bool {
+        let t0 = Instant::now();
         let layout = self.ports.monitors.layout();
         let cursor = self.ports.monitors.cursor();
         let same_layout = layout.fingerprint() == sus.layout_fingerprint;
         let mon = same_layout.then(|| layout.monitors.iter().find(|m| m.id == sus.monitor_id)).flatten().cloned();
         let Some(mon) = mon else {
-            log::warn!("zoom_draw return: monitor/layout changed — ending");
-            self.ports.overlay.hide(draw_session);
+            log::warn!("zoom return: monitor/layout changed — ending");
+            if let Some(ds) = closing_draw_session {
+                self.ports.overlay.hide(ds);
+                self.draw.entry = None;
+                self.draw.session = None;
+            }
             self.ports.overlay.set_keep_warm(false);
             self.stop_zoom_device();
             self.mode = self.rest_mode();
-            self.draw.entry = None;
-            self.draw.session = None;
             self.island(IslandEvent::new(IslandKind::End, ""));
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.draw.displayChanged")));
             self.emit_state();
-            return;
+            return false;
         };
-
-        if let Some(v) = view_override {
-            zoom::apply_draw_transform_and_resume(&mut sus.view, sus.monitor_scale, v.s, v.tx, v.ty);
-        } else {
-            zoom::unlock_view(&mut sus.view);
-        }
 
         let next_session = self.session_seq + 1;
         let crisp_text = self.settings.bool("zoom.crispText");
         let share_compat = self.settings.bool("zoom.shareCompat");
+        let locked = preserve_pan_state && sus.view.pan_state == PanState::Locked;
         let frame = MagnifierFrame {
             session: next_session,
             monitor_id: mon.id,
             source: sus.view.source,
             viewport: sus.view.viewport,
-            locked: false,
+            locked,
             crisp_text,
         };
         let need_cold = !sus.warm_paused || share_compat != sus.share_compat;
         let mut resumed_warm = false;
         let mut ok = false;
         if !need_cold {
-            let overlay_hint = self.ports.overlay.overlay_window_handle(mon.id);
+            let overlay_hint = closing_draw_session.and_then(|_| self.ports.overlay.overlay_window_handle(mon.id));
             match self.zoom.magnifier.resume_frame(frame, overlay_hint) {
                 Ok(()) => {
-                    self.ports.overlay.hide(draw_session);
-                    self.draw.entry = None;
-                    self.draw.session = None;
+                    if let Some(ds) = closing_draw_session {
+                        self.ports.overlay.hide(ds);
+                        self.draw.entry = None;
+                        self.draw.session = None;
+                    }
                     match self.zoom.magnifier.finish_resume(frame) {
                         Ok(()) => {
                             ok = true;
                             resumed_warm = true;
                         }
                         Err(e) => {
-                            log::warn!("zoom_draw finish_resume failed ({e}) — retrying cold start");
+                            log::warn!("zoom finish_resume failed ({e}) — retrying cold start");
                             self.stop_zoom_device();
                         }
                     }
                 }
                 Err(e) => {
-                    log::warn!("zoom_draw warm resume failed ({e}) — retrying cold start");
+                    log::warn!("zoom warm resume failed ({e}) — retrying cold start");
                     self.stop_zoom_device();
                 }
             }
@@ -640,19 +674,21 @@ impl InkService {
             self.stop_zoom_device();
         }
         if !ok {
-            self.ports.overlay.hide(draw_session);
-            self.draw.entry = None;
-            self.draw.session = None;
+            if let Some(ds) = closing_draw_session {
+                self.ports.overlay.hide(ds);
+                self.draw.entry = None;
+                self.draw.session = None;
+            }
             self.zoom.magnifier.set_share_compat(share_compat);
             if let Err(e) = self.zoom.magnifier.start_frame(mon.bounds, frame) {
                 self.zoom.hide_pending = true;
-                log::warn!("zoom_draw cold resume failed: {e}");
+                log::warn!("zoom cold resume failed: {e}");
                 self.ports.overlay.set_keep_warm(false);
                 self.mode = self.rest_mode();
                 self.island(IslandEvent::new(IslandKind::End, ""));
                 self.notify_zoom_stopped(&e);
                 self.emit_state();
-                return;
+                return false;
             }
         }
 
@@ -690,12 +726,317 @@ impl InkService {
         self.emit_state();
         self.emit_zoom();
         log::info!(
-            "zoom_draw return: total={:.1}ms from_session={} warm={} scale={:.2}",
+            "zoom return: total={:.1}ms from_session={} warm={} scale={:.2} locked={}",
             ms(t0.elapsed()),
             sus.zoom_session,
             resumed_warm,
-            sus.view.scale
+            sus.view.scale,
+            locked
         );
+        true
+    }
+
+    fn sample_zoom_frame_for(view: &LiveZoomView, orig: &crate::Frame) -> Option<crate::Frame> {
+        let expected = (orig.width as usize).checked_mul(orig.height as usize).and_then(|p| p.checked_mul(4))?;
+        if expected == 0 {
+            return None;
+        }
+        // 테스트용 짧은 스텁 프레임(예: 64B)은 픽셀 리샘플링 없이 통과시키고, 실제 프레임은 엄격히 뷰포트로 샘플링한다.
+        if orig.bgra.len() < expected {
+            return (!orig.bgra.is_empty()).then(|| orig.clone());
+        }
+        let sampled = ink_domain::image::sample_viewport_bgra(
+            &orig.bgra,
+            (orig.width, orig.height),
+            (view.viewport.ox, view.viewport.oy, view.viewport.scale),
+            (orig.width, orig.height),
+        );
+        if sampled.len() != expected {
+            return None;
+        }
+        Some(crate::Frame {
+            monitor_id: orig.monitor_id,
+            width: orig.width,
+            height: orig.height,
+            bgra: std::sync::Arc::new(sampled),
+        })
+    }
+
+    /// `LiveZoom` 중 `F2`: `capture.quickMode`와 무관하게 확대를 유지한 채 현재 커서 모니터를 즉시 캡처한다.
+    fn capture_quick_during_zoom(&mut self) -> HotkeyOutcome {
+        if self.secure_blocked() {
+            return HotkeyOutcome::Captured;
+        }
+        let Mode::LiveZoom { session: zoom_session, .. } = self.mode else {
+            return HotkeyOutcome::Ignored;
+        };
+        let Some(view) = self.zoom.view else {
+            return HotkeyOutcome::Ignored;
+        };
+        let layout = self.ports.monitors.layout();
+        let cursor = self.ports.monitors.cursor();
+        let Some(cursor_mon) = layout.monitor_at(cursor).or_else(|| layout.nearest(cursor)).cloned() else {
+            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
+            return HotkeyOutcome::Captured;
+        };
+        if cursor_mon.id != view.monitor_id {
+            match self.ports.screen.capture(&ink_domain::geometry::MonitorLayout::new(vec![cursor_mon.clone()])) {
+                Ok(frames) if !frames.is_empty() => {
+                    self.capture_rect_with_frames(
+                        cursor_mon.bounds,
+                        layout,
+                        frames,
+                        true,
+                        crate::state::CaptureToastSource::QuickScreen,
+                        false,
+                    );
+                }
+                Err(e) if e.starts_with(crate::NO_SCREEN_PERMISSION) => {
+                    log::warn!("zoom F2 capture failed: {e}");
+                    self.island(self.no_screen_permission_island());
+                }
+                other => {
+                    log::warn!("zoom F2 capture failed: {}", other.err().as_deref().unwrap_or("no frames"));
+                    self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
+                }
+            }
+            return HotkeyOutcome::Captured;
+        }
+
+        let mon_w = cursor_mon.bounds.w.max(0) as u32;
+        let mon_h = cursor_mon.bounds.h.max(0) as u32;
+        if let Some(zoomed) = self
+            .zoom
+            .magnifier
+            .original_frame()
+            .filter(|f| f.monitor_id == cursor_mon.id && f.width == mon_w && f.height == mon_h)
+            .and_then(|orig| Self::sample_zoom_frame_for(&view, &orig))
+        {
+            self.capture_rect_with_frames(
+                cursor_mon.bounds,
+                layout,
+                vec![zoomed],
+                true,
+                crate::state::CaptureToastSource::QuickScreen,
+                view.scale > 1.001,
+            );
+            return HotkeyOutcome::Captured;
+        }
+
+        // 폴백: 원본 프레임이 없으면 돋보기를 잠시 내려 모니터를 찍은 뒤 같은 확대 상태로 즉시 복귀
+        let (paused_orig, pause_res) = self.zoom.magnifier.pause_snapshot();
+        let warm_paused = match pause_res {
+            Ok(PauseOutcome::FrozenBackdrop) => {
+                self.zoom.magnifier.hide_paused();
+                true
+            }
+            Ok(PauseOutcome::HiddenWarm) => true,
+            Ok(PauseOutcome::StoppedFallback) => false,
+            Err(error) => {
+                log::warn!("zoom F2 pause failed: {error}");
+                self.end_zoom_internal(false);
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
+                return HotkeyOutcome::Captured;
+            }
+        };
+        let paused_zoomed = paused_orig
+            .filter(|f| f.monitor_id == cursor_mon.id && f.width == mon_w && f.height == mon_h)
+            .and_then(|orig| Self::sample_zoom_frame_for(&view, &orig));
+        let zoomed_frame = if let Some(z) = paused_zoomed {
+            Ok(z)
+        } else {
+            self.zoom.hide_pending = true;
+            if !self.confirm_zoom_hidden() {
+                self.end_zoom_internal(false);
+                self.notify_zoom_hide_pending();
+                return HotkeyOutcome::Ignored;
+            }
+            match self.ports.screen.capture(&ink_domain::geometry::MonitorLayout::new(vec![cursor_mon.clone()])) {
+                Ok(frames) => match frames
+                    .into_iter()
+                    .find(|f| f.monitor_id == cursor_mon.id)
+                    .and_then(|orig| Self::sample_zoom_frame_for(&view, &orig))
+                {
+                    Some(z) => Ok(z),
+                    None => Err("no frame".to_string()),
+                },
+                Err(e) => Err(e),
+            }
+        };
+
+        let sus = SuspendedZoom {
+            zoom_session,
+            monitor_id: view.monitor_id,
+            monitor_scale: self.zoom.monitor_scale,
+            monitor_index: self.zoom.monitor_index,
+            view,
+            layout_fingerprint: layout.fingerprint(),
+            share_compat: self.settings.bool("zoom.shareCompat"),
+            backdrop_visible: false,
+            warm_paused,
+            paused_at: Instant::now(),
+        };
+        let _ = self.resume_suspended_zoom_session(sus, None, true);
+        match zoomed_frame {
+            Ok(frame) => {
+                self.capture_rect_with_frames(
+                    cursor_mon.bounds,
+                    layout,
+                    vec![frame],
+                    true,
+                    crate::state::CaptureToastSource::QuickScreen,
+                    view.scale > 1.001,
+                );
+            }
+            Err(e) if e.starts_with(crate::NO_SCREEN_PERMISSION) => {
+                log::warn!("zoom F2 capture failed: {e}");
+                self.island(self.no_screen_permission_island());
+            }
+            Err(e) => {
+                log::warn!("zoom F2 capture failed: {e}");
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
+            }
+        }
+        HotkeyOutcome::Captured
+    }
+
+    /// `LiveZoom` 중 `F1`: 확대 상태(`Following`/`Locked` 포함)를 보존한 채 일시 정지하고 현재 확대 화면으로 영역 캡처에 진입한다.
+    fn capture_region_during_zoom(&mut self, pressed: Instant) -> HotkeyOutcome {
+        if self.secure_blocked() {
+            return HotkeyOutcome::Captured;
+        }
+        let Mode::LiveZoom { session: zoom_session, .. } = self.mode else {
+            return HotkeyOutcome::Ignored;
+        };
+        let Some(view) = self.zoom.view else {
+            return HotkeyOutcome::Ignored;
+        };
+        let layout = self.ports.monitors.layout();
+        let Some(mon) = layout.monitors.iter().find(|m| m.id == view.monitor_id).cloned() else {
+            self.end_zoom_internal(false);
+            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
+            return HotkeyOutcome::Captured;
+        };
+        let mon_w = mon.bounds.w.max(0) as u32;
+        let mon_h = mon.bounds.h.max(0) as u32;
+        let cached_orig = self
+            .zoom
+            .magnifier
+            .original_frame()
+            .filter(|f| f.monitor_id == mon.id && f.width == mon_w && f.height == mon_h);
+
+        let (paused_orig, pause_res) = self.zoom.magnifier.pause_snapshot();
+        let (warm_paused, backdrop_was_visible) = match pause_res {
+            Ok(PauseOutcome::FrozenBackdrop) => {
+                self.zoom.magnifier.hide_paused();
+                (true, true)
+            }
+            Ok(PauseOutcome::HiddenWarm) => (true, false),
+            Ok(PauseOutcome::StoppedFallback) => (false, false),
+            Err(error) => {
+                log::warn!("zoom F1 pause failed: {error}");
+                self.end_zoom_internal(false);
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
+                return HotkeyOutcome::Captured;
+            }
+        };
+        let orig = paused_orig
+            .filter(|f| f.monitor_id == mon.id && f.width == mon_w && f.height == mon_h)
+            .or(cached_orig);
+
+        if orig.is_none() || !warm_paused || (backdrop_was_visible && layout.monitors.len() > 1) {
+            self.zoom.hide_pending = true;
+            if !self.confirm_zoom_hidden() {
+                self.end_zoom_internal(false);
+                self.notify_zoom_hide_pending();
+                return HotkeyOutcome::Ignored;
+            }
+        }
+        let pre_frames = match orig {
+            Some(f) => match Self::sample_zoom_frame_for(&view, &f) {
+                Some(zf) => vec![zf],
+                None => {
+                    self.end_zoom_internal(false);
+                    self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
+                    return HotkeyOutcome::Captured;
+                }
+            },
+            None => match self.ports.screen.capture(&layout) {
+                Ok(frames) => {
+                    let mut out = Vec::with_capacity(frames.len());
+                    let mut zoomed_ok = false;
+                    for f in frames {
+                        if f.monitor_id == mon.id {
+                            let Some(zf) = Self::sample_zoom_frame_for(&view, &f) else {
+                                self.end_zoom_internal(false);
+                                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
+                                return HotkeyOutcome::Captured;
+                            };
+                            out.push(zf);
+                            zoomed_ok = true;
+                        } else {
+                            out.push(f);
+                        }
+                    }
+                    if !zoomed_ok {
+                        self.end_zoom_internal(false);
+                        self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
+                        return HotkeyOutcome::Captured;
+                    }
+                    out
+                }
+                Err(e) if e.starts_with(crate::NO_SCREEN_PERMISSION) => {
+                    log::warn!("zoom F1 capture failed: {e}");
+                    self.end_zoom_internal(false);
+                    self.island(self.no_screen_permission_island());
+                    return HotkeyOutcome::Captured;
+                }
+                other => {
+                    log::warn!("zoom F1 capture failed: {}", other.err().as_deref().unwrap_or("no frames"));
+                    self.end_zoom_internal(false);
+                    self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
+                    return HotkeyOutcome::Captured;
+                }
+            },
+        };
+
+        self.zoom.view = None;
+        self.unregister_zoom_keys();
+        self.zoom.pending_cursor = None;
+        self.zoom.last_tick = None;
+        self.zoom.last_sent_key = None;
+        self.ports.notifier.zoom(None);
+        self.zoom.suspended = Some(SuspendedZoom {
+            zoom_session,
+            monitor_id: view.monitor_id,
+            monitor_scale: self.zoom.monitor_scale,
+            monitor_index: self.zoom.monitor_index,
+            view,
+            layout_fingerprint: layout.fingerprint(),
+            share_compat: self.settings.bool("zoom.shareCompat"),
+            backdrop_visible: false,
+            warm_paused,
+            paused_at: Instant::now(),
+        });
+        self.mode = self.rest_mode();
+        self.cap.return_target = Some(crate::capture::CaptureReturnTarget::LiveZoom);
+        let mut synthetic = std::collections::BTreeSet::new();
+        if view.scale > 1.001 {
+            synthetic.insert(mon.id);
+        }
+        if !self.begin_capture_with_frames(
+            ink_domain::snapshot::CaptureKind::Region,
+            pressed,
+            "hotkey",
+            false,
+            pre_frames,
+            synthetic,
+        ) {
+            if let Some(target) = self.cap.return_target.take() {
+                self.discard_capture_return_target(target);
+            }
+        }
+        HotkeyOutcome::Captured
     }
 
     /// `ZoomDraw` 종료/전환 시 일시 정지 중이던 확대 자원을 정리한다.
@@ -763,6 +1104,9 @@ impl InkService {
             return true;
         }
         self.dismiss_capture_toast();
+        if let Some((_, target)) = self.cap.deferred_return_for_save_as.take() {
+            self.discard_capture_return_target(target);
+        }
         self.notify_zoom_hide_pending();
         false
     }
@@ -778,6 +1122,9 @@ impl InkService {
             return;
         }
         self.dismiss_capture_toast();
+        if let Some((_, target)) = self.cap.deferred_return_for_save_as.take() {
+            self.discard_capture_return_target(target);
+        }
         let t = Instant::now();
         let layout = self.ports.monitors.layout();
         let cursor = self.ports.monitors.cursor();

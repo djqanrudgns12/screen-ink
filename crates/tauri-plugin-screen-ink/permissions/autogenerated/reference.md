@@ -51,6 +51,7 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 - `allow-draw-restore`
 - `allow-draw-export`
 - `allow-draw-export-reserve`
+- `allow-draw-capture-ready`
 - `allow-draw-island`
 - `allow-draw-pen-metrics`
 - `allow-zoom-input`
@@ -257,6 +258,32 @@ Enables the capture_input command without any pre-configured scope.
 <td>
 
 Denies the capture_input command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-draw-capture-ready`
+
+</td>
+<td>
+
+Enables the draw_capture_ready command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-draw-capture-ready`
+
+</td>
+<td>
+
+Denies the draw_capture_ready command without any pre-configured scope.
 
 </td>
 </tr>

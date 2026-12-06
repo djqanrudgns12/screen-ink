@@ -465,6 +465,9 @@ pub struct Inbox {
     /// 다른 이름으로 저장 대화상자 요청(`true`면 대화상자를 열 수 있는 환경으로 보고 적재)
     pub save_as_dialog: bool,
     pub save_as_requests: Vec<ink_app::capture::SaveAsRequest>,
+    /// 판서/칠판 중 F1/F2 합성 캡처 요청 수락 여부(기본 `false` — 기존 전환 테스트 보존)
+    pub accept_draw_capture: bool,
+    pub draw_capture_requests: Vec<ink_app::DrawCaptureRequest>,
 }
 
 #[derive(Clone, Default)]
@@ -537,6 +540,15 @@ impl Notifier for RecordingNotifier {
         }
         g.save_as_requests.push(req);
         Ok(())
+    }
+
+    fn request_draw_capture(&self, req: ink_app::DrawCaptureRequest) -> bool {
+        let mut g = self.0.lock().unwrap();
+        if !g.accept_draw_capture {
+            return false;
+        }
+        g.draw_capture_requests.push(req);
+        true
     }
 }
 
