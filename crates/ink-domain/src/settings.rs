@@ -256,6 +256,9 @@ const OLD_SHORTCUT_DEFAULTS: &[(&str, Platform, &str)] = &[
     ("pin", Platform::Mac, "Option+Shift+V"),
     ("pinToggle", Platform::Win, "Alt+Shift+H"),
     ("pinToggle", Platform::Mac, "Option+Shift+H"),
+    // 캡처 중 Ctrl+Shift+S(⇧⌘S)를 다른 이름으로 저장(c-saveAs)에 넘기고 빠른 저장 폴더 저장은 Ctrl+Alt+S(⌥⌘S)로
+    ("c-quick", Platform::Win, "Ctrl+Shift+S"),
+    ("c-quick", Platform::Mac, "Shift+Cmd+S"),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -667,6 +670,8 @@ impl Settings {
             let env = catalog().default_environment();
             s.shortcuts.clear();
             let mut needs_default = Vec::new();
+            // 저장 파일에 없던(새로 생긴) 칸 — 구 기본값을 옮긴 뒤 비어 있으면 한 번 더 기본값을 채운다
+            let mut added: Vec<String> = Vec::new();
             // 1차: 플랫폼 슬롯 순으로 저장된 사용자 키·명시적 비움("")을 보존하고 비문자열은 걸러낸다.
             //      가져오기(`strict_global`)일 때만 전역 키 충돌·규칙 위반도 걸러낸다.
             for slot in &platform_slots {
@@ -705,6 +710,9 @@ impl Settings {
                 if s.shortcuts.contains_key(&slot.id) && !needs_default.contains(&slot.id) {
                     continue;
                 }
+                if !s.shortcuts.contains_key(&slot.id) {
+                    added.push(slot.id.clone());
+                }
                 let def = catalog().default_combo(&slot.id, p);
                 let fill = if def.is_empty() {
                     String::new()
@@ -732,6 +740,18 @@ impl Settings {
                 }
                 if catalog().analyze_for(slot_def, p, &new_def, &s.shortcuts, &env, lang).level < crate::shortcuts::Level::Block {
                     s.shortcuts.insert(slot_id.to_string(), new_def);
+                }
+            }
+            // 4차: 구 기본값이 비켜 준 자리 — 새 칸이 2차에서 겹쳐 비었으면 지금 다시 채운다
+            //      (예: 빠른 저장이 Ctrl+Shift+S를 내주면 다른 이름으로 저장이 그 키를 받는다).
+            for id in &added {
+                if s.shortcuts.get(id).is_some_and(|c| !c.is_empty()) {
+                    continue;
+                }
+                let Some(slot_def) = platform_slots.iter().find(|slot| &slot.id == id) else { continue };
+                let def = catalog().default_combo(id, p);
+                if !def.is_empty() && catalog().analyze_for(slot_def, p, &def, &s.shortcuts, &env, lang).level < crate::shortcuts::Level::Block {
+                    s.shortcuts.insert(id.clone(), def);
                 }
             }
         }
@@ -860,8 +880,8 @@ mod tests {
             assert_eq!(validate(f.path, &f.default).as_ref(), Ok(&f.default), "{}", f.path);
         }
         let s = Settings::defaults(Platform::Win);
-        assert_eq!(s.shortcuts.len(), 73);
-        assert_eq!(Settings::defaults(Platform::Mac).shortcuts.len(), 72);
+        assert_eq!(s.shortcuts.len(), 74);
+        assert_eq!(Settings::defaults(Platform::Mac).shortcuts.len(), 73);
     }
 
     #[test]
@@ -1173,6 +1193,36 @@ mod tests {
         assert_eq!(conflict.shortcut("draw"), "Option+5");
         assert_eq!(conflict.shortcut("pin"), "Option+Shift+V");
         assert_eq!(conflict.shortcut("pinToggle"), "Option+6");
+    }
+
+    #[test]
+    fn 빠른저장의_구_기본키는_다른이름저장에_넘기고_사용자_변경은_존중한다() {
+        // 1) 새 칸이 없던 옛 설정 + 빠른 저장이 구 기본값 그대로 → 빠른 저장은 Ctrl+Alt+S, 다른 이름으로 저장이 Ctrl+Shift+S
+        let (win, w1) = Settings::from_data(&json!({ "shortcuts": { "c-save": "Ctrl+S", "c-quick": "Ctrl+Shift+S" } }), Platform::Win);
+        assert!(w1.is_empty(), "{w1:?}");
+        assert_eq!(win.shortcut("c-save"), "Ctrl+S");
+        assert_eq!(win.shortcut("c-quick"), "Ctrl+Alt+S");
+        assert_eq!(win.shortcut("c-saveAs"), "Ctrl+Shift+S");
+        let (mac, _) = Settings::from_data(&json!({ "shortcuts": { "c-save": "Cmd+S", "c-quick": "Shift+Cmd+S" } }), Platform::Mac);
+        assert_eq!(mac.shortcut("c-quick"), "Option+Cmd+S");
+        assert_eq!(mac.shortcut("c-saveAs"), "Shift+Cmd+S");
+
+        // 2) 빠른 저장을 직접 바꿨거나 비웠으면 그대로, 다른 이름으로 저장은 기본값
+        let (custom, _) = Settings::from_data(&json!({ "shortcuts": { "c-quick": "Ctrl+Q" } }), Platform::Win);
+        assert_eq!(custom.shortcut("c-quick"), "Ctrl+Q");
+        assert_eq!(custom.shortcut("c-saveAs"), "Ctrl+Shift+S");
+        let (cleared, _) = Settings::from_data(&json!({ "shortcuts": { "c-quick": "" } }), Platform::Win);
+        assert_eq!(cleared.shortcut("c-quick"), "");
+        assert_eq!(cleared.shortcut("c-saveAs"), "Ctrl+Shift+S");
+
+        // 3) 다른 칸이 Ctrl+Alt+S를 이미 쓰면 빠른 저장은 구 기본값을 지키고 다른 이름으로 저장은 비운다(막힘 없음)
+        let (busy, _) = Settings::from_data(&json!({ "shortcuts": { "c-full": "Ctrl+Alt+S", "c-quick": "Ctrl+Shift+S" } }), Platform::Win);
+        assert_eq!(busy.shortcut("c-quick"), "Ctrl+Shift+S");
+        assert_eq!(busy.shortcut("c-saveAs"), "");
+
+        // 4) 새로 설치 = 새 기본값
+        let fresh = Settings::defaults(Platform::Win);
+        assert_eq!((fresh.shortcut("c-saveAs"), fresh.shortcut("c-quick")), ("Ctrl+Shift+S", "Ctrl+Alt+S"));
     }
 
     #[test]

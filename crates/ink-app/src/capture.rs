@@ -1777,6 +1777,7 @@ impl InkService {
             // 주석이 없으면 commit = 지금 경로 그대로(finish·pin_rect), 있으면 오버레이에 주석 층을 부탁
             Effect::Copy(rect) => self.commit(CommitAction::Copy, rect),
             Effect::Save { rect, quick } => self.commit(if quick { CommitAction::QuickSave } else { CommitAction::Save }, rect),
+            Effect::SaveAs(rect) => self.commit(CommitAction::SaveAs, rect),
             Effect::Pin(rect) => {
                 if !self.record_picking() {
                     self.commit(CommitAction::Pin, rect);

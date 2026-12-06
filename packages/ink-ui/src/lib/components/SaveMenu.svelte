@@ -15,6 +15,8 @@
    *   designatedTitle?: string,
    *   recent?: string | null,
    *   recentTitle?: string,
+   *   designatedKey?: string,
+   *   saveAsKey?: string,
    *   onSaveDesignated?: () => void,
    *   onSaveAs?: () => void,
    *   onClose?: () => void,
@@ -32,6 +34,8 @@
     designatedTitle = '',
     recent = null,
     recentTitle = '',
+    designatedKey = '',
+    saveAsKey = '',
     onSaveDesignated = () => {},
     onSaveAs = () => {},
     onClose = () => {},
@@ -133,6 +137,7 @@
         <span class="ink-save-menu-label">{t('capture.saveMenu.designated')}</span>
         <span class="ink-save-menu-hint">{designatedHint}</span>
       </span>
+      {#if designatedKey}<kbd class="ink-save-menu-key">{designatedKey}</kbd>{/if}
     </button>
     <button
       type="button"
@@ -150,6 +155,7 @@
         <span class="ink-save-menu-label">{t('capture.saveMenu.saveAs')}</span>
         <span class="ink-save-menu-hint">{saveAsHint}</span>
       </span>
+      {#if saveAsKey}<kbd class="ink-save-menu-key">{saveAsKey}</kbd>{/if}
     </button>
   </div>
 </div>
@@ -166,7 +172,7 @@
     left: 0;
     top: 0;
     min-width: 196px;
-    max-width: 260px;
+    max-width: 280px;
     box-sizing: border-box;
     pointer-events: auto;
     cursor: default;
@@ -281,7 +287,19 @@
     color: var(--ink-on-accent);
   }
 
+  .ink-save-menu-key {
+    flex: none;
+    margin-left: auto;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: var(--sm-hover);
+    color: var(--sm-sub);
+    font: 500 10.5px/1.2 var(--ink-font-mono, ui-monospace, monospace);
+    white-space: nowrap;
+  }
+
   .ink-save-menu-text {
+    flex: 1 1 auto;
     display: flex;
     flex-direction: column;
     min-width: 0;
@@ -302,7 +320,7 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 200px;
+    max-width: 150px;
   }
 
   @media (prefers-reduced-motion: reduce) {

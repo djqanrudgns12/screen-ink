@@ -139,6 +139,7 @@ export function buildCheatSheetColumns(
         platform,
         { fixedLabel: tr('shortcuts.cheat.row.saveQuick'), separator: orSep, tr },
       ),
+      buildGroupedRow(byId, [{ id: 'c-saveAs', key: 'shortcuts.slot.cSaveAs' }], platform, { tr }),
       buildGroupedRow(byId, [{ id: 'c-last', key: 'shortcuts.slot.cLast' }], platform, { tr }),
       buildGroupedRow(
         byId,

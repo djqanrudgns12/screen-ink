@@ -2353,7 +2353,7 @@
     'MetaLeft',
     'MetaRight',
   ]);
-  const CAPTURE_NO_REPEAT_IDS = new Set(['c-pin', 'c-copy', 'c-save', 'c-quick', 'c-cancel']);
+  const CAPTURE_NO_REPEAT_IDS = new Set(['c-pin', 'c-copy', 'c-save', 'c-saveAs', 'c-quick', 'c-cancel']);
 
   /** @param {EventTarget | null} target */
   function isTextEditingTarget(target) {
@@ -3202,6 +3202,8 @@
           designatedTitle={saveHints.designatedTitle}
           recent={saveHints.recent}
           recentTitle={saveHints.recentTitle}
+          designatedKey={formatComboReadable(combos['c-save'] ?? '', platform)}
+          saveAsKey={formatComboReadable(combos['c-saveAs'] ?? '', platform)}
           bind:boxWidth={saveChoiceW}
           bind:boxHeight={saveChoiceH}
           onSaveDesignated={handleSaveDesignated}
