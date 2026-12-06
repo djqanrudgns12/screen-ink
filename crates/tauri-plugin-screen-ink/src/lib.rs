@@ -456,6 +456,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
                 if let Some(ink) = _app.try_state::<Ink>() { ink.lock().unpin_all(false); }
             }
             if matches!(event, RunEvent::Exit) {
+                // OS·업데이터가 직접 시작한 종료에서도 자동 실행 마지막 요청이 끝난 뒤 저장 워커를 합류한다.
+                setup::drain_autostart(_app);
                 // 마지막: 업데이트 종료 처리까지 끝난 뒤 남은 쓰기를 마치고 저장 워커를 멈춘다.
                 if let Some(store) = _app.try_state::<ink_store::StoreHandle>() {
                     // 느린 저장 장치에서 종료가 멈추지 않게 상한을 둔다(넘으면 경고 뒤 진행).

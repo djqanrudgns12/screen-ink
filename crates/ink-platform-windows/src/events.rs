@@ -494,6 +494,21 @@ pub fn set_window_rect_atomic(hwnd: isize, x: i32, y: i32, w: i32, h: i32, topmo
     unsafe { SetWindowPos(hwnd as HWND, insert_after, x, y, w.max(1), h.max(1), flags) != 0 }
 }
 
+/// 이전 크기를 유지한 채 창 위치만 물리 px `(x, y)`로 옮겨 `WM_DPICHANGED`가 새 크기를 덮어쓰지 않게 한다.
+pub fn move_window_nosize(hwnd: isize, x: i32, y: i32, topmost: bool) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER};
+    if hwnd == 0 {
+        return false;
+    }
+    let insert_after = if topmost { HWND_TOPMOST } else { null_mut() };
+    let mut flags = SWP_NOACTIVATE | SWP_NOSIZE;
+    if !topmost {
+        flags |= SWP_NOZORDER;
+    }
+    // SAFETY: 단일 HWND의 위치만 비활성화로 갱신한다.
+    unsafe { SetWindowPos(hwnd as HWND, insert_after, x, y, 0, 0, flags) != 0 }
+}
+
 /// 크기·Z 순서·활성 상태는 그대로 두고 창 왼쪽 위만 물리 px `(x, y)`로 옮긴다(핀 끌기 틱).
 pub fn move_window_to(hwnd: isize, x: i32, y: i32) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER};

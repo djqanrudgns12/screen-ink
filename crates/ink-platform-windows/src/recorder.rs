@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use windows::core::{IInspectable, Interface, GUID, HSTRING};
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
@@ -113,8 +113,8 @@ struct Shared {
     mic_denied: AtomicBool,
     paused: AtomicBool,
     elapsed_ticks: AtomicU64,
-    frames: AtomicU64,
     bytes: AtomicU64,
+    frames: AtomicU64,
     width: AtomicU32,
     height: AtomicU32,
     failure: Mutex<Option<String>>,
@@ -151,14 +151,58 @@ impl TrackedWindow {
     }
 }
 
+struct DrainingEntry {
+    handle: std::thread::JoinHandle<Result<RecStats, String>>,
+    temp: PathBuf,
+    shared: Arc<Shared>,
+}
+
 /// `Recorder` 구현(Windows). `temp_dir` = `%TEMP%\shookshok`, `default_folder` = 저장 폴더가 비었을 때(사진\shookshok).
 pub struct WinRecorder {
     temp_dir: PathBuf,
     default_folder: PathBuf,
     live: Option<Live>,
     shared: Arc<Shared>,
-    /// 시작 타임아웃(`start` 실패)으로 분리된 백그라운드 녹화 스레드·임시 파일 회수 풀(`CAP-15`).
-    draining: Vec<(std::thread::JoinHandle<Result<RecStats, String>>, PathBuf)>,
+    /// 시작 타임아웃(`start` 실패)으로 분리된 백그라운드 녹화 스레드·임시 파일·공유 상태 회수 풀(`CAP-15`).
+    draining: Vec<DrainingEntry>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DrainedTempAction {
+    KeepForRecovery,
+    Delete,
+}
+
+fn decide_drained_temp_action(
+    joined_frames: Option<u64>,
+    shared_frames: u64,
+    file_bytes: u64,
+    playable: bool,
+) -> DrainedTempAction {
+    if file_bytes == 0 {
+        return DrainedTempAction::Delete;
+    }
+    let recorded_frames = joined_frames.unwrap_or(0).max(shared_frames);
+    if recorded_frames > 0 || playable {
+        DrainedTempAction::KeepForRecovery
+    } else {
+        DrainedTempAction::Delete
+    }
+}
+
+fn reap_drained_temp(
+    join_result: std::thread::Result<Result<RecStats, String>>,
+    shared_frames: u64,
+    temp: &Path,
+) -> DrainedTempAction {
+    let joined_frames = join_result.ok().and_then(|r| r.ok()).map(|s| s.frames);
+    let file_bytes = std::fs::metadata(temp).map(|m| m.len()).unwrap_or(0);
+    let playable = file_bytes > 0 && recording::mp4_playable(&mp4_kinds(temp));
+    let action = decide_drained_temp_action(joined_frames, shared_frames, file_bytes, playable);
+    if action == DrainedTempAction::Delete {
+        let _ = std::fs::remove_file(temp);
+    }
+    action
 }
 
 impl WinRecorder {
@@ -172,17 +216,20 @@ impl WinRecorder {
         }
         if wait_briefly {
             let deadline = Instant::now() + Duration::from_millis(250);
-            while self.draining.iter().any(|(t, _)| !t.is_finished()) && Instant::now() < deadline {
+            while self.draining.iter().any(|entry| !entry.handle.is_finished()) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
         let pool = std::mem::take(&mut self.draining);
-        for (handle, temp) in pool {
-            if handle.is_finished() || !wait_briefly {
-                let _ = handle.join();
-                let _ = std::fs::remove_file(&temp);
+        for entry in pool {
+            if entry.handle.is_finished() || !wait_briefly {
+                let _ = reap_drained_temp(
+                    entry.handle.join(),
+                    entry.shared.frames.load(Ordering::Acquire),
+                    &entry.temp,
+                );
             } else {
-                self.draining.push((handle, temp));
+                self.draining.push(entry);
             }
         }
     }
@@ -257,6 +304,7 @@ impl Recorder for WinRecorder {
                 ensure_mf()?;
                 let gpu = gpu::shared()?;
                 std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                cleanup_stale_warm_files(&dir, std::process::id());
                 let path = dir.join(format!("warm-{}.mp4", std::process::id()));
                 // 싱크 라이터 + 입력 형식까지(인코더 MFT를 실제로 띄움) 만들고 바로 버린다
                 let r = Encoder::open(&gpu, &path, 1920, 1080, 30, recording::bitrate(1920, 1080, 30), Tracks::Warm).map(drop);
@@ -305,7 +353,7 @@ impl Recorder for WinRecorder {
             }
             Err(_) => {
                 stop.store(true, Ordering::SeqCst);
-                self.draining.push((thread, temp));
+                self.draining.push(DrainingEntry { handle: thread, temp, shared });
                 self.drain_timed_out(true);
                 Err("capture did not start in time".into())
             }
@@ -332,6 +380,11 @@ impl Recorder for WinRecorder {
         }
     }
 
+    fn reset_preserving_temp(&mut self) {
+        let _ = self.halt();
+        self.shared = Arc::new(Shared::default());
+    }
+
     fn take_failure(&mut self) -> Option<String> {
         self.shared.failure.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
@@ -345,8 +398,11 @@ impl Recorder for WinRecorder {
     }
 
     fn leftovers(&self) -> Vec<Leftover> {
-        let active = self.live.as_ref().map(|l| l.temp.clone());
-        scan_leftovers(&self.temp_dir, active.as_deref())
+        let mut excluded: Vec<PathBuf> = self.draining.iter().map(|entry| entry.temp.clone()).collect();
+        if let Some(l) = &self.live {
+            excluded.push(l.temp.clone());
+        }
+        scan_leftovers_excluding(&self.temp_dir, &excluded)
     }
 
     fn free_bytes(&self, folder: &str) -> Option<u64> {
@@ -378,6 +434,14 @@ impl Drop for WinRecorder {
 
 // ───────────── 녹화 스레드 ─────────────
 
+fn classify_runtime_failure(frames_written: u64, err: &str) -> String {
+    if frames_written == 0 {
+        format!("{REC_ENCODER_FAILED}: {err}")
+    } else {
+        format!("recording failed after {frames_written} frames: {err}")
+    }
+}
+
 fn run(opts: RecStartOpts, stop: Arc<AtomicBool>, shared: Arc<Shared>, ready: Sender<Result<(), String>>) -> Result<RecStats, String> {
     let _ro = RoGuard::enter();
     let began = Instant::now();
@@ -403,7 +467,8 @@ fn run(opts: RecStartOpts, stop: Arc<AtomicBool>, shared: Arc<Shared>, ready: Se
         }
         let mut f = shared.failure.lock().unwrap_or_else(|e| e.into_inner());
         if f.is_none() && !stop.load(Ordering::SeqCst) {
-            *f = Some(format!("{REC_ENCODER_FAILED}: {e}"));
+            let frames_written = shared.frames.load(Ordering::Acquire);
+            *f = Some(classify_runtime_failure(frames_written, e));
         }
     }
     result
@@ -423,6 +488,7 @@ struct Source {
     crop: Option<(u32, u32, u32, u32)>,
     /// 영상 크기(짝수)
     video: (u32, u32),
+    closed_once: AtomicBool,
 }
 
 impl Source {
@@ -456,11 +522,13 @@ impl Source {
         let size = item.Size().map_err(hr("Size"))?;
         let (crop, base_video) = match crop {
             Some(b) => {
-                let x = b.x.clamp(0, size.Width.max(0)) as u32 & !1;
-                let y = b.y.clamp(0, size.Height.max(0)) as u32 & !1;
-                let (w, h) = recording::even_size(b.w.max(0) as u32, b.h.max(0) as u32);
-                let w = w.min((size.Width.max(0) as u32).saturating_sub(x) & !1);
-                let h = h.min((size.Height.max(0) as u32).saturating_sub(y) & !1);
+                let Some((x, y, w, h)) = recording::monitor_crop_rect(
+                    PhysRect::new(b.x, b.y, b.w, b.h),
+                    size.Width.max(0) as u32,
+                    size.Height.max(0) as u32,
+                ) else {
+                    return Err("capture area too small".into());
+                };
                 (Some((x, y, w, h)), (w, h))
             }
             None => (None, recording::even_size(size.Width.max(0) as u32, size.Height.max(0) as u32)),
@@ -493,13 +561,22 @@ impl Source {
             let _ = tx.try_send(());
             Ok(())
         })).map_err(hr("FrameArrived"))?;
-        Ok(Source { gpu, item, closed_token, pool, session, closed, arrived, size, crop, video })
+        Ok(Source { gpu, item, closed_token, pool, session, closed, arrived, size, crop, video, closed_once: AtomicBool::new(false) })
     }
 
     fn close(&self) {
+        if self.closed_once.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let _ = self.item.RemoveClosed(self.closed_token);
         let _ = self.session.Close();
         let _ = self.pool.Close();
+    }
+}
+
+impl Drop for Source {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -596,17 +673,10 @@ fn record(opts: &RecStartOpts, src: &Source, stop: &AtomicBool, shared: &Shared,
         }
         input.ok()
     });
-    let enc = if mic.is_some() {
-        match open(Tracks::VideoMic) {
-            Ok(enc) => enc,
-            Err(_) => {
-                mic = None;
-                open(Tracks::Video)?
-            }
-        }
-    } else {
-        open(Tracks::Video)?
-    };
+    let (enc, keep_mic) = open_encoder_tracks(mic.is_some(), open)?;
+    if !keep_mic {
+        mic = None;
+    }
     log::info!("encoder ready in {:.0} ms ({vw}x{vh} {}fps, {} kbps)", t.elapsed().as_secs_f64() * 1000.0, opts.fps, opts.bitrate / 1000);
     shared.width.store(vw, Ordering::Relaxed);
     shared.height.store(vh, Ordering::Relaxed);
@@ -626,6 +696,7 @@ fn record(opts: &RecStartOpts, src: &Source, stop: &AtomicBool, shared: &Shared,
     let mut size = src.size;
     let mut slot = 0usize;
     let mut last: Option<(usize, i64, Instant)> = None;
+    let mut last_bytes_poll = Instant::now();
     let mut frames = 0u64;
     let mut next = None;
     let mut last_size_poll: Option<Instant> = None;
@@ -636,7 +707,7 @@ fn record(opts: &RecStartOpts, src: &Source, stop: &AtomicBool, shared: &Shared,
         enc.write(&ring.tex[slot], ts, dur)?;
         *last = Some((slot, ts, Instant::now()));
         *frames += 1;
-        shared.frames.store(*frames, Ordering::Relaxed);
+        shared.frames.store(*frames, Ordering::Release);
         Ok(())
     };
 
@@ -717,6 +788,12 @@ fn record(opts: &RecStartOpts, src: &Source, stop: &AtomicBool, shared: &Shared,
                 }
             }
         }
+        if last_bytes_poll.elapsed() >= REPEAT_EVERY {
+            last_bytes_poll = Instant::now();
+            if let Ok(m) = std::fs::metadata(&opts.temp_path) {
+                shared.bytes.store(m.len(), Ordering::Relaxed);
+            }
+        }
     }
 
     let end = clock.now()?;
@@ -744,8 +821,10 @@ fn record(opts: &RecStartOpts, src: &Source, stop: &AtomicBool, shared: &Shared,
         write(s, elapsed, &mut last, &mut frames)?;
     }
     enc.finalize()?;
+    let final_bytes = std::fs::metadata(&opts.temp_path).map(|m| m.len()).unwrap_or(0);
+    shared.bytes.store(final_bytes, Ordering::Relaxed);
     log::debug!("녹화 장면 수신 {received}장, 같은 주기로 제외 {skipped}장, 대기열 추가 수신 {queued}장, 한 주기 이상 인코더 대기 {slow_writes}회");
-    Ok(RecStats { elapsed_ms: elapsed as u64 / 10_000, bytes: 0, frames, width: vw, height: vh })
+    Ok(RecStats { elapsed_ms: elapsed as u64 / 10_000, bytes: final_bytes, frames, width: vw, height: vh })
 }
 
 // ───────────── 텍스처 링 · 맞춤 ─────────────
@@ -1057,8 +1136,51 @@ fn video_type(subtype: &GUID, w: u32, h: u32, fps: u32) -> windows::core::Result
     }
 }
 
+#[cfg(test)]
+fn open_sink_writer_with<T>(
+    mut try_open: impl FnMut(&GUID, bool) -> Result<T, String>,
+) -> Result<(T, bool), String> {
+    open_sink_writer_with_cleanup(|| {}, &mut try_open)
+}
+
+fn open_sink_writer_with_cleanup<T>(
+    mut cleanup: impl FnMut(),
+    mut try_open: impl FnMut(&GUID, bool) -> Result<T, String>,
+) -> Result<(T, bool), String> {
+    match try_open(&MFTranscodeContainerType_FMPEG4, true) {
+        Ok(w) => Ok((w, true)),
+        Err(err) => {
+            log::warn!("fragmented MP4 sink writer setup failed ({err}), falling back to standard MPEG4");
+            cleanup();
+            let w = try_open(&MFTranscodeContainerType_MPEG4, false)?;
+            Ok((w, false))
+        }
+    }
+}
+
+fn open_encoder_tracks<T>(
+    has_mic: bool,
+    mut try_open: impl FnMut(Tracks) -> Result<T, String>,
+) -> Result<(T, bool), String> {
+    if has_mic {
+        match try_open(Tracks::VideoMic) {
+            Ok(enc) => Ok((enc, true)),
+            Err(err) => {
+                log::warn!("video+mic encoder setup failed across containers ({err}), falling back to video only");
+                let enc = try_open(Tracks::Video)?;
+                Ok((enc, false))
+            }
+        }
+    } else {
+        let enc = try_open(Tracks::Video)?;
+        Ok((enc, false))
+    }
+}
+
 impl Encoder {
-    /// 한 파일의 모든 스트림을 등록한 뒤 쓰기를 시작한다.
+    /// 한 파일의 모든 스트림을 등록하고 `BeginWriting`까지 끝낸 뒤 돌려준다.
+    /// `FMPEG4`가 `Create`/`AddStream`/`SetInputMediaType`/`AAC`/`BeginWriting` 중 어디에서 실패하든
+    /// 같은 트랙 구성 그대로 임시 파일을 비운 뒤 일반 `MPEG4` 컨테이너로 다시 시도한다.
     fn open(gpu: &Gpu, path: &Path, w: u32, h: u32, fps: u32, bitrate: u32, tracks: Tracks) -> Result<Encoder, String> {
         ensure_mf()?;
         // SAFETY: MF 객체를 만들고 값만 넣는다. 장치 관리자는 인코더 수명 동안 쥔다.
@@ -1068,33 +1190,50 @@ impl Encoder {
             MFCreateDXGIDeviceManager(&mut token, &mut mgr).map_err(hr("DXGI device manager"))?;
             let mgr = mgr.ok_or("device manager missing")?;
             mgr.ResetDevice(&gpu.device, token).map_err(hr("ResetDevice"))?;
-            let mut attrs = None;
-            MFCreateAttributes(&mut attrs, 4).map_err(hr("attributes"))?;
-            let attrs = attrs.ok_or("attributes missing")?;
-            attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1).map_err(hr("hw transforms"))?;
-            attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4).map_err(hr("container"))?;
-            attrs.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, &mgr).map_err(hr("d3d manager"))?;
-            let writer = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attrs).map_err(hr("MFCreateSinkWriterFromURL"))?;
-            let out_t = video_type(&MFVideoFormat_H264, w, h, fps).map_err(hr("output type"))?;
-            out_t.SetUINT32(&MF_MT_AVG_BITRATE, bitrate).map_err(hr("bitrate"))?;
-            let _ = out_t.SetUINT32(&MF_MT_MPEG2_PROFILE, H264_PROFILE_MAIN);
-            let stream = writer.AddStream(&out_t).map_err(hr("AddStream"))?;
-            let in_t = video_type(&MFVideoFormat_RGB32, w, h, fps).map_err(hr("input type"))?;
-            // 양수 보폭 = 위에서 아래
-            in_t.SetUINT32(&MF_MT_DEFAULT_STRIDE, w * 4).map_err(hr("stride"))?;
-            // 인코더 설정(속도 조절·평균·최대·키 장면 간격 2초) — 인코더가 모르면 무시된다
-            let mut params = None;
-            MFCreateAttributes(&mut params, 4).map_err(hr("params"))?;
-            let params = params.ok_or("params missing")?;
-            let _ = params.SetUINT32(&CODECAPI_AVEncCommonRateControlMode, RATE_CONTROL_PEAK_CONSTRAINED_VBR);
-            let _ = params.SetUINT32(&CODECAPI_AVEncCommonMeanBitRate, bitrate);
-            let _ = params.SetUINT32(&CODECAPI_AVEncCommonMaxBitRate, bitrate.saturating_mul(2));
-            let _ = params.SetUINT32(&CODECAPI_AVEncMPVGOPSize, fps * 2);
-            writer.SetInputMediaType(stream, &in_t, &params).map_err(hr("SetInputMediaType"))?;
-            let audio_stream = if tracks == Tracks::VideoMic { Some(microphone::add_stream(&writer).map_err(hr("AAC"))?) } else { None };
-            if tracks != Tracks::Warm {
-                writer.BeginWriting().map_err(hr("BeginWriting"))?;
-            }
+            let url = HSTRING::from(path.as_os_str());
+            let ((writer, stream, audio_stream), _fragmented) = open_sink_writer_with_cleanup(
+                || {
+                    let _ = std::fs::remove_file(path);
+                },
+                |container, fragmented| {
+                    let mut attrs = None;
+                    MFCreateAttributes(&mut attrs, if fragmented { 5 } else { 4 }).map_err(hr("attributes"))?;
+                    let attrs = attrs.ok_or("attributes missing")?;
+                    attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1).map_err(hr("hw transforms"))?;
+                    attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, container).map_err(hr("container"))?;
+                    attrs.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, &mgr).map_err(hr("d3d manager"))?;
+                    if fragmented {
+                        // 조각의 최소 길이(2초)를 지정해 비정상 종료 뒤에도 마지막으로 기록된 조각까지 다음 실행에 복구·재생할 수 있게 한다(실제 기록 시점은 키 프레임 간격·버퍼에 따라 달라질 수 있다).
+                        let _ = attrs.SetUINT64(&MF_MPEG4SINK_MIN_FRAGMENT_DURATION, 20_000_000);
+                    }
+                    let writer = MFCreateSinkWriterFromURL(&url, None, &attrs).map_err(hr("MFCreateSinkWriterFromURL"))?;
+                    let out_t = video_type(&MFVideoFormat_H264, w, h, fps).map_err(hr("output type"))?;
+                    out_t.SetUINT32(&MF_MT_AVG_BITRATE, bitrate).map_err(hr("bitrate"))?;
+                    let _ = out_t.SetUINT32(&MF_MT_MPEG2_PROFILE, H264_PROFILE_MAIN);
+                    let stream = writer.AddStream(&out_t).map_err(hr("AddStream"))?;
+                    let in_t = video_type(&MFVideoFormat_RGB32, w, h, fps).map_err(hr("input type"))?;
+                    // 양수 보폭 = 위에서 아래
+                    in_t.SetUINT32(&MF_MT_DEFAULT_STRIDE, w * 4).map_err(hr("stride"))?;
+                    // 인코더 설정(속도 조절·평균·최대·키 장면 간격 2초) — 인코더가 모르면 무시된다
+                    let mut params = None;
+                    MFCreateAttributes(&mut params, 4).map_err(hr("params"))?;
+                    let params = params.ok_or("params missing")?;
+                    let _ = params.SetUINT32(&CODECAPI_AVEncCommonRateControlMode, RATE_CONTROL_PEAK_CONSTRAINED_VBR);
+                    let _ = params.SetUINT32(&CODECAPI_AVEncCommonMeanBitRate, bitrate);
+                    let _ = params.SetUINT32(&CODECAPI_AVEncCommonMaxBitRate, bitrate.saturating_mul(2));
+                    let _ = params.SetUINT32(&CODECAPI_AVEncMPVGOPSize, fps * 2);
+                    writer.SetInputMediaType(stream, &in_t, &params).map_err(hr("SetInputMediaType"))?;
+                    let audio_stream = if tracks == Tracks::VideoMic {
+                        Some(microphone::add_stream(&writer).map_err(hr("AAC"))?)
+                    } else {
+                        None
+                    };
+                    if tracks != Tracks::Warm {
+                        writer.BeginWriting().map_err(hr("BeginWriting"))?;
+                    }
+                    Ok((writer, stream, audio_stream))
+                },
+            )?;
             Ok(Encoder { writer, stream, audio_stream, _manager: mgr })
         }
     }
@@ -1147,12 +1286,59 @@ pub fn mp4_kinds(path: &Path) -> Vec<[u8; 4]> {
 
 /// 임시 폴더의 `rec-*.mp4`(지금 녹화 중인 것 빼고).
 pub fn scan_leftovers(dir: &Path, active: Option<&Path>) -> Vec<Leftover> {
+    let excluded: Vec<PathBuf> = active.map(|p| vec![p.to_path_buf()]).unwrap_or_default();
+    scan_leftovers_excluding(dir, &excluded)
+}
+
+fn parse_warm_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix("warm-")?.strip_suffix(".mp4")?;
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    rest.parse::<u32>().ok()
+}
+
+const WARM_STALE_AGE: Duration = Duration::from_secs(10 * 60);
+
+fn should_cleanup_warm_file(
+    pid: u32,
+    current_pid: u32,
+    modified: SystemTime,
+    now: SystemTime,
+    min_age: Duration,
+) -> bool {
+    if pid == current_pid {
+        return false;
+    }
+    now.duration_since(modified).is_ok_and(|age| age >= min_age)
+}
+
+fn cleanup_stale_warm_files_at(dir: &Path, current_pid: u32, now: SystemTime, min_age: Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.filter_map(|e| e.ok()) {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+        let Some(pid) = parse_warm_pid(&name) else { continue };
+        let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else { continue };
+        if should_cleanup_warm_file(pid, current_pid, modified, now, min_age) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn cleanup_stale_warm_files(dir: &Path, current_pid: u32) {
+    cleanup_stale_warm_files_at(dir, current_pid, SystemTime::now(), WARM_STALE_AGE);
+}
+
+/// 임시 폴더의 `rec-*.mp4` 중 `excluded`에 포함된 경로를 빼고 반환한다.
+/// 다른 프로세스가 남긴 `warm-*.mp4`도 함께 정리한다.
+pub fn scan_leftovers_excluding(dir: &Path, excluded: &[PathBuf]) -> Vec<Leftover> {
+    cleanup_stale_warm_files(dir, std::process::id());
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut out: Vec<Leftover> = entries
         .filter_map(|e| e.ok())
         .filter(|e| e.file_name().to_str().and_then(recording::parse_temp_name).is_some())
         .map(|e| e.path())
-        .filter(|p| Some(p.as_path()) != active)
+        .filter(|p| !excluded.iter().any(|ex| ex == p))
         .map(|p| {
             let bytes = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
             let playable = recording::mp4_playable(&mp4_kinds(&p));
@@ -1163,24 +1349,134 @@ pub fn scan_leftovers(dir: &Path, active: Option<&Path>) -> Vec<Leftover> {
     out
 }
 
+fn create_unique_part_file(dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    static PART_SEQ: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    for _ in 0..1024 {
+        let seq = PART_SEQ.fetch_add(1, Ordering::Relaxed);
+        let part = dir.join(format!(".shookshok-{pid}-{seq}.mp4.part"));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&part) {
+            Ok(file) => return Ok((part, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "failed to allocate unique part file",
+    ))
+}
+
+fn commit_no_overwrite(from: &Path, to: &Path) -> std::io::Result<()> {
+    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
+    use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVE_FILE_FLAGS};
+    // SAFETY: 두 경로는 살아 있는 HSTRING, 덮어쓰기 플래그(MOVEFILE_REPLACE_EXISTING) 없이 이동한다.
+    match unsafe { MoveFileExW(&HSTRING::from(from.as_os_str()), &HSTRING::from(to.as_os_str()), MOVE_FILE_FLAGS(0)) } {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let code = e.code();
+            if code == ERROR_ALREADY_EXISTS.into() || code == ERROR_FILE_EXISTS.into() {
+                Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, e.message()))
+            } else {
+                Err(std::io::Error::from_raw_os_error((code.0 as u32 & 0xFFFF) as i32))
+            }
+        }
+    }
+}
+
+fn commit_unique_in(
+    dir: &Path,
+    stem: &str,
+    mut try_commit: impl FnMut(&Path) -> std::io::Result<()>,
+) -> std::io::Result<PathBuf> {
+    for i in 1..10_000u32 {
+        let candidate = if i == 1 {
+            format!("{stem}.mp4")
+        } else {
+            format!("{stem} ({i}).mp4")
+        };
+        let dest = dir.join(candidate);
+        if dest.exists() {
+            continue;
+        }
+        match try_commit(&dest) {
+            Ok(()) => return Ok(dest),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "no unique destination file name available",
+    ))
+}
+
+fn copy_into_atomic_in_with(
+    temp: &Path,
+    dir: &Path,
+    stem: &str,
+    copy_fn: impl FnOnce(&Path, &mut std::fs::File) -> std::io::Result<()>,
+    remove_temp_fn: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<PathBuf> {
+    let expected = std::fs::metadata(temp)?.len();
+    let (part, mut handle) = create_unique_part_file(dir)?;
+    if let Err(e) = copy_fn(temp, &mut handle) {
+        drop(handle);
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    let copied_len = match handle.metadata() {
+        Ok(m) => m.len(),
+        Err(e) => {
+            drop(handle);
+            let _ = std::fs::remove_file(&part);
+            return Err(e);
+        }
+    };
+    drop(handle);
+    if copied_len != expected {
+        let _ = std::fs::remove_file(&part);
+        return Err(std::io::Error::other("copy size mismatch"));
+    }
+    let dest = match commit_unique_in(dir, stem, |dest| commit_no_overwrite(&part, dest)) {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            return Err(e);
+        }
+    };
+    if let Err(e) = remove_temp_fn(temp) {
+        log::warn!("failed to remove temporary recording file after copy: {e}");
+    }
+    Ok(dest)
+}
+
+fn copy_into_atomic_in(temp: &Path, dir: &Path, stem: &str) -> std::io::Result<PathBuf> {
+    copy_into_atomic_in_with(
+        temp,
+        dir,
+        stem,
+        |src, writer| {
+            let mut reader = std::fs::File::open(src)?;
+            std::io::copy(&mut reader, writer)?;
+            writer.sync_all()
+        },
+        |src| std::fs::remove_file(src),
+    )
+}
+
 fn move_into(temp: &Path, dir: &Path, stem: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let dir_s = dir.to_string_lossy();
     let stem = naming::fit_path_checked(&dir_s, stem, "mp4")
         .ok_or_else(|| std::io::Error::other("path too long"))?;
-    let name = naming::unique_file_name(&stem, "mp4", |n| dir.join(n).exists());
-    let dest = dir.join(name);
-    if std::fs::rename(temp, &dest).is_ok() {
-        return Ok(dest);
+    const ERROR_NOT_SAME_DEVICE: i32 = 17;
+    match commit_unique_in(dir, &stem, |dest| commit_no_overwrite(temp, dest)) {
+        Ok(dest) => Ok(dest),
+        // 다른 드라이브(ERROR_NOT_SAME_DEVICE): 작업별 고유 임시 파일 핸들에 직접 복사·동기화·크기 확인 → 비덮어쓰기 확정 → 원본 정리
+        Err(e) if e.raw_os_error() == Some(ERROR_NOT_SAME_DEVICE) => copy_into_atomic_in(temp, dir, &stem),
+        Err(e) => Err(e),
     }
-    // 다른 드라이브: 복사 → 크기 확인 → 지움
-    std::fs::copy(temp, &dest)?;
-    if std::fs::metadata(&dest)?.len() != std::fs::metadata(temp)?.len() {
-        let _ = std::fs::remove_file(&dest);
-        return Err(std::io::Error::other("copy size mismatch"));
-    }
-    std::fs::remove_file(temp)?;
-    Ok(dest)
 }
 
 /// 저장 폴더로(빈 값·쓸 수 없는 폴더면 기본 폴더 + `fell_back`). 오류 문구에 경로를 넣지 않는다.
@@ -1441,6 +1737,253 @@ mod tests {
     }
 
     #[test]
+    fn 녹화_실패_분류는_0프레임만_시작_오류로_표시하고_기록된_임시_파일을_보존한다() {
+        assert!(classify_runtime_failure(0, "WriteSample").starts_with(REC_ENCODER_FAILED));
+        assert!(!classify_runtime_failure(15, "WriteSample").starts_with(REC_ENCODER_FAILED));
+
+        let fixture = tempfile::tempdir().unwrap();
+        let temp = fixture.path().join("rec-900.mp4");
+        std::fs::write(&temp, b"partial-fmp4-data").unwrap();
+        let leftovers = scan_leftovers(fixture.path(), None);
+        assert_eq!(leftovers.len(), 1);
+        assert_eq!(PathBuf::from(&leftovers[0].path), temp);
+    }
+
+    #[test]
+    fn 싱크_라이터는_fmp4_컨테이너를_우선_시도하고_실패시_일반_mp4로_폴백한다() {
+        let mut tried = Vec::new();
+        let (res, frag) = open_sink_writer_with(|guid, fragmented| {
+            tried.push((*guid, fragmented));
+            Ok::<_, String>("fmp4-writer")
+        })
+        .unwrap();
+        assert_eq!(res, "fmp4-writer");
+        assert!(frag);
+        assert_eq!(tried, vec![(MFTranscodeContainerType_FMPEG4, true)]);
+
+        let mut tried_fb = Vec::new();
+        let (res2, frag2) = open_sink_writer_with(|guid, fragmented| {
+            tried_fb.push((*guid, fragmented));
+            if fragmented {
+                Err("unsupported".into())
+            } else {
+                Ok("mp4-writer")
+            }
+        })
+        .unwrap();
+        assert_eq!(res2, "mp4-writer");
+        assert!(!frag2);
+        assert_eq!(
+            tried_fb,
+            vec![
+                (MFTranscodeContainerType_FMPEG4, true),
+                (MFTranscodeContainerType_MPEG4, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn fmp4_초기화_중간_실패시_같은_트랙으로_일반_mp4를_재시도한_뒤에만_마이크를_내린다() {
+        for fail_step in ["AddStream", "AAC", "BeginWriting"] {
+            let mut log = Vec::new();
+            let mut cleanups = 0usize;
+            let ((chosen, frag, tracks), keep_mic) = open_encoder_tracks(true, |tracks| {
+                open_sink_writer_with_cleanup(
+                    || cleanups += 1,
+                    |guid, fragmented| {
+                        log.push((*guid, fragmented, tracks == Tracks::VideoMic));
+                        if fragmented {
+                            Err(format!("{fail_step} failed"))
+                        } else {
+                            Ok((fail_step, fragmented, tracks))
+                        }
+                    },
+                )
+                .map(|((tag, frag, tr), _)| (tag, frag, tr))
+            })
+            .unwrap();
+            assert_eq!(chosen, fail_step);
+            assert!(!frag);
+            assert!(tracks == Tracks::VideoMic);
+            assert!(keep_mic, "{fail_step} 실패 후에도 일반 MP4에서는 마이크를 유지해야 한다");
+            assert_eq!(cleanups, 1, "{fail_step} 실패 뒤 일반 MP4 재시도 전에 잔여 파일을 정리해야 한다");
+            assert_eq!(
+                log,
+                vec![
+                    (MFTranscodeContainerType_FMPEG4, true, true),
+                    (MFTranscodeContainerType_MPEG4, false, true),
+                ]
+            );
+        }
+
+        // 두 컨테이너 모두 AAC에서 실패하면 그제야 영상 전용으로 폴백
+        let mut log2 = Vec::new();
+        let ((_tag, frag2, tracks2), keep_mic2) = open_encoder_tracks(true, |tracks| {
+            open_sink_writer_with(|guid, fragmented| {
+                log2.push((*guid, fragmented, tracks == Tracks::VideoMic));
+                if tracks == Tracks::VideoMic {
+                    Err("AAC unsupported".into())
+                } else {
+                    Ok(("video-only", fragmented, tracks))
+                }
+            })
+            .map(|((t, f, tr), _)| (t, f, tr))
+        })
+        .unwrap();
+        assert!(frag2);
+        assert!(tracks2 == Tracks::Video);
+        assert!(!keep_mic2);
+        assert_eq!(
+            log2,
+            vec![
+                (MFTranscodeContainerType_FMPEG4, true, true),
+                (MFTranscodeContainerType_MPEG4, false, true),
+                (MFTranscodeContainerType_FMPEG4, true, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn 강제_종료로_finalize_없이_중단된_fmp4도_실제_디코딩으로_재생할_수_있다() {
+        use std::io::{BufRead, BufReader, Write};
+
+        let (w, h, fps) = (320u32, 180u32, 30u32);
+        let bitrate = recording::bitrate(w, h, fps);
+
+        if let Ok(child_path_str) = std::env::var("SHOOKSHOK_WIN_FRAG_CHILD") {
+            let _ro = RoGuard::enter();
+            let gpu = gpu::test_shared().expect("d3d11 or warp");
+            let pixels: Vec<Vec<u8>> = (0..RING as u32).map(|n| synth(w, h, n)).collect();
+            let ring = Ring::with_pixels(&gpu, w, h, &pixels).expect("ring");
+            let child_path = PathBuf::from(child_path_str);
+
+            let enc = Encoder::open(&gpu, &child_path, w, h, fps, bitrate, Tracks::Video).expect("encoder");
+            let dur = 10_000_000 / fps as i64;
+            let mut fragment_flushed = false;
+            // 최소 조각 길이(2초) + 키 프레임 간격(2초)을 넘어 moov+moof가 디스크에 기록될 때까지 최대 6초 기록
+            for n in 0..(6 * fps) as usize {
+                enc.write(&ring.tex[n % RING], n as i64 * dur, dur).expect("write");
+                if n >= (2 * fps) as usize && n % 15 == 0 {
+                    let kinds = mp4_kinds(&child_path);
+                    if kinds.iter().any(|k| k == b"moov") && kinds.iter().any(|k| k == b"moof") {
+                        fragment_flushed = true;
+                        break;
+                    }
+                }
+            }
+            if !fragment_flushed {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < deadline {
+                    let kinds = mp4_kinds(&child_path);
+                    if kinds.iter().any(|k| k == b"moov") && kinds.iter().any(|k| k == b"moof") {
+                        fragment_flushed = true;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+            assert!(fragment_flushed, "fMP4 조각 기록으로 Finalize 전에도 moov+moof가 디스크에 기록되어야 한다");
+            // Finalize / Drop 없이 인코더를 쥔 채 부모의 TerminateProcess를 기다린다.
+            std::mem::forget(enc);
+            println!("READY");
+            let _ = std::io::stdout().flush();
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rec-2001.mp4");
+        let exe = std::env::current_exe().expect("current_exe");
+        let mut child = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "recorder::tests::강제_종료로_finalize_없이_중단된_fmp4도_실제_디코딩으로_재생할_수_있다",
+                "--nocapture",
+            ])
+            .env("SHOOKSHOK_WIN_FRAG_CHILD", &path)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn child");
+
+        let stdout = child.stdout.take().expect("child stdout");
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if line.trim() == "READY" {
+                    let _ = tx.send(());
+                    break;
+                }
+                line.clear();
+            }
+        });
+        let ready = rx.recv_timeout(Duration::from_secs(20));
+        if ready.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("자식 프로세스가 20초 안에 조각 기록 준비(READY)를 알리지 못했습니다");
+        }
+        // 실제 프로세스 강제 종료(TerminateProcess)
+        child.kill().expect("TerminateProcess child");
+        let _ = child.wait();
+
+        let leftovers = scan_leftovers(dir.path(), None);
+        assert_eq!(leftovers.len(), 1, "강제 종료된 녹화 파일이 복구 대상으로 잡혀야 한다");
+        assert!(leftovers[0].playable, "강제 종료된 fMP4 파일이 재생 가능으로 판정되어야 한다");
+
+        let kinds = mp4_kinds(&path);
+        assert!(kinds.iter().any(|k| k == b"moof"), "fMP4 조각(moof)이 있어야 한다: {kinds:?}");
+        assert!(recording::mp4_playable(&kinds), "finalize 없는 파일도 moov가 있어 재생 가능해야 한다: {kinds:?}");
+
+        let _ro = RoGuard::enter();
+        ensure_mf().expect("Media Foundation");
+        unsafe {
+            let mut reader_attrs = None;
+            MFCreateAttributes(&mut reader_attrs, 1).expect("reader attrs");
+            let reader_attrs = reader_attrs.expect("reader attrs missing");
+            let _ = reader_attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1);
+            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), Some(&reader_attrs)).expect("source reader");
+            let partial_video_type = |subtype: &GUID| -> windows::core::Result<IMFMediaType> {
+                let t = MFCreateMediaType()?;
+                t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                t.SetGUID(&MF_MT_SUBTYPE, subtype)?;
+                Ok(t)
+            };
+            let rgb = partial_video_type(&MFVideoFormat_RGB32).expect("rgb32 partial type");
+            if reader.SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, None, &rgb).is_err() {
+                let nv12 = partial_video_type(&MFVideoFormat_NV12).expect("nv12 partial type");
+                reader
+                    .SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, None, &nv12)
+                    .expect("set media type");
+            }
+            let mut flags = 0u32;
+            let mut sample = None;
+            let mut decoded_frames = 0usize;
+            for _ in 0..10 {
+                reader
+                    .ReadSample(
+                        MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                        0,
+                        None,
+                        Some(&mut flags),
+                        None,
+                        Some(&mut sample),
+                    )
+                    .expect("ReadSample");
+                if let Some(s) = sample.take() {
+                    let bytes = s.GetTotalLength().unwrap_or(0);
+                    assert!(bytes > 0, "디코딩된 비디오 샘플에 프레임 데이터가 있어야 한다");
+                    decoded_frames += 1;
+                    break;
+                }
+            }
+            assert!(decoded_frames >= 1, "finalize 없이 중단된 fMP4에서 프레임을 디코딩할 수 있어야 한다");
+        }
+    }
+
+    #[test]
     fn 녹화기_남은_녹화_찾기_옮기기_이름_겹침() {
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path();
@@ -1473,6 +2016,22 @@ mod tests {
     }
 
     #[test]
+    fn 영역_녹화_크롭은_홀수_원점을_유지한다() {
+        assert_eq!(
+            recording::monitor_crop_rect(PhysRect::new(11, 21, 301, 201), 1920, 1080),
+            Some((11, 21, 300, 200))
+        );
+        assert_eq!(
+            recording::monitor_crop_rect(PhysRect::new(1, 1, 1919, 1079), 1920, 1080),
+            Some((1, 1, 1918, 1078))
+        );
+        assert_eq!(
+            recording::monitor_crop_rect(PhysRect::new(1905, 1065, 16, 16), 1920, 1080),
+            None
+        );
+    }
+
+    #[test]
     #[ignore = "실제 화면 필요 — 메인이 실행"]
     fn 주_모니터_3초_녹화() {
         let mut r = WinRecorder::new(out_dir().join("temp"), out_dir());
@@ -1494,5 +2053,227 @@ mod tests {
         let s = r.stop().expect("stop");
         eprintln!("{s:?}");
         assert!(s.frames > 0);
+    }
+
+    #[test]
+    fn 타임아웃_회수시_기록된_프레임이나_재생가능한_파일은_복구대상으로_보존하고_빈_0프레임만_지운다() {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+
+        let rec_joined = dir.join("rec-1.mp4");
+        std::fs::write(&rec_joined, b"encoded-frame-bytes").unwrap();
+        let action_joined = reap_drained_temp(
+            Ok(Ok(RecStats { elapsed_ms: 100, bytes: 19, frames: 1, width: 640, height: 480 })),
+            0,
+            &rec_joined,
+        );
+        assert_eq!(action_joined, DrainedTempAction::KeepForRecovery);
+        assert!(rec_joined.exists(), "join 결과가 1프레임 이상이면 임시 파일을 보존해야 한다");
+
+        let rec_shared = dir.join("rec-2.mp4");
+        std::fs::write(&rec_shared, b"partial-frame-bytes").unwrap();
+        let action_shared = reap_drained_temp(Ok(Err("stopped".into())), 2, &rec_shared);
+        assert_eq!(action_shared, DrainedTempAction::KeepForRecovery);
+        assert!(rec_shared.exists(), "shared.frames > 0이면 join이 Err여도 임시 파일을 보존해야 한다");
+
+        let rec_playable = dir.join("rec-3.mp4");
+        let mut good_mp4 = Vec::new();
+        good_mp4.extend_from_slice(&[0, 0, 0, 16, b'f', b't', b'y', b'p', 0, 0, 0, 0, 0, 0, 0, 0]);
+        good_mp4.extend_from_slice(&[0, 0, 0, 8, b'm', b'o', b'o', b'v']);
+        std::fs::write(&rec_playable, &good_mp4).unwrap();
+        let action_playable = reap_drained_temp(Ok(Err("late".into())), 0, &rec_playable);
+        assert_eq!(action_playable, DrainedTempAction::KeepForRecovery);
+        assert!(rec_playable.exists(), "재생 가능한 MP4 상자가 있으면 임시 파일을 보존해야 한다");
+
+        let leftovers = scan_leftovers_excluding(dir, &[]);
+        assert_eq!(leftovers.len(), 3, "보존된 3개 임시 파일이 모두 복구 대상에 올라야 한다");
+
+        let rec_zero = dir.join("rec-4.mp4");
+        std::fs::write(&rec_zero, b"not-mp4-header").unwrap();
+        let action_zero = reap_drained_temp(
+            Ok(Ok(RecStats { elapsed_ms: 0, bytes: 14, frames: 0, width: 640, height: 480 })),
+            0,
+            &rec_zero,
+        );
+        assert_eq!(action_zero, DrainedTempAction::Delete);
+        assert!(!rec_zero.exists(), "0프레임 비재생 임시 파일은 정리되어야 한다");
+
+        let rec_empty = dir.join("rec-5.mp4");
+        std::fs::write(&rec_empty, b"").unwrap();
+        let action_empty = reap_drained_temp(
+            Ok(Ok(RecStats { elapsed_ms: 0, bytes: 0, frames: 1, width: 640, height: 480 })),
+            1,
+            &rec_empty,
+        );
+        assert_eq!(action_empty, DrainedTempAction::Delete);
+        assert!(!rec_empty.exists(), "0바이트 빈 임시 파일은 정리되어야 한다");
+    }
+
+    #[test]
+    fn 남은_녹화_스캔이_다른_프로세스의_warm_임시파일을_정리한다() {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        let cur_pid = std::process::id();
+        let other_pid = cur_pid.saturating_add(1);
+        let recent_other_pid = cur_pid.saturating_add(2);
+        let warm_other = dir.join(format!("warm-{other_pid}.mp4"));
+        let warm_recent_other = dir.join(format!("warm-{recent_other_pid}.mp4"));
+        let warm_self = dir.join(format!("warm-{cur_pid}.mp4"));
+        let rec_leftover = dir.join("rec-101.mp4");
+        std::fs::write(&warm_other, b"stale").unwrap();
+        let old_time = SystemTime::now() - Duration::from_secs(11 * 60);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&warm_other)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(old_time))
+            .unwrap();
+        std::fs::write(&warm_recent_other, b"recent-other").unwrap();
+        std::fs::write(&warm_self, b"mine").unwrap();
+        std::fs::write(&rec_leftover, b"rec-bytes").unwrap();
+
+        let found = scan_leftovers_excluding(dir, &[]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(PathBuf::from(&found[0].path), rec_leftover);
+        assert!(!warm_other.exists(), "오래된 다른 프로세스의 warm-*.mp4는 정리되어야 한다");
+        assert!(warm_recent_other.exists(), "방금 생성된 warm-*.mp4는 PID가 달라도 바로 삭제하지 않는다");
+        assert!(warm_self.exists(), "현재 프로세스의 warm-*.mp4는 유지되어야 한다");
+    }
+
+    #[test]
+    fn 다른_볼륨_복사_실패시_부분_mp4를_남기지_않고_원본을_보존한다() {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        let src = dir.join("rec-1.mp4");
+        std::fs::write(&src, b"original-video-bytes").unwrap();
+        let has_part = || {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .any(|e| e.file_name().to_string_lossy().ends_with(".mp4.part"))
+        };
+
+        let err = copy_into_atomic_in_with(
+            &src,
+            dir,
+            "out",
+            |_s, f| {
+                use std::io::Write;
+                f.write_all(b"partial")?;
+                Err(std::io::Error::other("disk full"))
+            },
+            |s| std::fs::remove_file(s),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Other);
+        assert!(!dir.join("out.mp4").exists());
+        assert!(!has_part());
+        assert_eq!(std::fs::read(&src).unwrap(), b"original-video-bytes");
+
+        let err = copy_into_atomic_in_with(
+            &src,
+            dir,
+            "out",
+            |_s, f| {
+                use std::io::Write;
+                f.write_all(b"short")
+            },
+            |s| std::fs::remove_file(s),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Other);
+        assert!(!dir.join("out.mp4").exists());
+        assert!(!has_part());
+        assert_eq!(std::fs::read(&src).unwrap(), b"original-video-bytes");
+    }
+
+    #[test]
+    fn 다른_볼륨_복사_성공후_임시파일_삭제가_실패해도_저장은_성공한다() {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        let src = dir.join("rec-2.mp4");
+        std::fs::write(&src, b"complete-video-bytes").unwrap();
+
+        let dest = copy_into_atomic_in_with(
+            &src,
+            dir,
+            "final",
+            |s, f| {
+                let mut reader = std::fs::File::open(s)?;
+                std::io::copy(&mut reader, f)?;
+                Ok(())
+            },
+            |_s| Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "locked")),
+        )
+        .expect("임시 파일 삭제가 실패해도 복사는 성공으로 처리해야 한다");
+
+        assert_eq!(dest, dir.join("final.mp4"));
+        assert_eq!(std::fs::read(&dest).unwrap(), b"complete-video-bytes");
+        assert!(
+            !std::fs::read_dir(dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .any(|e| e.file_name().to_string_lossy().ends_with(".mp4.part"))
+        );
+        assert!(src.exists());
+    }
+
+    #[test]
+    fn 기존_part_파일이_있어도_삭제하지_않고_고유_임시파일로_복사한다() {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        let src = dir.join("rec-3.mp4");
+        let existing_part = dir.join("수업.mp4.part");
+        std::fs::write(&src, b"new-video-bytes").unwrap();
+        std::fs::write(&existing_part, b"existing-part-keep").unwrap();
+
+        let dest = copy_into_atomic_in(&src, dir, "수업").expect("고유 임시 파일로 복사가 성공해야 한다");
+
+        assert_eq!(dest, dir.join("수업.mp4"));
+        assert_eq!(std::fs::read(&existing_part).unwrap(), b"existing-part-keep");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new-video-bytes");
+        assert!(!src.exists());
+    }
+
+    #[test]
+    fn 복사_도중_최종_이름이_생기면_덮어쓰지_않고_다음_순번으로_저장한다() {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        let src = dir.join("rec-4.mp4");
+        let raced_dest = dir.join("수업.mp4");
+        std::fs::write(&src, b"copied-video-bytes").unwrap();
+
+        let dest = copy_into_atomic_in_with(
+            &src,
+            dir,
+            "수업",
+            |s, f| {
+                let mut reader = std::fs::File::open(s)?;
+                std::io::copy(&mut reader, f)?;
+                std::fs::write(&raced_dest, b"concurrent-other-file")?;
+                Ok(())
+            },
+            |s| std::fs::remove_file(s),
+        )
+        .expect("충돌 시 다음 순번으로 저장되어야 한다");
+
+        assert_eq!(dest, dir.join("수업 (2).mp4"));
+        assert_eq!(std::fs::read(&raced_dest).unwrap(), b"concurrent-other-file");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"copied-video-bytes");
+    }
+
+    #[test]
+    fn 같은_볼륨_확정도_기존_파일을_덮어쓰지_않는다() {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        let src = dir.join("rec-5.mp4");
+        let dest = dir.join("기존.mp4");
+        std::fs::write(&src, b"incoming-bytes").unwrap();
+        std::fs::write(&dest, b"do-not-overwrite").unwrap();
+
+        let err = commit_no_overwrite(&src, &dest).expect_err("기존 파일 덮어쓰기는 거부되어야 한다");
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"do-not-overwrite");
+        assert_eq!(std::fs::read(&src).unwrap(), b"incoming-bytes");
     }
 }

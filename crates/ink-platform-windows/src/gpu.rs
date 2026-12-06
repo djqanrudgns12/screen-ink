@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use windows::core::Interface;
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Win32::Foundation::{E_FAIL, HMODULE};
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE};
 use windows::Win32::Graphics::Direct3D10::ID3D10Multithread;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
@@ -48,12 +48,12 @@ pub fn shared() -> Result<Arc<Gpu>, String> {
     Ok(gpu)
 }
 
-fn create_with(flags: D3D11_CREATE_DEVICE_FLAG) -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
+fn create_with(driver: D3D_DRIVER_TYPE, flags: D3D11_CREATE_DEVICE_FLAG) -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
     let mut device = None;
     let mut context = None;
     // SAFETY: 출력 두 개를 넘기고, 성공하면 둘 다 채워진다.
     unsafe {
-        D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))?;
+        D3D11CreateDevice(None, driver, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))?;
     }
     match (device, context) {
         (Some(d), Some(c)) => Ok((d, c)),
@@ -61,12 +61,12 @@ fn create_with(flags: D3D11_CREATE_DEVICE_FLAG) -> windows::core::Result<(ID3D11
     }
 }
 
-fn create() -> windows::core::Result<Gpu> {
-    // 영상 처리 지원이 없는 드라이버(기본 디스플레이 등)면 창 캡처만이라도 되게 빼고 다시
-    let (device, context, video) = match create_with(D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT) {
+fn build_gpu(driver: D3D_DRIVER_TYPE) -> windows::core::Result<Gpu> {
+    // 영상 처리 지원이 없는 드라이버(기본 디스플레이·WARP 등)면 창 캡처만이라도 되게 빼고 다시
+    let (device, context, video) = match create_with(driver, D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT) {
         Ok((d, c)) => (d, c, true),
         Err(_) => {
-            let (d, c) = create_with(D3D11_CREATE_DEVICE_BGRA_SUPPORT)?;
+            let (d, c) = create_with(driver, D3D11_CREATE_DEVICE_BGRA_SUPPORT)?;
             (d, c, false)
         }
     };
@@ -80,4 +80,15 @@ fn create() -> windows::core::Result<Gpu> {
     let inspectable = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)? };
     let winrt: IDirect3DDevice = inspectable.cast()?;
     Ok(Gpu { device, context, winrt, video })
+}
+
+fn create() -> windows::core::Result<Gpu> {
+    build_gpu(D3D_DRIVER_TYPE_HARDWARE)
+}
+
+/// 시험용 D3D11 장치(하드웨어 장치가 없는 헤드리스 CI 러너에서는 WARP 어댑터로 폴백한다).
+#[cfg(test)]
+pub(crate) fn test_shared() -> Result<Arc<Gpu>, String> {
+    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+    shared().or_else(|_| build_gpu(D3D_DRIVER_TYPE_WARP).map(Arc::new).map_err(|e| format!("warp d3d11 device: {e}")))
 }

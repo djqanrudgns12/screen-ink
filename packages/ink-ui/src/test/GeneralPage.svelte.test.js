@@ -218,3 +218,30 @@ test('GeneralPage는 설정 저장이 실패하거나 거부되면 나눔 단추
   expect(system.getAttribute('aria-checked')).toBe('true');
   expect(unhandled).toEqual([]);
 });
+
+test('GeneralPage는 Windows에서 마이크 권한이 미확인(null)이어도 지원 시 마이크 행과 확인 중 상태를 표시한다', async () => {
+  const base = createFakeClient();
+  const client = {
+    ...base,
+    async getState() {
+      const s = await base.getState();
+      return {
+        ...s,
+        platform: 'windows',
+        microphone: null,
+        recording: { ...s.recording, micSupported: true },
+        settings: { ...s.settings, 'general.autostart': true, 'record.mic': true },
+      };
+    },
+  };
+
+  const { container } = renderWithClient(GeneralPage, { client });
+  await flushClientState();
+
+  const micRow = container.querySelector('[data-setting-id="general.checkup.mic"]');
+  expect(micRow).toBeTruthy();
+  expect(micRow?.textContent).toContain('확인 중');
+  const checkupSection = container.querySelector('[data-setting-id="general.checkup"]');
+  expect(checkupSection?.textContent).toContain('확인 중');
+  expect(checkupSection?.textContent).not.toContain('모든 항목 정상');
+});

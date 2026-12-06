@@ -87,9 +87,14 @@ pub fn cursor_pt() -> (f64, f64) {
     (p.x, p.y)
 }
 
+/// 한 번의 커서 조회에서 물리 px 좌표와 CG 전역 포인트를 함께 도출한다.
+pub fn cursor_sample(space: &Space) -> (PhysPoint, (f64, f64)) {
+    let pt = cursor_pt_with_primary_height(space.primary_height);
+    (space.to_phys(pt.0, pt.1), pt)
+}
+
 pub fn cursor(space: &Space) -> PhysPoint {
-    let (x, y) = cursor_pt_with_primary_height(space.primary_height);
-    space.to_phys(x, y)
+    cursor_sample(space).0
 }
 
 /// 주 마우스 단추(왼쪽)를 지금 누르고 있는지. 메인 스레드면 AppKit(`NSEvent.pressedMouseButtons`, 세 손가락 끌기 등

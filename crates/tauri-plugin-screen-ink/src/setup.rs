@@ -3,8 +3,8 @@ use crate::island::{CaptureToastState, IslandDockState, IslandGen};
 use crate::notifier::TauriNotifier;
 use crate::overlay::{FrameStore, OverlayPrewarmGate, TauriOverlayHost};
 use crate::settings_window::{
-    open_settings, open_wizard_window,
-    reconcile_settings_window_on_display_change, SettingsTracker, WizardOrigin, WizardRuntimeState,
+    open_settings, open_wizard_window, reconcile_settings_window_on_display_change,
+    reconcile_wizard_window_on_display_change, SettingsTracker, WizardOrigin, WizardRuntimeState,
 };
 use crate::tray::{light_taskbar, tooltip, tray_image, TrayClickAction, TrayClickState};
 #[cfg(windows)]
@@ -16,8 +16,8 @@ use crate::windows::PopoverAnchorWin;
 #[cfg(target_os = "macos")]
 use crate::windows::PopoverAnchor;
 use crate::{
-    adapters, chrome, overlay, pin_toolbar, pins, rec_frame, surfaces, telemetry, timer, update,
-    zoom_hud, Ink, APP_DIR, CAPTURE_TOAST, ISLAND, LEGACY_DIR, POPOVER, TRAY_ID,
+    adapters, chrome, overlay, pin_toolbar, pins, surfaces, telemetry, timer, update, zoom_hud,
+    Ink, APP_DIR, CAPTURE_TOAST, ISLAND, LEGACY_DIR, POPOVER, TRAY_ID,
 };
 use ink_app::ports::PresentationState;
 use ink_app::{
@@ -332,7 +332,10 @@ impl<T> Drop for AutostartWorker<T> {
 type AppAutostart<R> = AutostartWorker<(AppHandle<R>, bool)>;
 
 pub(crate) fn drain_autostart<R: Runtime>(app: &AppHandle<R>) {
-    if !app.state::<AppAutostart<R>>().drain(Duration::from_millis(1500)) {
+    let Some(worker) = app.try_state::<AppAutostart<R>>() else {
+        return;
+    };
+    if !worker.drain(Duration::from_millis(1500)) {
         log::warn!("자동 실행 마지막 요청 적용 대기 시간 초과");
     }
 }
@@ -494,6 +497,20 @@ impl TrackedWindowRectQueue {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn dispatch_tracked_window_rect<F>(ink: &Ink, queue: &TrackedWindowRectQueue, emit: F)
+where
+    F: FnOnce(ink_app::record::DeferredRecordEffects),
+{
+    let effects = {
+        let mut s = ink.lock();
+        queue.take().and_then(|latest| s.on_tracked_window_rect_deferred(latest))
+    };
+    if let Some(effects) = effects {
+        emit(effects);
+    }
+}
+
 fn package_runtime() -> Box<dyn ink_app::PackageRuntime> {
     #[cfg(windows)]
     {
@@ -601,23 +618,25 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     let windows: Box<dyn WindowCatalog> = Box::new(crate::SafeWindowCatalog::new(
         surfaces::TauriWindowCatalog::new(app.clone(), raw_windows, self_layout),
     ));
+    let notifier = std::sync::Arc::new(TauriNotifier {
+        app: app.clone(),
+        tray_mode: Mutex::new(None),
+        tray_tooltip: Mutex::new(None),
+        last_lang: Mutex::new(None),
+        capture_island_rect: Mutex::new(None),
+        last_island_state: Mutex::new(None),
+        last_dark: Mutex::new(None),
+        mode_island_active: AtomicBool::new(false),
+        last_mode_variant: Mutex::new(None),
+        taskbar_light_cache: Mutex::new(None),
+        last_state_meta: Mutex::new(None),
+    });
+    app.manage(notifier.clone());
     let ports = Ports {
         hotkeys: Box::new(TauriHotkeys { app: app.clone() }),
         probe: probe(),
         store: Box::new(store_worker),
-        notifier: Box::new(TauriNotifier {
-            app: app.clone(),
-            tray_mode: Mutex::new(None),
-            tray_tooltip: Mutex::new(None),
-            last_lang: Mutex::new(None),
-            capture_island_rect: Mutex::new(None),
-            last_island_state: Mutex::new(None),
-            last_dark: Mutex::new(None),
-            mode_island_active: AtomicBool::new(false),
-            last_mode_variant: Mutex::new(None),
-            taskbar_light_cache: Mutex::new(None),
-            last_state_meta: Mutex::new(None),
-        }),
+        notifier: Box::new(crate::notifier::SharedNotifier(notifier)),
         screen,
         windows,
         monitors,
@@ -655,35 +674,55 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     // 녹화(단계 6.3): 임시 파일은 %TEMP%의 shookshok 폴더, 저장 폴더가 비면 사진 폴더의 shookshok
     #[cfg(windows)]
     {
+        let temp = std::env::temp_dir().join(APP_DIR);
         let pictures = app.path().picture_dir().unwrap_or_else(|_| std::env::temp_dir()).join(APP_DIR);
-        service.set_recorder(Box::new(ink_platform_windows::recorder::WinRecorder::new(std::env::temp_dir().join(APP_DIR), pictures)));
+        let make = move || -> Box<dyn ink_app::Recorder> {
+            Box::new(ink_platform_windows::recorder::WinRecorder::new(temp.clone(), pictures.clone()))
+        };
+        service.set_recorder(make());
+        service.set_recorder_factory(make);
     }
     // 맥 녹화(M15): SCStream → AVAssetWriter(H.264 + AAC). 임시 폴더 = $TMPDIR/Shookshok, 기본 저장 = 사진/Shookshok
     #[cfg(target_os = "macos")]
     {
+        let temp = std::env::temp_dir().join(APP_DIR);
         let pictures = app.path().picture_dir().unwrap_or_else(|_| std::env::temp_dir()).join(APP_DIR);
         let h = app.clone();
         let rect_queue = std::sync::Arc::new(TrackedWindowRectQueue::default());
-        let rec = ink_platform_macos::recorder::MacRecorder::new(std::env::temp_dir().join(APP_DIR), pictures).with_window_rect_callback(move |rect| {
-            // 녹화 시작은 메인 스레드에서 서비스 잠금을 쥔 채 처음 자리를 알린다. `run_on_main_thread`는 메인 스레드에서
-            // 부르면 그 자리에서 실행되어 같은 잠금을 다시 잡고 앱 전체가 멈췄다(2026-11-28 맥 창 녹화 실기).
-            // 최신 값 한 칸 + 대기 표시로 병합해 지연 작업을 한 번에 하나만 띄우고 최신 rect만 반영한다.
-            if !rect_queue.push(rect) {
-                return;
-            }
-            let q = rect_queue.clone();
-            crate::overlay::defer(&h, move |app| {
-                if let Some(ink) = app.try_state::<Ink>() {
-                    let mut s = ink.lock();
-                    if let Some(latest) = q.take() {
-                        s.on_tracked_window_rect(latest);
-                    }
-                } else {
-                    let _ = q.take();
+        let make = move || -> Box<dyn ink_app::Recorder> {
+            let h = h.clone();
+            let rect_queue = rect_queue.clone();
+            let rec = ink_platform_macos::recorder::MacRecorder::new(temp.clone(), pictures.clone()).with_window_rect_callback(move |rect| {
+                // 녹화 시작은 메인 스레드에서 서비스 잠금을 쥔 채 처음 자리를 알린다. `run_on_main_thread`는 메인 스레드에서
+                // 부르면 그 자리에서 실행되어 같은 잠금을 다시 잡고 앱 전체가 멈췄다(2026-11-28 맥 창 녹화 실기).
+                // 최신 값 한 칸 + 대기 표시로 병합해 지연 작업을 한 번에 하나만 띄우고 최신 rect만 반영한다.
+                if !rect_queue.push(rect) {
+                    return;
                 }
+                let q = rect_queue.clone();
+                crate::overlay::defer(&h, move |app| {
+                    if let Some(ink) = app.try_state::<Ink>() {
+                        dispatch_tracked_window_rect(&ink, &q, |effects| {
+                            crate::actions::emit_record_effects(app, effects, None);
+                        });
+                    } else {
+                        let _ = q.take();
+                    }
+                });
             });
-        });
-        service.set_recorder(Box::new(rec));
+            Box::new(rec)
+        };
+        service.set_recorder(make());
+        service.set_recorder_factory(make);
+    }
+    // 스크롤 캡처 대상 준비·영역 캡처·이어 붙이기·휠은 잠금 밖 워커에서 처리한다. 워커를 못 띄우면 기존 동기 경로.
+    #[cfg(windows)]
+    let scroll_worker = service.set_scroll_port(Box::new(ink_app::ScreenScrollPort(ink_platform_windows::screen::WindowsScreen)));
+    #[cfg(target_os = "macos")]
+    let scroll_worker = service.set_scroll_port(Box::new(ink_app::ScreenScrollPort(ink_platform_macos::MacScreen)));
+    #[cfg(any(windows, target_os = "macos"))]
+    if !scroll_worker {
+        log::warn!("scroll capture worker could not start; using the synchronous path");
     }
     // 개발용 사람 정답 도구: 확정할 때마다 인식 시험 사례를 쓴다(시험 문서 화면에서만, 08 §5.2)
     if let Ok(dir) = std::env::var("SCREEN_INK_CASE_DIR") {
@@ -989,7 +1028,6 @@ fn finish_setup<R: Runtime>(
     exclude_from_capture(app, CAPTURE_TOAST);
     exclude_from_capture(app, pin_toolbar::PIN_TOOLBAR);
     exclude_from_capture(app, POPOVER);
-    exclude_from_capture(app, rec_frame::REC_FRAME);
     listen_system_events(app);
     start_ticker(app);
     #[cfg(feature = "perf-trace")]
@@ -1113,11 +1151,20 @@ fn start_ticker<R: Runtime>(app: &AppHandle<R>) {
             let h = handle.clone();
             if handle.run_on_main_thread(move || {
                 let _guard = guard;
-                let resync = h.try_state::<Ink>().is_some_and(|ink| {
+                let (effects, snapshot, resync) = h.try_state::<Ink>().map_or((None, None, false), |ink| {
                     let mut service = ink.lock();
-                    if service.next_tick_delay().is_some() { service.tick(); }
-                    service.take_runtime_resync()
+                    let effects = if service.next_tick_delay().is_some() {
+                        service.tick_deferred()
+                    } else {
+                        None
+                    };
+                    let snapshot = effects.as_ref().filter(|e| e.emit_state).map(|_| service.state());
+                    let resync = service.take_runtime_resync();
+                    (effects, snapshot, resync)
                 });
+                if let Some(effects) = effects {
+                    crate::actions::emit_record_effects(&h, effects, snapshot);
+                }
                 // 저장소가 회복되면 OS 효과를 디스크 값에 맞춘다(서비스 잠금을 푼 뒤).
                 if resync {
                     crate::runtime_sync::reconcile(&h, false);
@@ -1171,6 +1218,9 @@ fn handle_system_event<R: Runtime>(h: &AppHandle<R>, ev: SystemEvent) {
     };
     if is_display {
         reconcile_settings_window_on_display_change(h);
+        reconcile_wizard_window_on_display_change(h);
+        #[cfg(target_os = "macos")]
+        crate::rec_frame::ensure_windows(h);
     }
     match ev {
         SystemEvent::ThemeChange | SystemEvent::Resume | SystemEvent::Unlock | SystemEvent::DisplayChange => {
@@ -1351,5 +1401,107 @@ mod ticker_tests {
         assert!(!autostart_value_needs_arg_migration("<plist><array><string>/Applications/Shookshok.app/Contents/MacOS/screen-ink</string><string>--autostart</string></array></plist>"));
         assert!(!autostart_value_needs_arg_migration(r#""C:\Program Files\OtherApp\other.exe""#));
         assert!(!autostart_value_needs_arg_migration(""));
+    }
+
+    #[test]
+    fn 자동실행_drain은_진행중인_마지막_요청이_끝날_때까지_기다린다() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let applied = Arc::new(AtomicBool::new(false));
+        let applied_bg = Arc::clone(&applied);
+        let worker = AutostartWorker::new(move |on: bool, _gen| {
+            std::thread::sleep(Duration::from_millis(80));
+            applied_bg.store(on, Ordering::SeqCst);
+        });
+        worker.request(true).unwrap();
+        assert!(worker.drain(Duration::from_millis(1500)));
+        assert!(applied.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn 창_추적_콜백은_서비스_잠금을_쥔_채_녹화_프레임_포트를_부르지_않는다() {
+        use ink_app::{CaptureView, DrawSession, IslandEvent, LiveZoomState, Notifier};
+        use ink_domain::geometry::PhysRect;
+        use ink_domain::recording::RecTarget;
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::Ordering as AtomicOrdering;
+
+        struct LockCheckingNotifier {
+            inner: ink_platform_fake::RecordingNotifier,
+            ink_ref: Arc<Mutex<Option<Arc<Ink>>>>,
+            locked_calls: Arc<AtomicUsize>,
+            unlocked_calls: Arc<AtomicUsize>,
+        }
+
+        impl Notifier for LockCheckingNotifier {
+            fn state(&self, state: &InkState) {
+                self.inner.state(state);
+            }
+            fn island(&self, event: &IslandEvent) {
+                self.inner.island(event);
+            }
+            fn capture(&self, view: &CaptureView) {
+                self.inner.capture(view);
+            }
+            fn draw(&self, session: &DrawSession) {
+                self.inner.draw(session);
+            }
+            fn zoom(&self, state: Option<&LiveZoomState>) {
+                self.inner.zoom(state);
+            }
+            fn record_frame(&self, rect: Option<PhysRect>) {
+                if let Some(ink) = self.ink_ref.lock().unwrap().as_ref() {
+                    if ink.0.try_lock().is_err() {
+                        self.locked_calls.fetch_add(1, AtomicOrdering::SeqCst);
+                    } else {
+                        self.unlocked_calls.fetch_add(1, AtomicOrdering::SeqCst);
+                    }
+                }
+                self.inner.record_frame(rect);
+            }
+        }
+
+        let world = ink_platform_fake::FakeWorld::new();
+        let ink_ref = Arc::new(Mutex::new(None));
+        let locked_calls = Arc::new(AtomicUsize::new(0));
+        let unlocked_calls = Arc::new(AtomicUsize::new(0));
+        let notifier = Arc::new(LockCheckingNotifier {
+            inner: world.notifier.clone(),
+            ink_ref: Arc::clone(&ink_ref),
+            locked_calls: Arc::clone(&locked_calls),
+            unlocked_calls: Arc::clone(&unlocked_calls),
+        });
+        struct ArcNotifier(Arc<LockCheckingNotifier>);
+        impl Notifier for ArcNotifier {
+            fn state(&self, state: &InkState) { self.0.state(state); }
+            fn island(&self, event: &IslandEvent) { self.0.island(event); }
+            fn capture(&self, view: &CaptureView) { self.0.capture(view); }
+            fn draw(&self, session: &DrawSession) { self.0.draw(session); }
+            fn zoom(&self, state: Option<&LiveZoomState>) { self.0.zoom(state); }
+            fn record_frame(&self, rect: Option<PhysRect>) { self.0.record_frame(rect); }
+        }
+
+        let mut ports = world.ports();
+        ports.notifier = Box::new(ArcNotifier(Arc::clone(&notifier)));
+        let mut svc = InkService::new(ports, Platform::Mac, "test");
+        svc.start();
+        world.install_recorder(&mut svc);
+        let layout = world.screen.0.lock().unwrap().layout.clone();
+        let r1 = PhysRect::new(100, 120, 640, 480);
+        svc.start_recording(RecTarget::Window { handle: 1, rect: r1 }, &layout);
+        let ink = Arc::new(Ink(Mutex::new(svc)));
+        *ink_ref.lock().unwrap() = Some(Arc::clone(&ink));
+
+        let queue = TrackedWindowRectQueue::default();
+        assert!(queue.push(Some(r1)));
+        let emit_notifier = Arc::clone(&notifier);
+        dispatch_tracked_window_rect(&ink, &queue, |effects| {
+            if let Some(rect) = effects.record_frame {
+                emit_notifier.record_frame(rect);
+            }
+        });
+
+        assert_eq!(locked_calls.load(AtomicOrdering::SeqCst), 0, "서비스 잠금을 쥔 채 record_frame을 부르면 안 된다");
+        assert_eq!(unlocked_calls.load(AtomicOrdering::SeqCst), 1, "잠금을 놓은 뒤 record_frame이 1회 발행되어야 한다");
+        assert_eq!(world.notifier.0.lock().unwrap().record_frames, vec![Some(r1)]);
     }
 }

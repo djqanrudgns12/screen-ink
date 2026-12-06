@@ -426,8 +426,10 @@ impl InkService {
     /// `on_hotkey_at`이 먼저 묻는다. `None` = 확대와 무관하거나 확대를 끝낸 뒤 원래 처리로 넘김.
     pub(crate) fn zoom_hotkey(&mut self, slot: &str, pressed: Instant) -> Option<HotkeyOutcome> {
         // 유휴 모드에서 바로 오버레이를 여는 키도 직전 종료의 숨김을 확인한다.
+        // 단, 비동기 녹화 시작/진행/마무리 중 F3 중지 키는 숨김 관문에 가로채이지 않고 통과한다.
         if self.zoom.hide_pending
             && self.zoom.suspended.is_none()
+            && !(slot == "record" && self.recording_busy())
             && matches!(ink_domain::mode::on_hotkey(&self.mode, slot, self.now_ms()), ink_domain::mode::ModeCommand::Start(_) | ink_domain::mode::ModeCommand::StartDraw(_))
             && self.hotkeys_enabled
             && self.registered.contains_key(slot)
@@ -460,7 +462,7 @@ impl InkService {
             ZoomCommand::EndThenPass => {
                 // 다음 모드가 곧 화면을 찍는다(F1·F2·F3·직전 판서 열기) — 돋보기가 사라진 뒤에 넘긴다
                 self.end_zoom_internal(false);
-                if slot == "record" && self.recording_active() {
+                if slot == "record" && self.recording_busy() {
                     return None;
                 }
                 return self.pass_after_zoom_hidden();

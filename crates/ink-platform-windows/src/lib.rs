@@ -21,6 +21,8 @@ pub mod clipboard;
 #[cfg(windows)]
 pub mod events;
 #[cfg(windows)]
+pub mod contact_surface;
+#[cfg(windows)]
 pub mod uia;
 #[cfg(windows)]
 pub mod freeze;
