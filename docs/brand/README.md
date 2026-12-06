@@ -88,7 +88,7 @@
 - **코드 서명 정책(SignPath)**
   - 작성자·검토자 칸에는 두 사람을 적는다.
   - 승인자(Approver) 칸에는 SignPath에서 서명 요청을 실제로 승인하는 계정 보유자만 적는다(현재 `찰떡쌤`). 다른 사람이 승인 권한을 받으면 그때 더한다.
-- **마스코트 규격**: 줄 안에서는 14~20px(`packages/ink-ui/src/lib/icons/chaltteok@1x.webp`, `@2x.webp`, `spark@1x.webp`, `@2x.webp`), 첫 화면에서는 32px 사용.
+- **마스코트 규격**: 줄 안에서는 14~20px(`packages/ink-ui/src/lib/icons/chaltteok@1x.webp`, `@2x.webp`, `spark@1x.webp`, `@2x.webp`), 첫 화면에서는 32px 사용. 찰떡쌤 아이콘은 원형 프로필(얼굴 확대) 그림을 1024px 원본에서 20px·48px로 줄인 무손실 WebP다.
 
 ## 3. 앱 이름 — 바꾼 자리(2026-11-26)
 
