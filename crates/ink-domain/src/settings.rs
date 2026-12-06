@@ -108,6 +108,9 @@ fn fields() -> &'static [Field] {
             f("capture.fixedHeight", IntRange(1, 8192), json!(480)),
             f("capture.quickResult", Choice(&["copy", "save", "both"]), json!("copy")),
             f("capture.quickFolder", Folder, json!("")),
+            // 숨은 내부 값: 다른 이름으로 저장에 마지막으로 쓴 폴더와 그때의 지정 폴더 설정값(지정 폴더가 바뀌면 무효)
+            f("capture.saveAsFolder", Folder, json!("")),
+            f("capture.saveAsBase", Folder, json!("")),
             f("capture.toastDuration", Choice(&["off", "3s", "5s", "10s", "15s", "stay"]), json!("5s")),
             f("capture.cursor", Bool, json!(false)),
             f("capture.sound", Bool, json!(false)),
@@ -396,6 +399,9 @@ pub const INTERNAL_RUNTIME_KEYS: &[&str] = &[
     "onboarding.completedAtVersion",
     "onboarding.resumeOnceStep",
     "zoom.shareCompatDefaultV2",
+    // 이 기기 경로라 내보내기·가져오기·되돌리기에서 뺀다
+    "capture.saveAsFolder",
+    "capture.saveAsBase",
 ];
 
 pub fn is_internal_runtime_key(path: &str) -> bool {

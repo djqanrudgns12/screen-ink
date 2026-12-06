@@ -25,6 +25,7 @@
    *   canUndo?: boolean,
    *   canRedo?: boolean,
    *   saveMenuOpen?: boolean,
+   *   saveChoiceOpen?: boolean,
    *   tooltips?: Record<string, string>,
    *   x?: number,
    *   y?: number,
@@ -32,8 +33,10 @@
    *   onTool?: (id: string) => void,
    *   onStyleToggle?: () => void,
    *   onSaveMenuToggle?: () => void,
+   *   onSaveChoiceToggle?: () => void,
    *   onAnchorChange?: (anchorX: number | null) => void,
    *   onSaveAnchorChange?: (anchorX: number | null) => void,
+   *   onSaveMainAnchorChange?: (anchorX: number | null) => void,
    *   onHover?: (over: boolean) => void,
    *   hidden?: boolean,
    *   width?: number,
@@ -54,6 +57,7 @@
     canUndo = false,
     canRedo = false,
     saveMenuOpen = false,
+    saveChoiceOpen = false,
     tooltips = {},
     x = 0,
     y = 0,
@@ -61,8 +65,10 @@
     onTool = () => {},
     onStyleToggle = () => {},
     onSaveMenuToggle = () => {},
+    onSaveChoiceToggle = () => {},
     onAnchorChange = () => {},
     onSaveAnchorChange = () => {},
+    onSaveMainAnchorChange = () => {},
     onHover = () => {},
     hidden = false,
     width = $bindable(0),
@@ -75,6 +81,8 @@
   let styleBtnEl = $state(null);
   /** @type {HTMLDivElement | null} */
   let saveSplitEl = $state(null);
+  /** @type {HTMLButtonElement | null} */
+  let saveMainEl = $state(null);
   /** @type {Record<string, HTMLButtonElement | null>} */
   let toolEls = {};
 
@@ -187,8 +195,10 @@
     void width;
     if (saveSplitEl && rootEl) {
       onSaveAnchorChange(saveSplitEl.offsetLeft + saveSplitEl.offsetWidth / 2);
+      onSaveMainAnchorChange(saveSplitEl.offsetLeft + (saveMainEl ? saveMainEl.offsetLeft + saveMainEl.offsetWidth / 2 : saveSplitEl.offsetWidth / 2));
     } else {
       onSaveAnchorChange(null);
+      onSaveMainAnchorChange(null);
     }
   });
 </script>
@@ -331,11 +341,15 @@
     {#if a.id === 'save'}
       <div class="ink-toolbar-split" bind:this={saveSplitEl}>
         <button
+          bind:this={saveMainEl}
           type="button"
           class="ink-toolbar-btn ink-toolbar-split-main"
           class:primary={a.primary}
+          class:active={saveChoiceOpen}
           data-action={a.id}
           aria-label={tipText}
+          aria-haspopup="menu"
+          aria-expanded={saveChoiceOpen}
           onpointerenter={(e) => scheduleTip(e.currentTarget, tipText)}
           onpointerleave={clearTip}
           onfocus={(e) => scheduleTip(e.currentTarget, tipText)}
@@ -343,7 +357,7 @@
           onclick={(e) => {
             e.stopPropagation();
             clearTip();
-            onCommand(a.command);
+            onSaveChoiceToggle();
           }}
         >
           <Icon name={a.icon} size={18} accent={false} />

@@ -230,6 +230,49 @@ impl SaveImageOpts {
     }
 }
 
+/// 지정 폴더 설정값 비교용: 앞뒤 공백·끝 구분자를 떼어 같은 폴더를 같은 값으로 본다.
+fn folder_key(s: &str) -> &str {
+    let t = s.trim();
+    let stripped = t.trim_end_matches(['/', '\\']);
+    if stripped.is_empty() { t } else { stripped }
+}
+
+/// 다른 이름으로 저장 대화상자의 시작 폴더 후보(앞이 우선, 중복 없음).
+///
+/// - `remembered`·`remembered_base`: 직전 다른 이름으로 저장에 실제로 쓴 폴더와 그때의 지정 폴더 설정값.
+///   지정 폴더 설정이 그 뒤 바뀌었으면(`remembered_base` ≠ `designated_setting`) 기억은 쓰지 않는다.
+/// - `designated_setting`: 지금 지정 폴더 설정값(빈 값 = 어댑터 기본 폴더).
+/// - `designated_folder`: 실제 지정 폴더 경로(빈 설정이면 어댑터 기본 폴더로 채운 값).
+/// - `date_dir`: 날짜 하위 폴더를 쓰면 그 이름 — 지정 폴더 아래 날짜 폴더를 지정 폴더보다 앞에 둔다.
+///
+/// 존재 여부는 여기서 보지 않는다(어댑터가 백그라운드에서 앞에서부터 확인).
+pub fn save_as_dir_candidates(
+    remembered: &str,
+    remembered_base: &str,
+    designated_setting: &str,
+    designated_folder: &str,
+    date_dir: Option<&str>,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |p: String| {
+        if !p.trim().is_empty() && !out.iter().any(|o| folder_key(o) == folder_key(&p)) {
+            out.push(p);
+        }
+    };
+    let remembered = remembered.trim();
+    if !remembered.is_empty() && folder_key(remembered_base) == folder_key(designated_setting) {
+        push(remembered.to_string());
+    }
+    let designated = designated_folder.trim();
+    if !designated.is_empty() {
+        if let Some(date) = date_dir.map(str::trim).filter(|d| !d.is_empty()) {
+            push(std::path::Path::new(designated).join(date).to_string_lossy().into_owned());
+        }
+        push(designated.to_string());
+    }
+    out
+}
+
 /// F3 화면 녹화 화질 3단계.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -294,6 +337,38 @@ impl RecordMaxResolution {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn joined(base: &str, sub: &str) -> String {
+        std::path::Path::new(base).join(sub).to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn 다른이름저장_시작폴더는_기억한_폴더가_지정폴더보다_앞선다() {
+        let c = save_as_dir_candidates("/home/u/Desktop/모음", "", "", "/home/u/Pictures/Shookshok", None);
+        assert_eq!(c, vec!["/home/u/Desktop/모음".to_string(), "/home/u/Pictures/Shookshok".to_string()]);
+    }
+
+    #[test]
+    fn 지정폴더_설정이_바뀌면_기억한_폴더는_버린다() {
+        let c = save_as_dir_candidates("/old/picked", "/old/base", "/new/base", "/new/base", None);
+        assert_eq!(c, vec!["/new/base".to_string()]);
+        // 끝 구분자·공백만 다른 값은 같은 지정 폴더로 본다
+        let same = save_as_dir_candidates("/picked", "D:\\Cap\\", " D:\\Cap", "D:\\Cap", None);
+        assert_eq!(same.first().map(String::as_str), Some("/picked"));
+    }
+
+    #[test]
+    fn 날짜_하위폴더를_쓰면_지정폴더_아래_날짜폴더가_먼저다() {
+        let c = save_as_dir_candidates("", "", "", "/p/Shookshok", Some("2026-12-06"));
+        assert_eq!(c, vec![joined("/p/Shookshok", "2026-12-06"), "/p/Shookshok".to_string()]);
+    }
+
+    #[test]
+    fn 기억과_지정폴더가_같으면_한번만_넣고_빈_값은_뺀다() {
+        let c = save_as_dir_candidates("/p/Shookshok/", "", "", "/p/Shookshok", None);
+        assert_eq!(c, vec!["/p/Shookshok/".to_string()]);
+        assert!(save_as_dir_candidates("  ", "", "", " ", Some("2026-12-06")).is_empty());
+    }
 
     #[test]
     fn 절반과_긴변_1920_해상도는_비율을_지키고_긴_띠는_뭉개지_않는다() {

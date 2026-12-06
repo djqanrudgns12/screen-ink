@@ -456,7 +456,7 @@ pub fn save_image_to_path_direct(path: &str, w: u32, h: u32, bgra: &[u8], opts: 
     effective_opts.format = effective_format;
     // Save As에서는 확장자와 실제 인코딩 포맷이 불일치하지 않도록 묵시적 PNG 폴백을 금지한다(`B-10`).
     let encoded = encode_image(w, h, bgra, &effective_opts, false)?;
-    ink_store::write_bytes_atomic(&target, &encoded.bytes)?;
+    write_save_as_target(&target, &encoded.bytes)?;
     let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     Ok(SavedFile {
         name,
@@ -464,6 +464,44 @@ pub fn save_image_to_path_direct(path: &str, w: u32, h: u32, bgra: &[u8], opts: 
         fell_back: false,
         bytes: encoded.bytes.len() as u64,
     })
+}
+
+/// 다른 이름으로 저장 쓰기. 기본은 같은 폴더 임시 파일 → 교체(원자적). 저장 대화상자로 고른 **그 파일에만**
+/// 쓰기를 허락하는 환경(macOS 보호 폴더의 사용자 의도 허가 등)은 임시 파일을 막으므로, 아직 아무것도 건드리지
+/// 않은 실패(새 파일이거나 임시 파일을 못 만듦)일 때만 고른 경로에 직접 한 번 더 쓴다.
+/// 끝내 OS가 거부하면 `SAVE_ERR_PERMISSION` 접두를 붙여 서비스가 전용 안내를 띄우게 한다.
+fn write_save_as_target(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    let existed = target.exists();
+    let atomic_err = match ink_store::write_bytes_atomic(target, bytes) {
+        Ok(()) => return Ok(()),
+        Err(e) => e,
+    };
+    let untouched = !existed || atomic_err.starts_with("임시 파일 생성 실패");
+    if !untouched {
+        return Err(atomic_err);
+    }
+    match write_direct(target, bytes) {
+        Ok(()) => {
+            log::info!("save-as: atomic write refused, wrote the chosen file directly");
+            Ok(())
+        }
+        Err(e) => {
+            if !existed {
+                let _ = std::fs::remove_file(target);
+            }
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                Err(format!("{} {atomic_err}; direct: {e}", ink_app::ports::SAVE_ERR_PERMISSION))
+            } else {
+                Err(format!("{atomic_err}; direct: {e}"))
+            }
+        }
+    }
+}
+
+fn write_direct(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(target)?;
+    std::io::Write::write_all(&mut f, bytes)?;
+    f.sync_all()
 }
 
 /// 백그라운드 워커: 일반/토스트/툴바/핀 이미지 인코딩·저장 (`R-LOG-1` 비식별 로그).

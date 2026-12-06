@@ -167,7 +167,7 @@
  *
  * @typedef {Object} CaptureToastEvent  우측 하단 캡처 완료 프리뷰 카드(시안 C 최종)
  * @property {number} id
- * @property {'copy'|'save'|'both'} kind
+ * @property {'copy'|'save'|'both'|'unsaved'} kind
  * @property {'region'|'quickScreen'|'activeWindow'|'windowPick'|'lastRange'|'desktop'|'fixed'|'freehand'|'scroll'|'pin'} source
  * @property {number} width
  * @property {number} height
@@ -197,7 +197,7 @@
  * @property {number} [token]       세대(늦게 끝난 타이머가 새 잔상을 지우지 않게)
  * @property {boolean} [flash]      true = 즉시 캡처(F2 등) 셔터 플래시
  *
- * @typedef {'copy'|'save'|'quickSave'|'pin'} CommitAction
+ * @typedef {'copy'|'save'|'quickSave'|'pin'|'saveAs'} CommitAction
  *
  * @typedef {Object} CaptureCommitRequest  캡처 주석(4.9): 주석이 있는 범위의 결과를 내기 전 Rust의 부탁
  * @property {number} session
@@ -296,6 +296,7 @@
  *   | {type:'key', key:string, code:string, ctrl:boolean, shift:boolean, alt:boolean, meta?:boolean}
  *   | {type:'command', name:'copy'|'save'|'quickSave'|'pin'|'cancel'|'eyedropper-on'|'eyedropper-off'|'magnifier-rgb'|'magnifier-hex'}
  *   | {type:'saveWith', opts: SaveImageOverride}
+ *   | {type:'saveAs'}
  *   | {type:'annotTool', tool:string|null}
  *   | {type:'annotHistory', dir:'undo'|'redo'}
  *   | {type:'finishCustom', session:number, points:Array<{x:number,y:number}>}
