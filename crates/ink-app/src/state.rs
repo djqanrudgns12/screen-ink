@@ -567,7 +567,9 @@ pub struct LiveZoomState {
     pub scale_label: String,
     /// 위치 지도용 0..1 사각형(원본 / 모니터)
     pub viewport: ink_domain::zoom::NormRect,
-    /// 확대 화면 위 커서(그 모니터 HUD 창 안 CSS px) — 커서 표시기 기준점. 커서가 확대 화면 밖이면 없음
+    /// 모니터 논리 좌표 한 단위에 해당하는 물리 픽셀 수.
+    pub monitor_scale: f64,
+    /// 모니터 왼쪽 위 기준 논리 좌표. HUD는 웹뷰의 실제 장치 배율로 변환한다.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor_css: Option<ink_domain::geometry::LogicalPoint>,
     /// 설정 `zoom.cursorStyle` ("brackets" | "ring" | "drop" | "pill" | "pulse")

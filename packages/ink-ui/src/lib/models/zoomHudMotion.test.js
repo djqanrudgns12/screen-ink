@@ -15,6 +15,7 @@ import {
   cursorMotionActive,
   nextFrameMs,
   predictCursor,
+  projectHudCursor,
   pushCursorSample,
   resetCursorMotion,
   sameViewport,
@@ -37,6 +38,21 @@ function feed(m, samples, delay = 6) {
   }
   return m;
 }
+
+test('모니터 배율과 HUD 배율의 조합마다 물리 핫스팟과 외삽 경계를 보존한다', () => {
+  const scales = [1, 1.25, 1.5, 1.75, 2];
+  for (const monitorScale of scales) {
+    const sample = { x: 1911 / monitorScale, y: 651 / monitorScale };
+    for (const dpr of scales) {
+      const width = 1920 / dpr;
+      const height = 1080 / dpr;
+      const cursor = projectHudCursor(sample, sample, width, height, monitorScale, dpr);
+      assert.ok(close(cursor.x * dpr, 1911) && close(cursor.y * dpr, 651));
+      const pastEdge = { x: sample.x + 20, y: sample.y };
+      assert.equal(projectHudCursor(pastEdge, sample, width, height, monitorScale, dpr).x, width);
+    }
+  }
+});
 
 test('시각 없는 표본(가짜 클라이언트·골든)은 외삽하지 않고 받은 자리 그대로다', () => {
   const m = createCursorMotion();
