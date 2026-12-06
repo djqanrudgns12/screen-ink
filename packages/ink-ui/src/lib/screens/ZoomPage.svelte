@@ -15,9 +15,9 @@
 
   /**
    * 화면 확대 설정 페이지 (v5 — 시작 배율·선명도·5종 커서 타일·원클릭 판서 요약·Windows 공유 호환).
-   * @type {{ client: any }}
+   * @type {{ client: any, onShortcutRecordingChange?: (recording: boolean) => void }}
    */
-  let { client } = $props();
+  let { client, onShortcutRecordingChange = undefined } = $props();
 
   const CURSOR_STYLES = ['brackets', 'ring', 'drop', 'pill', 'pulse'];
 
@@ -96,7 +96,9 @@
     icon="zoom"
     title={t('page.zoom.title')}
     subtitle={t('page.zoom.subtitle')}
-    keys={zoomKey ? [zoomKey] : []}
+    {client}
+    shortcutIds={['zoom']}
+    {onShortcutRecordingChange}
     {scrolled}
   />
 

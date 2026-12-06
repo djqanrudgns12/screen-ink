@@ -9,19 +9,16 @@
   import Switch from '../components/Switch.svelte';
   import Sheet from '../components/Sheet.svelte';
   import { t } from '../i18n/index.svelte.js';
-  import { formatComboReadable } from '../models/shortcutDisplay.js';
   import { createOptimisticSettingUpdater, fireAndLog, logUiError } from '../models/safeCall.js';
 
   /**
    * 화면 녹화 설정 페이지 (v6 — Studio Craft 헤더·Lucide 섹션·공유 버튼).
-   * @type {{ client: any }}
+   * @type {{ client: any, onShortcutRecordingChange?: (recording: boolean) => void }}
    */
-  let { client } = $props();
+  let { client, onShortcutRecordingChange = undefined } = $props();
 
   let settings = $state(/** @type {Record<string, any>} */ ({}));
-  let shortcuts = $state(/** @type {Array<{ id: string, combo?: string }>} */ ([]));
   let microphone = $state(/** @type {'granted' | 'notDetermined' | 'denied' | 'unsupported' | null} */ (null));
-  let platform = $state('windows');
   let readonly = $state(false);
   let micSheetOpen = $state(false);
   let selectedMic = $state('');
@@ -77,9 +74,7 @@
         if (!alive) return;
         settingUpdater.markSynced();
         settings = s.settings ?? {};
-        shortcuts = s.shortcuts ?? [];
         microphone = s.microphone ?? null;
-        platform = s.platform ?? 'windows';
         readonly = Boolean(s.readonly);
       })
       .catch((err) => logUiError(c, 'recording.getState', err));
@@ -89,11 +84,9 @@
       if (e.type === 'state' && e.state) {
         settingUpdater.markSynced();
         settings = e.state.settings ?? settings;
-        shortcuts = e.state.shortcuts ?? shortcuts;
         if ('microphone' in e.state) {
           microphone = e.state.microphone ?? null;
         }
-        platform = e.state.platform ?? platform;
         readonly = Boolean(e.state.readonly);
       }
     });
@@ -114,7 +107,6 @@
   let recordCursor = $derived(Boolean(settings['record.cursor'] ?? true));
   let recordMic = $derived(Boolean(settings['record.mic'] ?? false));
   let micDeviceId = $derived(String(settings['record.micDevice'] ?? ''));
-  let recordKey = $derived(formatComboReadable(shortcuts.find((s) => s.id === 'record')?.combo || '', platform));
 
   let estimatedMbPerMin = $derived.by(() => {
     const pixels = recordMaxRes === '720p' ? 1280 * 720 : recordMaxRes === '1080p' ? 1920 * 1080 : 2560 * 1440;
@@ -162,7 +154,9 @@
     icon="record"
     title={t('page.recording.title')}
     subtitle={t('page.recording.subtitle')}
-    keys={recordKey ? [recordKey] : []}
+    {client}
+    shortcutIds={['record']}
+    {onShortcutRecordingChange}
     {scrolled}
   />
 

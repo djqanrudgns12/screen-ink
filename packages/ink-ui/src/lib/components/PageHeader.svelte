@@ -1,11 +1,30 @@
 <script>
   import Icon from '../icons/Icon.svelte';
+  import PageShortcuts from './PageShortcuts.svelte';
 
+  /**
+   * 설정 화면 머리. `shortcutIds`를 주면 제목 옆에 지금 단축키 칩을 띄우고 눌러서 바로 바꾼다
+   * (단축키 탭과 같은 상태·같은 저장 경로).
+   * @type {{
+   *   icon?: string,
+   *   title: string,
+   *   subtitle?: string,
+   *   client?: import('@screen-ink/client').InkClient,
+   *   shortcutIds?: string[],
+   *   onShortcutRecordingChange?: (recording: boolean) => void,
+   *   scrolled?: boolean,
+   *   actions?: import('svelte').Snippet,
+   *   footer?: import('svelte').Snippet,
+   *   class?: string,
+   * }}
+   */
   let {
     icon = '',
     title,
     subtitle = '',
-    keys = [],
+    client = undefined,
+    shortcutIds = [],
+    onShortcutRecordingChange = undefined,
     scrolled = false,
     actions = undefined,
     footer = undefined,
@@ -22,7 +41,12 @@
         </span>
       {/if}
       <div class="ink-page-head-copy" data-tauri-drag-region>
-        <h1 class="ink-page-title" data-tauri-drag-region>{title}</h1>
+        <div class="ink-page-title-row" data-tauri-drag-region>
+          <h1 class="ink-page-title" data-tauri-drag-region>{title}</h1>
+          {#if client && shortcutIds.length > 0}
+            <PageShortcuts {client} ids={shortcutIds} onRecordingChange={onShortcutRecordingChange} />
+          {/if}
+        </div>
         {#if subtitle}
           <p class="ink-page-subtitle" data-tauri-drag-region>{subtitle}</p>
         {/if}
@@ -32,12 +56,6 @@
     {#if actions}
       <div class="ink-page-head-side">
         {@render actions()}
-      </div>
-    {:else if keys.length > 0}
-      <div class="ink-page-head-keys" aria-hidden="true">
-        {#each keys as k (k)}
-          <kbd class="ink-header-kbd">{k}</kbd>
-        {/each}
       </div>
     {/if}
   </div>
@@ -107,7 +125,16 @@
     min-width: 0;
   }
 
+  .ink-page-title-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    min-width: 0;
+  }
+
   .ink-page-title {
+    min-width: 0;
     margin: 0;
     font-family: var(--ink-font-display);
     font-size: var(--ink-fs-lg);
@@ -132,8 +159,7 @@
     user-select: none;
   }
 
-  .ink-page-head-side,
-  .ink-page-head-keys {
+  .ink-page-head-side {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -146,32 +172,10 @@
     margin-top: 12px;
   }
 
-  .ink-header-kbd {
-    display: inline-flex;
-    align-items: center;
-    height: 22px;
-    padding: 0 7px;
-    border-radius: 6px;
-    background: var(--ink-kbd-bg);
-    border: 1px solid var(--ink-line-2);
-    box-shadow: var(--ink-kbd-shadow);
-    font-family: var(--ink-font-sans);
-    font-variant-numeric: tabular-nums;
-    font-size: 10.5px;
-    font-weight: 500;
-    line-height: 1;
-    color: var(--ink-text-2);
-    white-space: nowrap;
-    user-select: none;
-  }
 
   @media (max-width: 620px) {
     .ink-page-head {
       padding: 42px 16px 12px 18px;
-    }
-
-    .ink-page-head-keys {
-      display: none;
     }
 
     .ink-page-subtitle {
