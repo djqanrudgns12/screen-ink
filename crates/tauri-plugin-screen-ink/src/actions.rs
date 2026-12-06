@@ -1302,4 +1302,60 @@ mod tests {
         assert!(!tr_for(ink_domain::i18n::Lang::Ko, "island.record.shutdownDelayed").is_empty());
         assert!(!tr_for(ink_domain::i18n::Lang::En, "island.record.shutdownDelayed").is_empty());
     }
+
+    #[test]
+    fn 교체_워커_초기화_패닉_재송신_실패후_사용자_종료가_보류되지_않는다() {
+        use ink_domain::geometry::PhysRect;
+        use ink_domain::recording::{Leftover, RecPhase, RecTarget};
+        use ink_domain::shortcuts::Platform;
+        use ink_platform_fake::{FakeWorld, FAKE_TEMP_DIR};
+
+        let w = FakeWorld::new();
+        let layout = w.screen.0.lock().unwrap().layout.clone();
+        let leftover_path = format!("{FAKE_TEMP_DIR}/rec-prev-reset-panic-shutdown.mp4");
+        {
+            let mut b = w.recorder.0.lock().unwrap();
+            b.temp_files.insert(leftover_path.clone(), 2048);
+            b.leftovers.push(Leftover { path: leftover_path, bytes: 2048, playable: true });
+        }
+        let mut s = ink_app::InkService::new(w.ports(), Platform::Mac, "test");
+        s.start();
+        w.install_recorder(&mut s);
+        s.set_record_async(true);
+        s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+        s.start_recording(RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) }, &layout);
+        while s.has_pending_record_work() || s.has_ready_record_work() {
+            s.poll_record_worker();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(s.state().recording.phase, RecPhase::Recording);
+
+        w.recorder.0.lock().unwrap().panic_on_stop = true;
+        s.stop_recording();
+        assert!(s.record_waiter().expect("StopAndKeep 대기 핸들").wait_timeout(Duration::from_secs(3)));
+
+        {
+            let mut b = w.recorder.0.lock().unwrap();
+            b.panic_on_stop = false;
+            b.panic_on_reset = true;
+        }
+        s.wait_record_reset_before_retry(true);
+        s.recover_leftovers(true);
+
+        let waiter = s.begin_shutdown();
+        let outcome = drive_record_shutdown_wait(waiter, Duration::from_secs(3), |_| {
+            while s.poll_record_worker() {}
+            if let Some(next) = s.record_waiter() {
+                RecordShutdownPoll::Pending(next)
+            } else if s.recording_busy() || s.has_pending_record_work() || s.has_ready_record_work() {
+                RecordShutdownPoll::MainThreadTimedOut
+            } else {
+                RecordShutdownPoll::Completed
+            }
+        });
+        assert_eq!(outcome, RecordShutdownOutcome::Completed);
+        assert!(should_proceed_user_exit(outcome));
+        s.complete_shutdown();
+    }
 }

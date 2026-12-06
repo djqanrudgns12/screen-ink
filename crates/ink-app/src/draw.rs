@@ -834,7 +834,7 @@ impl InkService {
             }
             ModeCommand::Switch(_) if drawing => {
                 self.end_draw(EndWhy::Switch);
-                if slot == "record" && self.recording_active() { return None; }
+                if slot == "record" && self.recording_busy() { return None; }
                 self.pass_after_zoom_hidden()
             }
             _ => None,

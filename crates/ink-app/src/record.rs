@@ -411,10 +411,6 @@ fn execute_rec_job(recorder: &SharedRecorder, factory: Option<&RecorderFactory>,
             if let Err(e) = rec.start(opts) {
                 return RecDone::StartFailed { gen, temp, error: e };
             }
-            if cancel.load(Ordering::Acquire) {
-                rec.abort();
-                return RecDone::StartCancelled { gen, temp };
-            }
             let actual_mic = if mic_on { rec.mic_active().unwrap_or(true) } else { false };
             let mic_access = if mic_on && !actual_mic && rec.mic_start_denied() {
                 Some(MicStatus::Denied)
@@ -601,6 +597,7 @@ pub struct RecordState {
     last_stats: RecStats,
     recovering_leftovers: bool,
     force_spawn_fail: bool,
+    wait_reset_before_retry: bool,
     pub(crate) scroll_worker: Option<crate::capture_extra::ScrollWorker>,
     pub(crate) phase: RecPhase,
     pub(crate) target: Option<RecTarget>,
@@ -660,6 +657,7 @@ impl Default for RecordState {
             last_stats: RecStats::default(),
             recovering_leftovers: false,
             force_spawn_fail: false,
+            wait_reset_before_retry: false,
             scroll_worker: None,
             phase: RecPhase::Idle,
             target: None,
@@ -803,6 +801,58 @@ impl RecordState {
         self.pending_jobs = 0;
     }
 
+    fn retry_on_fresh_worker(&mut self, job: RecJob) -> Result<(), Box<RecJob>> {
+        struct RetryWorkerGuard<'a> {
+            rec: &'a mut RecordState,
+            armed: bool,
+        }
+        impl RetryWorkerGuard<'_> {
+            fn disarm(mut self) {
+                self.armed = false;
+            }
+        }
+        impl Drop for RetryWorkerGuard<'_> {
+            fn drop(&mut self) {
+                if !self.armed {
+                    return;
+                }
+                let dead_worker = self.rec.worker.take();
+                if let Some(ref w) = dead_worker {
+                    while let Ok(_done) = w.done_rx.try_recv() {
+                        self.rec.pending_jobs = self.rec.pending_jobs.saturating_sub(1);
+                        self.rec.consumed_jobs = self.rec.consumed_jobs.saturating_add(1);
+                        let _ = self.rec.in_flight_jobs.pop_front();
+                    }
+                }
+                drop(dead_worker);
+                let reset_pending = self
+                    .rec
+                    .in_flight_jobs
+                    .drain(..)
+                    .any(|j| matches!(j, InFlightJob::ResetAdapter));
+                self.rec.sync_disconnected_worker();
+                if reset_pending {
+                    self.rec.replace_recorder_mutex(true);
+                }
+            }
+        }
+
+        let guard = RetryWorkerGuard { rec: self, armed: true };
+        if guard.rec.try_ensure_worker().is_none() || !guard.rec.enqueue_adapter_reset_if_needed() {
+            return Err(Box::new(job));
+        }
+        if guard.rec.wait_reset_before_retry && guard.rec.pending_jobs > 0 {
+            let waiter = RecordWaiter {
+                target_seq: guard.rec.submitted_jobs,
+                cond: guard.rec.done_cond.clone(),
+            };
+            let _ = waiter.wait_timeout(Duration::from_secs(3));
+        }
+        guard.rec.send_job_to_worker(job)?;
+        guard.disarm();
+        Ok(())
+    }
+
     fn stats_nonblocking(&self) -> RecStats {
         if self.phase != RecPhase::Recording {
             return self.last_stats;
@@ -829,6 +879,12 @@ impl InkService {
         if fail {
             self.rec.worker = None;
         }
+    }
+
+    /// 시험용: 워커 교체 재송신 직전 어댑터 초기화 완료까지 대기한다.
+    #[doc(hidden)]
+    pub fn wait_record_reset_before_retry(&mut self, wait: bool) {
+        self.rec.wait_reset_before_retry = wait;
     }
 
     /// 진행 중인 녹화 워커 작업이 있는지(시험 폴링용).
@@ -1185,6 +1241,16 @@ impl InkService {
             let app = self.rec.app.take();
             self.reset_recording_with(effects, true);
             match pending {
+                Some(StartCancelKind::Discard) => {
+                    self.enqueue_record_job_with(
+                        effects,
+                        RecJob::Abort {
+                            gen,
+                            temp: Some(active_temp),
+                            reason: AbortReason::UserDiscard,
+                        },
+                    );
+                }
                 Some(StartCancelKind::Stop(why)) => {
                     let folder = self.settings.str("output.folder").to_string();
                     let date_dir = self.current_date_dir();
@@ -1201,13 +1267,19 @@ impl InkService {
                         },
                     );
                 }
-                Some(StartCancelKind::Discard) | None => {
+                None => {
+                    let folder = self.settings.str("output.folder").to_string();
+                    let date_dir = self.current_date_dir();
+                    let stem_spec = self.prepare_recording_stem_spec(app, &folder, date_dir.as_deref());
                     self.enqueue_record_job_with(
                         effects,
-                        RecJob::Abort {
+                        RecJob::StopAndKeep {
                             gen,
                             temp: Some(active_temp),
-                            reason: AbortReason::UserDiscard,
+                            stem_spec,
+                            folder,
+                            date_dir,
+                            why: None,
                         },
                     );
                 }
@@ -1559,34 +1631,31 @@ impl InkService {
         self.apply_record_effects(effects);
     }
 
+    fn retry_enqueue_after_disconnect_with(
+        &mut self,
+        effects: &mut DeferredRecordEffects,
+        job: RecJob,
+    ) -> Result<(), RecJob> {
+        if !matches!(&job, RecJob::RecoverLeftovers { .. }) {
+            self.rec.recovering_leftovers = false;
+        }
+        self.recover_disconnected_worker_with(effects, Some(&job));
+        self.rec.retry_on_fresh_worker(job).map_err(|returned| *returned)
+    }
+
     fn enqueue_record_job_with(&mut self, effects: &mut DeferredRecordEffects, job: RecJob) {
-        let is_recover_leftovers = matches!(&job, RecJob::RecoverLeftovers { .. });
         let mut failed_job = None;
         if self.rec.try_ensure_worker().is_none() {
             failed_job = Some(job);
         } else if !self.rec.enqueue_adapter_reset_if_needed() {
             log::warn!("record worker channel closed before adapter reset; recovering and respawning worker");
-            if !is_recover_leftovers {
-                self.rec.recovering_leftovers = false;
-            }
-            self.recover_disconnected_worker_with(effects, Some(&job));
-            if self.rec.try_ensure_worker().is_none() || !self.rec.enqueue_adapter_reset_if_needed() {
-                failed_job = Some(job);
-            } else if let Err(returned2) = self.rec.send_job_to_worker(job) {
-                self.rec.worker = None;
-                failed_job = Some(*returned2);
+            if let Err(returned) = self.retry_enqueue_after_disconnect_with(effects, job) {
+                failed_job = Some(returned);
             }
         } else if let Err(returned) = self.rec.send_job_to_worker(job) {
             log::warn!("record worker channel closed on send; recovering and respawning worker");
-            if !is_recover_leftovers {
-                self.rec.recovering_leftovers = false;
-            }
-            self.recover_disconnected_worker_with(effects, Some(&returned));
-            if self.rec.try_ensure_worker().is_none() || !self.rec.enqueue_adapter_reset_if_needed() {
-                failed_job = Some(*returned);
-            } else if let Err(returned2) = self.rec.send_job_to_worker(*returned) {
-                self.rec.worker = None;
-                failed_job = Some(*returned2);
+            if let Err(returned2) = self.retry_enqueue_after_disconnect_with(effects, *returned) {
+                failed_job = Some(returned2);
             }
         }
         let Some(job) = failed_job else {
@@ -1944,8 +2013,54 @@ impl InkService {
             self.wake_ticker();
         }
         let mut effects = DeferredRecordEffects::default();
+        let phase_before = self.rec.phase;
         self.apply_rec_done_with(&mut effects, done);
+        if phase_before == RecPhase::Starting && self.rec.phase == RecPhase::Recording {
+            self.check_immediate_recording_failure_with(&mut effects);
+        }
         Some(effects)
+    }
+
+    fn check_immediate_recording_failure_with(&mut self, effects: &mut DeferredRecordEffects) {
+        let (failure, stats_now) = match self.rec.try_lock_recorder() {
+            Some(mut rec) => (rec.take_failure(), Some(rec.stats())),
+            None => (None, None),
+        };
+        if let Some(st) = stats_now {
+            self.rec.last_stats = st;
+        }
+        if let Some(f) = failure {
+            log::warn!("recording stopped immediately after start: {f}");
+            effects.islands.clear();
+            effects.record_frame = None;
+            self.handle_recording_failure_with(effects, &f);
+        }
+    }
+
+    fn handle_recording_failure_with(&mut self, effects: &mut DeferredRecordEffects, failure: &str) {
+        let has_recorded_data = self.rec.last_stats.frames > 0 || self.rec.last_stats.bytes > 0;
+        if failure.starts_with(REC_ENCODER_FAILED) && !has_recorded_data {
+            // 인코더가 첫 프레임 전에 서지 못함 — 저장할 것이 없다(임시 파일은 어댑터가 지움)
+            let temp = self.rec.temp.take();
+            self.rec.app = None;
+            if self.rec.async_mode {
+                let gen = self.rec.active_gen;
+                self.rec.phase = RecPhase::Finalizing;
+                self.reset_recording_with(effects, true);
+                self.enqueue_record_job_with(effects, RecJob::Abort { gen, temp, reason: AbortReason::EncoderFailed });
+                return;
+            }
+            self.rec.recorder.lock().unwrap_or_else(|e| e.into_inner()).abort();
+            if let Some(t) = temp {
+                self.rec.in_flight_temps.remove(&t);
+            }
+            self.reset_recording_with(effects, false);
+            self.track_error("record", "encoder_failed");
+            effects.islands.push(IslandEvent::new(IslandKind::Problem, self.t("island.record.startError")));
+            return;
+        }
+        let why = if failure.starts_with(REC_WINDOW_CLOSED) { StopReason::WindowClosed } else { StopReason::Stalled };
+        self.finish_recording_with(effects, Some(why));
     }
 
     fn apply_rec_done_with(&mut self, effects: &mut DeferredRecordEffects, done: RecDone) {
@@ -2143,29 +2258,7 @@ impl InkService {
                 effects.islands.clear();
                 effects.record_frame = None;
             }
-            let has_recorded_data = self.rec.last_stats.frames > 0 || self.rec.last_stats.bytes > 0;
-            if f.starts_with(REC_ENCODER_FAILED) && !has_recorded_data {
-                // 인코더가 첫 프레임 전에 서지 못함 — 저장할 것이 없다(임시 파일은 어댑터가 지움)
-                let temp = self.rec.temp.take();
-                self.rec.app = None;
-                if self.rec.async_mode {
-                    let gen = self.rec.active_gen;
-                    self.rec.phase = RecPhase::Finalizing;
-                    self.reset_recording_with(&mut effects, true);
-                    self.enqueue_record_job_with(&mut effects, RecJob::Abort { gen, temp, reason: AbortReason::EncoderFailed });
-                    return (!effects.is_empty()).then_some(effects);
-                }
-                self.rec.recorder.lock().unwrap_or_else(|e| e.into_inner()).abort();
-                if let Some(t) = temp {
-                    self.rec.in_flight_temps.remove(&t);
-                }
-                self.reset_recording_with(&mut effects, false);
-                self.track_error("record", "encoder_failed");
-                effects.islands.push(IslandEvent::new(IslandKind::Problem, self.t("island.record.startError")));
-                return (!effects.is_empty()).then_some(effects);
-            }
-            let why = if f.starts_with(REC_WINDOW_CLOSED) { StopReason::WindowClosed } else { StopReason::Stalled };
-            self.finish_recording_with(&mut effects, Some(why));
+            self.handle_recording_failure_with(&mut effects, &f);
             return (!effects.is_empty()).then_some(effects);
         }
         if let Some(update) = window_rect {

@@ -1258,6 +1258,7 @@ pub struct RecBook {
     pub keep_delay: std::time::Duration,
     pub audio_inputs_delay: std::time::Duration,
     pub start_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
+    pub start_gate_entered: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     pub stop_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     pub reset_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     /// 비정상 상태 경합 카운터: `!active`에서 `stop()` 호출 / `active`에서 `start()` 호출
@@ -1270,6 +1271,8 @@ pub struct RecBook {
     pub panic_on_start: bool,
     /// 다음 `stop`이 패닉을 일으킨다(워커 단절 복구 시험용).
     pub panic_on_stop: bool,
+    /// 다음 `reset_preserving_temp`가 패닉을 일으킨다(교체 워커 초기화 패닉 시험용).
+    pub panic_on_reset: bool,
     /// 다음 `start`가 이 오류로 실패
     pub fail_start: Option<String>,
     /// 다음 `stop`이 이 오류로 실패(임시 파일은 남김)
@@ -1311,6 +1314,7 @@ impl Default for RecBook {
             keep_delay: std::time::Duration::ZERO,
             audio_inputs_delay: std::time::Duration::ZERO,
             start_gate: None,
+            start_gate_entered: None,
             stop_gate: None,
             reset_gate: None,
             empty_handle_stops: 0,
@@ -1319,6 +1323,7 @@ impl Default for RecBook {
             panic_on_prepare: false,
             panic_on_start: false,
             panic_on_stop: false,
+            panic_on_reset: false,
             fail_start: None,
             fail_stop: None,
             failure: None,
@@ -1341,12 +1346,62 @@ impl Default for RecBook {
     }
 }
 
+const REC_GATE_WAIT_CAP: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// 시험 게이트가 패닉·단언 실패로 열리지 못한 채 스레드가 영구 대기하지 않도록 Drop에서 해제한다.
+pub struct RecGateGuard(pub Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+impl RecGateGuard {
+    pub fn release(&self) {
+        let (lock, cv) = &*self.0;
+        let mut ready = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *ready = true;
+        cv.notify_all();
+    }
+}
+
+impl Drop for RecGateGuard {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// 워커가 `FakeRecorder::start`의 게이트 지점에 도달할 때까지 최대 `timeout` 동안 기다린다.
+pub fn wait_rec_gate_entered(entered: &Arc<(Mutex<bool>, std::sync::Condvar)>, timeout: std::time::Duration) -> bool {
+    let (lock, cv) = &**entered;
+    let deadline = std::time::Instant::now() + timeout;
+    let mut ready = lock.lock().unwrap_or_else(|e| e.into_inner());
+    while !*ready {
+        let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
+            return false;
+        };
+        if rem.is_zero() {
+            return false;
+        }
+        let (next, res) = cv.wait_timeout(ready, rem).unwrap_or_else(|e| e.into_inner());
+        ready = next;
+        if res.timed_out() && !*ready {
+            return false;
+        }
+    }
+    true
+}
+
 fn wait_rec_gate(gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>, delay: std::time::Duration) {
     if let Some(g) = gate {
         let (lock, cv) = &*g;
-        let mut ready = lock.lock().unwrap();
+        let deadline = std::time::Instant::now() + REC_GATE_WAIT_CAP;
+        let mut ready = lock.lock().unwrap_or_else(|e| e.into_inner());
         while !*ready {
-            ready = cv.wait(ready).unwrap();
+            let rem = deadline
+                .checked_duration_since(std::time::Instant::now())
+                .filter(|d| !d.is_zero())
+                .unwrap_or_else(|| panic!("wait_rec_gate timed out after {REC_GATE_WAIT_CAP:?}"));
+            let (next, res) = cv.wait_timeout(ready, rem).unwrap_or_else(|e| e.into_inner());
+            ready = next;
+            if res.timed_out() && !*ready {
+                panic!("wait_rec_gate timed out after {REC_GATE_WAIT_CAP:?}");
+            }
         }
     }
     if !delay.is_zero() {
@@ -1372,14 +1427,19 @@ impl ink_app::Recorder for FakeRecorder {
     }
 
     fn start(&mut self, opts: ink_app::RecStartOpts) -> Result<(), String> {
-        let (gate, delay) = {
+        let (gate, entered, delay) = {
             let mut b = self.0.lock().unwrap();
             if b.active {
                 b.duplicate_starts += 1;
                 return Err("already recording".into());
             }
-            (b.start_gate.clone(), b.start_delay)
+            (b.start_gate.clone(), b.start_gate_entered.clone(), b.start_delay)
         };
+        if let Some(sig) = entered {
+            let (lock, cv) = &*sig;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            cv.notify_all();
+        }
         wait_rec_gate(gate, delay);
         let mut b = self.0.lock().unwrap();
         if b.panic_on_start {
@@ -1452,6 +1512,10 @@ impl ink_app::Recorder for FakeRecorder {
         let gate = self.0.lock().unwrap_or_else(|e| e.into_inner()).reset_gate.clone();
         wait_rec_gate(gate, std::time::Duration::ZERO);
         let mut b = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if b.panic_on_reset {
+            drop(b);
+            panic!("simulated recorder reset panic");
+        }
         b.active = false;
         b.failure = None;
         b.window_rect = None;
