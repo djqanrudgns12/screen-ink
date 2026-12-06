@@ -430,6 +430,10 @@ pub trait Clipboard: Send {
     fn set_text(&mut self, text: &str) -> Result<(), String>;
 }
 
+/// 저장 오류 문자열 접두: OS가 쓰기를 거부함(Windows 제어된 폴더 액세스·macOS 파일 접근 권한 등).
+/// 서비스는 이 접두로 전용 안내를 띄우고 다른 이름으로 저장 기억 폴더를 지운다.
+pub const SAVE_ERR_PERMISSION: &str = "permission-denied:";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedFile {
@@ -725,6 +729,11 @@ pub trait Notifier: Send + Sync {
     /// 백그라운드 스레드에서 이미지 인코딩·저장을 비동기로 실행할 수 있으면 `true`를 반환한다.
     fn spawn_image_save(&self, _ticket: crate::capture::ImageSaveTicket) -> bool {
         false
+    }
+    /// 다른 이름으로 저장 대화상자를 비동기로 연다. 결과는 `complete_image_save`(고름)·`save_as_dismissed`(취소)로
+    /// 돌려준다. 열 수 없는 환경이면 요청을 돌려주어 서비스가 결과를 미저장으로 남긴다.
+    fn request_save_as(&self, req: crate::capture::SaveAsRequest) -> Result<(), Box<crate::capture::SaveAsRequest>> {
+        Err(Box::new(req))
     }
 }
 

@@ -234,7 +234,7 @@ pub fn restore_all_transparent_windows<R: Runtime>(app: &AppHandle<R>) {
             || label == crate::CAPTURE_TOAST
             || label == crate::pin_toolbar::PIN_TOOLBAR
             || label == crate::zoom_hud::LABEL
-            || label == crate::rec_frame::REC_FRAME
+            || crate::rec_frame::is_rec_frame_label(&label)
             || crate::overlay::is_overlay_label(&label)
             || label.starts_with(crate::pins::PREFIX);
         if is_class_b {

@@ -591,6 +591,8 @@ pub enum CaptureToastKind {
     Copy,
     Save,
     Both,
+    /// 다른 이름으로 저장을 취소·실패해 아직 어디에도 내보내지 않은 결과(`저장`·`다른 이름으로…`)
+    Unsaved,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

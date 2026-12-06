@@ -704,6 +704,7 @@ pub struct InkService {
     /// 방금 롤백에서 '지금 키를 그대로 두었다' 안내를 띄움 — 이어지는 일반 저장 실패 안내로 덮지 않는다
     kept_conflict_island: bool,
     pub(crate) startup_nudge_emitted: bool,
+    pub(crate) last_saved_island_path: Option<String>,
 }
 
 /// 권한 단추 동작(M10) — 플러그인이 받아 요청 + 설정 칸 열기를 한다.
@@ -1122,6 +1123,7 @@ impl InkService {
             runtime_resync: false,
             kept_conflict_island: false,
             startup_nudge_emitted: false,
+            last_saved_island_path: None,
         };
         // 시작 때는 마이크를 묻지 않는다(다른 프로세스를 거치는 호출). 어댑터의 탐지 일꾼이 곧 채운다.
         let startup_env = crate::ports::EnvSnapshot::collect(&*svc.ports.probe, crate::ports::EnvRefresh::Full);
@@ -1139,6 +1141,16 @@ impl InkService {
 
     pub fn platform(&self) -> Platform {
         self.platform
+    }
+
+    pub fn last_saved_island_path(&self) -> Option<String> {
+        self.last_saved_island_path.clone()
+    }
+
+    pub(crate) fn record_saved_island_path(&mut self, path: &str) {
+        if !path.trim().is_empty() {
+            self.last_saved_island_path = Some(path.to_string());
+        }
     }
 
     pub fn set_telemetry(&mut self, sink: std::sync::Arc<dyn crate::ports::TelemetrySink>) {

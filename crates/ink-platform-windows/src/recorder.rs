@@ -522,11 +522,13 @@ impl Source {
         let size = item.Size().map_err(hr("Size"))?;
         let (crop, base_video) = match crop {
             Some(b) => {
-                let x = b.x.clamp(0, size.Width.max(0)) as u32 & !1;
-                let y = b.y.clamp(0, size.Height.max(0)) as u32 & !1;
-                let (w, h) = recording::even_size(b.w.max(0) as u32, b.h.max(0) as u32);
-                let w = w.min((size.Width.max(0) as u32).saturating_sub(x) & !1);
-                let h = h.min((size.Height.max(0) as u32).saturating_sub(y) & !1);
+                let Some((x, y, w, h)) = recording::monitor_crop_rect(
+                    PhysRect::new(b.x, b.y, b.w, b.h),
+                    size.Width.max(0) as u32,
+                    size.Height.max(0) as u32,
+                ) else {
+                    return Err("capture area too small".into());
+                };
                 (Some((x, y, w, h)), (w, h))
             }
             None => (None, recording::even_size(size.Width.max(0) as u32, size.Height.max(0) as u32)),
@@ -2011,6 +2013,22 @@ mod tests {
         assert!(c.fell_back, "빈 폴더 = 기본 폴더");
         assert!(root.join("default").join("shookshok_y.mp4").exists());
         assert!(free_bytes(&root.join("없는").join("폴더")).is_some_and(|b| b > 0), "있는 조상 폴더로");
+    }
+
+    #[test]
+    fn 영역_녹화_크롭은_홀수_원점을_유지한다() {
+        assert_eq!(
+            recording::monitor_crop_rect(PhysRect::new(11, 21, 301, 201), 1920, 1080),
+            Some((11, 21, 300, 200))
+        );
+        assert_eq!(
+            recording::monitor_crop_rect(PhysRect::new(1, 1, 1919, 1079), 1920, 1080),
+            Some((1, 1, 1918, 1078))
+        );
+        assert_eq!(
+            recording::monitor_crop_rect(PhysRect::new(1905, 1065, 16, 16), 1920, 1080),
+            None
+        );
     }
 
     #[test]

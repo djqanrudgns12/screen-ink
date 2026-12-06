@@ -177,6 +177,7 @@ enum RecDone {
         reason: AbortReason,
     },
     Recovered {
+        last_saved_path: Option<String>,
         keep: bool,
         done: usize,
         failed: usize,
@@ -488,6 +489,7 @@ fn execute_rec_job(recorder: &SharedRecorder, factory: Option<&RecorderFactory>,
         } => {
             let mut done = 0usize;
             let mut failed = 0usize;
+            let mut last_saved_path = None;
             let mut max_n = 0u32;
             let day = items
                 .first()
@@ -506,12 +508,21 @@ fn execute_rec_job(recorder: &SharedRecorder, factory: Option<&RecorderFactory>,
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .keep_file_in(&path, &folder, date_dir.as_deref(), &stem)
-                        .map(|_| ())
+                        .map(Some)
                 } else {
-                    recorder.lock().unwrap_or_else(|e| e.into_inner()).delete_file(&path)
+                    recorder
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .delete_file(&path)
+                        .map(|()| None)
                 };
                 match r {
-                    Ok(()) => done += 1,
+                    Ok(saved) => {
+                        done += 1;
+                        if let Some(file) = saved {
+                            last_saved_path = Some(file.path);
+                        }
+                    }
                     Err(e) => {
                         failed += 1;
                         log::warn!("leftover recording {}: {e}", if keep { "keep" } else { "delete" });
@@ -519,6 +530,7 @@ fn execute_rec_job(recorder: &SharedRecorder, factory: Option<&RecorderFactory>,
                 }
             }
             RecDone::Recovered {
+                last_saved_path,
                 keep,
                 done,
                 failed,
@@ -1059,7 +1071,7 @@ impl InkService {
     pub(crate) fn record_effect(&mut self, effect: &Effect, before: (&'static str, Option<PhysRect>), window: Option<(u64, PhysRect)>) -> bool {
         let rect = match effect {
             Effect::Copy(r) => *r,
-            Effect::Save { rect, .. } => *rect,
+            Effect::Save { rect, .. } | Effect::SaveAs(rect) => *rect,
             Effect::Redraw => match self.cap.selector.as_ref() {
                 Some(s) if s.view().phase == Phase::Confirmed => match s.rect() {
                     Some(r) => r,
@@ -1578,13 +1590,14 @@ impl InkService {
         match kr {
             Ok(f) => {
                 log::info!("recording saved: {} ms, {} bytes, {} frames", stats.elapsed_ms, stats.bytes, stats.frames);
+                self.record_saved_island_path(&f.path);
                 self.track(
                     crate::ports::TelemetryEvent::activity("record_finished", Some("record"))
                         .prop("duration_bucket", crate::duration_bucket_secs(stats.elapsed_ms / 1000))
                         .prop("stop_reason", why.map_or("user", StopReason::telemetry_reason)),
                 );
                 let title = self.t(if f.fell_back { "island.record.savedPictures" } else { "island.record.saved" });
-                let mut ev = IslandEvent::new(IslandKind::Result, title).variant("result").button(&self.t("island.action.openFolder"), "folder.open", None);
+                let mut ev = IslandEvent::new(IslandKind::Result, title).variant("result").button(&self.t("island.action.openFolder"), "folder.openSaved", None);
                 ev.value = Some(format!("{} · {}", recording::clock_label(stats.elapsed_ms), recording::size_label(stats.bytes)));
                 ev.detail = Some(with_why(f.name));
                 push_stop(self, effects, ev);
@@ -2220,6 +2233,7 @@ impl InkService {
                 }
             }
             RecDone::Recovered {
+                last_saved_path,
                 keep,
                 done,
                 failed,
@@ -2230,7 +2244,13 @@ impl InkService {
                 if max_n > 0 && self.cap.save_day == day {
                     self.cap.save_seq = self.cap.save_seq.max(max_n);
                 }
-                self.commit_recover_leftovers_with(effects, keep, done, failed);
+                self.commit_recover_leftovers_with(
+                    effects,
+                    keep,
+                    done,
+                    failed,
+                    last_saved_path.as_deref(),
+                );
             }
         }
     }
@@ -2390,6 +2410,7 @@ impl InkService {
         }
 
         let (mut done, mut failed) = (0usize, 0usize);
+        let mut last_saved_path: Option<String> = None;
         for l in &list {
             let path = PathBuf::from(&l.path);
             let r = if keep {
@@ -2399,32 +2420,50 @@ impl InkService {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .keep_file_in(&path, &folder, date_dir.as_deref(), &stem)
-                    .map(|_| ())
+                    .map(Some)
             } else {
                 self.rec
                     .recorder
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .delete_file(&path)
+                    .map(|()| None)
             };
             match r {
-                Ok(()) => done += 1,
+                Ok(saved) => {
+                    done += 1;
+                    if let Some(f) = saved {
+                        last_saved_path = Some(f.path);
+                    }
+                }
                 Err(e) => {
                     failed += 1;
                     log::warn!("leftover recording {}: {e}", if keep { "keep" } else { "delete" });
                 }
             }
         }
-        self.commit_recover_leftovers(keep, done, failed);
-    }
-
-    fn commit_recover_leftovers(&mut self, keep: bool, done: usize, failed: usize) {
         let mut effects = DeferredRecordEffects::default();
-        self.commit_recover_leftovers_with(&mut effects, keep, done, failed);
+        self.commit_recover_leftovers_with(
+            &mut effects,
+            keep,
+            done,
+            failed,
+            last_saved_path.as_deref(),
+        );
         self.apply_record_effects(effects);
     }
 
-    fn commit_recover_leftovers_with(&mut self, effects: &mut DeferredRecordEffects, keep: bool, done: usize, failed: usize) {
+    fn commit_recover_leftovers_with(
+        &mut self,
+        effects: &mut DeferredRecordEffects,
+        keep: bool,
+        done: usize,
+        failed: usize,
+        last_saved_path: Option<&str>,
+    ) {
+        if let Some(path) = last_saved_path {
+            self.record_saved_island_path(path);
+        }
         if done > 0 {
             self.track(
                 crate::ports::TelemetryEvent::activity("record_recovered", Some("record"))
@@ -2435,7 +2474,7 @@ impl InkService {
             (_, f) if f > 0 && done == 0 => IslandEvent::new(IslandKind::Problem, self.t(if keep { "island.record.moveError" } else { "island.record.deleteError" })),
             (true, f) => {
                 let text = self.tp("island.record.recovered", done as u64);
-                let mut ev = IslandEvent::new(IslandKind::Result, text).variant("result").button(&self.t("island.action.openFolder"), "folder.open", None);
+                let mut ev = IslandEvent::new(IslandKind::Result, text).variant("result").button(&self.t("island.action.openFolder"), "folder.openSaved", None);
                 if f > 0 {
                     ev.detail = Some(self.tp("island.record.movePartialFailed", f as u64));
                 }

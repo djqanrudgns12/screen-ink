@@ -29,7 +29,7 @@ fn 첫_실행은_전역_15개를_등록하고_seen_전에는_디스크에_쓰지
     assert_eq!(file["sections"]["settings"]["data"]["values"]["onboarding.state"], "pending");
     assert_eq!(file["sections"]["settings"]["data"]["values"]["onboarding.attempts"], 1);
     let st = s.state();
-    assert_eq!(st.shortcuts.len(), 73);
+    assert_eq!(st.shortcuts.len(), 74);
     assert_eq!(st.conflicts.count, 0);
 }
 
@@ -436,13 +436,13 @@ fn 모두_처음으로는_기본값과_등록을_되살린다() {
 }
 
 #[test]
-fn 맥은_72칸이고_창_항상_위가_없다() {
+fn 맥은_73칸이고_창_항상_위가_없다() {
     let w = FakeWorld::new();
     let mut s = InkService::new(w.ports(), Platform::Mac, "0.1.0-test");
     s.start();
     let st = s.state();
     assert_eq!(st.platform, "macos");
-    assert_eq!(st.shortcuts.len(), 72);
+    assert_eq!(st.shortcuts.len(), 73);
     assert!(st.shortcuts.iter().all(|r| r.id != "topmost"));
     assert_eq!(w.registered_count(), 14);
 }
@@ -1594,7 +1594,7 @@ fn 판서_저장_예약과_다른위치_제안은_잠금_안에서_file_exists�
 
     // 1) [다른 위치…] 저장 티켓 예약
     let res = measure_lock(&svc, &mut max_hold, "begin_save_last_as", |s| s.begin_save_last_as(None, None));
-    let (mut save_as_ticket, _, _) = res.expect("Save As 티켓이 발급되어야 한다");
+    let mut save_as_ticket = res.expect("Save As 티켓이 발급되어야 한다").ticket;
     assert_eq!(
         w.desk.0.lock().unwrap().exists_checks,
         0,

@@ -409,7 +409,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   const runPlain = async (self, action) => {
     annot.bypass = true;
     try {
-      await self.captureInput({ type: 'command', name: action });
+      await self.captureInput(action === 'saveAs' ? { type: 'saveAs' } : { type: 'command', name: action });
     } finally {
       annot.bypass = false;
     }
@@ -1338,8 +1338,8 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       const isPinShortcut = s.phase === 'confirmed' && mode.kind === 'region' && matchCombo(input, combos['c-pin']);
       // 캡처 주석(4.9): 주석이 있으면 결과 전에 주석 층을 부탁한다(진짜는 Rust commit → screen-ink://capture-commit)
       const commitAction =
-        (input.type === 'command' && ['copy', 'save', 'quickSave', 'pin'].includes(input.name)) || isPinShortcut
-          ? (isPinShortcut ? 'pin' : input.name)
+        (input.type === 'command' && ['copy', 'save', 'quickSave', 'pin'].includes(input.name)) || isPinShortcut || input.type === 'saveAs'
+          ? (isPinShortcut ? 'pin' : input.type === 'saveAs' ? 'saveAs' : input.name)
           : (input.type === 'key' && input.key === 'Enter') || input.type === 'dblclick'
             ? 'copy'
             : null;
@@ -1481,7 +1481,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         changed();
         return;
       }
-      if ((input.type === 'command' && (input.name === 'save' || input.name === 'quickSave')) || input.type === 'saveWith') {
+      if ((input.type === 'command' && (input.name === 'save' || input.name === 'quickSave')) || input.type === 'saveWith' || input.type === 'saveAs') {
         const r = s.rect ?? chainAt(s.p)[s.level].r;
         const finishedSession = mode.session;
         const source = mode.kind === 'window' ? 'windowPick' : 'region';
@@ -1494,6 +1494,15 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         endCaptureQuiet();
         emit({ type: 'afterimage', afterimage: { session: finishedSession, rect: r, durationMs: 400 } });
         lastRange = r;
+        // 다른 이름으로 저장: 진짜는 OS 대화상자. 가짜는 기억 폴더(없으면 바탕화면 모음)를 골랐다고 보고 기억을 갱신한다.
+        let targetFolderOverride = null;
+        if (input.type === 'saveAs') {
+          const picked = settings['capture.saveAsFolder'] || (isMac ? '~/Desktop/모음' : 'D:\\모음');
+          settings['capture.saveAsFolder'] = picked;
+          settings['capture.saveAsBase'] = settings['output.folder'];
+          targetFolderOverride = picked;
+          changed();
+        }
         emitCaptureToast({
           kind: 'save',
           source,
@@ -1501,6 +1510,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           format: fmt,
           quality: qual,
           scaleMode: scale,
+          targetFolderOverride,
         });
         return;
       }
@@ -1954,7 +1964,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       }
       saveSeq += 1;
       const name = `수업_20260304_${saveSeq}.png`;
-      island({ kind: 'result', variant: 'result', text: '저장했어요', detail: name, button: { label: '폴더 열기', action: 'folder.open' } });
+      island({ kind: 'result', variant: 'result', text: '저장했어요', detail: name, button: { label: '폴더 열기', action: 'folder.openSaved' } });
       return { ok: true, name };
     },
     async drawIsland(patch) {
@@ -1997,7 +2007,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         }
         return;
       }
-      if (action === 'captureToast.pause' || action === 'captureToast.resume' || action === 'capture.openLastSaved' || action === 'folder.openQuick' || action === 'pdf.open' || action === 'logs.open') return;
+      if (action === 'captureToast.pause' || action === 'captureToast.resume' || action === 'capture.openLastSaved' || action === 'folder.openSaved' || action === 'folder.openQuick' || action === 'pdf.open' || action === 'logs.open') return;
       if (action === 'capture.reopen') {
         const entry = recent.find((e) => e.id === id && Date.now() - e.at < recentTtl);
         if (entry) {

@@ -12,7 +12,8 @@ const SAMPLE_WIN = [
   { id: 'topmost', scope: 'global', group: 'tools', label: '창을 맨 위에', combo: 'Alt+Shift+D' },
   { id: 'pause', scope: 'global', group: 'quick', label: '단축키 켜기·끄기', combo: 'Alt+`' },
   { id: 'c-save', scope: 'capture', group: 'capture-mode', label: '저장', combo: 'Ctrl+S' },
-  { id: 'c-quick', scope: 'capture', group: 'capture-mode', label: '빠른 저장', combo: 'Ctrl+Shift+S' },
+  { id: 'c-saveAs', scope: 'capture', group: 'capture-mode', label: '다른 이름으로 저장', combo: 'Ctrl+Shift+S' },
+  { id: 'c-quick', scope: 'capture', group: 'capture-mode', label: '빠른 저장 폴더에 저장', combo: 'Ctrl+Alt+S' },
   { id: 'd-pen', scope: 'draw', group: 'draw-mode', label: '펜', combo: 'P' },
   { id: 'd-marker', scope: 'draw', group: 'draw-mode', label: '형광펜', combo: '' },
   { id: 'd-text', scope: 'draw', group: 'draw-mode', label: '글자', combo: 'T' },
@@ -75,17 +76,18 @@ test('macOS 기호와 다중 키 묶음 사이 "또는" 구분자를 적용한�
   assert.equal(cols[2].rows.some((r) => r.label === '커서 가운데로'), false);
 });
 
-test('Windows 캡처 한 장에서 저장 · 빠른 저장을 keyGroups + "또는"으로 구분한다(R2-FIX-7)', () => {
+test('Windows 캡처 한 장에서 저장 · 빠른 저장 폴더를 keyGroups + "또는"으로 구분하고 다른 이름으로 저장은 따로 둔다(R2-FIX-7)', () => {
   const cols = buildCheatSheetColumns(SAMPLE_WIN, { platform: 'windows', mode: 'capture', lang: 'ko' });
-  const saveRow = cols[1].rows.find((r) => r.label === '저장 · 빠른 저장');
+  const saveRow = cols[1].rows.find((r) => r.label === '저장 · 빠른 저장 폴더');
   assert.deepEqual(saveRow, {
-    label: '저장 · 빠른 저장',
+    label: '저장 · 빠른 저장 폴더',
     keyGroups: [
       ['Ctrl', 'S'],
-      ['Ctrl', 'Shift', 'S'],
+      ['Ctrl', 'Alt', 'S'],
     ],
     separator: '또는',
   });
+  assert.deepEqual(cols[1].rows.find((r) => r.label === '다른 이름으로 저장'), { label: '다른 이름으로 저장', keys: ['Ctrl', 'Shift', 'S'] });
 });
 
 test('영어 판 한 장은 영어 문구와 or 구분자를 쓰고 한글을 포함하지 않는다', () => {
@@ -93,7 +95,7 @@ test('영어 판 한 장은 영어 문구와 or 구분자를 쓰고 한글을 �
   assert.equal(cols[0].title, 'Anytime');
   assert.equal(cols[1].title, 'After capture — now');
   assert.equal(cols[2].title, 'Fine-tune area');
-  const saveRow = cols[1].rows.find((r) => r.label === 'Save · Quick save');
+  const saveRow = cols[1].rows.find((r) => r.label === 'Save · Quick-save folder');
   assert.equal(saveRow?.separator, 'or');
   const allText = JSON.stringify(cols);
   assert.equal(/[가-힣]/.test(allText), false, `영어 한 장에 한글 남음: ${allText}`);

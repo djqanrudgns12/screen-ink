@@ -225,7 +225,7 @@ fn sim6_sim9_sim10_비동기_레이스_save_as스냅숏_닫힌토스트미부활
     w.probe.0.lock().unwrap().foreground = Some(1);
     s.on_hotkey("active"); // 캡처 A' (bgra = 11,22,33)
     let toast_a_id = w.notifier.0.lock().unwrap().capture_toasts.last().cloned().flatten().unwrap().id;
-    let (ticket_a, _, suggested_a) = s
+    let ink_app::capture::SaveAsRequest { ticket: ticket_a, file_name: suggested_a, .. } = s
         .begin_save_last_as(
             Some(toast_a_id),
             Some(SaveImageOverride {
@@ -411,7 +411,7 @@ fn 초대형_창의_저장_제안과_예약은_png를_쓴다() {
     s.update_setting("output.format", &json!("webp"));
     s.on_hotkey("active");
     assert!(s.last_save_suggestion().unwrap().1.ends_with(".png"));
-    assert_eq!(s.begin_save_last_as(None, None).unwrap().0.opts.format, ImageFormat::Png);
+    assert_eq!(s.begin_save_last_as(None, None).unwrap().ticket.opts.format, ImageFormat::Png);
 }
 
 /// 영역 캡처 → 복사 → 프리뷰 카드 [파일로 저장].

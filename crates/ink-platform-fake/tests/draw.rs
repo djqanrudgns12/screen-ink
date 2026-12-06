@@ -372,10 +372,25 @@ fn 내보내기_분리경로는_검증_순서_결과바이트를_보장한다() 
     let late_save = s.complete_draw_export_save(
         &t_save,
         (p_save.thumb_w, p_save.thumb_h, p_save.thumb_bgra),
-        Ok(SavedFile { name: "late.png".into(), path: "late.png".into(), fell_back: false, bytes: 0 }),
+        Ok(SavedFile {
+            name: "late.png".into(),
+            path: "/Pictures/Recovered/late.png".into(),
+            fell_back: true,
+            bytes: 0,
+        }),
     );
     assert!(late_save.ok, "닫힌 뒤 끝난 저장도 결과를 알린다");
     assert_eq!(w.last_island().unwrap().kind, IslandKind::Result);
+    let saved = w.last_island().unwrap();
+    assert_eq!(saved.text, "사진 폴더에 저장했어요");
+    assert_eq!(
+        saved.button.as_ref().map(|b| b.action.as_str()),
+        Some("folder.openSaved")
+    );
+    assert_eq!(
+        s.last_saved_island_path().as_deref(),
+        Some("/Pictures/Recovered/late.png")
+    );
     let late_copy = s.finish_draw_export(&t_late_copy, p_late_copy);
     assert!(late_copy.ok, "닫힌 뒤 끝난 복사도 클립보드에 남는다");
     assert_eq!(w.desk.0.lock().unwrap().image_bgra.len(), 4);

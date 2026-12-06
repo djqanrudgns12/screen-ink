@@ -101,6 +101,17 @@ pub fn even_size(w: u32, h: u32) -> (u32, u32) {
     ((w & !1).max(MIN_SIDE as u32), (h & !1).max(MIN_SIDE as u32))
 }
 
+/// 모니터 텍스처(BGRA)에서 영역 녹화 크롭 사각형 `(x, y, w, h)`을 구한다.
+/// 홀수 원점 `(x, y)`은 1px 어긋남을 막기 위해 보존하고, H.264 4:2:0 영상 크기 `(w, h)`만 짝수로 맞춘다.
+pub fn monitor_crop_rect(rect_in_monitor: PhysRect, monitor_w: u32, monitor_h: u32) -> Option<(u32, u32, u32, u32)> {
+    let x = rect_in_monitor.x.clamp(0, monitor_w as i32) as u32;
+    let y = rect_in_monitor.y.clamp(0, monitor_h as i32) as u32;
+    let (ew, eh) = even_size(rect_in_monitor.w.max(0) as u32, rect_in_monitor.h.max(0) as u32);
+    let w = ew.min(monitor_w.saturating_sub(x) & !1);
+    let h = eh.min(monitor_h.saturating_sub(y) & !1);
+    (w >= MIN_SIDE as u32 && h >= MIN_SIDE as u32).then_some((x, y, w, h))
+}
+
 /// `record.maxResolution`에 맞게 종횡비 유지 + 세로 회전 + 짝수 정렬 다운스케일 크기를 산출한다(`B-12`).
 /// 확대는 하지 않으며, 정렬 후 어느 한 변이라도 16px 미만이면 비율 왜곡 방지를 위해 오류를 반환한다.
 pub fn fit_max_resolution(w: u32, h: u32, max_res: crate::output::RecordMaxResolution) -> Result<(u32, u32), &'static str> {
@@ -409,5 +420,38 @@ mod tests {
         // 극소·극단 비율 < 16px는 왜곡 없이 오류 반환
         assert!(fit_max_resolution(12, 12, R::P1080).is_err());
         assert!(fit_max_resolution(3840, 20, R::P720).is_err());
+    }
+
+    #[test]
+    fn 영역_녹화_크롭은_홀수_원점을_보존하고_크기만_짝수로_맞춘다() {
+        assert_eq!(
+            monitor_crop_rect(PhysRect::new(11, 21, 300, 200), 1920, 1080),
+            Some((11, 21, 300, 200))
+        );
+        assert_eq!(
+            monitor_crop_rect(PhysRect::new(11, 21, 301, 201), 1920, 1080),
+            Some((11, 21, 300, 200))
+        );
+        assert_eq!(
+            monitor_crop_rect(PhysRect::new(1, 1, 1919, 1079), 1920, 1080),
+            Some((1, 1, 1918, 1078))
+        );
+        assert_eq!(
+            monitor_crop_rect(PhysRect::new(1904, 1064, 16, 16), 1920, 1080),
+            Some((1904, 1064, 16, 16))
+        );
+        assert_eq!(
+            monitor_crop_rect(PhysRect::new(1905, 1065, 16, 16), 1920, 1080),
+            None
+        );
+        assert_eq!(
+            monitor_crop_rect(PhysRect::new(-5, -3, 100, 100), 1920, 1080),
+            Some((0, 0, 100, 100))
+        );
+        assert_eq!(
+            monitor_crop_rect(PhysRect::new(1910, 1070, 12, 12), 1920, 1080),
+            None
+        );
+        assert_eq!(monitor_crop_rect(PhysRect::new(0, 0, 100, 100), 0, 0), None);
     }
 }

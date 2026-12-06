@@ -534,6 +534,9 @@ pub struct Inbox {
     /// 비동기 이미지 저장 지연 시험 모드(`true`면 `deferred_image_saves`에 티켓만 적재)
     pub defer_image_saves: bool,
     pub deferred_image_saves: Vec<ink_app::ImageSaveTicket>,
+    /// 다른 이름으로 저장 대화상자 요청(`true`면 대화상자를 열 수 있는 환경으로 보고 적재)
+    pub save_as_dialog: bool,
+    pub save_as_requests: Vec<ink_app::capture::SaveAsRequest>,
 }
 
 #[derive(Clone, Default)]
@@ -597,6 +600,15 @@ impl Notifier for RecordingNotifier {
             return true;
         }
         false
+    }
+
+    fn request_save_as(&self, req: ink_app::capture::SaveAsRequest) -> Result<(), Box<ink_app::capture::SaveAsRequest>> {
+        let mut g = self.0.lock().unwrap();
+        if !g.save_as_dialog {
+            return Err(Box::new(req));
+        }
+        g.save_as_requests.push(req);
+        Ok(())
     }
 }
 
@@ -1301,6 +1313,8 @@ pub struct RecBook {
     pub leftovers: Vec<ink_domain::recording::Leftover>,
     /// 이 임시 경로는 `keep_file` 호출 시 실패를 돌려준다(부분 복구 실패 시험용).
     pub fail_keep_paths: std::collections::HashSet<String>,
+    /// 지정 폴더 쓰기 실패 시 대체 저장되는 실제 폴더(비어 있지 않으면 대체 저장 시뮬레이션).
+    pub fallback_dir: Option<String>,
 }
 
 impl Default for RecBook {
@@ -1346,6 +1360,7 @@ impl Default for RecBook {
             deleted: Vec::new(),
             leftovers: Vec::new(),
             fail_keep_paths: std::collections::HashSet::new(),
+            fallback_dir: None,
         }
     }
 }
@@ -1594,8 +1609,18 @@ impl ink_app::Recorder for FakeRecorder {
         if b.temp_files.remove(&t).is_none() && !b.leftovers.iter().any(|l| l.path == t) {
             return Err("no such temp file".into());
         }
-        b.kept.push((t, folder.into(), stem.into()));
-        Ok(ink_app::SavedFile { name: format!("{stem}.mp4"), path: format!("{folder}/{stem}.mp4"), fell_back: folder.is_empty(), bytes: 0 })
+        let (actual_folder, fell_back) = if let Some(fb) = b.fallback_dir.clone() {
+            (fb, true)
+        } else {
+            (folder.to_string(), folder.is_empty())
+        };
+        b.kept.push((t, actual_folder.clone(), stem.into()));
+        Ok(ink_app::SavedFile {
+            name: format!("{stem}.mp4"),
+            path: format!("{}/{stem}.mp4", actual_folder.trim_end_matches(['/', '\\'])),
+            fell_back,
+            bytes: 0,
+        })
     }
 
     fn keep_file_in(&mut self, temp: &std::path::Path, folder: &str, date_dir: Option<&str>, stem: &str) -> Result<ink_app::SavedFile, String> {

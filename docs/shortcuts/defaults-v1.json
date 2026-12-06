@@ -129,10 +129,15 @@
       "win": "Ctrl+S",
       "mac": "Cmd+S"
     },
-    "c-quick": {
+    "c-saveAs": {
       "scope": "capture",
       "win": "Ctrl+Shift+S",
       "mac": "Shift+Cmd+S"
+    },
+    "c-quick": {
+      "scope": "capture",
+      "win": "Ctrl+Alt+S",
+      "mac": "Option+Cmd+S"
     },
     "c-cancel": {
       "scope": "capture",

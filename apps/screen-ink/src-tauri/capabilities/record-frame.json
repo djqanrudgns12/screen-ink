@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "record-frame",
+  "description": "녹화 범위 창의 프레임·상태 이벤트 구독과 화면 오류 기록",
+  "windows": [
+    "ink-rec-frame",
+    "ink-rec-frame-*"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "screen-ink:allow-get-state",
+    "screen-ink:allow-ui-log"
+  ]
+}

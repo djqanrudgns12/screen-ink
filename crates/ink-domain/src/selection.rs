@@ -209,6 +209,8 @@ pub enum Effect {
     Redraw,
     Copy(PhysRect),
     Save { rect: PhysRect, quick: bool },
+    /// 다른 이름으로 저장(저장 대화상자) — Ctrl+Shift+S · ⇧⌘S
+    SaveAs(PhysRect),
     /// 그 범위를 화면에 고정(캡처 핀)
     Pin(PhysRect),
     Cancel,
@@ -1171,6 +1173,9 @@ impl Selector {
         if on(&self.keys.copy) || plain_c {
             return self.rect().map_or(Effect::None, Effect::Copy);
         }
+        if on(&self.keys.save_as) {
+            return self.rect().map_or(Effect::None, Effect::SaveAs);
+        }
         if on(&self.keys.quick) {
             return self.rect().map_or(Effect::None, |rect| Effect::Save { rect, quick: true });
         }
@@ -1489,7 +1494,9 @@ mod tests {
         assert_eq!(s.rect(), Some(PhysRect::new(0, 0, 3840, 1080)), "한 번 더 = 전체");
         s.handle(key("Backquote"), &mut c);
         assert!(s.view().cursor_included);
-        assert_eq!(s.handle(Input::Key(Key { code: "KeyS".into(), key: "s".into(), ctrl: true, shift: true, ..Default::default() }), &mut c), Effect::Save { rect: PhysRect::new(0, 0, 3840, 1080), quick: true });
+        assert_eq!(s.handle(Input::Key(Key { code: "KeyS".into(), key: "s".into(), ctrl: true, shift: true, ..Default::default() }), &mut c), Effect::SaveAs(PhysRect::new(0, 0, 3840, 1080)), "Ctrl+Shift+S = 다른 이름으로 저장");
+        assert_eq!(s.handle(Input::Key(Key { code: "KeyS".into(), key: "s".into(), ctrl: true, alt: true, ..Default::default() }), &mut c), Effect::Save { rect: PhysRect::new(0, 0, 3840, 1080), quick: true }, "Ctrl+Alt+S = 빠른 저장 폴더에 저장");
+        assert_eq!(s.handle(Input::Key(Key { code: "KeyS".into(), key: "s".into(), ctrl: true, ..Default::default() }), &mut c), Effect::Save { rect: PhysRect::new(0, 0, 3840, 1080), quick: false }, "Ctrl+S = 지정 폴더에 저장");
         assert_eq!(s.handle(key("Escape"), &mut c), Effect::Cancel);
     }
 
