@@ -99,6 +99,30 @@ test('시각 없는 표본은 붙는 순간 받은 자리 그대로 놓이고, �
   expect(frames.size, '외삽할 것이 없으면 rAF를 멈춘다').toBe(0);
 });
 
+test('모니터 DPI와 다른 HUD 배율에서도 정지 커서의 물리 핫스팟을 유지한다', () => {
+  const origDpr = window.devicePixelRatio;
+  const matchMedia = vi.spyOn(window, 'matchMedia');
+  const { client, emit } = mockClient();
+  const { container } = render(ZoomHud, { props: { client } });
+  try {
+    // 150% 모니터에서 원점 기준 물리 (1200, 600)에 멈춘 커서. 이후 새 표본은 없다.
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1 });
+    emit({ type: 'zoom', zoom: { ...base, monitorScale: 1.5, cursorCss: { x: 800, y: 400 } } });
+    const cursor = /** @type {HTMLElement} */ (container.querySelector('.ink-zoom-cursor'));
+    for (const dpr of [1, 1.25, 1.5, 1.75, 2]) {
+      Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: dpr });
+      const query = matchMedia.mock.results.at(-1)?.value;
+      query.dispatchEvent(new Event('change'));
+      runFrame(1000);
+      const p = translate(cursor);
+      expect(p.x * dpr).toBeCloseTo(1200, 8);
+      expect(p.y * dpr).toBeCloseTo(600, 8);
+    }
+  } finally {
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: origDpr });
+  }
+});
+
 test('시각이 붙은 움직임은 표본 나이 + 1프레임만큼 앞으로 외삽해 그린다(지연 보상)', () => {
   const now = vi.spyOn(performance, 'now');
   const wall = vi.spyOn(Date, 'now');

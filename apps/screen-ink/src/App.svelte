@@ -1,6 +1,6 @@
 <script>
   import { onMount, untrack } from 'svelte';
-  import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
+  import { getCurrentWindow, PhysicalSize } from '@tauri-apps/api/window';
   import { listenOnCurrentWindow as listen } from '@screen-ink/client/tauri';
   import { applyTextScale, applyTheme, watchSystemTheme } from '@screen-ink/ui/models/theme.js';
   import { fireAndLog, logUiError } from '@screen-ink/ui/models/safeCall.js';
@@ -380,9 +380,7 @@
     if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
     let alive = true;
     const win = getCurrentWindow();
-    let lastW = 0;
-    let lastH = 0;
-    let lastDpr = 0;
+    let lastRequest = null;
     let inflight = false;
     let pending = false;
 
@@ -392,43 +390,45 @@
         pending = true;
         return;
       }
-      const card = /** @type {HTMLElement | null} */ (shell.firstElementChild);
-      if (!card) return;
-      const body = /** @type {HTMLElement | null} */ (card.querySelector('.ink-popover-body'));
-      const dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
-      const wasCapped = shell.dataset.capped === 'true';
-      if (!computePopoverFitFn) {
-        try {
-          computePopoverFitFn = (await import('@screen-ink/ui/models/popoverFit.js')).computePopoverFit;
-        } catch (err) {
-          // 조각 로딩 실패는 진단 로그만 남기고, 다음 맞춤(포커스·배율 변경)에서 다시 불러온다
-          logUiError(client, 'app.popoverFit.load', err);
-          return;
-        }
-      }
-      if (!alive || !shell) return;
-      const next = computePopoverFitFn({
-        cardWidth: card.offsetWidth,
-        cardHeight: card.offsetHeight,
-        bodyScrollHeight: body?.scrollHeight ?? 0,
-        bodyClientHeight: body?.clientHeight ?? 0,
-        availWidth: typeof window !== 'undefined' ? (window.screen?.availWidth ?? 0) : 0,
-        availHeight: typeof window !== 'undefined' ? (window.screen?.availHeight ?? 0) : 0,
-        wasCapped,
-      });
-      if (!next) return;
-      shell.dataset.capped = next.capped ? 'true' : 'false';
-      if (next.width === lastW && next.height === lastH && dpr === lastDpr) return;
       inflight = true;
       try {
-        await win.setSize(new LogicalSize(next.width, next.height));
-        if (alive) {
-          lastW = next.width;
-          lastH = next.height;
-          lastDpr = dpr;
+        if (!computePopoverFitFn) {
+          try {
+            computePopoverFitFn = (await import('@screen-ink/ui/models/popoverFit.js')).computePopoverFit;
+          } catch (err) {
+            logUiError(client, 'app.popoverFit.load', err);
+            return;
+          }
         }
+        if (!alive || !shell) return;
+        const card = /** @type {HTMLElement | null} */ (shell.firstElementChild);
+        if (!card) return;
+        const body = /** @type {HTMLElement | null} */ (card.querySelector('.ink-popover-body'));
+        const dpr = window.devicePixelRatio || 1;
+        const next = computePopoverFitFn({
+          cardWidth: card.offsetWidth,
+          cardHeight: card.offsetHeight,
+          bodyScrollHeight: body?.scrollHeight ?? 0,
+          bodyClientHeight: body?.clientHeight ?? 0,
+          availWidth: window.screen?.availWidth ?? 0,
+          availHeight: window.screen?.availHeight ?? 0,
+          wasCapped: shell.dataset.capped === 'true',
+          dpr,
+        });
+        if (!next) return;
+        shell.dataset.capped = next.capped ? 'true' : 'false';
+        // 배율 변경이나 숨김 해제 뒤에는 마지막 요청과 같아도 실제 뷰포트가 달라질 수 있다.
+        const { innerWidth, innerHeight } = window;
+        if (innerWidth === Math.round(next.width / dpr) && innerHeight === Math.round(next.height / dpr)) {
+          lastRequest = null;
+          return;
+        }
+        const request = `${innerWidth}x${innerHeight}@${dpr}:${next.width}x${next.height}`;
+        if (request === lastRequest) return;
+        lastRequest = request;
+        await win.setSize(new PhysicalSize(next.width, next.height));
       } catch {
-        // 실패 시 캐시를 남기지 않아 다음 포커스·배율 변경에서 다시 적용한다
+        lastRequest = null; // 다음 포커스·배율 변경에서 다시 맞춘다.
       } finally {
         inflight = false;
         if (pending && alive) {
@@ -453,11 +453,15 @@
       fit();
     });
     mo.observe(shell, { childList: true, subtree: true });
+    const refitOnOpen = () => {
+      lastRequest = null;
+      fit();
+    };
     const onVisibility = () => {
-      if (!document.hidden) fit();
+      if (!document.hidden) refitOnOpen();
     };
     window.addEventListener('resize', fit);
-    window.addEventListener('focus', fit);
+    window.addEventListener('focus', refitOnOpen);
     document.addEventListener('visibilitychange', onVisibility);
     fit();
     return () => {
@@ -465,7 +469,7 @@
       ro.disconnect();
       mo.disconnect();
       window.removeEventListener('resize', fit);
-      window.removeEventListener('focus', fit);
+      window.removeEventListener('focus', refitOnOpen);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   });

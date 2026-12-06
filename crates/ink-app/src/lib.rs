@@ -32,7 +32,7 @@ pub use ports::{
     SystemProbe, UnpackagedRuntime, Updater, VisionSource, WindowCatalog, NO_ACCESSIBILITY_PERMISSION, NO_SCREEN_PERMISSION,
 };
 pub use ports::{EnvRefresh, EnvRefresher, EnvSnapshot, NoEnvRefresher};
-pub use ports::{MicAccess, NoRecorder, RecStartOpts, RecStats, Recorder, WindowShot, REC_ENCODER_FAILED, REC_UNSUPPORTED, REC_WINDOW_CLOSED, WINDOW_PROTECTED};
+pub use ports::{MicAccess, NoRecorder, RecStartOpts, RecStats, Recorder, WindowShot, REC_ENCODER_FAILED, REC_MEDIA_FEATURE_PACK_MISSING, REC_UNSUPPORTED, REC_WINDOW_CLOSED, WINDOW_PROTECTED};
 pub use quick::Delay;
 pub use recent::RecentThumbStore;
 pub use capture::{CaptureInput, ImageSaveTicket, PendingSaveAs, SaveTicketKind};
