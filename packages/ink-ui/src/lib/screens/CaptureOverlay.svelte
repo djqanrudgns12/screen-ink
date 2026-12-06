@@ -4,6 +4,7 @@
   import CaptureToolbar from '../components/CaptureToolbar.svelte';
   import ColorWidthPanel from '../components/ColorWidthPanel.svelte';
   import SaveOptionsPopover from '../components/SaveOptionsPopover.svelte';
+  import SaveMenu from '../components/SaveMenu.svelte';
   import Magnifier from '../components/Magnifier.svelte';
   import SelectionFrame from '../components/SelectionFrame.svelte';
   import { setLang, syncLang, t } from '../i18n/index.svelte.js';
@@ -19,6 +20,8 @@
     formatSizeBadge,
     placeSizeBadge,
     placeToolOptions,
+    placeSaveMenu,
+    saveMenuHints,
     placeToolbar,
     toggleAnnotTool,
     toolbarOwner,
@@ -295,6 +298,13 @@
   let fontFallbackTimer = null;
   let panelOpen = $state(false);
   let saveMenuOpen = $state(false);
+  // `[저장]` 단추 메뉴(지정 폴더에 저장 · 다른 이름으로 저장…) — `▾` 옵션 팝오버(`saveMenuOpen`)와 동시에 열리지 않는다
+  let saveChoiceOpen = $state(false);
+  let saveHints = $state(saveMenuHints(null));
+  let saveChoiceW = $state(0);
+  let saveChoiceH = $state(0);
+  /** @type {number | null} */
+  let saveMainAnchorX = $state(null);
   let saveOptsW = $state(248);
   let saveOptsH = $state(0);
   let eyedropperActive = $state(false);
@@ -943,6 +953,7 @@
     annotFontPreview = null;
     panelOpen = false;
     saveMenuOpen = false;
+    saveChoiceOpen = false;
     eyedropperActive = false;
     overOpts = false;
   }
@@ -996,6 +1007,7 @@
       panelOpen = false;
     }
     saveMenuOpen = false;
+    saveChoiceOpen = false;
     annotTool = norm;
   }
 
@@ -1017,12 +1029,13 @@
    */
   function closePanelOnOutsidePress(e) {
     // 스포이트로 색을 따는 누름은 그대로(따고 나면 패널이 다시 열린다)
-    if ((!panelOpen || eyedropperActive) && !saveMenuOpen) return;
+    if ((!panelOpen || eyedropperActive) && !saveMenuOpen && !saveChoiceOpen) return;
     const el = /** @type {Element | null} */ (e.target instanceof Element ? e.target : null);
-    if (el?.closest('.ink-cw-panel, .ink-save-popover, [role="toolbar"]')) return;
-    const closingSaveMenuOnly = saveMenuOpen && !annotTool;
+    if (el?.closest('.ink-cw-panel, .ink-save-popover, .ink-save-menu, [role="toolbar"]')) return;
+    const closingSaveMenuOnly = (saveMenuOpen || saveChoiceOpen) && !annotTool;
     panelOpen = false;
     saveMenuOpen = false;
+    saveChoiceOpen = false;
     overOpts = false;
     setEyedropperActive(false);
     if (closingSaveMenuOnly) {
@@ -1035,6 +1048,7 @@
 
   function toggleStylePanel() {
     saveMenuOpen = false;
+    saveChoiceOpen = false;
     if (!annotTool) {
       // 색·굵기 단추는 패널을 열라고 누르는 것 — 도구가 없으면 펜을 고르면서 패널도 연다(첫 누름에 안 열리던 것, 2026-11-28 화면 확인)
       selectTool('pen');
@@ -1048,9 +1062,38 @@
   function toggleSaveMenu() {
     if (!saveMenuOpen) {
       panelOpen = false;
+      saveChoiceOpen = false;
       setEyedropperActive(false);
     }
     saveMenuOpen = !saveMenuOpen;
+  }
+
+  function toggleSaveChoice() {
+    if (!saveChoiceOpen) {
+      panelOpen = false;
+      saveMenuOpen = false;
+      setEyedropperActive(false);
+    }
+    saveChoiceOpen = !saveChoiceOpen;
+    if (!saveChoiceOpen) overOpts = false;
+  }
+
+  function closeSaveChoice() {
+    saveChoiceOpen = false;
+    overOpts = false;
+  }
+
+  /** 저장 메뉴 `지정 폴더에 저장`: 기존 `[저장]` 단추·Ctrl+S와 같은 명령 */
+  function handleSaveDesignated() {
+    closeSaveChoice();
+    handleToolbarCommand('save');
+  }
+
+  /** 저장 메뉴 `다른 이름으로 저장…`: 판정·주석 합성은 Rust, 대화상자는 오버레이를 닫은 뒤 어댑터가 연다 */
+  function handleSaveAs() {
+    closeSaveChoice();
+    flushAnnotText();
+    syncCtrl.onBarrierInput({ type: 'saveAs' });
   }
 
   /** @param {import('@screen-ink/client').SaveImageOverride} opts */
@@ -1616,6 +1659,7 @@
     // 캡처 주석: 판서 설정(색·굵기)·판서 키(실행 취소·다시 실행) + annotate.style + capture.predictPreview
     if (state.settings && typeof state.settings === 'object') {
       drawSettings = state.settings;
+      saveHints = saveMenuHints(state.settings);
       const fmt = state.settings['output.format'];
       const qual = state.settings['output.quality'];
       const scaleMode = state.settings['output.scaleMode'];
@@ -2309,7 +2353,7 @@
     'MetaLeft',
     'MetaRight',
   ]);
-  const CAPTURE_NO_REPEAT_IDS = new Set(['c-pin', 'c-copy', 'c-save', 'c-quick', 'c-cancel']);
+  const CAPTURE_NO_REPEAT_IDS = new Set(['c-pin', 'c-copy', 'c-save', 'c-saveAs', 'c-quick', 'c-cancel']);
 
   /** @param {EventTarget | null} target */
   function isTextEditingTarget(target) {
@@ -2351,10 +2395,15 @@
       }
       return;
     }
+    // 저장 메뉴 안 키(↑↓·Enter·Esc)는 메뉴가 맡는다
+    if (saveChoiceOpen && e.target instanceof Element && e.target.closest('.ink-save-menu')) {
+      return;
+    }
     const confirmed = effectiveView?.phase === 'confirmed';
-    if (saveMenuOpen && e.key === 'Escape') {
+    if ((saveMenuOpen || saveChoiceOpen) && e.key === 'Escape') {
       e.preventDefault();
       saveMenuOpen = false;
+      saveChoiceOpen = false;
       overOpts = false;
       return;
     }
@@ -2801,6 +2850,14 @@
           showArrow: false,
         }),
   );
+  // 저장 메뉴: 저장 단추 바로 위/아래에만 붙는다(색·굵기 패널처럼 범위를 피해 멀리 가지 않음)
+  let saveChoicePos = $derived(
+    toolbarShown && saveChoiceOpen
+      ? placeSaveMenu(toolbarPos, toolbarSize, { w: saveChoiceW || 212, h: saveChoiceH || 96 }, { w: viewportW, h: viewportH }, saveMainAnchorX, {
+          avoidRects: panelAvoidRects,
+        })
+      : /** @type {{ x: number, y: number, side: 'above' | 'below', arrowX: number }} */ ({ x: 0, y: 0, side: 'above', arrowX: 24 }),
+  );
   let saveCanScale1x = $derived.by(() => {
     const r = effectiveView?.rect ?? sessionHighlight;
     if (!r || !(r.w > 0) || !(r.h > 0) || !monitor || !(monitor.scale > 1.01)) return false;
@@ -2906,7 +2963,7 @@
         cursorCss &&
         cursorPhys &&
         (!annotTool || eyedropperActive) &&
-        !(toolbarShown && (overToolbar || overOpts || saveMenuOpen)) &&
+        !(toolbarShown && (overToolbar || overOpts || saveMenuOpen || saveChoiceOpen)) &&
         (!movingSelection || eyedropperActive),
     ),
   );
@@ -3112,6 +3169,7 @@
         activeTool={annotTool}
         {panelOpen}
         {saveMenuOpen}
+        {saveChoiceOpen}
         activeColor={activeToolColor}
         activeSize={activeToolSize}
         activeFont={effectiveFont}
@@ -3127,11 +3185,33 @@
         onHover={(v) => (overToolbar = v)}
         onAnchorChange={(cx) => (toolbarAnchorX = cx)}
         onSaveAnchorChange={(cx) => (saveAnchorX = cx)}
+        onSaveMainAnchorChange={(cx) => (saveMainAnchorX = cx)}
         onStyleToggle={toggleStylePanel}
         onSaveMenuToggle={toggleSaveMenu}
+        onSaveChoiceToggle={toggleSaveChoice}
         onTool={selectTool}
         onCommand={handleToolbarCommand}
       />
+      {#if toolbarShown && saveChoiceOpen}
+        <SaveMenu
+          x={saveChoicePos.x}
+          y={saveChoicePos.y}
+          side={saveChoicePos.side}
+          arrowX={saveChoicePos.arrowX}
+          designated={saveHints.designated}
+          designatedTitle={saveHints.designatedTitle}
+          recent={saveHints.recent}
+          recentTitle={saveHints.recentTitle}
+          designatedKey={formatComboReadable(combos['c-save'] ?? '', platform)}
+          saveAsKey={formatComboReadable(combos['c-saveAs'] ?? '', platform)}
+          bind:boxWidth={saveChoiceW}
+          bind:boxHeight={saveChoiceH}
+          onSaveDesignated={handleSaveDesignated}
+          onSaveAs={handleSaveAs}
+          onClose={closeSaveChoice}
+          onHover={(v) => (overOpts = v)}
+        />
+      {/if}
       {#if toolbarShown && saveMenuOpen}
         <SaveOptionsPopover
           format={/** @type {'png'|'jpg'|'webp'} */ (outputDefaults.format)}

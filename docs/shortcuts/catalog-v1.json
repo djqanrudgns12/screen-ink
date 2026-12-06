@@ -262,7 +262,16 @@
       "id": "c-save",
       "scope": "capture",
       "group": "capture-mode",
-      "label": "저장",
+      "label": "지정 폴더에 저장",
+      "required": false,
+      "later": false,
+      "windowsOnly": false
+    },
+    {
+      "id": "c-saveAs",
+      "scope": "capture",
+      "group": "capture-mode",
+      "label": "다른 이름으로 저장",
       "required": false,
       "later": false,
       "windowsOnly": false
@@ -271,7 +280,7 @@
       "id": "c-quick",
       "scope": "capture",
       "group": "capture-mode",
-      "label": "빠른 저장(묻지 않고 저장 폴더로)",
+      "label": "빠른 저장 폴더에 저장",
       "required": false,
       "later": false,
       "windowsOnly": false

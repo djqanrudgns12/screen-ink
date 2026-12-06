@@ -41,7 +41,7 @@ export const ANNOT_TOOL_IDS = Object.freeze(['line', 'rect', 'ellipse', 'arrow',
 export const CAPTURE_RANGE_ONLY_IDS = Object.freeze(['c-last', 'c-prev', 'c-next']);
 
 /** 주석 중에도 항상 캡처 명령이 우선되는 `c-*` 슬롯(`c-detect` Tab · `c-color` 제외). */
-export const CAPTURE_ANNOT_ACTIVE_IDS = Object.freeze(['c-cancel', 'c-copy', 'c-save', 'c-quick', 'c-pin', 'c-full', 'c-cursor']);
+export const CAPTURE_ANNOT_ACTIVE_IDS = Object.freeze(['c-cancel', 'c-copy', 'c-save', 'c-saveAs', 'c-quick', 'c-pin', 'c-full', 'c-cursor']);
 
 /** 확정 상태(Confirmed)에서 캡처 명령을 가로채지 않도록 보호하는 `c-*` 슬롯(`c-detect` Tab 제외). */
 export const CAPTURE_CONFIRMED_KEY_IDS = Object.freeze([...CAPTURE_ANNOT_ACTIVE_IDS, ...CAPTURE_RANGE_ONLY_IDS]);

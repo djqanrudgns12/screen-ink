@@ -220,7 +220,7 @@ impl InkService {
     pub(crate) fn record_effect(&mut self, effect: &Effect, before: (&'static str, Option<PhysRect>), window: Option<(u64, PhysRect)>) -> bool {
         let rect = match effect {
             Effect::Copy(r) => *r,
-            Effect::Save { rect, .. } => *rect,
+            Effect::Save { rect, .. } | Effect::SaveAs(rect) => *rect,
             Effect::Redraw => match self.cap.selector.as_ref() {
                 Some(s) if s.view().phase == Phase::Confirmed => match s.rect() {
                     Some(r) => r,

@@ -579,6 +579,106 @@ export function placeToolOptions(bar, barSize, optsSize, viewport, anchorX = nul
   };
 }
 
+/** 저장 메뉴와 툴바 사이(CSS px) — 단추에 "착" 붙는 간격 */
+export const SAVE_MENU_GAP = 6;
+
+/**
+ * 경로의 마지막 폴더 이름(`C:\\Users\\a\\Pictures\\` → `Pictures`, `D:\\` → `D:`).
+ * @param {string} path
+ */
+export function folderLeaf(path) {
+  const trimmed = String(path ?? '').trim().replace(/[\\/]+$/, '');
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  return parts.at(-1) ?? trimmed;
+}
+
+/**
+ * 저장 메뉴 두 항목 아래 작은 폴더 힌트. Rust `save_as_dir_candidates`와 같은 규칙:
+ * 기억한 폴더는 그때의 지정 폴더 설정값이 지금과 같을 때만 쓴다(설정에서 지정 폴더를 바꾸면 무효).
+ * @param {Record<string, unknown> | null | undefined} settings
+ * @returns {{ designated: string | null, designatedTitle: string, recent: string | null, recentTitle: string }}
+ *   `designated === null` = 기본 폴더(사진 › Shookshok), `recent === null` = 기억 없음(지정 폴더에서 시작)
+ */
+export function saveMenuHints(settings) {
+  const str = (/** @type {string} */ key) => String(settings?.[key] ?? '').trim();
+  const key = (/** @type {string} */ s) => s.replace(/[\\/]+$/, '');
+  const designated = str('output.folder');
+  const remembered = str('capture.saveAsFolder');
+  const valid = Boolean(remembered) && key(str('capture.saveAsBase')) === key(designated);
+  return {
+    designated: designated ? folderLeaf(designated) : null,
+    designatedTitle: designated,
+    recent: valid ? folderLeaf(remembered) : null,
+    recentTitle: valid ? remembered : '',
+  };
+}
+
+/**
+ * 툴바 `[저장]` 단추에 붙는 저장 메뉴 자리(CSS px). 색·굵기 패널(`placeToolOptions`)과 달리 선택 범위를 피해
+ * 옆·반대편으로 멀리 보내지 않고 **늘 저장 단추 바로 위 또는 바로 아래**에 `SAVE_MENU_GAP`만큼 띄워 붙인다.
+ *
+ * 세로 방향:
+ * 1. 한쪽만 들어가면 그쪽.
+ * 2. 둘 다 들어가면 툴바의 화면 세로 위치로 고른다 — 아래 띠(가운데 ≥ 62%)면 위로, 위 띠(≤ 38%)면 아래로.
+ *    가운데 띠에서는 툴바가 범위 아래에 붙었으면(`below`) 위로, 범위 위(`above`)면 아래로, 범위 안이면 화면 절반 기준.
+ * 3. 둘 다 모자라면 여유가 큰 쪽에 붙이고 화면 안으로 끼워 넣는다.
+ * 상단 섬처럼 피할 사각형(`avoidRects`)이 메뉴 가로 구간과 겹치면 그만큼 위쪽 여유에서 뺀다.
+ * 가로: 단추 중심에 맞추고 가장자리 `TOOLBAR_EDGE` 안쪽으로 밀어 넣으며, 꼬리표(`arrowX`)는 단추를 계속 가리킨다.
+ * @param {{ x: number, y: number, side: 'below' | 'above' | 'inside' }} bar  placeToolbar 결과
+ * @param {{ w: number, h: number }} barSize
+ * @param {{ w: number, h: number }} menuSize
+ * @param {{ w: number, h: number }} viewport
+ * @param {number | null} [anchorX]  툴바 왼쪽 기준 저장 단추 중심 X(없으면 툴바 오른쪽 끝 근처)
+ * @param {{ avoidRects?: ReadonlyArray<import('./popoverPlacement.js').RectLike | null | undefined> }} [opts]
+ * @returns {{ x: number, y: number, side: 'above' | 'below', arrowX: number }}
+ */
+export function placeSaveMenu(bar, barSize, menuSize, viewport, anchorX = null, opts = {}) {
+  const vw = Math.max(0, viewport.w);
+  const vh = Math.max(0, viewport.h);
+  const mw = Math.max(0, menuSize.w);
+  const mh = Math.max(0, menuSize.h);
+  const gap = SAVE_MENU_GAP;
+  const edge = TOOLBAR_EDGE;
+  const center = typeof anchorX === 'number' && Number.isFinite(anchorX) ? bar.x + anchorX : bar.x + barSize.w - 24;
+  const maxLeft = Math.max(edge, vw - edge - mw);
+  const x = Math.round(Math.min(maxLeft, Math.max(edge, center - mw / 2)));
+
+  const barTop = bar.y;
+  const barBottom = bar.y + barSize.h;
+  // 메뉴가 놓일 가로 구간에서 툴바 위쪽을 막는 것(상단 섬 등)의 가장 낮은 아래 끝
+  let ceiling = edge;
+  for (const raw of opts.avoidRects ?? []) {
+    const r = normalizeRect(raw);
+    if (!r || r.right <= x || r.left >= x + mw || r.bottom > barTop) continue;
+    ceiling = Math.max(ceiling, r.bottom + gap);
+  }
+  const roomUp = barTop - gap - ceiling;
+  const roomDown = vh - edge - (barBottom + gap);
+  const fitsUp = roomUp >= mh;
+  const fitsDown = roomDown >= mh;
+
+  /** @type {'above' | 'below'} */
+  let side;
+  if (fitsUp !== fitsDown) {
+    side = fitsUp ? 'above' : 'below';
+  } else if (!fitsUp) {
+    side = roomUp > roomDown ? 'above' : 'below';
+  } else {
+    const ratio = vh > 0 ? (barTop + barSize.h / 2) / vh : 0.5;
+    if (ratio >= 0.62) side = 'above';
+    else if (ratio <= 0.38) side = 'below';
+    else if (bar.side === 'below') side = 'above';
+    else if (bar.side === 'above') side = 'below';
+    else side = ratio >= 0.5 ? 'above' : 'below';
+  }
+
+  const rawY = side === 'above' ? barTop - gap - mh : barBottom + gap;
+  const y = Math.round(Math.min(Math.max(edge, vh - edge - mh), Math.max(edge, rawY)));
+  const arrowPad = Math.min(16, Math.max(8, mw / 4));
+  const arrowX = Math.round(Math.min(Math.max(arrowPad, center - x), Math.max(arrowPad, mw - arrowPad)));
+  return { x, y, side, arrowX };
+}
+
 /**
  * 툴팁 `"사각형 · 2 · Ctrl 드래그"` 또는 `"복사 · Enter · Ctrl C"` / `"캡처 붙이기 · Ctrl V"`. 키를 비웠으면 이름만.
  * @param {{ label: string, slot?: string, fixedAlias?: string, modKey?: string, key?: string }} action

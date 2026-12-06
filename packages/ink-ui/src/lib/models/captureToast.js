@@ -71,9 +71,11 @@ export function buildCaptureToastView(event, { lang = 'ko', os = 'windows' } = {
   const title =
     kind === 'copy'
       ? tr('captureToast.title.copied')
-      : kind === 'save'
-        ? tr(event.fellBackPictures ? 'captureToast.title.savedPictures' : 'captureToast.title.saved')
-        : tr('captureToast.title.both');
+      : kind === 'unsaved'
+        ? tr('captureToast.title.unsaved')
+        : kind === 'save'
+          ? tr(event.fellBackPictures ? 'captureToast.title.savedPictures' : 'captureToast.title.saved')
+          : tr('captureToast.title.both');
 
   const shortFolder = event.fellBackPictures
     ? tr('captureToast.sub.pictures')
@@ -85,7 +87,7 @@ export function buildCaptureToastView(event, { lang = 'ko', os = 'windows' } = {
   let subTarget = '';
   let subTargetTitle = '';
 
-  if (kind === 'copy' && !morphed) {
+  if ((kind === 'copy' || kind === 'unsaved') && !morphed) {
     subLead = tr('captureToast.sub.askSave');
     subTarget = shortFolder;
     subTargetTitle = event.targetFolder || shortFolder;
@@ -111,7 +113,7 @@ export function buildCaptureToastView(event, { lang = 'ko', os = 'windows' } = {
 
   if (morphed) {
     primary = { ...revealAction, tone: 'light' };
-  } else if (kind === 'copy') {
+  } else if (kind === 'copy' || kind === 'unsaved') {
     primary = { label: tr('captureToast.action.save'), action: 'capture.saveLast', tone: 'amber' };
     secondary = { label: tr('captureToast.action.saveAs'), action: 'capture.saveLastAs' };
   } else if (kind === 'save') {
@@ -141,7 +143,7 @@ export function buildCaptureToastView(event, { lang = 'ko', os = 'windows' } = {
   const scaleMode = ['logical1x', 'half', 'max1920'].includes(String(event.scaleMode)) ? event.scaleMode : 'native';
   const defaultOpts = { format, quality, scaleMode };
   const canScale1x = Boolean(event.canScale1x);
-  const showFormatSplit = !morphed && kind === 'copy';
+  const showFormatSplit = !morphed && (kind === 'copy' || kind === 'unsaved');
   const savedBytes = typeof event.savedBytes === 'number' && event.savedBytes > 0 ? event.savedBytes : null;
   const savedSizeLabel = kind !== 'copy' && savedBytes ? formatFileBytes(savedBytes) : '';
   const savedFormatTag = kind !== 'copy' ? format.toUpperCase() : '';

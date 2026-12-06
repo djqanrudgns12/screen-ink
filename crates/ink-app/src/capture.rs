@@ -294,6 +294,8 @@ pub enum CaptureInput {
     Command { name: String },
     /// 선택 툴바 `[저장 ▾]` 일회성 포맷·화질·배율 지정 저장(`R-OUT-7`, `B-07`).
     SaveWith { opts: SaveImageOverride },
+    /// 선택 툴바 `[저장]` 메뉴의 `다른 이름으로 저장…`: 주석까지 합성한 뒤 OS 저장 대화상자를 연다.
+    SaveAs,
     /// 세션 단위 주석 도구 선택/해제(모든 오버레이 창 동기화).
     AnnotTool { tool: Option<String> },
     /// 세션 단위 주석 실행 취소·다시 실행 요청("undo" | "redo").
@@ -350,11 +352,21 @@ impl From<CaptureInput> for Input {
             | CaptureInput::SceneApplied { .. }
             | CaptureInput::SyncMetrics { .. }
             | CaptureInput::SaveWith { .. }
+            | CaptureInput::SaveAs
             | CaptureInput::AnnotTool { .. }
             | CaptureInput::AnnotHistory { .. }
             | CaptureInput::AnnotHistorySync { .. } => Input::Key(Key::default()),
         }
     }
+}
+
+/// 다른 이름으로 저장 대화상자 한 건: 그림·옵션 스냅숏 티켓, 기본 파일 이름, 시작 폴더 후보(앞이 우선).
+/// 후보의 존재 여부는 어댑터가 메인 스레드 밖에서 확인한다(끊긴 네트워크 드라이브·OS 보호 폴더).
+#[derive(Clone, Debug)]
+pub struct SaveAsRequest {
+    pub ticket: ImageSaveTicket,
+    pub file_name: String,
+    pub candidates: Vec<String>,
 }
 
 /// 다른 위치 저장 대화상자가 열린 동안 후속 캡처가 와도 원래 선택한 화면을 저장하도록 보관하는 스냅샷.
@@ -724,6 +736,8 @@ pub struct CaptureState {
     pub(crate) save_req_seq: u64,
     pub(crate) inflight_save: Option<(u64, u64, String)>,
     pub(crate) dismissed_toast_ids: VecDeque<u64>,
+    /// 툴바 `다른 이름으로 저장…`으로 확정 중인 고르기 세션 — 결과를 낼 때 지정 폴더 저장 대신 대화상자를 연다.
+    pub(crate) save_as_session: Option<u64>,
 }
 
 /// 한 번의 고르기 동안 잰 것(08 §4.7 "첫 강조 ≤ 진입 + 30 ms", "커서 이동 질의 ≤ 5 ms").
@@ -1466,6 +1480,7 @@ impl InkService {
                 | CaptureInput::CancelGesture { .. }
                 | CaptureInput::FinishCustom { .. }
                 | CaptureInput::SaveWith { .. }
+                | CaptureInput::SaveAs
                 | CaptureInput::MagnifierReady { .. }
                 | CaptureInput::SceneApplied { .. }
                 | CaptureInput::SyncMetrics { .. }
@@ -1578,25 +1593,11 @@ impl InkService {
                 return;
             }
             CaptureInput::SaveWith { opts } => {
-                let (Some(_), Some(mut sel), Some(snap)) = (self.session(), self.cap.selector.take(), self.snapshot.take()) else { return };
-                let before = (sel.mode_name(), sel.rect());
-                let window = sel.highlighted_window();
-                let effect = {
-                    let mut ctx = ctx!(self, &snap);
-                    sel.handle(Input::Command(Command::Save), &mut ctx)
-                };
-                self.cap.selector = Some(sel);
-                self.snapshot = Some(snap);
-                if self.record_picking() && self.record_effect(&effect, before, window) {
-                    return;
-                }
-                match effect {
-                    Effect::Save { rect, quick } => {
-                        let action = if quick { CommitAction::QuickSave } else { CommitAction::Save };
-                        self.commit_with_opts(action, rect, Some(opts));
-                    }
-                    other => self.apply(other),
-                }
+                self.toolbar_save(Some(opts), false);
+                return;
+            }
+            CaptureInput::SaveAs => {
+                self.toolbar_save(None, true);
                 return;
             }
             _ => {}
@@ -1738,6 +1739,31 @@ impl InkService {
         }
     }
 
+    /// 툴바 저장 메뉴(`▾` 일회성 옵션 저장 · `다른 이름으로 저장…`): 고르기 상태 기계의 저장 판정을 그대로 거친다.
+    fn toolbar_save(&mut self, opts: Option<SaveImageOverride>, save_as: bool) {
+        let (Some(_), Some(mut sel), Some(snap)) = (self.session(), self.cap.selector.take(), self.snapshot.take()) else { return };
+        let before = (sel.mode_name(), sel.rect());
+        let window = sel.highlighted_window();
+        let effect = {
+            let mut ctx = ctx!(self, &snap);
+            sel.handle(Input::Command(Command::Save), &mut ctx)
+        };
+        self.cap.selector = Some(sel);
+        self.snapshot = Some(snap);
+        if self.record_picking() && self.record_effect(&effect, before, window) {
+            return;
+        }
+        match effect {
+            // 다른 이름으로 저장은 빠른 저장 정책과 무관하게 늘 대화상자로 간다
+            Effect::Save { rect, .. } if save_as => self.commit_with_opts(CommitAction::SaveAs, rect, None),
+            Effect::Save { rect, quick } => {
+                let action = if quick { CommitAction::QuickSave } else { CommitAction::Save };
+                self.commit_with_opts(action, rect, opts);
+            }
+            other => self.apply(other),
+        }
+    }
+
     fn apply(&mut self, effect: Effect) {
         match effect {
             Effect::None => {}
@@ -1751,6 +1777,7 @@ impl InkService {
             // 주석이 없으면 commit = 지금 경로 그대로(finish·pin_rect), 있으면 오버레이에 주석 층을 부탁
             Effect::Copy(rect) => self.commit(CommitAction::Copy, rect),
             Effect::Save { rect, quick } => self.commit(if quick { CommitAction::QuickSave } else { CommitAction::Save }, rect),
+            Effect::SaveAs(rect) => self.commit(CommitAction::SaveAs, rect),
             Effect::Pin(rect) => {
                 if !self.record_picking() {
                     self.commit(CommitAction::Pin, rect);
@@ -2178,6 +2205,8 @@ impl InkService {
             previews,
         } = prepared;
         let is_overlay_capture = matches!(self.mode, Mode::Capture { .. });
+        // 툴바 `다른 이름으로 저장…`으로 확정한 같은 세션의 결과일 때만(다른 경로로 새지 않게 세션을 대조)
+        let save_as = self.cap.save_as_session.take().is_some_and(|s| is_overlay_capture && self.session() == Some(s));
         let was_annotated = self.annotated();
         let mosaic_used = self.cap.annot.layer.as_ref().is_some_and(|l| !l.mosaics.is_empty());
         let is_delay_capture = self.cap.delay_capture;
@@ -2237,6 +2266,18 @@ impl InkService {
         self.maybe_play_shutter_sound();
         let to_draw = handoff.is_some();
         self.cap.handoff = handoff;
+
+        if save_as {
+            if is_region_capture {
+                let opts = self.cap.last.as_ref().map(|l| self.current_save_opts(l, save_opts.as_ref()));
+                if let Some(opts) = opts {
+                    self.emit_capture_completed(is_delay_capture, "save", opts.format.ext(),
+                        opts.scale_mode == ink_domain::output::ScaleMode::Logical1x, save_opts.is_some(), was_annotated, mosaic_used);
+                }
+            }
+            self.start_save_as_dialog(save_opts, to_draw);
+            return;
+        }
 
         let result = self.resolve_capture_result(quick_policy);
         let do_copy = !save && result != "save";
@@ -3468,6 +3509,10 @@ impl InkService {
                         self.cap.save_seq = 0;
                     }
                     self.cap.save_seq += 1;
+                    // 다음 다른 이름으로 저장은 방금 고른 폴더에서 시작한다(지정 폴더 저장·단축키 저장은 그대로)
+                    if let Some(parent) = parent_folder_of(&saved.path) {
+                        self.remember_save_as_folder(Some(&parent));
+                    }
                 }
 
                 let detected_fmt = std::path::Path::new(&saved.path)
@@ -3517,7 +3562,20 @@ impl InkService {
             }
             Err(e) => {
                 log::warn!("save failed: {e}");
-                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
+                let denied = e.starts_with(crate::ports::SAVE_ERR_PERMISSION);
+                let key = match (denied, self.platform) {
+                    (true, ink_domain::shortcuts::Platform::Mac) => "island.capture.saveDeniedMac",
+                    (true, _) => "island.capture.saveDeniedWin",
+                    (false, _) => "island.capture.saveError",
+                };
+                self.island(IslandEvent::new(IslandKind::Problem, self.t(key)));
+                if ticket.kind == SaveTicketKind::SaveAs {
+                    if denied {
+                        // 쓸 수 없는 폴더를 다음 시작 위치로 남기지 않는다
+                        self.remember_save_as_folder(None);
+                    }
+                    self.save_as_dismissed(ticket.capture_id, ticket.is_toast_trigger);
+                }
             }
         }
     }
@@ -3569,11 +3627,7 @@ impl InkService {
     }
 
     /// `[다른 위치…]` 저장 대화상자를 열기 직전 대상 이미지·옵션을 티켓에 스냅숏 고정한다(`B-15`).
-    pub fn begin_save_last_as(
-        &mut self,
-        toast_id: Option<u64>,
-        ov: Option<SaveImageOverride>,
-    ) -> Option<(ImageSaveTicket, String, String)> {
+    pub fn begin_save_last_as(&mut self, toast_id: Option<u64>, ov: Option<SaveImageOverride>) -> Option<SaveAsRequest> {
         let last = self.cap.last.clone()?;
         if let Some(tid) = toast_id {
             if self.is_toast_dismissed(tid)
@@ -3583,17 +3637,44 @@ impl InkService {
                 return None;
             }
         }
+        let expected_toast_id = toast_id.or_else(|| self.cap.last_toast.as_ref().map(|t| t.id));
+        let can_draw = self.cap.handoff.is_some();
+        let req = self.save_as_request(&last, ov.as_ref(), true, expected_toast_id, can_draw);
+        self.track(
+            crate::ports::TelemetryEvent::activity("capture_toast_action", Some("capture_toast"))
+                .prop("action", "save_as")
+                .prop("override_used", ov.is_some()),
+        );
+        Some(req)
+    }
+
+    /// 다른 이름으로 저장 요청 한 건: 티켓(그림·옵션 스냅숏) + 기본 파일 이름 + 시작 폴더 후보.
+    fn save_as_request(
+        &mut self,
+        last: &LastCapture,
+        ov: Option<&SaveImageOverride>,
+        is_toast_trigger: bool,
+        expected_toast_id: Option<u64>,
+        can_draw: bool,
+    ) -> SaveAsRequest {
         let mut t = self.ports.clock.local();
         let template = self.settings.str("output.template").to_string();
-        let opts = self.current_save_opts(&last, ov.as_ref());
+        let opts = self.current_save_opts(last, ov);
         let date_dir = self.current_date_dir();
         t.app = last.app.clone();
         t.n = self.peek_save_seq(&template, &t, &last.target_folder, date_dir.as_deref(), opts.format.ext());
         let stem = naming::render(&template, &t).unwrap_or_else(|_| "Shookshok".into());
-        let suggested = format!("{stem}.{}", opts.format.ext());
+        let file_name = format!("{stem}.{}", opts.format.ext());
         let folder = last.target_folder.clone();
+        let designated_folder = if folder.trim().is_empty() { self.ports.files.default_folder() } else { folder.clone() };
+        let candidates = ink_domain::output::save_as_dir_candidates(
+            self.settings.str("capture.saveAsFolder"),
+            self.settings.str("capture.saveAsBase"),
+            self.settings.str("output.folder"),
+            &designated_folder,
+            date_dir.as_deref(),
+        );
         self.cap.save_req_seq += 1;
-        let expected_toast_id = toast_id.or_else(|| self.cap.last_toast.as_ref().map(|t| t.id));
         let ticket = ImageSaveTicket {
             req_seq: self.cap.save_req_seq,
             capture_id: last.id,
@@ -3612,18 +3693,69 @@ impl InkService {
             monitor_id: last.monitor_id,
             opts,
             source: last.source,
-            target_folder: folder.clone(),
-            can_draw: self.cap.handoff.is_some(),
+            target_folder: folder,
+            can_draw,
             copied: last.copied,
-            is_toast_trigger: true,
+            is_toast_trigger,
             expected_toast_id,
         };
-        self.track(
-            crate::ports::TelemetryEvent::activity("capture_toast_action", Some("capture_toast"))
-                .prop("action", "save_as")
-                .prop("override_used", ov.is_some()),
-        );
-        Some((ticket, folder, suggested))
+        SaveAsRequest { ticket, file_name, candidates }
+    }
+
+    /// 툴바 `다른 이름으로 저장…`: 결과(`cap.last`)를 확정하고 오버레이를 닫은 뒤 어댑터에 대화상자를 부탁한다.
+    /// 대화상자를 열 수 없는 환경이면 결과를 버리지 않고 미저장 카드를 띄운다.
+    fn start_save_as_dialog(&mut self, ov: Option<SaveImageOverride>, can_draw: bool) {
+        let Some(last) = self.cap.last.clone() else { return };
+        let req = self.save_as_request(&last, ov.as_ref(), false, None, can_draw);
+        if self.ports.notifier.request_save_as(req).is_err() {
+            log::warn!("save-as dialog unavailable; keeping capture as unsaved");
+            self.save_as_dismissed(last.id, false);
+        }
+    }
+
+    /// 다른 이름으로 저장 대화상자를 취소했거나 열지 못했다. 툴바에서 시작했으면(`from_toast == false`)
+    /// 방금 확정한 결과가 사라지지 않게 미저장 카드(`저장`·`다른 이름으로…`)를 띄운다. 기억 폴더는 그대로.
+    pub fn save_as_dismissed(&mut self, capture_id: u64, from_toast: bool) {
+        if from_toast {
+            return;
+        }
+        let Some(last) = self.cap.last.clone().filter(|l| l.id == capture_id && l.saved_path.is_none()) else { return };
+        let can_draw = self.cap.handoff.is_some();
+        let ev = self.make_toast_event(CaptureToastKind::Unsaved, &last, false, false, can_draw);
+        self.emit_capture_toast(ev);
+    }
+
+    /// 다른 이름으로 저장에 실제로 쓴 폴더를 기억한다(`None` = 기억 지우기). 기준 = 지금 지정 폴더 설정값 —
+    /// 사용자가 지정 폴더를 바꾸면 기억은 자동으로 무효가 된다(`save_as_dir_candidates`).
+    pub(crate) fn remember_save_as_folder(&mut self, folder: Option<&str>) {
+        if self.readonly {
+            return;
+        }
+        let lang = self.lang();
+        let folder = folder.map(str::trim).unwrap_or("");
+        let base = if folder.is_empty() { String::new() } else { self.settings.str("output.folder").to_string() };
+        let mut next = self.settings.clone();
+        if next.set_for("capture.saveAsFolder", &serde_json::json!(folder), self.platform, lang).is_err()
+            || next.set_for("capture.saveAsBase", &serde_json::json!(base), self.platform, lang).is_err()
+        {
+            log::debug!("save-as folder not remembered (invalid path)");
+            return;
+        }
+        if next == self.settings {
+            return;
+        }
+        self.settings_revision += 1;
+        let rev = self.settings_revision;
+        for key in ["capture.saveAsFolder", "capture.saveAsBase"] {
+            if next.get(key) != self.settings.get(key) {
+                self.setting_key_rev.insert(key.to_string(), rev);
+            }
+        }
+        self.settings = next;
+        if let Err(e) = self.persist_settings_now() {
+            log::warn!("save-as folder memory not persisted: {}", e.message(lang));
+        }
+        self.emit_state();
     }
 
     /// 대화상자를 열기 직전에 잡아 둔 스냅샷을 지정 경로에 저장한다(대화상자 중 새 캡처 경합 방지).
@@ -3661,7 +3793,7 @@ impl InkService {
 
     /// 일회성 [다른 위치…] 저장(동기/시험 호환 경로) — 티켓 스냅숏 후 지정 경로에 저장한다.
     pub fn save_last_to_path(&mut self, path: &str) {
-        let Some((ticket, _, _)) = self.begin_save_last_as(None, None) else {
+        let Some(SaveAsRequest { ticket, .. }) = self.begin_save_last_as(None, None) else {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.nothingToSave")));
             return;
         };
@@ -3875,6 +4007,8 @@ pub enum CommitAction {
     Save,
     QuickSave,
     Pin,
+    /// 다른 이름으로 저장(합성 뒤 OS 저장 대화상자)
+    SaveAs,
 }
 
 /// 서비스 → 오버레이: "이 범위(물리 px)의 주석 층을 보내 줘". `seq`가 같은 답만 받는다.
@@ -4435,6 +4569,14 @@ impl InkService {
             CommitAction::Save => self.finish_with_opts(rect, true, false, CaptureToastSource::Region, save_opts),
             CommitAction::QuickSave => self.finish_with_opts(rect, true, true, CaptureToastSource::Region, save_opts),
             CommitAction::Pin => self.pin_rect(rect),
+            CommitAction::SaveAs => {
+                self.cap.save_as_session = self.session();
+                self.finish_with_opts(rect, false, false, CaptureToastSource::Region, save_opts);
+                // 렌더가 비동기면 결과를 낼 때까지 남겨 두고, 동기 경로가 끝났거나 실패했으면 여기서 떼어 낸다
+                if self.cap.pending_rect.is_none() {
+                    self.cap.save_as_session = None;
+                }
+            }
         }
     }
 
