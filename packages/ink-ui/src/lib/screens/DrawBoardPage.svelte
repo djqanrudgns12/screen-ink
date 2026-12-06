@@ -16,9 +16,9 @@
 
   /**
    * 그리기·칠판 설정 페이지 (v5 — 8색 스워치 + draw.startZoom 승격 + 10종 칠판 실물 피커).
-   * @type {{ client: any }}
+   * @type {{ client: any, onShortcutRecordingChange?: (recording: boolean) => void }}
    */
-  let { client } = $props();
+  let { client, onShortcutRecordingChange = undefined } = $props();
 
   const PRIMARY_COLORS = ['R', 'Y', 'G', 'O', 'B', 'L'];
   const MONO_COLORS = ['W', 'K'];
@@ -101,8 +101,6 @@
   let defaultTemplate = $derived(String(settings['board.defaultTemplate'] ?? 'white-dot'));
   let autoInkColor = $derived(Boolean(settings['board.autoInkColor'] ?? true));
 
-  let drawKey = $derived(formatComboReadable(shortcutFor('draw'), platform));
-  let boardKey = $derived(formatComboReadable(shortcutFor('board'), platform));
   let undoKey = $derived(formatComboReadable(shortcutFor('d-undo') || 'Z', platform) || 'Z');
   let rawRestoreKey = $derived(shortcutFor('restore'));
   let restoreKey = $derived(rawRestoreKey ? formatComboReadable(rawRestoreKey, platform) : '');
@@ -124,7 +122,9 @@
     icon="draw"
     title={t('page.draw.boardTitle')}
     subtitle={t('page.draw.boardSubtitle')}
-    keys={[drawKey, boardKey].filter(Boolean)}
+    {client}
+    shortcutIds={['draw', 'board']}
+    {onShortcutRecordingChange}
     {scrolled}
   />
 
