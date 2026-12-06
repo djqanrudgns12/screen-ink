@@ -675,6 +675,12 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
         });
         true
     }
+
+    fn request_save_as(&self, req: ink_app::capture::SaveAsRequest) -> Result<(), Box<ink_app::capture::SaveAsRequest>> {
+        // 서비스 잠금 안에서 불린다 — 대화상자는 비동기 작업에서 열고 결과는 메인 스레드로 돌려준다
+        tauri::async_runtime::spawn(crate::export::run_toolbar_save_as(self.app.clone(), req));
+        Ok(())
+    }
 }
 
 #[cfg(test)]

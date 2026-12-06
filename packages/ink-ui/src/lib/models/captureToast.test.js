@@ -138,3 +138,12 @@ test('저장 해상도 기본값은 아는 값만 넘기고 모르는 값은 원
     assert.equal(view.defaultOpts.scaleMode, 'native', String(scaleMode));
   }
 });
+
+test('미저장 상태(다른 이름으로 저장 취소·실패): 저장·다른 위치 단추로 다시 저장할 수 있다', () => {
+  const v = buildCaptureToastView(baseEvent({ kind: 'unsaved' }), { lang: 'ko', os: 'macos' });
+  assert.equal(v.title, translate('ko', 'captureToast.title.unsaved'));
+  assert.notEqual(v.title, translate('ko', 'captureToast.title.copied'), '복사하지 않았으니 복사 완료라고 하지 않는다');
+  assert.equal(v.primary.action, 'capture.saveLast');
+  assert.equal(v.secondary?.action, 'capture.saveLastAs');
+  assert.equal(v.showFormatSplit, true);
+});

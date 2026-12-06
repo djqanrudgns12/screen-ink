@@ -12,13 +12,17 @@ import {
   TOOLBAR_HISTORY,
   TOOLBAR_OPTIONS_GAP,
   TOOLBAR_STYLE_TRIGGER,
+  SAVE_MENU_GAP,
   annotOptionsKind,
   comboMap,
   estimateToolbarWidth,
+  folderLeaf,
   formatSizeBadge,
+  placeSaveMenu,
   placeSizeBadge,
   placeToolOptions,
   placeToolbar,
+  saveMenuHints,
   toggleAnnotTool,
   toolbarOwner,
   toolbarTooltip,
@@ -317,4 +321,60 @@ test('CAP-27: 상단 섬 avoidRects와 겹치지 않게 툴바 및 F2 크기 배
   const winSel = { x: island.x, y: island.y - 8, width: island.w, height: 300 };
   const badge = placeSizeBadge(winSel, VIEW, { w: 92, h: 24 }, { corner: 'top-right', avoidRects: [island] });
   assert.equal(rectsOverlap({ x: badge.x, y: badge.y, w: 92, h: 24 }, island, 4), false);
+});
+
+test('저장 메뉴: 화면 아래쪽 툴바면 위로, 위쪽 툴바면 아래로 단추에 6px로 붙는다', () => {
+  const bar = { w: 440, h: 40 };
+  const menu = { w: 212, h: 92 };
+  const anchor = 380; // 툴바 왼쪽 기준 저장 단추 가운데
+  const low = placeSaveMenu({ x: 1300, y: 1000, side: 'below' }, bar, menu, VIEW, anchor);
+  assert.equal(low.side, 'above');
+  assert.equal(low.y + menu.h + SAVE_MENU_GAP, 1000, '툴바 위 끝에 간격만 두고 붙는다');
+  const high = placeSaveMenu({ x: 1300, y: 30, side: 'above' }, bar, menu, VIEW, anchor);
+  assert.equal(high.side, 'below');
+  assert.equal(high.y, 30 + bar.h + SAVE_MENU_GAP);
+  for (const p of [low, high]) {
+    assert.equal(p.x + p.arrowX, 1300 + anchor, '꼬리표는 저장 단추 가운데를 가리킨다');
+  }
+});
+
+test('저장 메뉴: 위·아래 모두 들어가면 세로 위치로 고르고 가운데 띠는 범위 쪽 방향을 따른다', () => {
+  const bar = { w: 440, h: 40 };
+  const menu = { w: 212, h: 92 };
+  assert.equal(placeSaveMenu({ x: 600, y: 760, side: 'inside' }, bar, menu, VIEW, 380).side, 'above', '아래 띠(≥62%)');
+  assert.equal(placeSaveMenu({ x: 600, y: 300, side: 'inside' }, bar, menu, VIEW, 380).side, 'below', '위 띠(≤38%)');
+  assert.equal(placeSaveMenu({ x: 600, y: 520, side: 'below' }, bar, menu, VIEW, 380).side, 'above', '범위 아래 툴바');
+  assert.equal(placeSaveMenu({ x: 600, y: 520, side: 'above' }, bar, menu, VIEW, 380).side, 'below', '범위 위 툴바');
+  assert.equal(placeSaveMenu({ x: 600, y: 470, side: 'inside' }, bar, menu, VIEW, 380).side, 'below', '범위 안: 절반 위');
+  assert.equal(placeSaveMenu({ x: 600, y: 560, side: 'inside' }, bar, menu, VIEW, 380).side, 'above', '범위 안: 절반 아래');
+});
+
+test('저장 메뉴: 상단 섬과 겹치면 위 여유에서 빼고, 오른쪽 끝·작은 화면도 화면 안에 붙인다', () => {
+  const bar = { w: 440, h: 40 };
+  const menu = { w: 212, h: 92 };
+  const island = computeTopIslandRect(VIEW);
+  assert.ok(island);
+  // 위 여유가 메뉴 높이보다 크지만 섬이 가로로 겹쳐 실제로는 모자람 → 아래로
+  const underIsland = placeSaveMenu({ x: 760, y: 150, side: 'above' }, bar, menu, VIEW, 220, { avoidRects: [island] });
+  assert.equal(underIsland.side, 'below');
+  assert.ok(!rectsOverlap({ x: underIsland.x, y: underIsland.y, w: menu.w, h: menu.h }, island));
+  // 오른쪽 끝 단추: 메뉴는 8px 경계 안, 꼬리표는 계속 단추 가운데
+  const right = placeSaveMenu({ x: 1472, y: 1000, side: 'below' }, bar, menu, VIEW, 430);
+  assert.equal(right.x + menu.w, VIEW.w - TOOLBAR_EDGE);
+  assert.equal(right.x + right.arrowX, Math.min(1472 + 430, right.x + menu.w - 16));
+  // 위·아래 모두 모자란 낮은 화면: 여유가 큰 쪽, 화면 밖으로 나가지 않음
+  const tiny = placeSaveMenu({ x: 100, y: 60, side: 'inside' }, bar, menu, { w: 800, h: 180 }, 300);
+  assert.equal(tiny.side, 'below');
+  assert.equal(tiny.y, 180 - TOOLBAR_EDGE - menu.h, '아래 경계 8px 안으로 끼워 넣는다');
+});
+
+test('저장 메뉴 힌트: 마지막 폴더 이름, 기억 폴더는 지정 폴더가 그대로일 때만', () => {
+  assert.equal(folderLeaf('C:\\Users\\a\\Pictures\\Shookshok\\'), 'Shookshok');
+  assert.equal(folderLeaf('/home/a/Desktop/모음'), '모음');
+  assert.equal(folderLeaf('D:\\'), 'D:');
+  assert.deepEqual(saveMenuHints({}), { designated: null, designatedTitle: '', recent: null, recentTitle: '' });
+  const remembered = { 'output.folder': 'D:\\Cap', 'capture.saveAsFolder': 'E:\\Picked', 'capture.saveAsBase': 'D:\\Cap\\' };
+  assert.equal(saveMenuHints(remembered).designated, 'Cap');
+  assert.equal(saveMenuHints(remembered).recent, 'Picked');
+  assert.equal(saveMenuHints({ ...remembered, 'output.folder': 'D:\\New' }).recent, null, '지정 폴더를 바꾸면 기억 무효');
 });

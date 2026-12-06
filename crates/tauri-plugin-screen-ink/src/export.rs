@@ -349,85 +349,180 @@ pub(crate) fn set_capture_toast_dialog_pause<R: Runtime>(app: &AppHandle<R>, ope
     let _ = app.emit_to(CAPTURE_TOAST, EVT_CAPTURE_TOAST_DIALOG, serde_json::json!({ "open": open }));
 }
 
+/// 다른 이름으로 저장 대화상자는 한 번에 하나만(카드 `다른 위치…`와 툴바 메뉴가 겹치지 않게).
+struct SaveAsGuard<'a, R: Runtime>(&'a AppHandle<R>);
+
+impl<'a, R: Runtime> SaveAsGuard<'a, R> {
+    fn acquire(app: &'a AppHandle<R>) -> Option<Self> {
+        if let Some(st) = app.try_state::<CaptureToastState>() {
+            if st.save_as_open.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                return None;
+            }
+        }
+        Some(Self(app))
+    }
+}
+
+impl<R: Runtime> Drop for SaveAsGuard<'_, R> {
+    fn drop(&mut self) {
+        if let Some(st) = self.0.try_state::<CaptureToastState>() {
+            st.save_as_open.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+/// 캡처 카드 `[다른 위치…]`.
 pub(crate) async fn save_last_as<R: Runtime>(
     app: &AppHandle<R>,
     toast_id: Option<u64>,
     opts: Option<ink_domain::output::SaveImageOverride>,
 ) -> Result<(), String> {
-    #[cfg(windows)]
-    use ink_domain::output::ImageFormat;
-    use tauri_plugin_dialog::DialogExt;
-    if let Some(st) = app.try_state::<CaptureToastState>() {
-        if st.save_as_open.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
-            return Ok(());
-        }
-    }
-    struct SaveAsGuard<'a, R: Runtime>(&'a AppHandle<R>);
-    impl<R: Runtime> Drop for SaveAsGuard<'_, R> {
-        fn drop(&mut self) {
-            if let Some(st) = self.0.try_state::<CaptureToastState>() {
-                st.save_as_open.store(false, Ordering::SeqCst);
-            }
-        }
-    }
-    let _guard = SaveAsGuard(app);
+    let Some(_guard) = SaveAsGuard::acquire(app) else { return Ok(()) };
     set_capture_toast_dialog_pause(app, true);
-    let ticket_opt = on_main_thread(app, move |h| h.state::<Ink>().lock().begin_save_last_as(toast_id, opts)).await;
-    let res = match ticket_opt {
-        Ok(Some((ticket, folder, file_name))) => {
-            let mut dialog = app.dialog().file().set_file_name(&file_name);
-            #[cfg(windows)]
-            {
-                let ordered = match ticket.opts.format {
-                    ImageFormat::Png => [("PNG", &["png"][..]), ("JPEG", &["jpg", "jpeg"]), ("WebP", &["webp"])],
-                    ImageFormat::Jpg => [("JPEG", &["jpg", "jpeg"][..]), ("PNG", &["png"]), ("WebP", &["webp"])],
-                    ImageFormat::Webp => [("WebP", &["webp"][..]), ("PNG", &["png"]), ("JPEG", &["jpg", "jpeg"])],
-                };
-                for (label, exts) in ordered {
-                    dialog = dialog.add_filter(label, exts);
-                }
-            }
-            #[cfg(not(windows))]
-            {
-                dialog = dialog.add_filter("Image", &["png", "jpg", "jpeg", "webp"]);
-            }
-            let dir_path = if !folder.trim().is_empty() && std::path::Path::new(&folder).is_dir() {
-                Some(std::path::PathBuf::from(&folder))
-            } else {
-                output_folder(app).filter(|p| p.is_dir())
-            };
-            if let Some(dir) = dir_path {
-                dialog = dialog.set_directory(dir);
-            }
-            if let Some(picked) = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
-                .await
-                .map_err(|e| e.to_string())?
-            {
-                match picked.into_path() {
-                    Ok(p) => {
-                        let path = p.to_string_lossy().into_owned();
-                        let t_ticket = ticket.clone();
-                        let save_res = match tauri::async_runtime::spawn_blocking(move || {
-                            adapters::run_image_save_to_path_blocking(&path, &t_ticket)
-                        })
-                        .await
-                        {
-                            Ok(r) => r,
-                            Err(e) => Err(format!("save-as worker panicked: {e}")),
-                        };
-                        on_main_thread(app, move |h| h.state::<Ink>().lock().complete_image_save(ticket, save_res))
-                            .await
-                            .map(|_| ())
-                    }
-                    Err(e) => Err(e.to_string()),
-                }
-            } else {
-                Ok(())
-            }
-        }
+    let res = match on_main_thread(app, move |h| h.state::<Ink>().lock().begin_save_last_as(toast_id, opts)).await {
+        Ok(Some(req)) => save_as_with_dialog(app, req).await.map(|_| ()),
         Ok(None) => Ok(()),
         Err(e) => Err(e),
     };
     set_capture_toast_dialog_pause(app, false);
     res
+}
+
+/// 선택 툴바 `다른 이름으로 저장…`(`Notifier::request_save_as`). 서비스가 결과를 확정하고 오버레이를 닫은 뒤 부른다.
+/// 취소·대화상자 실패면 결과를 미저장 카드로 남기게 서비스에 알린다(쓰기 실패는 `complete_image_save`가 처리).
+pub(crate) async fn run_toolbar_save_as<R: Runtime>(app: AppHandle<R>, req: ink_app::capture::SaveAsRequest) {
+    let capture_id = req.ticket.capture_id;
+    let from_toast = req.ticket.is_toast_trigger;
+    let picked = match SaveAsGuard::acquire(&app) {
+        Some(_guard) => save_as_with_dialog(&app, req).await,
+        None => Ok(false),
+    };
+    if let Err(e) = &picked {
+        log::warn!("save-as dialog failed: {e}");
+    }
+    if !matches!(picked, Ok(true)) {
+        let _ = on_main_thread(&app, move |h| h.state::<Ink>().lock().save_as_dismissed(capture_id, from_toast)).await;
+    }
+}
+
+/// 시작 폴더를 정하고 OS 저장 대화상자를 연다. 고르면 그 경로에 쓰고 `complete_image_save`로 돌려준 뒤 `Ok(true)`,
+/// 취소면 `Ok(false)`.
+async fn save_as_with_dialog<R: Runtime>(app: &AppHandle<R>, req: ink_app::capture::SaveAsRequest) -> Result<bool, String> {
+    #[cfg(windows)]
+    use ink_domain::output::ImageFormat;
+    use tauri_plugin_dialog::DialogExt;
+    let ink_app::capture::SaveAsRequest { ticket, file_name, candidates } = req;
+    // 존재 확인은 메인 스레드 밖에서(끊긴 네트워크 드라이브가 몇 초씩 멈출 수 있다)
+    let start_dir = tauri::async_runtime::spawn_blocking(move || resolve_save_as_dir(&candidates))
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut dialog = app.dialog().file().set_file_name(&file_name);
+    #[cfg(windows)]
+    {
+        let ordered = match ticket.opts.format {
+            ImageFormat::Png => [("PNG", &["png"][..]), ("JPEG", &["jpg", "jpeg"]), ("WebP", &["webp"])],
+            ImageFormat::Jpg => [("JPEG", &["jpg", "jpeg"][..]), ("PNG", &["png"]), ("WebP", &["webp"])],
+            ImageFormat::Webp => [("WebP", &["webp"][..]), ("PNG", &["png"]), ("JPEG", &["jpg", "jpeg"])],
+        };
+        for (label, exts) in ordered {
+            dialog = dialog.add_filter(label, exts);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        dialog = dialog.add_filter("Image", &["png", "jpg", "jpeg", "webp"]);
+    }
+    if let Some(dir) = start_dir {
+        dialog = dialog.set_directory(dir);
+    }
+    // 맥: 전체 화면 오버레이를 막 닫은 직후라 패널이 다른 앱 뒤에 깔리지 않게 앱을 앞으로
+    #[cfg(target_os = "macos")]
+    let _ = on_main_thread(app, |_| {
+        ink_platform_macos::window::activate_app();
+    })
+    .await;
+    let Some(picked) = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
+        .await
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(false);
+    };
+    let path = picked.into_path().map_err(|e| e.to_string())?.to_string_lossy().into_owned();
+    let t_ticket = ticket.clone();
+    let save_res = match tauri::async_runtime::spawn_blocking(move || adapters::run_image_save_to_path_blocking(&path, &t_ticket)).await {
+        Ok(r) => r,
+        Err(e) => Err(format!("save-as worker panicked: {e}")),
+    };
+    on_main_thread(app, move |h| h.state::<Ink>().lock().complete_image_save(ticket, save_res)).await?;
+    Ok(true)
+}
+
+/// 다른 이름으로 저장 시작 폴더: 후보(기억 폴더 → 지정 폴더(날짜 하위) → 지정 폴더)에서 있는 첫 폴더,
+/// 없으면 그 후보들의 가장 가까운 있는 상위 폴더(드라이브·볼륨 루트 제외), 끝내 없으면 `None`(OS 최근 위치).
+fn resolve_save_as_dir(candidates: &[String]) -> Option<std::path::PathBuf> {
+    use std::path::{Path, PathBuf};
+    for c in candidates {
+        let p = PathBuf::from(c);
+        if !p.is_absolute() {
+            continue;
+        }
+        if skip_probe(&p) || p.is_dir() {
+            return Some(p);
+        }
+    }
+    for c in candidates {
+        let mut cur = Path::new(c).parent();
+        while let Some(p) = cur {
+            if p.parent().is_none() || !p.is_absolute() {
+                break;
+            }
+            if !skip_probe(p) && p.is_dir() {
+                return Some(p.to_path_buf());
+            }
+            cur = p.parent();
+        }
+    }
+    None
+}
+
+/// macOS 개인정보 보호(TCC)가 지키는 위치(데스크탑·문서·다운로드·iCloud Drive·외장/네트워크 볼륨)는 존재 확인만으로도
+/// "파일 접근 허용" 묻기 창이 저장 패널보다 먼저 뜰 수 있다 → 확인하지 않고 그대로 패널에 넘긴다
+/// (없는 폴더면 패널이 최근 위치로 연다). 앱이 샌드박스가 아니라 경로 문자열 기억으로 충분하다 — 샌드박스를 켜면
+/// 보안 범위 북마크로 바꿔야 한다.
+#[cfg(target_os = "macos")]
+fn skip_probe(p: &std::path::Path) -> bool {
+    if p.starts_with("/Volumes") {
+        return true;
+    }
+    let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else { return false };
+    ["Desktop", "Documents", "Downloads", "Library/Mobile Documents"]
+        .iter()
+        .any(|d| p.starts_with(home.join(d)))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn skip_probe(_p: &std::path::Path) -> bool {
+    false
+}
+
+#[cfg(test)]
+mod save_as_dir_tests {
+    use super::resolve_save_as_dir;
+
+    #[test]
+    fn 있는_첫_후보_없으면_가까운_상위_폴더에서_연다() {
+        let root = std::env::temp_dir().join(format!("shookshok-saveas-{}", std::process::id()));
+        let existing = root.join("picked");
+        std::fs::create_dir_all(&existing).unwrap();
+        let s = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        let missing = root.join("gone").join("deeper");
+        // 기억 폴더가 사라졌으면 다음 후보(지정 폴더)
+        assert_eq!(resolve_save_as_dir(&[s(&missing), s(&existing)]), Some(existing.clone()));
+        // 모든 후보가 없으면 첫 후보의 가장 가까운 있는 상위 폴더
+        assert_eq!(resolve_save_as_dir(&[s(&missing)]), Some(root.clone()));
+        // 상대 경로·빈 후보는 쓰지 않는다
+        assert_eq!(resolve_save_as_dir(&["relative/dir".into()]), None);
+        assert_eq!(resolve_save_as_dir(&[]), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

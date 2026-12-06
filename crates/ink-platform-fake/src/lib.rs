@@ -462,6 +462,9 @@ pub struct Inbox {
     /// 비동기 이미지 저장 지연 시험 모드(`true`면 `deferred_image_saves`에 티켓만 적재)
     pub defer_image_saves: bool,
     pub deferred_image_saves: Vec<ink_app::ImageSaveTicket>,
+    /// 다른 이름으로 저장 대화상자 요청(`true`면 대화상자를 열 수 있는 환경으로 보고 적재)
+    pub save_as_dialog: bool,
+    pub save_as_requests: Vec<ink_app::capture::SaveAsRequest>,
 }
 
 #[derive(Clone, Default)]
@@ -525,6 +528,15 @@ impl Notifier for RecordingNotifier {
             return true;
         }
         false
+    }
+
+    fn request_save_as(&self, req: ink_app::capture::SaveAsRequest) -> Result<(), Box<ink_app::capture::SaveAsRequest>> {
+        let mut g = self.0.lock().unwrap();
+        if !g.save_as_dialog {
+            return Err(Box::new(req));
+        }
+        g.save_as_requests.push(req);
+        Ok(())
     }
 }
 

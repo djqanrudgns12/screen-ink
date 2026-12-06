@@ -20,6 +20,7 @@ export const SLOT_I18N_KEYS = {
   'c-detect': 'shortcuts.slot.cDetect',
   'c-copy': 'shortcuts.slot.cCopy',
   'c-save': 'shortcuts.slot.cSave',
+  'c-saveAs': 'shortcuts.slot.cSaveAs',
   'c-quick': 'shortcuts.slot.cQuick',
   'c-pin': 'shortcuts.slot.cPin',
   'c-cancel': 'shortcuts.slot.cCancel',
