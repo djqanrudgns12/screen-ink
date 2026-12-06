@@ -97,6 +97,8 @@ pub(crate) enum PreparedExportOutput {
     },
     Save {
         thumb: (u32, u32, Vec<u8>),
+        // 큰 저장 대상은 상자에 담아 Windows에서 열거형 변형 크기 차이를 줄인다.
+        save_target: Option<Box<ink_app::DrawSaveTarget>>,
         saved: Result<ink_app::SavedFile, String>,
     },
 }
@@ -116,12 +118,12 @@ pub(crate) fn run_export_blocking(
             Ok(PreparedExportOutput::Copy { thumb, clipboard })
         }
         ink_app::ExportAction::Save => {
-            let saved = match (ticket.save_target.as_ref(), pictures.as_deref()) {
-                (Some(target), Some(pic_dir)) => adapters::encode_image(prep.meta.w, prep.meta.h, &prep.bgra, &target.opts, true)
-                    .and_then(|enc| adapters::save_image_bytes(pic_dir, &target.folder, &target.stem, enc.format.ext(), target.date_dir.as_deref(), &enc.bytes)),
+            let mut save_target = ticket.save_target.clone();
+            let saved = match (save_target.as_mut(), pictures.as_deref()) {
+                (Some(target), Some(pic_dir)) => adapters::save_draw_export_blocking(pic_dir, target, prep.meta.w, prep.meta.h, &prep.bgra),
                 _ => Err("missing save target".into()),
             };
-            Ok(PreparedExportOutput::Save { thumb, saved })
+            Ok(PreparedExportOutput::Save { thumb, save_target: save_target.map(Box::new), saved })
         }
     }
 }
@@ -499,11 +501,26 @@ async fn save_as_with_dialog<R: Runtime>(app: &AppHandle<R>, req: ink_app::captu
     #[cfg(windows)]
     use ink_domain::output::ImageFormat;
     use tauri_plugin_dialog::DialogExt;
-    let ink_app::capture::SaveAsRequest { ticket, file_name, candidates } = req;
-    // 존재 확인은 메인 스레드 밖에서(끊긴 네트워크 드라이브가 몇 초씩 멈출 수 있다)
-    let start_dir = tauri::async_runtime::spawn_blocking(move || resolve_save_as_dir(&candidates))
-        .await
-        .map_err(|e| e.to_string())?;
+    let ink_app::capture::SaveAsRequest {
+        mut ticket,
+        file_name,
+        candidates,
+    } = req;
+    let seq = ticket.seq.take();
+    // 시작 폴더와 비어 있는 파일명을 함께 찾는다. 보호 폴더의 접근 허가는 저장 패널에 맡긴다.
+    let (start_dir, file_name) = tauri::async_runtime::spawn_blocking(move || {
+        let dir = resolve_save_as_dir(&candidates);
+        let file_name = match (seq, dir.as_deref().filter(|p| !skip_probe(p))) {
+            (Some(spec), Some(dir)) => {
+                let (stem, _) = spec.resolve(|name| dir.join(name).exists());
+                format!("{stem}.{}", spec.ext)
+            }
+            _ => file_name,
+        };
+        (dir, file_name)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     let mut dialog = app.dialog().file().set_file_name(&file_name);
     #[cfg(windows)]
     {

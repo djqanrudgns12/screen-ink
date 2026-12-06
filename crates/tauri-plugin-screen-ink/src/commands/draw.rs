@@ -256,7 +256,11 @@ async fn finish_export<R: Runtime>(app: AppHandle<R>, ticket: ink_app::DrawExpor
                 PreparedExportOutput::Copy { thumb, clipboard: Err(e) } => {
                     on_main_thread(&app_ready, move |h| h.state::<Ink>().lock().complete_draw_export_copy(&ticket, thumb, Err(e))).await
                 }
-                PreparedExportOutput::Save { thumb, saved } => {
+                PreparedExportOutput::Save { thumb, save_target, saved } => {
+                    let mut ticket = ticket;
+                    if let Some(resolved) = save_target {
+                        ticket.save_target = Some(*resolved);
+                    }
                     on_main_thread(&app_ready, move |h| h.state::<Ink>().lock().complete_draw_export_save(&ticket, thumb, saved)).await
                 }
             }

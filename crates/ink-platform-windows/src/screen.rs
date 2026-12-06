@@ -559,8 +559,8 @@ impl MonitorProbe for WindowsScreen {
         let (root, _) = scroll_target_root(cursor_pos())?;
         // 활성화는 시도하되 전경 잠금 등으로 거절되어도 실패로 끝내지 않는다 — Windows 10/11 기본값은 비활성 창도 커서 아래면 휠을 받는다.
         // SAFETY: 전경 창 핸들 조회만 한다.
-        if unsafe { GetForegroundWindow() } != root {
-            let _ = crate::events::focus_window(root as isize);
+        if unsafe { GetForegroundWindow() } != root && !crate::events::focus_window(root as isize) {
+            log::debug!("scroll prepare: foreground focus declined; relying on inactive cursor wheel routing");
         }
         SCROLL_TARGET_HWND.store(root as isize, Ordering::Release);
         Ok(())

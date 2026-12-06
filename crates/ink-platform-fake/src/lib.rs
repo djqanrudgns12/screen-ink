@@ -113,12 +113,20 @@ pub struct Screen {
     pub scroll_target_error: Option<String>,
     /// 스크롤 캡처: `scroll_down`이 돌려줄 오류(없으면 성공)
     pub scroll_down_error: Option<String>,
+    /// 스크롤 워커 패닉 주입(준비/단계)
+    pub panic_on_scroll_prepare: bool,
+    pub panic_on_scroll_step: bool,
     /// 스크롤 캡처: 앞으로 이만큼은 `scroll_down`이 "건너뜀"(보조 키 누름)을 돌려준다
     pub scroll_skips: u32,
     /// 스크롤 캡처: 실제로 보낸 휠 단계 수
     pub scrolls: u32,
     /// 스크롤 캡처: 예상 세로 이동량 힌트(물리 px)
     pub scroll_step_px: Option<u32>,
+    /// 스크롤 캡처 워커 지연 및 게이트(시험용)
+    pub prepare_scroll_delay: std::time::Duration,
+    pub capture_region_delay: std::time::Duration,
+    pub scroll_down_delay: std::time::Duration,
+    pub capture_region_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     /// 창 → H 자식 창
     pub children: HashMap<u64, Vec<PhysRect>>,
     /// v3: 우리 앱 창 스냅숏
@@ -159,9 +167,15 @@ impl Default for Screen {
             scrolled_frames: VecDeque::new(),
             scroll_target_error: None,
             scroll_down_error: None,
+            panic_on_scroll_prepare: false,
+            panic_on_scroll_step: false,
             scroll_skips: 0,
             scrolls: 0,
             scroll_step_px: None,
+            prepare_scroll_delay: std::time::Duration::ZERO,
+            capture_region_delay: std::time::Duration::ZERO,
+            scroll_down_delay: std::time::Duration::ZERO,
+            capture_region_gate: None,
             children: HashMap::new(),
             self_surfaces: SurfaceSnapshot::default(),
             self_dom: HashMap::new(),
@@ -187,6 +201,22 @@ impl ScreenSource for FakeScreen {
             return Ok(f.clone());
         }
         Ok(layout.monitors.iter().map(|m| Frame { monitor_id: m.id, width: m.bounds.w as u32, height: m.bounds.h as u32, bgra: Arc::new(vec![0; 64]) }).collect())
+    }
+
+    fn capture_region(&mut self, monitor: &Monitor, rect: PhysRect) -> Result<Vec<u8>, String> {
+        let (gate, delay) = {
+            let s = self.0.lock().unwrap();
+            (s.capture_region_gate.clone(), s.capture_region_delay)
+        };
+        wait_rec_gate(gate, delay);
+        let frames = self.capture(&MonitorLayout::new(vec![monitor.clone()]))?;
+        self.clear_cached_frames();
+        let frame = frames.into_iter().find(|f| f.monitor_id == monitor.id).ok_or_else(|| "monitor frame missing".to_string())?;
+        let (_, _, pixels) = ink_domain::image::crop(
+            &[ink_domain::image::FrameRef { bounds: monitor.bounds, w: frame.width, h: frame.height, bgra: &frame.bgra }],
+            rect,
+        );
+        Ok(pixels)
     }
 
     fn cursor_sprite(&mut self) -> Option<ink_domain::image::CursorSprite> {
@@ -240,10 +270,21 @@ impl MonitorProbe for FakeScreen {
     }
 
     fn prepare_scroll_target(&self) -> Result<(), String> {
-        self.0.lock().unwrap().scroll_target_error.clone().map_or(Ok(()), Err)
+        let (delay, res) = {
+            let s = self.0.lock().unwrap();
+            (s.prepare_scroll_delay, s.scroll_target_error.clone().map_or(Ok(()), Err))
+        };
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
+        res
     }
 
     fn scroll_down(&self) -> Result<bool, String> {
+        let delay = self.0.lock().unwrap().scroll_down_delay;
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
         let mut screen = self.0.lock().unwrap();
         if screen.scroll_skips > 0 {
             screen.scroll_skips -= 1;
@@ -261,6 +302,37 @@ impl MonitorProbe for FakeScreen {
 
     fn scroll_step_px(&self, _monitor: &Monitor) -> Option<u32> {
         self.0.lock().unwrap().scroll_step_px
+    }
+}
+
+impl ink_app::service::ScrollStepPort for FakeScreen {
+    fn prepare_scroll_target(&mut self) -> Result<(), String> {
+        if self.0.lock().unwrap().panic_on_scroll_prepare {
+            panic!("injected scroll prepare panic");
+        }
+        MonitorProbe::prepare_scroll_target(self)
+    }
+
+    fn prepare_scroll_target_at(&mut self, expected_cursor: PhysPoint, slop: u32) -> Result<(), String> {
+        if self.0.lock().unwrap().panic_on_scroll_prepare {
+            panic!("injected scroll prepare panic");
+        }
+        MonitorProbe::prepare_scroll_target_at(self, expected_cursor, slop)
+    }
+
+    fn capture_region(&mut self, monitor: &Monitor, rect: PhysRect) -> Result<Vec<u8>, String> {
+        if self.0.lock().unwrap().panic_on_scroll_step {
+            panic!("injected scroll step panic");
+        }
+        ScreenSource::capture_region(self, monitor, rect)
+    }
+
+    fn scroll_down(&mut self) -> Result<bool, String> {
+        MonitorProbe::scroll_down(self)
+    }
+
+    fn scroll_down_at(&mut self, expected_cursor: PhysPoint, slop: u32) -> Result<bool, String> {
+        MonitorProbe::scroll_down_at(self, expected_cursor, slop)
     }
 }
 
@@ -588,6 +660,12 @@ pub struct Desk {
     pub image_bgra: Vec<Vec<u8>>,
     /// 저장한 그림 화소(BGRA) — `saved`와 같은 순서
     pub saved_bgra: Vec<Vec<u8>>,
+    /// 저장 폴더에 이미 있는 척할 파일 이름(일련번호 건너뛰기 시험)
+    pub existing_names: std::collections::HashSet<String>,
+    /// `file_exists`를 부른 횟수(서비스 잠금 안 파일 확인 계측)
+    pub exists_checks: usize,
+    /// `file_exists` 호출 시 지연(느린 네트워크 드라이브 흉내)
+    pub file_exists_delay: std::time::Duration,
 }
 
 /// 클립보드·저장 폴더 흉내.
@@ -625,6 +703,18 @@ impl ink_app::Clipboard for FakeDesk {
 }
 
 impl ink_app::FileSink for FakeDesk {
+    fn file_exists(&self, _folder: &str, _date_dir: Option<&str>, file_name: &str) -> bool {
+        let (delay, exists) = {
+            let mut d = self.0.lock().unwrap();
+            d.exists_checks += 1;
+            (d.file_exists_delay, d.existing_names.contains(file_name))
+        };
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
+        exists
+    }
+
     fn save_png(&mut self, folder: &str, stem: &str, w: u32, h: u32, bgra: &[u8]) -> Result<ink_app::SavedFile, String> {
         self.save_image(folder, stem, w, h, bgra, &ink_domain::output::SaveImageOpts::default(), None)
     }
@@ -880,6 +970,10 @@ impl ScreenSource for TracedScreen {
     fn capture(&mut self, layout: &MonitorLayout) -> Result<Vec<Frame>, String> {
         self.1.push("screen.capture");
         self.0.capture(layout)
+    }
+
+    fn capture_region(&mut self, monitor: &Monitor, rect: PhysRect) -> Result<Vec<u8>, String> {
+        self.0.capture_region(monitor, rect)
     }
 
     fn cursor_sprite(&mut self) -> Option<ink_domain::image::CursorSprite> {
@@ -1142,6 +1236,11 @@ impl FakeWorld {
         svc.set_recorder(Box::new(self.recorder.clone()));
     }
 
+    /// 스크롤 캡처 워커 스레드 포트를 서비스에 연결한다.
+    pub fn install_scroll_worker(&self, svc: &mut ink_app::InkService) {
+        svc.set_scroll_port(Box::new(self.screen.clone()));
+    }
+
     pub fn islands(&self) -> Vec<IslandEvent> {
         self.notifier.0.lock().unwrap().islands.clone()
     }
@@ -1165,6 +1264,29 @@ pub struct RecBook {
     pub active: bool,
     pub stopped: usize,
     pub aborted: usize,
+    /// `start` 비동기 지연 및 결정적 게이트(비동기 녹화 시험용)
+    pub start_delay: std::time::Duration,
+    pub stop_delay: std::time::Duration,
+    pub keep_delay: std::time::Duration,
+    pub audio_inputs_delay: std::time::Duration,
+    pub start_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
+    pub start_gate_entered: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
+    pub stop_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
+    pub reset_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
+    pub keep_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
+    pub keep_gate_entered: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
+    /// 비정상 상태 경합 카운터: `!active`에서 `stop()` 호출 / `active`에서 `start()` 호출
+    pub empty_handle_stops: usize,
+    pub duplicate_starts: usize,
+    pub resets: usize,
+    /// 다음 `prepare`가 패닉을 일으킨다(워커 단절 복구 시험용).
+    pub panic_on_prepare: bool,
+    /// 다음 `start`가 패닉을 일으킨다(워커 단절 복구 시험용).
+    pub panic_on_start: bool,
+    /// 다음 `stop`이 패닉을 일으킨다(워커 단절 복구 시험용).
+    pub panic_on_stop: bool,
+    /// 다음 `reset_preserving_temp`가 패닉을 일으킨다(교체 워커 초기화 패닉 시험용).
+    pub panic_on_reset: bool,
     /// 다음 `start`가 이 오류로 실패
     pub fail_start: Option<String>,
     /// 다음 `stop`이 이 오류로 실패(임시 파일은 남김)
@@ -1189,6 +1311,8 @@ pub struct RecBook {
     pub kept: Vec<(String, String, String)>,
     pub deleted: Vec<String>,
     pub leftovers: Vec<ink_domain::recording::Leftover>,
+    /// 이 임시 경로는 `keep_file` 호출 시 실패를 돌려준다(부분 복구 실패 시험용).
+    pub fail_keep_paths: std::collections::HashSet<String>,
     /// 지정 폴더 쓰기 실패 시 대체 저장되는 실제 폴더(비어 있지 않으면 대체 저장 시뮬레이션).
     pub fallback_dir: Option<String>,
 }
@@ -1201,6 +1325,23 @@ impl Default for RecBook {
             active: false,
             stopped: 0,
             aborted: 0,
+            start_delay: std::time::Duration::ZERO,
+            stop_delay: std::time::Duration::ZERO,
+            keep_delay: std::time::Duration::ZERO,
+            audio_inputs_delay: std::time::Duration::ZERO,
+            start_gate: None,
+            start_gate_entered: None,
+            stop_gate: None,
+            reset_gate: None,
+            keep_gate: None,
+            keep_gate_entered: None,
+            empty_handle_stops: 0,
+            duplicate_starts: 0,
+            resets: 0,
+            panic_on_prepare: false,
+            panic_on_start: false,
+            panic_on_stop: false,
+            panic_on_reset: false,
             fail_start: None,
             fail_stop: None,
             failure: None,
@@ -1218,8 +1359,72 @@ impl Default for RecBook {
             kept: Vec::new(),
             deleted: Vec::new(),
             leftovers: Vec::new(),
+            fail_keep_paths: std::collections::HashSet::new(),
             fallback_dir: None,
         }
+    }
+}
+
+const REC_GATE_WAIT_CAP: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// 시험 게이트가 패닉·단언 실패로 열리지 못한 채 스레드가 영구 대기하지 않도록 Drop에서 해제한다.
+pub struct RecGateGuard(pub Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+impl RecGateGuard {
+    pub fn release(&self) {
+        let (lock, cv) = &*self.0;
+        let mut ready = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *ready = true;
+        cv.notify_all();
+    }
+}
+
+impl Drop for RecGateGuard {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// 워커가 `FakeRecorder::start`의 게이트 지점에 도달할 때까지 최대 `timeout` 동안 기다린다.
+pub fn wait_rec_gate_entered(entered: &Arc<(Mutex<bool>, std::sync::Condvar)>, timeout: std::time::Duration) -> bool {
+    let (lock, cv) = &**entered;
+    let deadline = std::time::Instant::now() + timeout;
+    let mut ready = lock.lock().unwrap_or_else(|e| e.into_inner());
+    while !*ready {
+        let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
+            return false;
+        };
+        if rem.is_zero() {
+            return false;
+        }
+        let (next, res) = cv.wait_timeout(ready, rem).unwrap_or_else(|e| e.into_inner());
+        ready = next;
+        if res.timed_out() && !*ready {
+            return false;
+        }
+    }
+    true
+}
+
+fn wait_rec_gate(gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>, delay: std::time::Duration) {
+    if let Some(g) = gate {
+        let (lock, cv) = &*g;
+        let deadline = std::time::Instant::now() + REC_GATE_WAIT_CAP;
+        let mut ready = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while !*ready {
+            let rem = deadline
+                .checked_duration_since(std::time::Instant::now())
+                .filter(|d| !d.is_zero())
+                .unwrap_or_else(|| panic!("wait_rec_gate timed out after {REC_GATE_WAIT_CAP:?}"));
+            let (next, res) = cv.wait_timeout(ready, rem).unwrap_or_else(|e| e.into_inner());
+            ready = next;
+            if res.timed_out() && !*ready {
+                panic!("wait_rec_gate timed out after {REC_GATE_WAIT_CAP:?}");
+            }
+        }
+    }
+    if !delay.is_zero() {
+        std::thread::sleep(delay);
     }
 }
 
@@ -1230,11 +1435,40 @@ pub const FAKE_TEMP_DIR: &str = "T:/tmp/shookshok";
 
 impl ink_app::Recorder for FakeRecorder {
     fn prepare(&mut self) {
-        self.0.lock().unwrap().prepared += 1;
+        let panic_now = {
+            let mut b = self.0.lock().unwrap();
+            b.prepared += 1;
+            b.panic_on_prepare
+        };
+        if panic_now {
+            panic!("simulated recorder prepare panic");
+        }
     }
 
     fn start(&mut self, opts: ink_app::RecStartOpts) -> Result<(), String> {
+        let (gate, entered, delay) = {
+            let mut b = self.0.lock().unwrap();
+            if b.active {
+                b.duplicate_starts += 1;
+                return Err("already recording".into());
+            }
+            (b.start_gate.clone(), b.start_gate_entered.clone(), b.start_delay)
+        };
+        if let Some(sig) = entered {
+            let (lock, cv) = &*sig;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            cv.notify_all();
+        }
+        wait_rec_gate(gate, delay);
         let mut b = self.0.lock().unwrap();
+        if b.panic_on_start {
+            drop(b);
+            panic!("simulated recorder start panic");
+        }
+        if b.active {
+            b.duplicate_starts += 1;
+            return Err("already recording".into());
+        }
         if let Some(e) = b.fail_start.take() {
             return Err(e);
         }
@@ -1251,8 +1485,25 @@ impl ink_app::Recorder for FakeRecorder {
     }
 
     fn stop(&mut self) -> Result<ink_app::RecStats, String> {
+        let (gate, delay) = {
+            let mut b = self.0.lock().unwrap();
+            if !b.active {
+                b.empty_handle_stops += 1;
+                return Err("not recording".into());
+            }
+            (b.stop_gate.clone(), b.stop_delay)
+        };
+        wait_rec_gate(gate, delay);
         let stats = self.stats();
         let mut b = self.0.lock().unwrap();
+        if b.panic_on_stop {
+            drop(b);
+            panic!("simulated recorder stop panic");
+        }
+        if !b.active {
+            b.empty_handle_stops += 1;
+            return Err("not recording".into());
+        }
         b.active = false;
         b.stopped += 1;
         if let Some(e) = b.fail_stop.take() {
@@ -1274,6 +1525,20 @@ impl ink_app::Recorder for FakeRecorder {
             let path = o.temp_path.to_string_lossy().into_owned();
             b.temp_files.remove(&path);
         }
+    }
+
+    fn reset_preserving_temp(&mut self) {
+        let gate = self.0.lock().unwrap_or_else(|e| e.into_inner()).reset_gate.clone();
+        wait_rec_gate(gate, std::time::Duration::ZERO);
+        let mut b = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if b.panic_on_reset {
+            drop(b);
+            panic!("simulated recorder reset panic");
+        }
+        b.active = false;
+        b.failure = None;
+        b.window_rect = None;
+        b.resets += 1;
     }
 
     fn take_failure(&mut self) -> Option<String> {
@@ -1299,7 +1564,14 @@ impl ink_app::Recorder for FakeRecorder {
     }
 
     fn audio_inputs(&self) -> Vec<(String, String)> {
-        self.0.lock().unwrap().audio_inputs.clone()
+        let (delay, inputs) = {
+            let b = self.0.lock().unwrap();
+            (b.audio_inputs_delay, b.audio_inputs.clone())
+        };
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
+        inputs
     }
 
     fn take_window_rect(&mut self) -> Option<Option<PhysRect>> {
@@ -1319,8 +1591,21 @@ impl ink_app::Recorder for FakeRecorder {
     }
 
     fn keep_file(&mut self, temp: &std::path::Path, folder: &str, stem: &str) -> Result<ink_app::SavedFile, String> {
+        let (delay, gate, entered) = {
+            let b = self.0.lock().unwrap();
+            (b.keep_delay, b.keep_gate.clone(), b.keep_gate_entered.clone())
+        };
+        if let Some(sig) = entered {
+            let (lock, cv) = &*sig;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            cv.notify_all();
+        }
+        wait_rec_gate(gate, delay);
         let mut b = self.0.lock().unwrap();
         let t = temp.to_string_lossy().into_owned();
+        if b.fail_keep_paths.contains(&t) {
+            return Err("simulated keep failure".into());
+        }
         if b.temp_files.remove(&t).is_none() && !b.leftovers.iter().any(|l| l.path == t) {
             return Err("no such temp file".into());
         }

@@ -262,7 +262,10 @@ impl VisionSource for VisionEngine {
 
             for f in frames {
                 let Some(m) = layout.monitors.iter().find(|m| m.id == f.monitor_id) else { continue };
-                if f.bgra.len() < f.width as usize * f.height as usize * 4 {
+                let Some(need) = (f.width as usize).checked_mul(f.height as usize).and_then(|n| n.checked_mul(4)) else {
+                    continue;
+                };
+                if f.bgra.len() < need {
                     continue;
                 }
                 // 이미지 크기 기준(배치와 이미지가 어긋나도 이미지 밖은 묻지 않게)

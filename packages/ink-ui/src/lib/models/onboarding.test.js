@@ -128,6 +128,42 @@ test('권한 점검 마이크 줄은 두 OS 모두 상태를 보이고, 녹화 �
 
   const unknown = summarizeCheckup({ platform: 'windows', settings: { 'general.autostart': true } });
   assert.equal(unknown.mic.status, 'unsupported', '상태가 없으면(구판 Rust) 줄을 숨긴다');
+
+  const winCheckingWithNull = summarizeCheckup({
+    platform: 'windows',
+    microphone: null,
+    settings: { 'general.autostart': true, 'record.mic': true },
+  });
+  assert.equal(winCheckingWithNull.mic.status, 'checking');
+  assert.equal(winCheckingWithNull.checking, true);
+  assert.equal(winCheckingWithNull.allOk, false, '마이크 설정이 켜져 있고 확인 중이면 모두 정상으로 표시하면 안 된다');
+
+  const winCheckingWithSupportFlag = summarizeCheckup({
+    platform: 'windows',
+    recording: { micSupported: true },
+    microphone: undefined,
+    settings: { 'general.autostart': true, 'record.mic': true },
+  });
+  assert.equal(winCheckingWithSupportFlag.mic.status, 'checking');
+  assert.equal(winCheckingWithSupportFlag.allOk, false);
+
+  const winCheckingNotWanted = summarizeCheckup({
+    platform: 'windows',
+    microphone: null,
+    settings: { 'general.autostart': true, 'record.mic': false },
+  });
+  assert.equal(winCheckingNotWanted.mic.status, 'checking');
+  assert.equal(winCheckingNotWanted.checking, false);
+  assert.equal(winCheckingNotWanted.allOk, true);
+
+  const unsupportedExplicit = summarizeCheckup({
+    platform: 'windows',
+    recording: { micSupported: false },
+    microphone: null,
+    settings: { 'general.autostart': true, 'record.mic': true },
+  });
+  assert.equal(unsupportedExplicit.mic.status, 'unsupported');
+  assert.equal(unsupportedExplicit.allOk, true);
 });
 
 test('첫 실행 연습 카드 추적기는 캡처 진입 뒤 결과/잔상/핀 증가 시 완료로 판정하고 취소는 미완료로 둔다', () => {

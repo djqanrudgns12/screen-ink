@@ -244,22 +244,28 @@ pub async fn reset_all<R: Runtime>(app: AppHandle<R>) -> Result<InkState, String
 pub async fn system_fonts<R: Runtime>(app: AppHandle<R>) -> Vec<String> {
     #[cfg(target_os = "macos")]
     {
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, mut rx) = tauri::async_runtime::channel::<Vec<String>>(1);
         let _ = app.run_on_main_thread(move || {
-            let _ = tx.send(ink_platform_macos::fonts::families());
+            let _ = tx.try_send(ink_platform_macos::fonts::families());
         });
-        let mut v = rx.recv_timeout(Duration::from_secs(3)).unwrap_or_default();
+        let mut v = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         tidy_font_names(&mut v);
         v
     }
     #[cfg(windows)]
     {
         let _ = app;
-        let mut v = tauri::async_runtime::spawn_blocking(windows_font_families)
-            .await
-            .unwrap_or_default();
-        tidy_font_names(&mut v);
-        v
+        tauri::async_runtime::spawn_blocking(|| {
+            let mut v = windows_font_families();
+            tidy_font_names(&mut v);
+            v
+        })
+        .await
+        .unwrap_or_default()
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {

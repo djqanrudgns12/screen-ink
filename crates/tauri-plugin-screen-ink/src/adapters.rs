@@ -466,6 +466,9 @@ pub fn save_image_to_path_direct(path: &str, w: u32, h: u32, bgra: &[u8], opts: 
     })
 }
 
+/// 자동 저장 이름 정하기~파일 쓰기를 한 줄로 세운다 — 동시에 끝난 두 저장이 같은 순번을 고르지 않게.
+static SAVE_NAME_LOCK: Mutex<()> = Mutex::new(());
+
 /// 다른 이름으로 저장 쓰기. 기본은 같은 폴더 임시 파일 → 교체(원자적). 저장 대화상자로 고른 **그 파일에만**
 /// 쓰기를 허락하는 환경(macOS 보호 폴더의 사용자 의도 허가 등)은 임시 파일을 막으므로, 아직 아무것도 건드리지
 /// 않은 실패(새 파일이거나 임시 파일을 못 만듦)일 때만 고른 경로에 직접 한 번 더 쓴다.
@@ -505,9 +508,17 @@ fn write_direct(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// 백그라운드 워커: 일반/토스트/툴바/핀 이미지 인코딩·저장 (`R-LOG-1` 비식별 로그).
-pub(crate) fn run_image_save_blocking(pictures: &Path, ticket: &ImageSaveTicket) -> Result<SavedFile, String> {
+/// 자동 저장 티켓(`seq`)이면 서비스 잠금 밖인 여기서 같은 이름 파일을 건너뛰어 `ticket.stem`을 정한다.
+pub(crate) fn run_image_save_blocking(pictures: &Path, ticket: &mut ImageSaveTicket) -> Result<SavedFile, String> {
     let t = Instant::now();
     let encoded = encode_image(ticket.w, ticket.h, &ticket.bgra, &ticket.opts, true)?;
+    let _name_guard = SAVE_NAME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(spec) = ticket.seq.as_mut() {
+        spec.ext = encoded.format.ext().to_string();
+        let base = if ticket.folder.trim().is_empty() { pictures.to_path_buf() } else { PathBuf::from(&ticket.folder) };
+        let dir = resolve_save_dir(&base, ticket.date_dir.as_deref());
+        ticket.resolve_seq(|name| dir.join(name).exists());
+    }
     let saved = save_image_bytes(
         pictures,
         &ticket.folder,
@@ -526,6 +537,32 @@ pub(crate) fn run_image_save_blocking(pictures: &Path, ticket: &ImageSaveTicket)
         t.elapsed().as_secs_f64() * 1000.0
     );
     Ok(saved)
+}
+
+/// 백그라운드 작업자: 판서 내보내기 이미지를 인코딩하고 서비스 잠금 밖에서 같은 이름 파일을 건너뛴 뒤 저장한다.
+pub(crate) fn save_draw_export_blocking(
+    pictures: &Path,
+    target: &mut ink_app::DrawSaveTarget,
+    w: u32,
+    h: u32,
+    bgra: &[u8],
+) -> Result<SavedFile, String> {
+    let encoded = encode_image(w, h, bgra, &target.opts, true)?;
+    let _name_guard = SAVE_NAME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(spec) = target.seq.as_mut() {
+        spec.ext = encoded.format.ext().to_string();
+        let base = if target.folder.trim().is_empty() { pictures.to_path_buf() } else { PathBuf::from(&target.folder) };
+        let dir = resolve_save_dir(&base, target.date_dir.as_deref());
+        target.resolve_seq(|name| dir.join(name).exists());
+    }
+    save_image_bytes(
+        pictures,
+        &target.folder,
+        &target.stem,
+        encoded.format.ext(),
+        target.date_dir.as_deref(),
+        &encoded.bytes,
+    )
 }
 
 /// 백그라운드 워커: Save As 티켓 경로 직접 저장.
@@ -1366,6 +1403,46 @@ mod tests {
         let stats = scan_storage_stats(&base);
         assert!(stats.exists);
         assert_eq!(stats.image_count, 4);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn save_draw_export_blocking은_잠금밖에서_기존파일을_건너뛰고_순번을_갱신한다() {
+        let base = std::env::temp_dir().join(format!("screen-ink-draw-export-seq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let pictures = base.join("pictures");
+        std::fs::create_dir_all(&pictures).unwrap();
+        for n in 1..=3 {
+            std::fs::write(pictures.join(format!("shot-{n}.png")), b"existing").unwrap();
+        }
+        let spec = ink_app::SaveSeqSpec {
+            template: "shot-{n}".into(),
+            base: ink_domain::naming::NameContext {
+                year: 2026,
+                month: 12,
+                day: 5,
+                hour: 14,
+                minute: 0,
+                second: 0,
+                app: None,
+                n: 1,
+            },
+            start_n: 1,
+            ext: "png".into(),
+        };
+        let mut target = ink_app::DrawSaveTarget {
+            folder: pictures.to_string_lossy().into_owned(),
+            stem: "shot-1".into(),
+            opts: ink_domain::output::SaveImageOpts::default(),
+            date_dir: None,
+            seq: Some(spec),
+        };
+        let bgra = vec![255u8; 4 * 4 * 4];
+        let saved = save_draw_export_blocking(&pictures, &mut target, 4, 4, &bgra).unwrap();
+        assert_eq!(saved.name, "shot-4.png");
+        assert_eq!(target.stem, "shot-4");
+        assert_eq!(target.seq.as_ref().map(|s| s.start_n), Some(4));
+        assert!(pictures.join("shot-4.png").is_file());
         let _ = std::fs::remove_dir_all(&base);
     }
 

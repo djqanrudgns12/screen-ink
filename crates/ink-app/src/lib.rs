@@ -17,6 +17,7 @@ pub mod ports;
 mod quick;
 mod recent;
 pub mod record;
+pub use record::DeferredRecordEffects;
 pub mod service;
 pub mod state;
 pub mod topmost;
@@ -35,17 +36,17 @@ pub use ports::{EnvRefresh, EnvRefresher, EnvSnapshot, NoEnvRefresher};
 pub use ports::{MicAccess, NoRecorder, RecStartOpts, RecStats, Recorder, WindowShot, REC_ENCODER_FAILED, REC_MEDIA_FEATURE_PACK_MISSING, REC_UNSUPPORTED, REC_WINDOW_CLOSED, WINDOW_PROTECTED};
 pub use quick::Delay;
 pub use recent::RecentThumbStore;
-pub use capture::{CaptureInput, ImageSaveTicket, PendingSaveAs, SaveTicketKind};
+pub use capture::{CaptureInput, ImageSaveTicket, PendingSaveAs, SaveSeqSpec, SaveTicketKind};
 pub use draw::{
     prepare_draw_export, DrawExportMeta, DrawExportReservation, DrawExportTicket, DrawExported, DrawFinish, DrawFinishAction, DrawIslandPatch, DrawRestoreResult, DrawSaveTarget,
     ExportAction, KeptInk, KeptPayload, PenSample, PreparedDrawExport, RESULT_ISLAND_TO_DRAW,
 };
 pub use ink_domain::mode::DrawKind;
 pub use vision::VisionEngine;
-pub use package::{PendingUpdateRecord, UpdateRecord, UpdateRecordStep};
+pub use package::{AutostartSync, PendingUpdateRecord, UpdateRecord, UpdateRecordStep};
 pub use service::{
     ApplyImportStep, HotkeyOutcome, ImportPreview, InkService, OnboardingReason, PendingApplyImport, PendingResetAll, PendingResetShortcutGroup, PendingSetShortcut, PendingSettingUpdate,
-    PendingUndo, ResetAllStep, ResetShortcutGroupStep, SetShortcutStep, SettingUpdateStep, StartupContext, StartupWizardDecision, StartupWizardTrigger, UndoStep, WindowLayoutSave,
+    PendingUndo, ResetAllStep, ResetShortcutGroupStep, ScreenScrollPort, SetShortcutStep, SettingUpdateStep, StartupContext, StartupWizardDecision, StartupWizardTrigger, UndoStep, WindowLayoutSave,
     WizardAttemptResult, ACTION_FKEY_OPEN_LOGI, ACTION_FKEY_OPEN_SETTINGS, ACTION_FKEY_RESET, ACTION_FKEY_VERIFY, ACTION_PERM_AX, ACTION_PERM_MIC, ACTION_PERM_REFRESH, ACTION_PERM_SCREEN,
     DELAY_CANCEL_SLOT, MAX_WIZARD_ATTEMPTS, PAUSE_SLOT,
 };
