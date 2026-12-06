@@ -1127,16 +1127,26 @@ export function hiddenDiffBBox(items, prevHidden, nextHidden) {
 }
 
 /**
+ * 보기 변환이 기본 1× 항등 상태인지 판정한다.
+ * @param {ViewTransform | null | undefined} v
+ */
+function isIdentityView(v) {
+  return !v || (Math.abs((v.s ?? 1) - 1) < 1e-4 && Math.abs(v.tx ?? 0) < 1e-3 && Math.abs(v.ty ?? 0) < 1e-3);
+}
+
+/**
  * 내보내기 합성(4.7): 배경 + 한 장의 모든 항목을 물리 해상도로. ctx는 physSize 크기 캔버스.
- * 확대 중 Ctrl+C·Ctrl+S도 늘 모니터 전체(사용자 결정) — doc.view(확대·이동)는 읽지 않는다.
+ * `o.view`가 주어지면 현재 확대·이동 시야 그대로 모니터 물리 해상도에 합성하고,
+ * 생략되면 1× 전체 모니터를 그린다(하위 호환).
  * @param {Ctx2D} ctx
  * @param {InkDocument} doc
- * @param {{ image?: CanvasImageSource | null, pageIndex?: number, createCanvas?: (w: number, h: number) => any, minimalSafeOnly?: boolean }} [o]
+ * @param {{ image?: CanvasImageSource | null, pageIndex?: number, createCanvas?: (w: number, h: number) => any, minimalSafeOnly?: boolean, view?: ViewTransform | null }} [o]
  */
 export function renderDocument(ctx, doc, o = {}) {
   const page = doc.pages[o.pageIndex ?? doc.activePage];
   const kx = doc.physSize.w / doc.docSize.w;
   const ky = doc.physSize.h / doc.docSize.h;
+  const view = o.view ?? { s: 1, tx: 0, ty: 0 };
   const background = page.background;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalAlpha = 1;
@@ -1145,11 +1155,20 @@ export function renderDocument(ctx, doc, o = {}) {
   if (background === 'frame') {
     ctx.fillStyle = FRAME_PLACEHOLDER;
     ctx.fillRect(0, 0, doc.physSize.w, doc.physSize.h);
-    if (drawable) ctx.drawImage(drawable, 0, 0, doc.physSize.w, doc.physSize.h);
+    if (drawable) {
+      if (isIdentityView(view)) {
+        ctx.drawImage(drawable, 0, 0, doc.physSize.w, doc.physSize.h);
+      } else {
+        setViewTransform(ctx, view, kx, ky);
+        ctx.imageSmoothingEnabled = true;
+        if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(drawable, 0, 0, doc.docSize.w, doc.docSize.h);
+      }
+    }
   } else {
     drawBoardSurface(ctx, {
       background,
-      view: { s: 1, tx: 0, ty: 0 },
+      view,
       dpr: kx,
       dprX: kx,
       dprY: ky,
@@ -1159,7 +1178,7 @@ export function renderDocument(ctx, doc, o = {}) {
       cache: null,
     });
   }
-  ctx.setTransform(kx, 0, 0, ky, 0, 0);
+  setViewTransform(ctx, view, kx, ky);
   const imgW = /** @type {any} */ (drawable)?.naturalWidth || /** @type {any} */ (drawable)?.width || 0;
   const imgH = /** @type {any} */ (drawable)?.naturalHeight || /** @type {any} */ (drawable)?.height || 0;
   const imageScaleX = imgW > 0 ? imgW / doc.docSize.w : kx;
@@ -1179,11 +1198,11 @@ export function renderDocument(ctx, doc, o = {}) {
 }
 
 /**
- * N-06: 내보내기(`Ctrl+C`/`Ctrl+S`)용 물리 RGBA 바이트 생성.
- * `background === 'frame'` + `raw-bgra` 원시 프레임이 동일 해상도일 때 배경은 `writeRgba`로 즉시 채우고,
+ * N-06: 내보내기(`Ctrl+C`/`Ctrl+S`/다운로드)용 물리 RGBA 바이트 생성.
+ * `background === 'frame'` + `raw-bgra` 원시 프레임이 동일 해상도이고 항등 보기일 때 배경은 `writeRgba`로 즉시 채우고,
  * 항목이 비었으면 0 캔버스, 일부 영역에만 있으면 dirty bbox 소형 캔버스만 렌더링한다.
  * @param {InkDocument} doc
- * @param {{ image?: any, pageIndex?: number, createCanvas?: (w: number, h: number) => any, minimalSafeOnly?: boolean }} [o]
+ * @param {{ image?: any, pageIndex?: number, createCanvas?: (w: number, h: number) => any, minimalSafeOnly?: boolean, view?: ViewTransform | null }} [o]
  * @returns {Uint8ClampedArray | null}
  */
 export function exportDrawDocumentRgba(doc, o = {}) {
@@ -1192,6 +1211,7 @@ export function exportDrawDocumentRgba(doc, o = {}) {
   if (w === 0 || h === 0) return null;
   const page = doc.pages[o.pageIndex ?? doc.activePage];
   const imgObj = /** @type {any} */ (o.image);
+  const view = o.view ?? { s: 1, tx: 0, ty: 0 };
   const kx = w / doc.docSize.w;
   const ky = h / doc.docSize.h;
   const factory =
@@ -1203,6 +1223,7 @@ export function exportDrawDocumentRgba(doc, o = {}) {
     });
 
   if (
+    isIdentityView(view) &&
     page?.background === 'frame' &&
     imgObj?.kind === 'raw-bgra' &&
     imgObj.width === w &&
@@ -1334,7 +1355,7 @@ export function exportDrawDocumentRgba(doc, o = {}) {
   const canvas = factory(w, h);
   const ctx = canvas?.getContext?.('2d', { willReadFrequently: true });
   if (!canvas || !ctx) return null;
-  renderDocument(ctx, doc, { ...o, createCanvas: factory });
+  renderDocument(ctx, doc, { ...o, view, createCanvas: factory });
   const data = ctx.getImageData(0, 0, w, h).data;
   canvas.width = 0;
   canvas.height = 0;

@@ -167,6 +167,7 @@ import { pickSmartInkColor, resolveBoardInkColor } from './boardContrast.js';
  *   | { type: 'returnToZoom', view: ViewTransform }
  *   | { type: 'copy' }
  *   | { type: 'save' }
+ *   | { type: 'saveAs' }
  *   | { type: 'restore' }
  *   | { type: 'help', open: boolean }
  *   | { type: 'centerCursor' }
@@ -701,6 +702,16 @@ function idNumber(id) {
   return m ? Number(m[1]) : 0;
 }
 
+/**
+ * 순수 JSON 데이터 깊은 복사(판서 재개 상태 스냅숏용).
+ * @template T
+ * @param {T} val
+ * @returns {T}
+ */
+function cloneJsonValue(val) {
+  return JSON.parse(JSON.stringify(val));
+}
+
 // ─────────────── 엔진 ───────────────
 
 /**
@@ -849,6 +860,8 @@ export class InkEngine {
     this._spatialGridCache = null;
     /** @type {Set<(engine: InkEngine) => void>} */
     this.listeners = new Set();
+    /** F1 복귀 재개로 복원된 경우 늦은 getState({ initial: true })가 색·굵기를 덮어쓰지 않도록 보호한다. */
+    this._resumeHydrated = false;
   }
 
   /** Z-06: 현재 undoStack이 차지하는 추정 바이트 수. */
@@ -902,7 +915,7 @@ export class InkEngine {
       const id = normalizeBackgroundId(s['board.lastDarkTemplate'], DEFAULT_DARK_BOARD_ID);
       if (id !== 'frame' && !isLightBoard(id)) this.config.lastDarkTemplate = /** @type {import('./boardTemplates.js').BoardTemplateId} */ (id);
     }
-    if (opts.initial) {
+    if (opts.initial && !this._resumeHydrated) {
       if (!this.hasUserColorInput && INK_COLOR_CODES.includes(s['draw.color'])) {
         this.userPenColor = s['draw.color'];
         if (this.background === 'frame') {
@@ -3332,6 +3345,85 @@ export class InkEngine {
     this.syncActiveInkColor(prevBg);
     this.markDoc({ kind: 'full' });
     this.notify();
+  }
+
+  /**
+   * F1 캡처 일시 정지 뒤 원래 판서로 복귀하기 위한 전체 상태 스냅숏(문서·보기·도구·색·굵기·실행 취소 스택).
+   */
+  exportResumeState() {
+    if (this.editing) this.commitText();
+    const view = this.settledView();
+    const document = cloneInkDocument(this.doc, view);
+    return {
+      document,
+      view: { ...view },
+      tool: this.tool,
+      prevTool: this.prevTool,
+      shapeTool: this.shapeTool,
+      color: this.color,
+      userPenColor: this.userPenColor,
+      userMarkerColor: this.userMarkerColor,
+      boardUserPenColor: this.boardUserPenColor,
+      boardUserMarkerColor: this.boardUserMarkerColor,
+      preBoardPenColor: this.preBoardPenColor,
+      preBoardMarkerColor: this.preBoardMarkerColor,
+      hasUserColorInput: this.hasUserColorInput,
+      widthPx: this.widthPx,
+      textAlign: this.textAlign,
+      textBgStyle: this.textBgStyle,
+      undoStack: cloneJsonValue(this.undoStack),
+      redoStack: cloneJsonValue(this.redoStack),
+    };
+  }
+
+  /**
+   * F1 캡처 완료·취소 후 원래 판서 상태를 안내 문구 없이 그대로 복원한다.
+   * @param {any} state
+   * @returns {boolean}
+   */
+  hydrateResumeState(state) {
+    if (!state || !state.document || !Array.isArray(state.document.pages)) return false;
+    this.editing = null;
+    this.cancelGesture();
+    this.suggestion = null;
+    this.cancelZoomMotion();
+    this.doc = createInkDocument(state.document);
+    const v = state.view ?? state.document.view ?? IDENTITY_VIEW;
+    this.view = clampView(v, this.viewport, this.doc.docSize);
+    if (state.tool) this.tool = state.tool;
+    if (state.prevTool) this.prevTool = state.prevTool;
+    this.shapeTool = state.shapeTool ?? null;
+    if (state.color) this.color = state.color;
+    if (state.userPenColor) this.userPenColor = state.userPenColor;
+    if (state.userMarkerColor) this.userMarkerColor = state.userMarkerColor;
+    this.boardUserPenColor = state.boardUserPenColor ?? null;
+    this.boardUserMarkerColor = state.boardUserMarkerColor ?? null;
+    this.preBoardPenColor = state.preBoardPenColor ?? null;
+    this.preBoardMarkerColor = state.preBoardMarkerColor ?? null;
+    this.hasUserColorInput = Boolean(state.hasUserColorInput);
+    if (typeof state.widthPx === 'number' && Number.isFinite(state.widthPx)) {
+      this.widthPx = clamp(state.widthPx, MIN_WIDTH_PX, MAX_WIDTH_PX);
+    }
+    if (state.textAlign) this.textAlign = normalizeTextAlign(state.textAlign);
+    if (state.textBgStyle) this.textBgStyle = normalizeTextBgStyle(state.textBgStyle);
+    this.undoStack = Array.isArray(state.undoStack) ? cloneJsonValue(state.undoStack) : [];
+    this.redoStack = Array.isArray(state.redoStack) ? cloneJsonValue(state.redoStack) : [];
+    this._undoSizes = this.undoStack.map((c) => estimateCommandBytes(c));
+    this._undoBytes = this._undoSizes.reduce((a, b) => a + b, 0);
+    this._redoSizes = this.redoStack.map((c) => estimateCommandBytes(c));
+    this.selection = [];
+    if (this.hidden.size) {
+      this.hidden = new Set();
+    }
+    this.clearHover();
+    this.syncIdCounters();
+    this._resumeHydrated = true;
+    this.markDoc({ kind: 'full' });
+    this.revs.view++;
+    this.revs.active++;
+    this.revs.hidden++;
+    this.notify();
+    return true;
   }
 
   /**

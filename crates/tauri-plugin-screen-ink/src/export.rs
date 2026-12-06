@@ -123,6 +123,7 @@ pub(crate) fn run_export_blocking(
             };
             Ok(PreparedExportOutput::Save { thumb, saved })
         }
+        ink_app::ExportAction::SaveAs => Err("save-as requires dialog"),
     }
 }
 
@@ -243,6 +244,7 @@ pub(crate) async fn report_draw_export_failure<R: Runtime>(
             Some(t) => match action {
                 ink_app::ExportAction::Copy => s.complete_draw_export_copy(t, (0, 0, Vec::new()), Err(r)),
                 ink_app::ExportAction::Save => s.complete_draw_export_save(t, (0, 0, Vec::new()), Err(r)),
+                ink_app::ExportAction::SaveAs => s.complete_draw_export_save_as(t, (0, 0, Vec::new()), Err(r)),
             },
             None => s.notify_draw_export_error(action, &r),
         }
@@ -369,6 +371,168 @@ impl<R: Runtime> Drop for SaveAsGuard<'_, R> {
             st.save_as_open.store(false, Ordering::SeqCst);
         }
     }
+}
+
+fn restore_draw_after_dialog<R: Runtime>(app: &AppHandle<R>, session: u64, monitor_id: u32) {
+    let ink = app.state::<Ink>();
+    let mut s = ink.lock();
+    s.set_draw_dialog_open(None);
+    if matches!(s.mode(), ink_domain::mode::Mode::Draw { session: cur, .. } if cur == session) {
+        drop(s);
+        if let Some(win) = app.get_webview_window(&crate::overlay::label(monitor_id)) {
+            let _ = crate::overlay::show_raw(&win, true);
+            crate::overlay::focus_raw(&win);
+        }
+    }
+}
+
+/// 판서 `다른 이름으로 저장…` 중 일시 숨긴 오버레이를 비정상 종료/패닉/조기 반환 시에도 반드시 복구한다.
+struct DrawDialogRestoreGuard<'a, R: Runtime> {
+    app: &'a AppHandle<R>,
+    session: u64,
+    monitor_id: u32,
+    restored: bool,
+}
+
+impl<'a, R: Runtime> DrawDialogRestoreGuard<'a, R> {
+    fn new(app: &'a AppHandle<R>, session: u64, monitor_id: u32) -> Self {
+        Self { app, session, monitor_id, restored: false }
+    }
+
+    async fn restore(&mut self) {
+        if self.restored {
+            return;
+        }
+        self.restored = true;
+        let session = self.session;
+        let monitor_id = self.monitor_id;
+        let _ = on_main_thread(self.app, move |h| restore_draw_after_dialog(h, session, monitor_id)).await;
+    }
+}
+
+impl<R: Runtime> Drop for DrawDialogRestoreGuard<'_, R> {
+    fn drop(&mut self) {
+        if self.restored {
+            return;
+        }
+        self.restored = true;
+        let h = self.app.clone();
+        let session = self.session;
+        let monitor_id = self.monitor_id;
+        let _ = self.app.run_on_main_thread(move || restore_draw_after_dialog(&h, session, monitor_id));
+    }
+}
+
+/// 판서/확대판서/칠판 도구 막대 `다른 이름으로 저장…`.
+/// 픽셀 변환 뒤 오버레이를 잠시 내려 OS 저장 대화상자를 열고, 취소/저장 완료 뒤 직전 판서 화면으로 복귀한다.
+pub(crate) async fn run_draw_save_as<R: Runtime>(
+    app: AppHandle<R>,
+    ticket: ink_app::DrawExportTicket,
+    px: Vec<u8>,
+) -> Result<ink_app::DrawExported, String> {
+    let Some(_guard) = SaveAsGuard::acquire(&app) else {
+        return Ok(ink_app::DrawExported::fail("dialog open"));
+    };
+    let meta = ticket.meta;
+    let prep_res = tauri::async_runtime::spawn_blocking(move || ink_app::prepare_draw_export(meta, px))
+        .await
+        .map_err(|e| format!("worker panicked: {e}"));
+    let prep = match prep_res {
+        Ok(Ok(p)) => p,
+        Ok(Err(reason)) => return report_draw_export_failure(&app, Some(ticket), ink_app::ExportAction::SaveAs, reason.to_string()).await,
+        Err(join_err) => return report_draw_export_failure(&app, Some(ticket), ink_app::ExportAction::SaveAs, join_err).await,
+    };
+
+    let t_req = ticket.clone();
+    let req = on_main_thread(&app, move |h| h.state::<Ink>().lock().make_draw_save_as_request(&t_req)).await?;
+    let candidates = req.candidates.clone();
+    let start_dir = tauri::async_runtime::spawn_blocking(move || resolve_save_as_dir(&candidates))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let target_session = ticket.session;
+    let target_monitor = ticket.monitor_id;
+    let hid_overlay = on_main_thread(&app, move |h| {
+        let ink = h.state::<Ink>();
+        let mut s = ink.lock();
+        let active = matches!(s.mode(), ink_domain::mode::Mode::Draw { session, .. } if session == target_session);
+        if active {
+            s.set_draw_dialog_open(Some(target_session));
+            s.hide_draw_covers_for_dialog();
+            if let Some(win) = h.get_webview_window(&crate::overlay::label(target_monitor)) {
+                let _ = crate::overlay::show_raw(&win, false);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        ink_platform_macos::window::activate_app();
+        active
+    })
+    .await?;
+
+    let mut restore_guard = hid_overlay.then(|| DrawDialogRestoreGuard::new(&app, target_session, target_monitor));
+
+    #[cfg(windows)]
+    use ink_domain::output::ImageFormat;
+    use tauri_plugin_dialog::DialogExt;
+
+    let mut dialog = app.dialog().file().set_file_name(&req.file_name);
+    #[cfg(windows)]
+    {
+        let ordered = match req.opts.format {
+            ImageFormat::Png => [("PNG", &["png"][..]), ("JPEG", &["jpg", "jpeg"]), ("WebP", &["webp"])],
+            ImageFormat::Jpg => [("JPEG", &["jpg", "jpeg"][..]), ("PNG", &["png"]), ("WebP", &["webp"])],
+            ImageFormat::Webp => [("WebP", &["webp"][..]), ("PNG", &["png"]), ("JPEG", &["jpg", "jpeg"])],
+        };
+        for (label, exts) in ordered {
+            dialog = dialog.add_filter(label, exts);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        dialog = dialog.add_filter("Image", &["png", "jpg", "jpeg", "webp"]);
+    }
+    if let Some(dir) = start_dir {
+        dialog = dialog.set_directory(dir);
+    }
+
+    let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(picked) = picked else {
+        if let Some(g) = restore_guard.as_mut() {
+            g.restore().await;
+        }
+        return Ok(ink_app::DrawExported { ok: false, name: None, error: Some("cancelled".into()) });
+    };
+
+    let path = match picked.into_path() {
+        Ok(p) => p.to_string_lossy().into_owned(),
+        Err(e) => {
+            if let Some(g) = restore_guard.as_mut() {
+                g.restore().await;
+            }
+            return Err(e.to_string());
+        }
+    };
+
+    let thumb = (prep.thumb_w, prep.thumb_h, prep.thumb_bgra);
+    let bgra = prep.bgra;
+    let opts = req.opts;
+    let w = prep.meta.w;
+    let h = prep.meta.h;
+    let save_res = match tauri::async_runtime::spawn_blocking(move || {
+        adapters::save_image_to_path_direct(&path, w, h, &bgra, &opts)
+    })
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => Err(format!("save-as worker panicked: {e}")),
+    };
+
+    if let Some(g) = restore_guard.as_mut() {
+        g.restore().await;
+    }
+    on_main_thread(&app, move |h| h.state::<Ink>().lock().complete_draw_export_save_as(&ticket, thumb, save_res)).await
 }
 
 /// 캡처 카드 `[다른 위치…]`.

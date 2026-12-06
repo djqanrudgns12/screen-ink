@@ -348,6 +348,7 @@
  * @property {DrawViewTransform} initialView 시작 확대·이동(기본 {s:1,tx:0,ty:0}) — 실시간 확대 중 Alt+1이면 그 확대 그대로(5.3),
  *   결과 섬 [판서로]면 고른 범위가 화면 88%에 꽉 차게(3e-handoff)
  * @property {boolean} restoreOnOpen         true면 열자마자 drawRestore(Alt+Shift+1). 판서 중 다시 누르면 같은 세션이 true로 한 번 더 온다
+ * @property {boolean} [resumeOnOpen]        true면 열자마자 drawRestore로 F1 일시 정지 전 상태 복원(안내 없음)
  * @property {boolean} hasKept               보관 판서가 있음
  * @property {KeptCompat} keptCompatible
  * @property {{x: number, y: number}} cursor 단축키 순간 커서(물리 px)
@@ -373,7 +374,24 @@
  * @property {{document: any}} [kept]  항목이 1개 이상일 때만 보관됨(다른 필드는 Rust가 채움)
  * @property {DrawViewTransform} [view]  returnToZoom 시 현재 DrawCanvas 뷰 변환
  *
- * @typedef {{status: KeptCompat, kept?: KeptInk}} DrawRestoreResult  kept는 same·rescaled일 때만. 섬 문구는 Rust가 띄움
+ * @typedef {{status: KeptCompat, kept?: KeptInk, resume?: any}} DrawRestoreResult  kept는 same·rescaled일 때, resume은 F1 복귀 시
+ *
+ * @typedef {Object} DrawCaptureRequest
+ * @property {number} seq
+ * @property {number} session
+ * @property {number} monitorId
+ * @property {'region'|'quickScreen'} kind
+ *
+ * @typedef {Object} DrawCaptureReplyHeader
+ * @property {number} seq
+ * @property {number} session
+ * @property {boolean} ok
+ * @property {number} [w]
+ * @property {number} [h]
+ * @property {boolean} [zoomed]
+ * @property {boolean} [board]
+ * @property {'rgba'|'bgra'} [format]
+ * @property {any} [resume]
  *
  * @typedef {Object} DrawExportMeta  확대 중이어도 늘 모니터 전체(물리 해상도 그대로) — w·h가 대상 모니터 물리 크기와 다르면 거절
  * @property {number} w              물리 px = session.monitor.bounds.w
@@ -527,10 +545,11 @@
  * @property {(payload: DrawFinishPayload, summary?: Record<string, any>) => Promise<void>} drawFinish  판서 끝(Esc·우클릭 1×) · Rust가 먼저 끝낸 세션의 늦은 끝
  * @property {(event: string, payload?: Record<string, any>) => Promise<void>} [analyticsTrack]  웹뷰 전용 익명 도구/UI 사용 통계 송신
  * @property {() => Promise<TelemetryPreviewSnapshot>} [getTelemetryPreview]  최근 기록된 익명 통계 항목 미리보기 조회
- * @property {(session: number) => Promise<DrawRestoreResult>} drawRestore  Ctrl+Shift+R · restoreOnOpen
- * @property {(action: 'copy'|'save', w: number, h: number, session?: number) => Promise<{ok: boolean, ticket?: number, error?: string}>} [drawExportReserve]  입력 순간 비동기 내보내기 티켓 선예약
- * @property {(action: 'copy'|'save', bytes: ArrayBuffer|ArrayBufferView, meta: DrawExportMeta) => Promise<{ok: boolean, name?: string, error?: string}>} drawExport
+ * @property {(session: number) => Promise<DrawRestoreResult>} drawRestore  Ctrl+Shift+R · restoreOnOpen · F1 복귀
+ * @property {(action: 'copy'|'save'|'saveAs', w: number, h: number, session?: number) => Promise<{ok: boolean, ticket?: number, error?: string}>} [drawExportReserve]  입력 순간 비동기 내보내기 티켓 선예약
+ * @property {(action: 'copy'|'save'|'saveAs', bytes: ArrayBuffer|ArrayBufferView, meta: DrawExportMeta) => Promise<{ok: boolean, name?: string, error?: string}>} drawExport
  *   합성 결과(배경 + 판서) 원본 바이트를 base64 없이(원본 바이트 IPC). bytes 길이 = w × h × 4
+ * @property {(header: DrawCaptureReplyHeader, rgba?: Uint8Array | Uint8ClampedArray | null) => Promise<void>} [drawCaptureReady]  판서 중 F1/F2 합성 스냅숏 응답
  * @property {(patch: DrawIslandPatch) => Promise<void>} drawIsland
  * @property {(sample: PenSample) => Promise<void>} drawPenMetrics  로그 한 줄 `pen latency n=.. p50=.. p95=.. max=.. ms`
  * @property {(input: ZoomInput) => Promise<void>} zoomInput  실시간 확대 입력(휠·확대 안 키·끝). 결과는 'zoom'·'island' 이벤트로
@@ -549,7 +568,7 @@
  * @property {(active: boolean) => Promise<void>} [timerSetActive]  타이머 창 활성 세션 여부 보고
  * @property {() => Promise<void>} [timerForceCloseAll]  열린 모든 타이머 창 강제 일괄 닫기
  * @property {(payload: {label?: string, boxes: Array<{x: number, y: number, w: number, h: number, role: string, interactive?: boolean, splitAxis?: number | null, depth?: number, stableId?: number}>, rev?: number, scale?: number}) => Promise<void>} [reportSelfLayout]  자체 창 비식별 DOM 레이아웃 보고(v3)
- * @property {(handler: (e: {type: 'state', state: InkState} | {type: 'island', island: IslandEvent} | {type: 'captureToast', toast: CaptureToastEvent | null} | {type: 'captureToastDialog', open: boolean} | {type: 'overlay', overlay: OverlaySession} | {type: 'capture', view: CaptureView} | {type: 'afterimage', afterimage: AfterimageEvent} | {type: 'zoom', zoom: LiveZoomState | null} | {type: 'draw', draw: DrawSession} | ({type: 'drawCommand'} & DrawCommand) | ({type: 'captureCommand'} & CaptureCommand) | {type: 'captureCommit', request: CaptureCommitRequest} | {type: 'update', update: {revision: number, snapshot: UpdateState | null} | UpdateState | null} | {type: 'updateCheckFinished', result: UpdateCheckFinished | null} | {type: 'systemPower', kind?: string} | {type: 'timerAudioOwner', owner: string | null} | {type: 'timerCloseAll', promptOwner: string | null, force?: boolean} | {type: 'pinStyle', id: number, themeId: PinThemeId, imageFrame: PinImageFrame, layoutRev: number} | {type: 'pinImageReady', id: number, url: string, rev: number} | {type: 'pinToolbarOpen', payload: any} | {type: 'pinToolbarSync', payload: any} | {type: 'pinToolbarHide', sessionSeq?: number} | {type: 'pinToolbarCmd', sessionSeq: number, pinId: number, cmd: any} | {type: 'pinToolbarState', sessionSeq: number, pinId: number, open: boolean, mode: string, focusBorrowed: boolean, subOpen: boolean}) => void) => () => void} subscribe
+ * @property {(handler: (e: {type: 'state', state: InkState} | {type: 'island', island: IslandEvent} | {type: 'captureToast', toast: CaptureToastEvent | null} | {type: 'captureToastDialog', open: boolean} | {type: 'overlay', overlay: OverlaySession} | {type: 'capture', view: CaptureView} | {type: 'afterimage', afterimage: AfterimageEvent} | {type: 'zoom', zoom: LiveZoomState | null} | {type: 'draw', draw: DrawSession} | ({type: 'drawCommand'} & DrawCommand) | ({type: 'drawCaptureRequest'} & DrawCaptureRequest) | ({type: 'captureCommand'} & CaptureCommand) | {type: 'captureCommit', request: CaptureCommitRequest} | {type: 'update', update: {revision: number, snapshot: UpdateState | null} | UpdateState | null} | {type: 'updateCheckFinished', result: UpdateCheckFinished | null} | {type: 'systemPower', kind?: string} | {type: 'timerAudioOwner', owner: string | null} | {type: 'timerCloseAll', promptOwner: string | null, force?: boolean} | {type: 'pinStyle', id: number, themeId: PinThemeId, imageFrame: PinImageFrame, layoutRev: number} | {type: 'pinImageReady', id: number, url: string, rev: number} | {type: 'pinToolbarOpen', payload: any} | {type: 'pinToolbarSync', payload: any} | {type: 'pinToolbarHide', sessionSeq?: number} | {type: 'pinToolbarCmd', sessionSeq: number, pinId: number, cmd: any} | {type: 'pinToolbarState', sessionSeq: number, pinId: number, open: boolean, mode: string, focusBorrowed: boolean, subOpen: boolean}) => void) => () => void} subscribe
  */
 
 /**
@@ -578,6 +597,22 @@ export function decodeAnnotatedCommit(bytes) {
   const n = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true);
   const meta = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + n)));
   return { meta, rgba: bytes.subarray(4 + n) };
+}
+
+/**
+ * 판서 캡처 응답 원본 바이트 본문: `[머리 길이 u32 LE][머리 JSON(UTF-8)][RGBA]`(Rust `DrawCaptureReply::decode`와 1:1).
+ * @param {DrawCaptureReplyHeader} header
+ * @param {Uint8Array | Uint8ClampedArray | null | undefined} [rgba]
+ * @returns {Uint8Array}
+ */
+export function encodeDrawCaptureReply(header, rgba) {
+  const head = new TextEncoder().encode(JSON.stringify(header));
+  const body = rgba ?? new Uint8Array(0);
+  const out = new Uint8Array(4 + head.length + body.length);
+  new DataView(out.buffer).setUint32(0, head.length, true);
+  out.set(head, 4);
+  out.set(body, 4 + head.length);
+  return out;
 }
 
 export const SHORTCUT_GROUPS = [

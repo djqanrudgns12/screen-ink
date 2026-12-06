@@ -167,6 +167,7 @@ pub(crate) const EVT_DRAW: &str = "screen-ink://draw";
 pub(crate) const EVT_UPDATE: &str = "screen-ink://update";
 
 pub(crate) const EVT_DRAW_COMMAND: &str = "screen-ink://draw-command";
+pub(crate) const EVT_DRAW_CAPTURE_REQUEST: &str = "screen-ink://draw-capture-request";
 /// 이미 열린 시작 마법사 창(`ink-wizard`)으로 단계·다시 보기 상태를 전달한다
 pub(crate) const EVT_WIZARD_REPLAY: &str = "screen-ink://wizard-replay";
 
@@ -401,6 +402,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::draw::draw_restore,
             commands::draw::draw_export,
             commands::draw::draw_export_reserve,
+            commands::draw::draw_capture_ready,
             commands::draw::draw_island,
             commands::draw::draw_pen_metrics,
             commands::zoom::zoom_input,

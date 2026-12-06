@@ -502,6 +502,9 @@ pub struct DrawSession {
     pub initial_view: DrawViewTransform,
     /// Alt+Shift+1(직전 판서 바로 열기) — 열자마자 `drawRestore`. 판서 중 다시 누르면 같은 세션이 true로 한 번 더 온다
     pub restore_on_open: bool,
+    /// F1 캡처 완료·취소 후 복귀 재개 — 열자마자 `drawRestore`로 이전 판서/줌 상태를 안내 없이 복원한다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resume_on_open: bool,
     /// 보관한 판서가 있음(섬 "Ctrl+Shift+R 이전 판서")
     pub has_kept: bool,
     pub kept_compatible: KeptCompat,
