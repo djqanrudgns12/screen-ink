@@ -431,3 +431,71 @@ pub(crate) async fn save_last_as<R: Runtime>(
     set_capture_toast_dialog_pause(app, false);
     res
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SavedOpenTarget {
+    RevealFile(std::path::PathBuf),
+    OpenDir(std::path::PathBuf),
+}
+
+pub(crate) fn resolve_saved_open_target(
+    saved_path: Option<&std::path::Path>,
+    fallback_dir: Option<&std::path::Path>,
+) -> Option<SavedOpenTarget> {
+    if let Some(p) = saved_path.filter(|p| !p.as_os_str().is_empty()) {
+        if p.is_file() {
+            return Some(SavedOpenTarget::RevealFile(p.to_path_buf()));
+        }
+        if p.is_dir() {
+            return Some(SavedOpenTarget::OpenDir(p.to_path_buf()));
+        }
+        if let Some(parent) = p.parent().filter(|parent| !parent.as_os_str().is_empty() && parent.is_dir()) {
+            return Some(SavedOpenTarget::OpenDir(parent.to_path_buf()));
+        }
+    }
+    fallback_dir.map(|d| SavedOpenTarget::OpenDir(d.to_path_buf()))
+}
+
+pub(crate) fn open_saved_target(
+    saved_path: Option<&std::path::Path>,
+    fallback_dir: Option<&std::path::Path>,
+) {
+    match resolve_saved_open_target(saved_path, fallback_dir) {
+        Some(SavedOpenTarget::RevealFile(p)) => {
+            reveal_path(&p);
+        }
+        Some(SavedOpenTarget::OpenDir(d)) => open_folder(&d),
+        None => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 대체_저장된_파일이_있으면_설정_폴더가_아니라_실제_저장_파일을_연다() {
+        let base = std::env::temp_dir().join(format!("shookshok-export-test-{}", std::process::id()));
+        let pictures = base.join("Pictures").join("Shookshok");
+        let missing_usb = base.join("MissingUSB");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&pictures).unwrap();
+        let saved_file = pictures.join("shot.mp4");
+        std::fs::write(&saved_file, b"mp4").unwrap();
+
+        assert_eq!(
+            resolve_saved_open_target(Some(&saved_file), Some(&missing_usb)),
+            Some(SavedOpenTarget::RevealFile(saved_file.clone()))
+        );
+
+        // 파일이 나중에 지워졌어도 파일명으로 폴더를 만들지 않고 실제 부모 폴더를 연다.
+        std::fs::remove_file(&saved_file).unwrap();
+        assert_eq!(
+            resolve_saved_open_target(Some(&saved_file), Some(&missing_usb)),
+            Some(SavedOpenTarget::OpenDir(pictures.clone()))
+        );
+        assert!(!saved_file.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

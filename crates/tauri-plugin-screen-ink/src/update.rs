@@ -21,7 +21,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
-use tauri::{WebviewUrl, WindowEvent};
+use tauri::{LogicalSize, PhysicalPosition, WebviewUrl, WindowEvent};
 
 pub const ACTION_CHECK: &str = "update.check";
 pub const ACTION_OPEN: &str = "update.open";
@@ -34,10 +34,62 @@ pub const ACTION_HIDE: &str = "update.hide";
 pub const ACTION_OPEN_NOTES: &str = "update.openReleaseNotes";
 pub const EVT_UPDATE_CHECK_FINISHED: &str = "screen-ink://update-check-finished";
 
-#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
 const UPDATE_WINDOW_W: f64 = 344.0;
-#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
 const UPDATE_WINDOW_H: f64 = 516.0;
+
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
+pub(crate) fn compute_update_window_size(work: ink_domain::geometry::PhysRect, scale: f64) -> (f64, f64) {
+    let s = if scale.is_finite() && scale > 0.25 && scale <= 8.0 { scale } else { 1.0 };
+    let avail_w = (f64::from(work.w.max(0)) / s).floor().max(1.0);
+    let avail_h = (f64::from(work.h.max(0)) / s).floor().max(1.0);
+    let w = if avail_w >= UPDATE_WINDOW_W + 16.0 {
+        UPDATE_WINDOW_W
+    } else {
+        UPDATE_WINDOW_W
+            .min((avail_w - 16.0).max((avail_w * 0.94).floor()))
+            .min(avail_w)
+            .max(1.0)
+            .round()
+    };
+    let h = if avail_h >= UPDATE_WINDOW_H + 16.0 {
+        UPDATE_WINDOW_H
+    } else {
+        UPDATE_WINDOW_H
+            .min((avail_h - 16.0).max((avail_h * 0.94).floor()))
+            .min(avail_h)
+            .max(1.0)
+            .round()
+    };
+    (w, h)
+}
+
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
+pub(crate) fn window_fits_in_work_area(
+    pos_x: i32,
+    pos_y: i32,
+    w: i32,
+    h: i32,
+    work: ink_domain::geometry::PhysRect,
+) -> bool {
+    pos_x >= work.x
+        && pos_y >= work.y
+        && pos_x.saturating_add(w) <= work.right()
+        && pos_y.saturating_add(h) <= work.bottom()
+}
+
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+fn position_update_window<R: Runtime>(w: &tauri::WebviewWindow<R>, rect: ink_domain::geometry::PhysRect) {
+    #[cfg(target_os = "macos")]
+    if let Ok(ns) = w.ns_window() {
+        let space = ink_platform_macos::space();
+        if ink_platform_macos::window::place_rect(ns, &space, rect) {
+            return;
+        }
+    }
+    let _ = w.set_position(PhysicalPosition::new(rect.x, rect.y));
+}
 const CHECK_RESULTS_CAPACITY: usize = 16;
 
 #[cfg(any(target_os = "macos", feature = "exe-updater", test))]
@@ -514,23 +566,34 @@ pub(super) fn open_window_with_focus<R: Runtime>(
         }
 
         let dark = crate::chrome::is_dark_for_app(&h);
+        let monitors = crate::current_monitors();
         if let Some(w) = h.get_webview_window(UPDATE) {
             crate::chrome::apply_update_chrome(&w, dark);
             let _ = h.emit_to(UPDATE, EVT_UPDATE, current_state_envelope());
-            let already_visible_in_work_area = w.is_visible().unwrap_or(false)
-                && match (w.outer_position(), w.outer_size(), w.current_monitor()) {
-                    (Ok(pos), Ok(sz), Ok(Some(mon))) => {
-                        let wa = mon.work_area();
-                        let cx = pos.x + sz.width as i32 / 2;
-                        let cy = pos.y + sz.height as i32 / 2;
-                        cx >= wa.position.x
-                            && cx < wa.position.x + wa.size.width as i32
-                            && cy >= wa.position.y
-                            && cy < wa.position.y + wa.size.height as i32
-                    }
-                    _ => false,
-                };
-            if !already_visible_in_work_area {
+            let target_mon = match (w.outer_position(), w.outer_size()) {
+                (Ok(pos), Ok(sz)) => monitors
+                    .nearest(ink_domain::geometry::PhysPoint {
+                        x: pos.x + sz.width as i32 / 2,
+                        y: pos.y + sz.height as i32 / 2,
+                    })
+                    .or_else(|| monitors.primary()),
+                _ => monitors.primary(),
+            };
+            if let Some(mon) = target_mon {
+                let (want_w, want_h) = compute_update_window_size(mon.work, mon.scale);
+                let _ = w.set_size(LogicalSize::new(want_w, want_h));
+                let fits = w.is_visible().unwrap_or(false)
+                    && match (w.outer_position(), w.outer_size()) {
+                        (Ok(pos), Ok(sz)) => {
+                            window_fits_in_work_area(pos.x, pos.y, sz.width as i32, sz.height as i32, mon.work)
+                        }
+                        _ => false,
+                    };
+                if !fits {
+                    let rect = crate::settings_window::centered_work_rect_phys(mon.work, want_w, want_h, mon.scale);
+                    position_update_window(&w, rect);
+                }
+            } else {
                 let _ = w.center();
             }
             let shown = show_update_window(&w, focus);
@@ -541,17 +604,26 @@ pub(super) fn open_window_with_focus<R: Runtime>(
             });
             return;
         }
+        let (win_w, win_h, work_rect) = if let Some(mon) = monitors.primary() {
+            let (ww, wh) = compute_update_window_size(mon.work, mon.scale);
+            let rect = crate::settings_window::centered_work_rect_phys(mon.work, ww, wh, mon.scale);
+            (ww, wh, Some(rect))
+        } else {
+            (UPDATE_WINDOW_W, UPDATE_WINDOW_H, None)
+        };
         let mut builder = crate::app_window(&h, UPDATE, WebviewUrl::App("index.html?view=update".into()))
             .title(tr(&h, "plugin.window.update"))
-            .inner_size(UPDATE_WINDOW_W, UPDATE_WINDOW_H)
+            .inner_size(win_w, win_h)
             .resizable(false)
             .minimizable(false)
             .maximizable(false)
             .decorations(false)
             .shadow(true)
             .always_on_top(true)
-            .visible(false)
-            .center();
+            .visible(false);
+        if work_rect.is_none() {
+            builder = builder.center();
+        }
         #[cfg(target_os = "macos")]
         {
             builder = builder.transparent(true);
@@ -570,6 +642,9 @@ pub(super) fn open_window_with_focus<R: Runtime>(
                         blocked_gate: None,
                     });
                     return;
+                }
+                if let Some(rect) = work_rect {
+                    position_update_window(&w, rect);
                 }
                 crate::chrome::apply_update_chrome(&w, dark);
                 let win_ref = w.clone();
@@ -1068,5 +1143,36 @@ mod tests {
         assert_eq!(v["progress"]["downloadedBytes"], 5121245);
         assert_eq!(v["steps"]["download"], "active");
         assert_eq!(v["steps"]["verify"], "wait");
+    }
+
+    #[test]
+    fn 작은_화면에서_업데이트_창은_작업_영역_안으로_줄어들고_네_변_포함을_검사한다() {
+        use ink_domain::geometry::PhysRect;
+
+        assert_eq!(
+            compute_update_window_size(PhysRect::new(0, 0, 1920, 1040), 1.0),
+            (344.0, 516.0)
+        );
+        assert_eq!(
+            compute_update_window_size(PhysRect::new(0, 0, 1366, 718), 1.25),
+            (344.0, 516.0)
+        );
+
+        for (work, scale) in [
+            (PhysRect::new(0, 0, 1280, 660), 1.5),
+            (PhysRect::new(0, 0, 1280, 720), 2.0),
+        ] {
+            let (w, h) = compute_update_window_size(work, scale);
+            let avail_w = f64::from(work.w) / scale;
+            let avail_h = f64::from(work.h) / scale;
+            assert!(w <= avail_w, "w={w} > avail_w={avail_w}");
+            assert!(h <= avail_h, "h={h} > avail_h={avail_h}");
+        }
+
+        // 중심은 작업 영역 안이지만 하단·우측이 잘리면 false여야 한다.
+        let work = PhysRect::new(0, 0, 1280, 660);
+        assert!(!window_fits_in_work_area(468, 200, 344, 516, work));
+        assert!(!window_fits_in_work_area(1000, 100, 344, 400, work));
+        assert!(window_fits_in_work_area(468, 12, 516, 636, work));
     }
 }

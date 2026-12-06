@@ -321,7 +321,7 @@ fn 녹화_섬은_1초마다_경과를_보이고_중지하면_이름_규칙으로
     assert_eq!((ev.kind, ev.value.as_deref()), (IslandKind::Result, Some("00:42 · 18 MB")));
     // 저장 폴더를 비워 두면(기본) 사진 폴더 — 그 자리를 알린다
     assert_eq!(ev.text, "사진 폴더에 저장했어요");
-    assert_eq!(ev.button.as_ref().map(|b| b.action.as_str()), Some("folder.open"));
+    assert_eq!(ev.button.as_ref().map(|b| b.action.as_str()), Some("folder.openSaved"));
     let b = w.recorder.0.lock().unwrap();
     assert_eq!(b.kept.len(), 1);
     assert_eq!(b.kept[0].2, "Shookshok_2026-03-04_1", "캡처와 같은 이름 규칙");
@@ -882,4 +882,23 @@ fn 종료는_녹화를_한_번_저장하고_단축키를_거둔다() {
     assert_eq!(w.recorder.0.lock().unwrap().kept.len(), 1);
     assert_eq!(w.registered_count(), 0);
     assert_eq!(s.mode(), Mode::Idle);
+}
+
+#[test]
+fn 대체_저장_뒤_결과_섬은_원래_설정이_아닌_실제_저장_경로를_연다() {
+    let w = FakeWorld::new();
+    w.recorder.0.lock().unwrap().fallback_dir = Some("/Pictures/Shookshok".into());
+    let mut s = service(&w);
+    assert!(s.update_setting("output.folder", &serde_json::json!("Z:/MissingUSB")).ok);
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    s.stop_recording();
+
+    let ev = w.last_island().unwrap();
+    assert_eq!(ev.text, "사진 폴더에 저장했어요");
+    assert_eq!(ev.button.as_ref().map(|b| b.action.as_str()), Some("folder.openSaved"));
+    assert_eq!(
+        s.last_saved_island_path().as_deref(),
+        Some("/Pictures/Shookshok/Shookshok_2026-03-04_1.mp4")
+    );
 }

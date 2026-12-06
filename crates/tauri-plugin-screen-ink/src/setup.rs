@@ -3,8 +3,8 @@ use crate::island::{CaptureToastState, IslandDockState, IslandGen};
 use crate::notifier::TauriNotifier;
 use crate::overlay::{FrameStore, OverlayPrewarmGate, TauriOverlayHost};
 use crate::settings_window::{
-    open_settings, open_wizard_window,
-    reconcile_settings_window_on_display_change, SettingsTracker, WizardOrigin, WizardRuntimeState,
+    open_settings, open_wizard_window, reconcile_settings_window_on_display_change,
+    reconcile_wizard_window_on_display_change, SettingsTracker, WizardOrigin, WizardRuntimeState,
 };
 use crate::tray::{light_taskbar, tooltip, tray_image, TrayClickAction, TrayClickState};
 #[cfg(windows)]
@@ -1171,6 +1171,9 @@ fn handle_system_event<R: Runtime>(h: &AppHandle<R>, ev: SystemEvent) {
     };
     if is_display {
         reconcile_settings_window_on_display_change(h);
+        reconcile_wizard_window_on_display_change(h);
+        #[cfg(target_os = "macos")]
+        rec_frame::ensure_windows(h);
     }
     match ev {
         SystemEvent::ThemeChange | SystemEvent::Resume | SystemEvent::Unlock | SystemEvent::DisplayChange => {

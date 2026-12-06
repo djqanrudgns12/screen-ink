@@ -620,19 +620,73 @@ pub fn handle_second_instance<R: Runtime>(app: &AppHandle<R>, argv: &[String]) {
     }
 }
 
-fn wizard_window_size<R: Runtime>(app: &AppHandle<R>) -> (f64, f64, f64, f64) {
+pub(crate) fn compute_wizard_window_size(work: PhysRect, scale: f64) -> (f64, f64, f64, f64) {
+    let s = if scale.is_finite() && scale > 0.25 && scale <= 8.0 { scale } else { 1.0 };
+    let avail_w = (f64::from(work.w.max(0)) / s).floor().max(1.0);
+    let avail_h = (f64::from(work.h.max(0)) / s).floor().max(1.0);
+    let fit_dim = |ideal: f64, std_min: f64, avail: f64| -> f64 {
+        if avail >= std_min {
+            ideal.min((avail * 0.92).round().max(std_min)).min(avail)
+        } else {
+            (avail * 0.96).floor().max(1.0).min(avail)
+        }
+    };
+    let w = fit_dim(1000.0, 820.0, avail_w);
+    let h = fit_dim(640.0, 560.0, avail_h);
+    let min_w = 820.0_f64.min(w).max(1.0);
+    let min_h = 560.0_f64.min(h).max(1.0);
+    (w, h, min_w, min_h)
+}
+
+pub(crate) fn centered_work_rect_phys(work: PhysRect, w_logical: f64, h_logical: f64, scale: f64) -> PhysRect {
+    let s = if scale.is_finite() && scale > 0.25 && scale <= 8.0 { scale } else { 1.0 };
+    let pw = ((w_logical * s).round() as i32).clamp(1, work.w.max(1));
+    let ph = ((h_logical * s).round() as i32).clamp(1, work.h.max(1));
+    let px = work.x + (work.w - pw).max(0) / 2;
+    let py = work.y + (work.h - ph).max(0) / 2;
+    PhysRect::new(px, py, pw, ph)
+}
+
+fn wizard_window_size<R: Runtime>(app: &AppHandle<R>) -> ((f64, f64, f64, f64), Option<PhysRect>) {
     let layout = monitors_for_settings(app, true);
     if let Some(m) = layout.primary() {
-        let scale = m.scale.max(1.0);
-        let avail_w = (f64::from(m.work.w) / scale).max(640.0);
-        let avail_h = (f64::from(m.work.h) / scale).max(480.0);
-        let w = 1000.0_f64.min(avail_w * 0.92).max(820.0_f64.min(avail_w)).round();
-        let h = 640.0_f64.min(avail_h * 0.92).max(560.0_f64.min(avail_h)).round();
-        let min_w = 820.0_f64.min(w);
-        let min_h = 560.0_f64.min(h);
-        (w, h, min_w, min_h)
+        let size = compute_wizard_window_size(m.work, m.scale);
+        let rect = centered_work_rect_phys(m.work, size.0, size.1, m.scale);
+        (size, Some(rect))
     } else {
-        (1000.0, 640.0, 820.0, 560.0)
+        ((1000.0, 640.0, 820.0, 560.0), None)
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn reconcile_wizard_window_on_display_change<R: Runtime>(app: &AppHandle<R>) {
+    let Some(w) = app.get_webview_window(WIZARD) else { return };
+    if w.is_minimized().unwrap_or(false) || !w.is_visible().unwrap_or(false) {
+        return;
+    }
+    let monitors = monitors_for_settings(app, true);
+    let target = read_settings_outer(&w)
+        .and_then(|(pos, size)| {
+            let center = PhysPoint {
+                x: pos.x.saturating_add((size.0 / 2) as i32),
+                y: pos.y.saturating_add((size.1 / 2) as i32),
+            };
+            monitors.nearest(center)
+        })
+        .or_else(|| monitors.primary());
+    let Some(mon) = target else { return };
+    let (want_w, want_h, min_w, min_h) = compute_wizard_window_size(mon.work, mon.scale);
+    let _ = w.set_min_size(Some(tauri::LogicalSize::new(min_w, min_h)));
+    let need_reposition = read_settings_outer(&w).map_or(true, |(pos, size)| {
+        pos.x < mon.work.x
+            || pos.y < mon.work.y
+            || pos.x + size.0 as i32 > mon.work.right()
+            || pos.y + size.1 as i32 > mon.work.bottom()
+    });
+    if need_reposition {
+        let rect = centered_work_rect_phys(mon.work, want_w, want_h, mon.scale);
+        let _ = w.set_size(tauri::LogicalSize::new(want_w, want_h));
+        position_settings_window(&w, rect);
     }
 }
 
@@ -687,6 +741,7 @@ fn build_wizard_webview<R: Runtime>(
     app: &AppHandle<R>,
     title: &str,
     size: (f64, f64, f64, f64),
+    center_fallback: bool,
     step: u8,
     replay: bool,
     dark: bool,
@@ -702,8 +757,10 @@ fn build_wizard_webview<R: Runtime>(
         .maximizable(false)
         .decorations(false)
         .shadow(true)
-        .visible(false)
-        .center();
+        .visible(false);
+    if center_fallback {
+        builder = builder.center();
+    }
     #[cfg(target_os = "macos")]
     {
         let _ = dark;
@@ -741,6 +798,7 @@ struct WizardBuildSpec {
     step: u8,
     dark: bool,
     size: (f64, f64, f64, f64),
+    work_rect: Option<PhysRect>,
     title: String,
 }
 
@@ -803,9 +861,9 @@ fn prepare_wizard_build_on_main<R: Runtime>(
     // WebView가 빌드 종료 콜백보다 먼저 IPC를 보내도 렌더링 확인을 잃지 않는다.
     rt.start_session(step, replay);
     update::set_onboarding_open(app, true);
-    let size = wizard_window_size(app);
+    let (size, work_rect) = wizard_window_size(app);
     let title = tr(app, "plugin.window.wizard");
-    Some(WizardBuildSpec { step, dark, size, title })
+    Some(WizardBuildSpec { step, dark, size, work_rect, title })
 }
 
 fn open_wizard_on_main<R: Runtime>(app: &AppHandle<R>, requested_step: u8, origin: WizardOrigin) {
@@ -818,9 +876,9 @@ fn open_wizard_on_main<R: Runtime>(app: &AppHandle<R>, requested_step: u8, origi
     let Some(spec) = prepare_wizard_build_on_main(app, step, replay) else { return };
     if origin == WizardOrigin::Startup {
         // 첫 시도는 보조 창보다 먼저 동기 생성한다. 재시도는 같은 시작 시도로 계산한다.
-        let built = build_wizard_webview(app, &spec.title, spec.size, step, replay, spec.dark);
+        let built = build_wizard_webview(app, &spec.title, spec.size, spec.work_rect.is_none(), step, replay, spec.dark);
         match built {
-            Ok(win) => finish_wizard_build_on_main(app, Ok(win), replay, spec.dark, origin),
+            Ok(win) => finish_wizard_build_on_main(app, Ok(win), spec.work_rect, replay, spec.dark, origin),
             Err(e) => {
                 log::warn!("retrying wizard window after 300 ms: {e}");
                 let h = app.clone();
@@ -851,26 +909,26 @@ fn abandon_wizard_build<R: Runtime>(app: &AppHandle<R>) {
 }
 
 fn dispatch_wizard_build<R: Runtime>(app: &AppHandle<R>, spec: WizardBuildSpec, replay: bool, origin: WizardOrigin) {
-    let WizardBuildSpec { step, dark, size, title } = spec;
+    let WizardBuildSpec { step, dark, size, work_rect, title } = spec;
     let app_mac = app.clone();
     let app_bg = app.clone();
     let title_mac = title.clone();
     dispatch_open_settings_with(
         cfg!(target_os = "macos"),
         move || {
-            let built = build_wizard_webview(&app_mac, &title_mac, size, step, replay, dark);
-            finish_wizard_build_on_main(&app_mac, built, replay, dark, origin);
+            let built = build_wizard_webview(&app_mac, &title_mac, size, work_rect.is_none(), step, replay, dark);
+            finish_wizard_build_on_main(&app_mac, built, work_rect, replay, dark, origin);
         },
         move || {
             let app_fallback = app_bg.clone();
             let thread = std::thread::Builder::new()
                 .name("shookshok-wizard-open".into())
                 .spawn(move || {
-                    let built = build_wizard_webview(&app_bg, &title, size, step, replay, dark);
+                    let built = build_wizard_webview(&app_bg, &title, size, work_rect.is_none(), step, replay, dark);
                     let app_done = app_bg.clone();
                     if app_bg
                         .run_on_main_thread(move || {
-                            finish_wizard_build_on_main(&app_done, built, replay, dark, origin);
+                            finish_wizard_build_on_main(&app_done, built, work_rect, replay, dark, origin);
                         })
                         .is_err()
                     {
@@ -878,7 +936,7 @@ fn dispatch_wizard_build<R: Runtime>(app: &AppHandle<R>, spec: WizardBuildSpec, 
                     }
                 });
             if let Err(e) = thread {
-                finish_wizard_build_on_main(&app_fallback, Err(e.into()), replay, dark, origin);
+                finish_wizard_build_on_main(&app_fallback, Err(e.into()), work_rect, replay, dark, origin);
             }
         },
     );
@@ -891,6 +949,7 @@ fn wizard_error_body_key(windows: bool, runtime_unavailable: bool) -> &'static s
 fn finish_wizard_build_on_main<R: Runtime>(
     app: &AppHandle<R>,
     built: tauri::Result<tauri::WebviewWindow<R>>,
+    work_rect: Option<PhysRect>,
     replay: bool,
     dark: bool,
     origin: WizardOrigin,
@@ -983,6 +1042,9 @@ fn finish_wizard_build_on_main<R: Runtime>(
 
             if let Some((pending_step, pending_replay)) = pending_open {
                 notify_wizard_open(app, pending_step, pending_replay);
+            }
+            if let Some(rect) = work_rect {
+                position_settings_window(&win, rect);
             }
             bring_wizard_front(app, &win, dark);
 
@@ -1549,5 +1611,35 @@ mod tests {
         assert_eq!(finish_claim_wizard_build(&mut st), Some((5, false)));
         assert!(!st.building);
         assert_eq!(st.pending_open, None);
+    }
+
+    #[test]
+    fn 작은_화면에서도_마법사_창은_작업_영역_안에_들어간다() {
+        // 1920x1080@100% (작업표시줄 40px 제외): 기존 기본 크기 유지
+        assert_eq!(
+            compute_wizard_window_size(PhysRect::new(0, 0, 1920, 1040), 1.0),
+            (1000.0, 640.0, 820.0, 560.0)
+        );
+
+        let small_cases = [
+            // 1366x768@125% (작업표시줄 50px 제외)
+            (PhysRect::new(0, 0, 1366, 718), 1.25),
+            // 1280x720@150% (작업표시줄 60px 제외)
+            (PhysRect::new(0, 0, 1280, 660), 1.5),
+            // 1280x800@200% (작업표시줄 80px 제외)
+            (PhysRect::new(0, 0, 1280, 720), 2.0),
+        ];
+        for (work, scale) in small_cases {
+            let (w, h, min_w, min_h) = compute_wizard_window_size(work, scale);
+            let avail_w = f64::from(work.w) / scale;
+            let avail_h = f64::from(work.h) / scale;
+            assert!(w <= avail_w, "width {w} > avail_w {avail_w} for {work:?}@{scale}");
+            assert!(h <= avail_h, "height {h} > avail_h {avail_h} for {work:?}@{scale}");
+            assert!(min_w <= w && min_h <= h);
+            let placed = centered_work_rect_phys(work, w, h, scale);
+            assert!(placed.x >= work.x && placed.y >= work.y);
+            assert!(placed.right() <= work.right(), "right {} > {}", placed.right(), work.right());
+            assert!(placed.bottom() <= work.bottom(), "bottom {} > {}", placed.bottom(), work.bottom());
+        }
     }
 }

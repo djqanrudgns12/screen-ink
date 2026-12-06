@@ -1,8 +1,8 @@
 use crate::commands::diagnostics::{ACTION_DIAG_OPEN_FOLDER, LAST_DIAG_ZIP};
 use crate::commands::draw::{ACTION_PDF_OPEN, LAST_PDF};
 use crate::export::{
-    export_settings, on_main_thread, open_file, open_folder, output_folder, pick_output_folder,
-    pick_quick_folder, quick_output_folder, reveal_path, save_last_as,
+    export_settings, on_main_thread, open_file, open_folder, open_saved_target, output_folder,
+    pick_output_folder, pick_quick_folder, quick_output_folder, reveal_path, save_last_as,
 };
 use crate::island::{
     hide_capture_toast_at, hide_island_at, resolve_island_hidden_cas, CaptureToastState, IslandGen,
@@ -457,6 +457,12 @@ pub async fn run<R: Runtime>(
                 open_folder(&p);
             }
         }
+        "folder.openSaved" => {
+            hide(POPOVER);
+            let saved = on_main_thread(&app, |h| h.state::<Ink>().lock().last_saved_island_path()).await?;
+            let fallback = output_folder(&app);
+            open_saved_target(saved.as_deref().map(std::path::Path::new), fallback.as_deref());
+        }
         "folder.openQuick" => {
             hide(POPOVER);
             if let Some(p) = quick_output_folder(&app) {
@@ -548,11 +554,8 @@ pub async fn run<R: Runtime>(
         "capture.saveLastAs" => save_last_as(&app, id, None).await?,
         "capture.openLastSaved" => {
             let saved_path = on_main_thread(&app, |h| h.state::<Ink>().lock().last_saved_path()).await?;
-            if let Some(path) = saved_path {
-                reveal_path(std::path::Path::new(&path));
-            } else if let Some(dir) = output_folder(&app) {
-                open_folder(&dir);
-            }
+            let fallback = output_folder(&app);
+            open_saved_target(saved_path.as_deref().map(std::path::Path::new), fallback.as_deref());
         }
         "capture.copyHex" => {
             let h = app.clone();

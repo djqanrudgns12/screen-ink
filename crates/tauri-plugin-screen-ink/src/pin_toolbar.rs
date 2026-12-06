@@ -209,6 +209,39 @@ fn apply_toolbar_focusable<R: Runtime>(app: &AppHandle<R>, focusable: bool) {
     }
 }
 
+#[cfg(any(windows, test))]
+fn place_toolbar_windows_passes(
+    mon: &Monitor,
+    rect_l: LogicalRect,
+    mut move_only: impl FnMut(i32, i32),
+    mut set_rect: impl FnMut(i32, i32, i32, i32),
+    mut read_scale: impl FnMut() -> Option<f64>,
+    mut read_outer_size: impl FnMut() -> Option<(u32, u32)>,
+) {
+    let scale = mon.scale.max(0.5);
+    let phys_x = (mon.bounds.x as f64 + rect_l.x * scale).round() as i32;
+    let phys_y = (mon.bounds.y as f64 + rect_l.y * scale).round() as i32;
+    // 1단계: 이전 크기 그대로 모니터 경계를 건너 WM_DPICHANGED가 새 크기를 다시 스케일링하지 않게 한다.
+    move_only(phys_x, phys_y);
+
+    // 2단계: 도착한 창의 실제 배율 기준으로 목표 물리 크기를 적용한다.
+    let actual_scale = read_scale().unwrap_or(scale).max(0.5);
+    let want_w = (rect_l.w * actual_scale).round().max(1.0) as i32;
+    let want_h = (rect_l.h * actual_scale).round().max(1.0) as i32;
+    set_rect(phys_x, phys_y, want_w, want_h);
+
+    // 3단계: OS가 물리 크기를 다시 조정했거나 배율이 뒤늦게 바뀌었다면 최종 크기를 맞춘다.
+    let after_scale = read_scale().unwrap_or(actual_scale).max(0.5);
+    let adj_w = (rect_l.w * after_scale).round().max(1.0) as i32;
+    let adj_h = (rect_l.h * after_scale).round().max(1.0) as i32;
+    let size_mismatch = read_outer_size().is_some_and(|(cur_w, cur_h)| {
+        (cur_w as i32 - adj_w).abs() > 1 || (cur_h as i32 - adj_h).abs() > 1
+    });
+    if size_mismatch || (after_scale - actual_scale).abs() > 0.02 {
+        set_rect(phys_x, phys_y, adj_w, adj_h);
+    }
+}
+
 fn place_toolbar_window<R: Runtime>(win: &tauri::WebviewWindow<R>, mon: &Monitor, rect_l: LogicalRect) {
     #[cfg(target_os = "macos")]
     {
@@ -222,22 +255,20 @@ fn place_toolbar_window<R: Runtime>(win: &tauri::WebviewWindow<R>, mon: &Monitor
     }
     #[cfg(windows)]
     {
-        let scale = mon.scale.max(0.5);
-        let phys = PhysRect::new(
-            (mon.bounds.x as f64 + rect_l.x * scale).round() as i32,
-            (mon.bounds.y as f64 + rect_l.y * scale).round() as i32,
-            (rect_l.w * scale).round().max(1.0) as i32,
-            (rect_l.h * scale).round().max(1.0) as i32,
-        );
         if let Ok(hwnd) = win.hwnd() {
-            ink_platform_windows::events::set_window_rect_atomic(hwnd.0 as isize, phys.x, phys.y, phys.w, phys.h, true);
-            // 혼합 DPI 모니터 전환 후 실제 배율이 달라졌다면 2패스 보정
-            let actual_scale = win.scale_factor().unwrap_or(scale).max(0.5);
-            if (actual_scale - scale).abs() > 0.02 {
-                let adj_w = (rect_l.w * actual_scale).round().max(1.0) as i32;
-                let adj_h = (rect_l.h * actual_scale).round().max(1.0) as i32;
-                ink_platform_windows::events::set_window_rect_atomic(hwnd.0 as isize, phys.x, phys.y, adj_w, adj_h, true);
-            }
+            let h = hwnd.0 as isize;
+            place_toolbar_windows_passes(
+                mon,
+                rect_l,
+                |x, y| {
+                    let _ = ink_platform_windows::events::move_window_nosize(h, x, y, true);
+                },
+                |x, y, w, h_px| {
+                    let _ = ink_platform_windows::events::set_window_rect_atomic(h, x, y, w, h_px, true);
+                },
+                || win.scale_factor().ok(),
+                || win.outer_size().ok().map(|s| (s.width, s.height)),
+            );
         }
         let _ = crate::overlay::show_raw(win, true);
         crate::island_hit::shown(win);
@@ -942,4 +973,104 @@ pub fn on_mode_changed<R: Runtime>(app: &AppHandle<R>, mode: Mode) {
 
 pub fn on_pin_menu_opened<R: Runtime>(app: &AppHandle<R>, pin_id: u64) {
     close(app, Some(pin_id));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 혼합_dpi_전환시_서식_막대는_먼저_이동한_뒤_실제_물리_크기를_일치시킨다() {
+        // 왼쪽 모니터: 150% (0..1920), 오른쪽 모니터: 100% (1920..3840)
+        let mon_100 = Monitor {
+            id: 1,
+            bounds: PhysRect::new(1920, 0, 1920, 1080),
+            work: PhysRect::new(1920, 0, 1920, 1040),
+            scale: 1.0,
+            primary: false,
+        };
+        let mon_150 = Monitor {
+            id: 0,
+            bounds: PhysRect::new(0, 0, 1920, 1080),
+            work: PhysRect::new(0, 0, 1920, 1040),
+            scale: 1.5,
+            primary: true,
+        };
+        let rect_l = LogicalRect { x: 100.0, y: 200.0, w: 496.0, h: 86.0 };
+
+        // 150% -> 100% 전환 시, 크기까지 한 번에 옮기면 WM_DPICHANGED가 새 물리 크기를
+        // (1.0 / 1.5)로 다시 축소하는 OS 동작을 모사한다.
+        struct FakeWin {
+            x: i32,
+            scale: f64,
+            w: i32,
+            h: i32,
+        }
+        impl FakeWin {
+            fn move_only(&mut self, nx: i32) {
+                let prev_scale = self.scale;
+                let next_scale = if nx >= 1920 { 1.0 } else { 1.5 };
+                self.x = nx;
+                if (next_scale - prev_scale).abs() > 0.01 {
+                    self.w = ((self.w as f64) * next_scale / prev_scale).round() as i32;
+                    self.h = ((self.h as f64) * next_scale / prev_scale).round() as i32;
+                    self.scale = next_scale;
+                }
+            }
+            fn set_rect(&mut self, nx: i32, nw: i32, nh: i32) {
+                let prev_scale = self.scale;
+                let next_scale = if nx >= 1920 { 1.0 } else { 1.5 };
+                self.x = nx;
+                if (next_scale - prev_scale).abs() > 0.01 {
+                    // 모니터 경계를 크기 지정과 동시에 넘기면 WM_DPICHANGED가 방금 넘긴 크기에 재적용된다.
+                    self.w = ((nw as f64) * next_scale / prev_scale).round() as i32;
+                    self.h = ((nh as f64) * next_scale / prev_scale).round() as i32;
+                    self.scale = next_scale;
+                } else {
+                    self.w = nw;
+                    self.h = nh;
+                }
+            }
+        }
+
+        // 150% -> 100%
+        let win_a = std::cell::RefCell::new(FakeWin {
+            x: 100,
+            scale: 1.5,
+            w: (rect_l.w * 1.5).round() as i32,
+            h: (rect_l.h * 1.5).round() as i32,
+        });
+        place_toolbar_windows_passes(
+            &mon_100,
+            rect_l,
+            |x, _y| win_a.borrow_mut().move_only(x),
+            |x, _y, w, h| win_a.borrow_mut().set_rect(x, w, h),
+            || Some(win_a.borrow().scale),
+            || {
+                let g = win_a.borrow();
+                Some((g.w as u32, g.h as u32))
+            },
+        );
+        assert_eq!((win_a.borrow().w, win_a.borrow().h), (496, 86));
+
+        // 100% -> 150%
+        let win_b = std::cell::RefCell::new(FakeWin {
+            x: 2020,
+            scale: 1.0,
+            w: 496,
+            h: 86,
+        });
+        place_toolbar_windows_passes(
+            &mon_150,
+            rect_l,
+            |x, _y| win_b.borrow_mut().move_only(x),
+            |x, _y, w, h| win_b.borrow_mut().set_rect(x, w, h),
+            || Some(win_b.borrow().scale),
+            || {
+                let g = win_b.borrow();
+                Some((g.w as u32, g.h as u32))
+            },
+        );
+        assert_eq!((win_b.borrow().w, win_b.borrow().h), (744, 129));
+    }
 }

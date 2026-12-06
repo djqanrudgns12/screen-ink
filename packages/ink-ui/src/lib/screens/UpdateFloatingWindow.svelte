@@ -1433,4 +1433,30 @@
       width: 100%;
     }
   }
+
+  /* 작은 화면(1280×720@150% · 1280×800@200%)에서 본문을 스크롤하고 하단 액션 버튼을 항상 표시한다. */
+  @media (max-height: 440px) {
+    .ink-upd-chrome {
+      height: 28px;
+      padding: 2px 18px 0;
+    }
+
+    .ink-upd-hero {
+      padding: 2px 18px 8px;
+      gap: 10px;
+    }
+
+    .ink-upd-tabbar {
+      height: 30px;
+      padding: 0 18px;
+    }
+
+    .ink-upd-body {
+      padding: 0 18px;
+    }
+
+    .ink-upd-footer {
+      padding: 10px 18px 12px;
+    }
+  }
 </style>

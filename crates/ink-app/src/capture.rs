@@ -3418,7 +3418,8 @@ impl InkService {
                 if ticket.kind == SaveTicketKind::Pin {
                     let superseded_by_newer = self.cap.last.as_ref().is_some_and(|l| l.id > ticket.capture_id);
                     if superseded_by_newer {
-                        self.island(self.save_result_island(Ok(saved)));
+                        let ev = self.save_result_island(Ok(saved));
+                        self.island(ev);
                         return;
                     }
                     let pin_fmt = std::path::Path::new(&saved.path)
@@ -3750,11 +3751,12 @@ impl InkService {
     }
 
     /// 저장 결과를 결과/문제 섬 알림으로 바꾼다(판서 내보내기용).
-    pub(crate) fn save_result_island(&self, result: Result<crate::ports::SavedFile, String>) -> IslandEvent {
+    pub(crate) fn save_result_island(&mut self, result: Result<crate::ports::SavedFile, String>) -> IslandEvent {
         match result {
             Ok(f) => {
+                self.record_saved_island_path(&f.path);
                 let title = self.t(if f.fell_back { "island.capture.savedPictures" } else { "island.capture.saved" });
-                let mut ev = IslandEvent::new(IslandKind::Result, title).variant("result").button(&self.t("island.action.openFolder"), "folder.open", None);
+                let mut ev = IslandEvent::new(IslandKind::Result, title).variant("result").button(&self.t("island.action.openFolder"), "folder.openSaved", None);
                 ev.detail = Some(f.name);
                 ev
             }

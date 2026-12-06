@@ -499,13 +499,14 @@ impl InkService {
         match self.rec.recorder.keep_file_in(&temp, &folder, date_dir.as_deref(), &stem) {
             Ok(f) => {
                 log::info!("recording saved: {} ms, {} bytes, {} frames", stats.elapsed_ms, stats.bytes, stats.frames);
+                self.record_saved_island_path(&f.path);
                 self.track(
                     crate::ports::TelemetryEvent::activity("record_finished", Some("record"))
                         .prop("duration_bucket", crate::duration_bucket_secs(stats.elapsed_ms / 1000))
                         .prop("stop_reason", why.map_or("user", StopReason::telemetry_reason)),
                 );
                 let title = self.t(if f.fell_back { "island.record.savedPictures" } else { "island.record.saved" });
-                let mut ev = IslandEvent::new(IslandKind::Result, title).variant("result").button(&self.t("island.action.openFolder"), "folder.open", None);
+                let mut ev = IslandEvent::new(IslandKind::Result, title).variant("result").button(&self.t("island.action.openFolder"), "folder.openSaved", None);
                 ev.value = Some(format!("{} · {}", recording::clock_label(stats.elapsed_ms), recording::size_label(stats.bytes)));
                 ev.detail = Some(with_why(f.name));
                 emit_stop(self, ev);
@@ -668,21 +669,30 @@ impl InkService {
         let folder = self.settings.str("output.folder").to_string();
         let date_dir = self.current_date_dir();
         let (mut done, mut failed) = (0usize, 0usize);
+        let mut last_saved_path: Option<String> = None;
         for l in &list {
             let path = PathBuf::from(&l.path);
             let r = if keep {
                 let stem = self.recording_stem(None);
-                self.rec.recorder.keep_file_in(&path, &folder, date_dir.as_deref(), &stem).map(|_| ())
+                self.rec.recorder.keep_file_in(&path, &folder, date_dir.as_deref(), &stem).map(Some)
             } else {
-                self.rec.recorder.delete_file(&path)
+                self.rec.recorder.delete_file(&path).map(|()| None)
             };
             match r {
-                Ok(()) => done += 1,
+                Ok(saved) => {
+                    done += 1;
+                    if let Some(f) = saved {
+                        last_saved_path = Some(f.path);
+                    }
+                }
                 Err(e) => {
                     failed += 1;
                     log::warn!("leftover recording {}: {e}", if keep { "keep" } else { "delete" });
                 }
             }
+        }
+        if let Some(path) = last_saved_path.as_deref() {
+            self.record_saved_island_path(path);
         }
         if done > 0 {
             self.track(
@@ -694,7 +704,7 @@ impl InkService {
             (_, f) if f > 0 && done == 0 => IslandEvent::new(IslandKind::Problem, self.t(if keep { "island.record.moveError" } else { "island.record.deleteError" })),
             (true, f) => {
                 let text = self.tp("island.record.recovered", done as u64);
-                let mut ev = IslandEvent::new(IslandKind::Result, text).variant("result").button(&self.t("island.action.openFolder"), "folder.open", None);
+                let mut ev = IslandEvent::new(IslandKind::Result, text).variant("result").button(&self.t("island.action.openFolder"), "folder.openSaved", None);
                 if f > 0 {
                     ev.detail = Some(self.tp("island.record.movePartialFailed", f as u64));
                 }

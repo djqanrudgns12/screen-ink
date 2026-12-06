@@ -8,16 +8,34 @@
 
 use ink_domain::geometry::PhysRect;
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Runtime, WebviewUrl};
+#[cfg(not(target_os = "macos"))]
+use tauri::{PhysicalPosition, PhysicalSize};
+use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl};
 
 pub const REC_FRAME: &str = "ink-rec-frame";
+const REC_FRAME_PREFIX: &str = "ink-rec-frame-";
 const EVT_REC_FRAME: &str = "screen-ink://recframe";
+
+pub(crate) fn is_rec_frame_label(label: &str) -> bool {
+    label == REC_FRAME || label.starts_with(REC_FRAME_PREFIX)
+}
+
+#[cfg(target_os = "macos")]
+fn slot_label(index: usize) -> String {
+    if index == 0 {
+        REC_FRAME.to_string()
+    } else {
+        format!("{REC_FRAME_PREFIX}{index}")
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Shown {
     rect: PhysRect,
-    #[cfg(not(windows))]
-    monitor_id: Option<u32>,
+    #[cfg(target_os = "macos")]
+    tracking: bool,
+    #[cfg(target_os = "macos")]
+    slot_count: usize,
     #[cfg(windows)]
     bounds: PhysRect,
     #[cfg(windows)]
@@ -43,19 +61,96 @@ pub(crate) fn sync_action(active: bool, target: Option<&str>, rect: Option<PhysR
     }
 }
 
-#[derive(Clone, Copy, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct FrameEdges {
+    pub(crate) top: bool,
+    pub(crate) right: bool,
+    pub(crate) bottom: bool,
+    pub(crate) left: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct FrameCorners {
+    pub(crate) tl: bool,
+    pub(crate) tr: bool,
+    pub(crate) bl: bool,
+    pub(crate) br: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 struct FramePlace {
     /// 창 안 논리 px
     x: f64,
     y: f64,
     width: f64,
     height: f64,
-    #[cfg(windows)]
     aligned: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    edges: Option<FrameEdges>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    corners: Option<FrameCorners>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    global_width: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    global_height: Option<f64>,
 }
 
-pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    let rf_builder = crate::app_window(app, REC_FRAME, WebviewUrl::App("index.html?view=recframe".into()))
+#[cfg(any(target_os = "macos", test))]
+type ScreenSliceInput = (u32, PhysRect, (f64, f64, f64, f64));
+
+#[cfg(any(target_os = "macos", test))]
+fn compute_monitor_slices(
+    win_pt: (f64, f64, f64, f64),
+    screens: &[ScreenSliceInput],
+    aligned: bool,
+) -> Vec<(u32, PhysRect, FramePlace)> {
+    const EDGE_EPS: f64 = 0.5;
+    let (wx, wy, ww, wh) = win_pt;
+    if ww <= 0.0 || wh <= 0.0 {
+        return Vec::new();
+    }
+    let wr = wx + ww;
+    let wb = wy + wh;
+    let mut out = Vec::new();
+    for &(id, phys, (sx, sy, sw, sh)) in screens {
+        let ix0 = wx.max(sx);
+        let iy0 = wy.max(sy);
+        let ix1 = wr.min(sx + sw);
+        let iy1 = wb.min(sy + sh);
+        if ix1 <= ix0 + 0.25 || iy1 <= iy0 + 0.25 {
+            continue;
+        }
+        let top = (iy0 - wy).abs() < EDGE_EPS;
+        let bottom = (iy1 - wb).abs() < EDGE_EPS;
+        let left = (ix0 - wx).abs() < EDGE_EPS;
+        let right = (ix1 - wr).abs() < EDGE_EPS;
+        out.push((
+            id,
+            phys,
+            FramePlace {
+                x: ix0 - sx,
+                y: iy0 - sy,
+                width: ix1 - ix0,
+                height: iy1 - iy0,
+                aligned,
+                edges: Some(FrameEdges { top, right, bottom, left }),
+                corners: Some(FrameCorners {
+                    tl: top && left,
+                    tr: top && right,
+                    bl: bottom && left,
+                    br: bottom && right,
+                }),
+                global_width: Some(ww),
+                global_height: Some(wh),
+            },
+        ));
+    }
+    out
+}
+
+fn build_rec_window<R: Runtime>(app: &AppHandle<R>, label: &str) -> tauri::Result<tauri::WebviewWindow<R>> {
+    let rf_builder = crate::app_window(app, label, WebviewUrl::App("index.html?view=recframe".into()))
         .title(crate::tr(app, "plugin.window.recFrame"))
         .inner_size(320.0, 200.0)
         .resizable(false)
@@ -78,7 +173,41 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     if let Ok(ns) = w.ns_window() {
         ink_platform_macos::window::configure(ns, ink_platform_macos::window::Role::RecordFrame);
     }
-    Ok(())
+    Ok(w)
+}
+
+pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let count = ink_platform_macos::space().screens.len().max(1);
+        build_rec_window(app, REC_FRAME)?;
+        for idx in 1..count {
+            if let Err(e) = build_rec_window(app, &slot_label(idx)) {
+                log::warn!("rec frame slot {idx} build failed: {e}");
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        build_rec_window(app, REC_FRAME)?;
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn ensure_windows<R: Runtime>(app: &AppHandle<R>) {
+    let count = ink_platform_macos::space().screens.len().max(1);
+    crate::overlay::defer(app, move |app| {
+        for idx in 0..count {
+            let label = slot_label(idx);
+            if app.get_webview_window(&label).is_none() {
+                if let Err(e) = build_rec_window(app, &label) {
+                    log::warn!("rec frame ensure {label} failed: {e}");
+                }
+            }
+        }
+    });
 }
 
 /// 상태가 바뀔 때마다(`Notifier::state`): 녹화 중이면 그 모니터를 덮고 범위를 알린다, 아니면 숨긴다.
@@ -87,7 +216,9 @@ pub fn sync<R: Runtime>(app: &AppHandle<R>, rec: &ink_app::state::Recording) {
     if let SyncAction::Set(want) = sync_action(rec.active, rec.target, rec.rect) {
         #[cfg(windows)]
         queue_windows_rect(app, want.map(|r| (r, false)));
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        queue_macos_rect(app, want.map(|r| (r, false)));
+        #[cfg(all(not(windows), not(target_os = "macos")))]
         set_rect(app, want);
     }
 }
@@ -96,7 +227,9 @@ pub fn sync<R: Runtime>(app: &AppHandle<R>, rec: &ink_app::state::Recording) {
 pub fn set_rect<R: Runtime>(app: &AppHandle<R>, want: Option<PhysRect>) {
     #[cfg(windows)]
     queue_windows_rect(app, want.map(|r| (r, true)));
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    queue_macos_rect(app, want.map(|r| (r, true)));
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     apply_rect(app, want);
 }
 
@@ -158,7 +291,17 @@ fn apply_windows_rect<R: Runtime>(app: &AppHandle<R>, frame: Option<(PhysRect, b
     // 두 모니터에 걸쳐도 좌표는 웹뷰 창 한 개의 물리 원점과 실제 배율로 바꾼다.
     let Ok(pos) = w.inner_position() else { return };
     let Ok(scale) = w.scale_factor() else { return };
-    let place = FramePlace { x: (rect.x - pos.x) as f64 / scale, y: (rect.y - pos.y) as f64 / scale, width: rect.w as f64 / scale, height: rect.h as f64 / scale, aligned: tracking };
+    let place = FramePlace {
+        x: (rect.x - pos.x) as f64 / scale,
+        y: (rect.y - pos.y) as f64 / scale,
+        width: rect.w as f64 / scale,
+        height: rect.h as f64 / scale,
+        aligned: tracking,
+        edges: None,
+        corners: None,
+        global_width: None,
+        global_height: None,
+    };
     let _ = app.emit_to(REC_FRAME, EVT_REC_FRAME, place);
     if prev.is_none() {
         crate::chrome::apply_class_b(&w, true);
@@ -168,52 +311,145 @@ fn apply_windows_rect<R: Runtime>(app: &AppHandle<R>, frame: Option<(PhysRect, b
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn queue_macos_rect<R: Runtime>(app: &AppHandle<R>, want: Option<(PhysRect, bool)>) {
+    struct Request {
+        frame: Option<(PhysRect, bool)>,
+        queued: bool,
+    }
+    static REQUEST: Mutex<Request> = Mutex::new(Request { frame: None, queued: false });
+    let mut request = REQUEST.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = std::mem::replace(&mut request.frame, want);
+    if request.queued
+        || (previous == want
+            && SHOWN
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .map(|s| (s.rect, s.tracking))
+                == want)
+    {
+        return;
+    }
+    request.queued = true;
+    drop(request);
+    crate::overlay::defer(app, |app| {
+        let frame = {
+            let mut request = REQUEST.lock().unwrap_or_else(|e| e.into_inner());
+            request.queued = false;
+            request.frame
+        };
+        apply_macos_rect(app, frame);
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn hide_macos_slots_from<R: Runtime>(app: &AppHandle<R>, start_idx: usize, max_slots: usize) {
+    for idx in start_idx..max_slots {
+        let label = slot_label(idx);
+        if let Some(w) = app.get_webview_window(&label) {
+            if let Ok(ns) = w.ns_window() {
+                ink_platform_macos::window::order_out(ns);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn apply_macos_rect<R: Runtime>(app: &AppHandle<R>, frame: Option<(PhysRect, bool)>) {
+    let prev = *SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((rect, tracking)) = frame else {
+        if let Some(prev_shown) = prev {
+            hide_macos_slots_from(app, 0, prev_shown.slot_count.max(1));
+            *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        } else {
+            hide_macos_slots_from(app, 0, 1);
+        }
+        return;
+    };
+    if prev.as_ref().is_some_and(|s| s.rect == rect && s.tracking == tracking) {
+        return;
+    }
+    let space = ink_platform_macos::space();
+    let pt = space.rect_to_points(rect);
+    let screens: Vec<_> = space
+        .screens
+        .iter()
+        .map(|s| (s.id, s.phys, (s.pt.x, s.pt.y, s.pt.w, s.pt.h)))
+        .collect();
+    let slices = compute_monitor_slices((pt.x, pt.y, pt.w, pt.h), &screens, tracking);
+    if slices.is_empty() {
+        let prev_slots = prev.as_ref().map_or(1, |s| s.slot_count.max(1));
+        hide_macos_slots_from(app, 0, prev_slots);
+        *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        return;
+    }
+
+    let mut active_slots = 0usize;
+    for (idx, (_, mon_bounds, place)) in slices.iter().enumerate() {
+        let label = slot_label(idx);
+        let win = match app.get_webview_window(&label) {
+            Some(w) => w,
+            None => match build_rec_window(app, &label) {
+                Ok(w) => w,
+                Err(e) => {
+                    log::warn!("rec frame slot {label} lazy build failed: {e}");
+                    continue;
+                }
+            },
+        };
+        if let Ok(ns) = win.ns_window() {
+            if ink_platform_macos::window::place(ns, &space, *mon_bounds) {
+                let _ = app.emit_to(&label, EVT_REC_FRAME, *place);
+                ink_platform_macos::window::order_front(ns);
+                active_slots = active_slots.max(idx + 1);
+            }
+        }
+    }
+    let prev_slots = prev.as_ref().map_or(1, |s| s.slot_count);
+    if prev_slots > active_slots {
+        hide_macos_slots_from(app, active_slots, prev_slots);
+    }
+    *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shown {
+        rect,
+        tracking,
+        slot_count: active_slots,
+    });
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 fn apply_rect<R: Runtime>(app: &AppHandle<R>, want: Option<PhysRect>) {
-    let prev_monitor = {
+    {
         let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
-        if shown.map(|s| s.rect) == want {
+        if shown.as_ref().map(|s| s.rect) == want {
             return;
         }
         if want.is_none() {
             *shown = None;
         }
-        shown.and_then(|s| s.monitor_id)
-    };
+    }
     let Some(w) = app.get_webview_window(REC_FRAME) else { return };
     let Some(r) = want else {
         let _ = w.hide();
         return;
     };
-    // 맥: 혼합 배율에서 Tauri 물리 좌표는 옆 화면으로 어긋난다 → 그 모니터를 포인트로 직접 덮는다(오버레이와 같음)
-    #[cfg(target_os = "macos")]
-    {
-        let space = ink_platform_macos::space();
-        let center = ink_domain::geometry::PhysPoint { x: r.x + r.w / 2, y: r.y + r.h / 2 };
-        let layout = space.layout();
-        if let (Some(m), Ok(ns)) = (layout.monitor_at(center).or_else(|| layout.nearest(center)), w.ns_window()) {
-            let need_window_move = prev_monitor != Some(m.id);
-            let placed = !need_window_move || ink_platform_macos::window::place(ns, &space, m.bounds);
-            if placed {
-                *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shown { rect: r, monitor_id: Some(m.id) });
-                let s = m.scale.max(0.5);
-                let place = FramePlace { x: (r.x - m.bounds.x) as f64 / s, y: (r.y - m.bounds.y) as f64 / s, width: r.w as f64 / s, height: r.h as f64 / s };
-                let _ = app.emit_to(REC_FRAME, EVT_REC_FRAME, place);
-                if need_window_move {
-                    ink_platform_macos::window::order_front(ns);
-                }
-                return;
-            }
-        }
-    }
-    let _ = prev_monitor;
     let (cx, cy) = ((r.x + r.w / 2) as f64, (r.y + r.h / 2) as f64);
     let Some(m) = w.monitor_from_point(cx, cy).ok().flatten() else { return };
-    *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shown { rect: r, monitor_id: None });
+    *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shown { rect: r });
     let (pos, size, scale) = (*m.position(), *m.size(), m.scale_factor().max(0.5));
     let _ = w.set_position(PhysicalPosition::new(pos.x, pos.y));
     let _ = w.set_size(PhysicalSize::new(size.width, size.height));
-    let place = FramePlace { x: (r.x - pos.x) as f64 / scale, y: (r.y - pos.y) as f64 / scale, width: r.w as f64 / scale, height: r.h as f64 / scale };
+    let place = FramePlace {
+        x: (r.x - pos.x) as f64 / scale,
+        y: (r.y - pos.y) as f64 / scale,
+        width: r.w as f64 / scale,
+        height: r.h as f64 / scale,
+        aligned: false,
+        edges: None,
+        corners: None,
+        global_width: None,
+        global_height: None,
+    };
     let _ = app.emit_to(REC_FRAME, EVT_REC_FRAME, place);
     let _ = w.show();
 }
@@ -230,5 +466,58 @@ mod tests {
         assert_eq!(sync_action(true, Some("region"), Some(r)), SyncAction::Set(Some(r)));
         assert_eq!(sync_action(true, Some("monitor"), Some(r)), SyncAction::Set(Some(r)));
         assert_eq!(sync_action(true, Some("window"), Some(r)), SyncAction::Keep);
+    }
+
+    #[test]
+    fn 두_화면에_걸친_창은_양쪽_모니터에_외곽_변과_모서리만_나눠_그린다() {
+        let screens = [
+            (0, PhysRect::new(0, 0, 3840, 2160), (0.0, 0.0, 1920.0, 1080.0)),
+            (1, PhysRect::new(3840, 0, 1920, 1080), (1920.0, 0.0, 1920.0, 1080.0)),
+        ];
+        // 왼쪽 1720..1920 (200pt) + 오른쪽 1920..2220 (300pt)
+        let slices = compute_monitor_slices((1720.0, 100.0, 500.0, 400.0), &screens, true);
+        assert_eq!(slices.len(), 2, "두 화면에 모두 슬라이스가 나와야 한다");
+
+        assert_eq!(slices[0].0, 0);
+        assert_eq!(slices[0].2.x, 1720.0);
+        assert_eq!(slices[0].2.y, 100.0);
+        assert_eq!(slices[0].2.width, 200.0);
+        assert_eq!(slices[0].2.height, 400.0);
+        assert_eq!(slices[0].2.edges, Some(FrameEdges { top: true, right: false, bottom: true, left: true }));
+        assert_eq!(slices[0].2.corners, Some(FrameCorners { tl: true, tr: false, bl: true, br: false }));
+
+        assert_eq!(slices[1].0, 1);
+        assert_eq!(slices[1].2.x, 0.0);
+        assert_eq!(slices[1].2.y, 100.0);
+        assert_eq!(slices[1].2.width, 300.0);
+        assert_eq!(slices[1].2.height, 400.0);
+        assert_eq!(slices[1].2.edges, Some(FrameEdges { top: true, right: true, bottom: true, left: false }));
+        assert_eq!(slices[1].2.corners, Some(FrameCorners { tl: false, tr: true, bl: false, br: true }));
+
+        // 경계를 완전히 넘어가면 1개 모니터에만 네 모서리 모두 표시
+        let single = compute_monitor_slices((2000.0, 100.0, 500.0, 400.0), &screens, true);
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].0, 1);
+        assert_eq!(single[0].2.corners, Some(FrameCorners { tl: true, tr: true, bl: true, br: true }));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn 혼합_배율_맥에서_왕복_좌표로_나눈_두_화면_슬라이스가_0pt_오차로_일치한다() {
+        use ink_platform_macos::coords::{RectF, ScreenInfo, Space};
+        let space = Space::new(&[
+            ScreenInfo { display: 1, frame: RectF::new(0.0, 0.0, 1920.0, 1080.0), visible: RectF::new(0.0, 25.0, 1920.0, 1055.0), scale: 2.0, primary: true },
+            ScreenInfo { display: 2, frame: RectF::new(1920.0, 0.0, 1920.0, 1080.0), visible: RectF::new(1920.0, 0.0, 1920.0, 1080.0), scale: 1.0, primary: false },
+        ]);
+        // 중심이 오른쪽(1.0x) 화면에 있는 걸침 창(CG 1700..2300, 폭 600pt)
+        let phys = space.rect_to_phys(RectF::new(1700.0, 100.0, 600.0, 400.0));
+        let pt = space.rect_to_points(phys);
+        let screens: Vec<_> = space.screens.iter().map(|s| (s.id, s.phys, (s.pt.x, s.pt.y, s.pt.w, s.pt.h))).collect();
+        let slices = compute_monitor_slices((pt.x, pt.y, pt.w, pt.h), &screens, true);
+        assert_eq!(slices.len(), 2);
+        assert!((slices[0].2.x - 1700.0).abs() < 0.01);
+        assert!((slices[0].2.width - 220.0).abs() < 0.01);
+        assert!((slices[1].2.x - 0.0).abs() < 0.01);
+        assert!((slices[1].2.width - 380.0).abs() < 0.01);
     }
 }
