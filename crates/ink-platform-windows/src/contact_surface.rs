@@ -298,7 +298,7 @@ mod tests {
                     }
                 }
             }
-            let _owner = Owner(owner);
+            let owner_guard = Owner(owner);
             ShowWindow(owner, SW_SHOWNOACTIVATE);
             let surface = create(owner as isize, |_, _, _| {}).unwrap();
             place(
@@ -328,8 +328,38 @@ mod tests {
             DeleteObject(region);
             assert_eq!(kind, COMPLEXREGION);
             assert_eq!(hits, [true, false, true]);
+            // 표시 중인 카드가 이동하면 이전 위치의 접촉 영역도 함께 사라진다.
+            assert_ne!(
+                SetWindowPos(
+                    owner,
+                    null_mut(),
+                    -19000,
+                    -19500,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER
+                ),
+                0
+            );
+            place(
+                surface,
+                &[LogicalRect {
+                    x: 5.0,
+                    y: 5.0,
+                    w: 10.0,
+                    h: 10.0,
+                }],
+            )
+            .unwrap();
+            let mut origin = POINT { x: 0, y: 0 };
+            let mut surface_rect: RECT = std::mem::zeroed();
+            assert_ne!(ClientToScreen(owner, &mut origin), 0);
+            assert_ne!(GetWindowRect(surface as HWND, &mut surface_rect), 0);
+            assert_eq!((surface_rect.left, surface_rect.top), (origin.x, origin.y));
             place(surface, &[]).unwrap();
             assert_eq!(IsWindowVisible(surface as HWND), 0);
+            drop(owner_guard);
+            assert_eq!(IsWindow(surface as HWND), 0);
         }
     }
 }
