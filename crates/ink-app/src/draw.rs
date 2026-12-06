@@ -186,19 +186,99 @@ pub struct KeptPayload {
     pub document: Value,
 }
 
-/// `drawRestore` 결과. `kept`는 Same·Rescaled일 때만.
+/// `drawRestore` 결과. `kept`는 Same·Rescaled일 때만, `resume`은 F1 복귀 재개 시.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DrawRestoreResult {
     pub status: KeptCompat,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kept: Option<KeptInk>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Value>,
+}
+
+/// 판서/칠판 중 `F1`/`F2` 합성 캡처 종류.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DrawCaptureKind {
+    Region,
+    QuickScreen,
+}
+
+/// 서비스 → 판서 오버레이(`screen-ink://draw-capture-request`):
+/// 현재 보이는 확대·판서 화면(미니맵·툴바·섬 제외)을 모니터 물리 해상도로 합성해 보내 달라고 요청한다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrawCaptureRequest {
+    pub seq: u64,
+    pub session: u64,
+    pub monitor_id: u32,
+    pub kind: DrawCaptureKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrawCaptureReplyHeader {
+    pub seq: u64,
+    pub session: u64,
+    pub ok: bool,
+    #[serde(default)]
+    pub w: u32,
+    #[serde(default)]
+    pub h: u32,
+    #[serde(default)]
+    pub zoomed: bool,
+    #[serde(default)]
+    pub board: bool,
+    #[serde(default)]
+    pub format: Option<String>,
+    #[serde(default)]
+    pub resume: Option<Value>,
+}
+
+/// 판서 캡처 응답 머리 JSON 상한(8 MiB — 큰 획·실행 취소 스택 수용).
+pub const MAX_DRAW_CAPTURE_META: usize = 8 << 20;
+
+/// 판서/칠판 중 `F1`/`F2` 합성 결과 원본 바이트를 푼 것.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrawCaptureReply {
+    pub header: DrawCaptureReplyHeader,
+    /// BGRA(`header.w × header.h × 4`) — 입력이 RGBA면 디코드 시 제자리 스왑한다.
+    pub bgra: Vec<u8>,
+}
+
+impl DrawCaptureReply {
+    /// `[머리 길이 u32 LE][머리 JSON(UTF-8)][RGBA|BGRA]`(`packages/ink-client` `encodeDrawCaptureReply`와 1:1).
+    pub fn decode(body: &[u8]) -> Result<Self, String> {
+        let len: [u8; 4] = body.get(..4).and_then(|b| b.try_into().ok()).ok_or("draw capture body too short")?;
+        let n = u32::from_le_bytes(len) as usize;
+        if n > MAX_DRAW_CAPTURE_META {
+            return Err("draw capture meta too large".into());
+        }
+        let head = body.get(4..4 + n).ok_or("draw capture meta cut short")?;
+        let header: DrawCaptureReplyHeader = serde_json::from_slice(head).map_err(|e| format!("draw capture meta: {e}"))?;
+        let mut px = body[4 + n..].to_vec();
+        if header.ok {
+            let expected = (header.w as usize)
+                .checked_mul(header.h as usize)
+                .and_then(|p| p.checked_mul(4))
+                .ok_or_else(|| "draw capture dimensions overflow".to_string())?;
+            if expected == 0 || px.len() != expected {
+                return Err("draw capture size mismatch".into());
+            }
+            if !header.format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("bgra")) {
+                rgba_to_bgra(&mut px);
+            }
+        }
+        Ok(Self { header, bgra: px })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportAction {
     Copy,
     Save,
+    SaveAs,
 }
 
 /// 내보내기 머리글을 읽은 것.
@@ -220,6 +300,7 @@ impl DrawExportMeta {
         let action = match get(EXPORT_ACTION).as_deref().map(str::trim) {
             Some("copy") => ExportAction::Copy,
             Some("save") => ExportAction::Save,
+            Some("saveAs") | Some("save-as") => ExportAction::SaveAs,
             other => return Err(format!("unknown export action: {}", other.unwrap_or("-"))),
         };
         let side = |name: &str| -> Result<u32, String> {
@@ -301,6 +382,14 @@ impl DrawSaveTarget {
     }
 }
 
+/// 판서 "다른 이름으로 저장…" 대화상자 요청 — 기본 파일명·시작 폴더 후보·저장 옵션.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrawSaveAsRequest {
+    pub file_name: String,
+    pub candidates: Vec<String>,
+    pub opts: ink_domain::output::SaveImageOpts,
+}
+
 /// 판서 내보내기 예약표 — 1차 검증과 순번(`seq`)·저장 대상만 담는다.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrawExportTicket {
@@ -308,6 +397,8 @@ pub struct DrawExportTicket {
     pub seq: u64,
     pub meta: DrawExportMeta,
     pub save_target: Option<DrawSaveTarget>,
+    pub monitor_id: u32,
+    pub scale: f64,
 }
 
 /// 작업 스레드에서 순수 변환(RGBA→BGRA·썸네일)을 끝낸 판서 내보내기 데이터.
@@ -721,18 +812,59 @@ pub(crate) struct DrawStart {
     pub source: DrawSource,
     /// `Alt+2` 실시간 확대 연동 세션 여부
     pub zoom_linked: bool,
+    /// `F1` 복귀 시 방금 만든 캡처 프리뷰 카드를 지우지 않는다
+    pub preserve_toast: bool,
+    /// `F1` 일시 정지 전 웹뷰 엔진 상태(문서·도구·색·실행취소·뷰)
+    pub resume_state: Option<Value>,
+    pub keep_started_ms: Option<u64>,
+    pub keep_source_label: Option<&'static str>,
+    pub keep_look: Option<Look>,
+    pub was_restored: bool,
 }
 
 impl Default for DrawStart {
     fn default() -> Self {
-        DrawStart { monitor_id: None, frame: None, view: DrawViewTransform::default(), source: DrawSource::Key, zoom_linked: false }
+        DrawStart {
+            monitor_id: None,
+            frame: None,
+            view: DrawViewTransform::default(),
+            source: DrawSource::Key,
+            zoom_linked: false,
+            preserve_toast: false,
+            resume_state: None,
+            keep_started_ms: None,
+            keep_source_label: None,
+            keep_look: None,
+            was_restored: false,
+        }
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PendingDrawCapture {
+    pub seq: u64,
+    pub session: u64,
+    pub kind: DrawCaptureKind,
+    pub pressed: Instant,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SuspendedDraw {
+    pub session: DrawSession,
+    pub active_frame: Option<Frame>,
+    pub resume: Option<Value>,
+    pub view: DrawViewTransform,
+    pub started_ms: u64,
+    pub source_label: &'static str,
+    pub look: Look,
+    pub was_restored: bool,
 }
 
 #[derive(Default)]
 pub struct DrawState {
     /// 지금 판서(모드가 Draw일 때만)
     pub(crate) session: Option<DrawSession>,
+    pub(crate) active_frame: Option<Frame>,
     pub(crate) kept: Option<KeptInk>,
     pub(crate) ended: std::collections::VecDeque<Ended>,
     pub(crate) entry: Option<DrawEntry>,
@@ -744,6 +876,12 @@ pub struct DrawState {
     pub(crate) latest_copy_seq: u64,
     /// 입력 시점 미리 예약한 비동기 내보내기 티켓 목록(Esc 직후에도 예약된 내보내기 완료 허용)
     pub(crate) reserved_exports: Vec<DrawExportTicket>,
+    /// "다른 이름으로 저장…" OS 대화상자가 열려 있는 판서 세션(이 동안 F1/F2 중복 진입 방지)
+    pub(crate) dialog_open: Option<u64>,
+    pub(crate) pending_capture: Option<PendingDrawCapture>,
+    pub(crate) capture_req_seq: u64,
+    pub(crate) pending_resume: Option<(u64, Value)>,
+    pub(crate) suspended_sessions: std::collections::VecDeque<u64>,
     pub(crate) active_started_ms: u64,
     pub(crate) active_source: &'static str,
 }
@@ -812,6 +950,68 @@ impl InkService {
             }
             self.end_draw(EndWhy::ReturnToZoom);
             return Some(self.zoom_hotkey(slot, pressed).unwrap_or(HotkeyOutcome::Ignored));
+        }
+        // 판서·칠판 중 F1(region)/F2(window): 현재 확대·판서 상태를 풀지 않고 합성 화면으로 캡처
+        if drawing && matches!(slot, "region" | "window") {
+            let Mode::Draw { session, .. } = self.mode else { return None };
+            if self.draw.dialog_open == Some(session) || self.draw.pending_capture.is_some() {
+                return Some(HotkeyOutcome::Ignored);
+            }
+            let ds = self.draw.session.as_ref()?;
+            let kind = if slot == "region" { DrawCaptureKind::Region } else { DrawCaptureKind::QuickScreen };
+            if kind == DrawCaptureKind::QuickScreen {
+                let layout = self.ports.monitors.layout();
+                let cursor = self.ports.monitors.cursor();
+                if let Some(cursor_mon) = layout.monitor_at(cursor).or_else(|| layout.nearest(cursor)).cloned() {
+                    if cursor_mon.id != ds.monitor.id {
+                        if self.secure_blocked() {
+                            return Some(HotkeyOutcome::Captured);
+                        }
+                        match self.ports.screen.capture(&MonitorLayout::new(vec![cursor_mon.clone()])) {
+                            Ok(frames) if !frames.is_empty() => {
+                                self.capture_rect_with_frames(
+                                    cursor_mon.bounds,
+                                    layout,
+                                    frames,
+                                    true,
+                                    crate::state::CaptureToastSource::QuickScreen,
+                                    false,
+                                );
+                            }
+                            Err(e) if e.starts_with(NO_SCREEN_PERMISSION) => {
+                                log::warn!("draw F2 other monitor failed: {e}");
+                                self.island(self.no_screen_permission_island());
+                            }
+                            other => {
+                                log::warn!("draw F2 other monitor failed: {}", other.err().as_deref().unwrap_or("no frames"));
+                                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
+                            }
+                        }
+                        return Some(HotkeyOutcome::Captured);
+                    }
+                }
+            }
+            if self.ports.probe.secure_desktop() {
+                if !self.secure_notified {
+                    self.secure_notified = true;
+                    self.island(IslandEvent::new(IslandKind::Off, self.t("island.security")).variant("security"));
+                }
+                return Some(HotkeyOutcome::Captured);
+            }
+            self.draw.capture_req_seq += 1;
+            let seq = self.draw.capture_req_seq;
+            let req = DrawCaptureRequest { seq, session, monitor_id: ds.monitor.id, kind };
+            if self.ports.notifier.request_draw_capture(req) {
+                self.draw.pending_capture = Some(PendingDrawCapture {
+                    seq,
+                    session,
+                    kind,
+                    pressed,
+                });
+                return Some(HotkeyOutcome::Captured);
+            }
+            self.end_draw(EndWhy::Switch);
+            return self.pass_after_zoom_hidden();
         }
         let now = self.epoch.elapsed().as_millis() as u64;
         match mode::on_hotkey(&self.mode, slot, now) {
@@ -920,6 +1120,7 @@ impl InkService {
                 view: DrawViewTransform { s, tx, ty },
                 source: DrawSource::Capture { reused },
                 zoom_linked: false,
+                ..Default::default()
             },
         );
     }
@@ -959,14 +1160,33 @@ impl InkService {
             }
             return;
         }
-        // 새 모드에 들어가면 프리뷰 카드·[판서로]·되살리기는 더 누를 수 없다 — 쥐어 둔 프레임을 놓는다
-        self.dismiss_capture_toast();
-        self.cap.handoff = None;
-        self.clear_discarded_capture();
+        // 새 모드에 들어가면 프리뷰 카드·[판서로]·되살리기는 더 누를 수 없다 — 쥐어 둔 프레임을 놓는다(F1 복귀 제외)
+        if start.resume_state.is_none() {
+            if let Some((_, target)) = self.cap.deferred_return_for_save_as.take() {
+                self.discard_capture_return_target(target);
+            }
+        }
+        if !start.preserve_toast {
+            self.dismiss_capture_toast();
+            self.cap.handoff = None;
+            self.clear_discarded_capture();
+        }
         self.prepare_overlays();
         let layout = self.prepared.clone().unwrap_or_default();
         let cursor = self.ports.monitors.cursor();
-        let DrawStart { monitor_id, mut frame, mut view, mut source, zoom_linked } = start;
+        let DrawStart {
+            monitor_id,
+            mut frame,
+            mut view,
+            mut source,
+            zoom_linked,
+            preserve_toast: _,
+            resume_state,
+            keep_started_ms,
+            keep_source_label,
+            keep_look,
+            was_restored,
+        } = start;
         let wanted = monitor_id.and_then(|id| layout.monitors.iter().find(|m| m.id == id)).cloned();
         if let (Some(id), None) = (monitor_id, wanted.as_ref()) {
             log::warn!("draw: monitor {id} is gone — cursor monitor at 1x");
@@ -993,7 +1213,7 @@ impl InkService {
             DrawKind::Draw => false,
             DrawKind::Restore => self.draw.kept.as_ref().is_some_and(|k| k.board),
         };
-        let telemetry_source = if board {
+        let telemetry_source = keep_source_label.unwrap_or(if board {
             "board"
         } else {
             match source {
@@ -1008,7 +1228,7 @@ impl InkService {
                     }
                 }
             }
-        };
+        });
 
         // 넘겨받은 모니터와 물리 해상도가 지금도 같아야 원본을 쓸 수 있다.
         let reuse = frame.take().filter(|f| f.monitor_id == mon.id && f.width == mon.bounds.w as u32 && f.height == mon.bounds.h as u32);
@@ -1093,8 +1313,8 @@ impl InkService {
         let session = self.session_seq;
         let monitor = OverlayMonitor { id: mon.id, bounds: mon.bounds, work: mon.work, scale: mon.scale, primary: mon.primary, frame_url: None };
         let kept_compatible = kept_compat(self.draw.kept.as_ref(), &monitor);
-        // 칠판은 늘 1×(이어받기는 정지 화면 판서만)
-        let initial_view = if board { DrawViewTransform::default() } else { view };
+        // 칠판은 F1 복귀가 아닐 때만 1×(F1 복귀·이어받기는 전달된 view 유지)
+        let initial_view = if board && resume_state.is_none() { DrawViewTransform::default() } else { view };
         let defer_right_click_up = zoom_linked;
         let board_template = normalize_board_bg(self.settings.str("board.defaultTemplate"))
             .filter(|b| *b != "frame")
@@ -1109,6 +1329,7 @@ impl InkService {
             layout_fingerprint: layout.fingerprint(),
             initial_view,
             restore_on_open: kind == DrawKind::Restore,
+            resume_on_open: resume_state.is_some(),
             has_kept: self.draw.kept.is_some(),
             kept_compatible,
             cursor,
@@ -1119,12 +1340,14 @@ impl InkService {
             initial_draw_color,
         };
 
+        self.draw.active_frame = frame.clone();
         let t = Instant::now();
         match self.ports.overlay.show_draw(&ds, frame) {
             Ok(url) => ds.monitor.frame_url = url,
             Err(e) => {
                 log::warn!("draw overlay show failed: {e}");
                 self.track_error("draw", "open_failed");
+                self.draw.active_frame = None;
                 self.ports.overlay.hide(session);
                 if zoom_linked {
                     self.end_suspended_zoom(false);
@@ -1142,19 +1365,20 @@ impl InkService {
         let show_ms = ms(t.elapsed());
 
         self.draw.entry = Some(DrawEntry { pressed, capture_ms, show_ms, source, scale: initial_view.s });
-        self.draw.restored = false;
-        self.draw.look = Look::from_settings(&self.settings, board);
+        self.draw.restored = was_restored;
+        self.draw.pending_resume = resume_state.map(|state| (session, state));
+        self.draw.look = keep_look.unwrap_or_else(|| Look::from_settings(&self.settings, board));
         // 섬의 배율도 처음부터 이어받은 값(UI는 첫 모양을 다시 보내지 않는다)
         self.draw.look.zoom = initial_view.s.clamp(ink_domain::zoom::DRAW_MIN_ZOOM, ink_domain::zoom::DRAW_MAX_ZOOM);
-        let started_ms = self.now_ms();
+        let started_ms = keep_started_ms.unwrap_or_else(|| self.now_ms());
         self.draw.active_started_ms = started_ms;
         self.draw.active_source = telemetry_source;
         self.mode = Mode::Draw { session, board, monitor_id: ds.monitor.id, started_ms, zoom_linked };
         if kind == DrawKind::Restore && self.draw.kept.is_some() {
             self.track(crate::ports::TelemetryEvent::activity("draw_restored", Some("draw")).prop("kind", "hotkey"));
         }
-        // 새 세션 시작 시 이전 세션의 미소비 복사 예약만 정리(직전 닫기 직전의 Save 예약은 보존)
-        self.draw.reserved_exports.retain(|t| t.session == session || t.meta.action == ExportAction::Save);
+        // 새 세션 시작 시 이전 세션의 미소비 복사 예약만 정리(직전 닫기 직전의 Save/SaveAs 예약은 보존)
+        self.draw.reserved_exports.retain(|t| t.session == session || matches!(t.meta.action, ExportAction::Save | ExportAction::SaveAs));
         // 세션 먼저, 상태 나중 — 오버레이가 세션을 쥔 채 판서 화면으로 바뀐다
         self.ports.notifier.draw(&ds);
         self.draw.session = Some(ds);
@@ -1200,6 +1424,10 @@ impl InkService {
         // 녹화 중이면 녹화 상태로 돌아간다(단계 6)
         self.mode = self.rest_mode();
         self.draw.entry = None;
+        self.draw.dialog_open = None;
+        self.draw.active_frame = None;
+        self.draw.pending_capture = None;
+        self.draw.pending_resume = None;
         let ds = self.draw.session.take();
         self.island(IslandEvent::new(IslandKind::End, ""));
         self.emit_state();
@@ -1273,6 +1501,10 @@ impl InkService {
     }
 
     pub fn draw_finish_with_summary(&mut self, f: DrawFinish, summary: Option<serde_json::Value>) {
+        if let Some(pos) = self.draw.suspended_sessions.iter().position(|&s| s == f.session) {
+            self.draw.suspended_sessions.remove(pos);
+            return;
+        }
         if f.action == DrawFinishAction::ReturnToZoom {
             if let Some(ds) = self.active_draw(f.session).cloned() {
                 if ds.zoom_linked {
@@ -1366,10 +1598,19 @@ impl InkService {
         self.ports.notifier.draw(&ds);
     }
 
-    /// Ctrl+Shift+R · Alt+Shift+1: 모니터·배율 규칙(02 §3.6)으로 판정하고 섬으로 알린다.
+    /// Ctrl+Shift+R · Alt+Shift+1 또는 F1 복귀 재개(`resumeOnOpen`).
     pub fn draw_restore(&mut self, session: u64) -> DrawRestoreResult {
+        if self.draw.pending_resume.as_ref().is_some_and(|(s, _)| *s == session) {
+            let Some((_, resume)) = self.draw.pending_resume.take() else {
+                return DrawRestoreResult { status: KeptCompat::None, kept: None, resume: None };
+            };
+            if let Some(ds) = self.draw.session.as_mut() {
+                ds.resume_on_open = false;
+            }
+            return DrawRestoreResult { status: KeptCompat::None, kept: None, resume: Some(resume) };
+        }
         let Some(monitor) = self.active_draw(session).map(|d| d.monitor.clone()) else {
-            return DrawRestoreResult { status: KeptCompat::None, kept: None };
+            return DrawRestoreResult { status: KeptCompat::None, kept: None, resume: None };
         };
         if !self.settings.bool("draw.keep") {
             self.draw.kept = None;
@@ -1389,7 +1630,195 @@ impl InkService {
         if status == KeptCompat::None {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.draw.noKept")));
         }
-        DrawRestoreResult { status, kept }
+        DrawRestoreResult { status, kept, resume: None }
+    }
+
+    // ───────────── F1/F2 유지 캡처 ─────────────
+
+    /// 오버레이가 판서/칠판 중 현재 보이는 확대 화면을 합성해 응답했을 때 `F1`/`F2`를 이어서 실행한다.
+    pub fn complete_draw_capture(&mut self, reply: DrawCaptureReply) {
+        let Some(pending) = self.draw.pending_capture.take() else { return };
+        if reply.header.seq != pending.seq || reply.header.session != pending.session {
+            self.draw.pending_capture = Some(pending);
+            return;
+        }
+        if !matches!(self.mode, Mode::Draw { session, .. } if session == pending.session) {
+            return;
+        }
+        let Some(ds) = self.draw.session.as_ref().cloned() else {
+            self.fallback_draw_capture_async(pending);
+            return;
+        };
+        let valid_size = reply.header.ok
+            && reply.header.w > 0
+            && reply.header.h > 0
+            && i64::from(reply.header.w) == i64::from(ds.monitor.bounds.w)
+            && i64::from(reply.header.h) == i64::from(ds.monitor.bounds.h)
+            && reply.bgra.len() == (reply.header.w as usize) * (reply.header.h as usize) * 4;
+        if !valid_size {
+            self.fallback_draw_capture_async(pending);
+            return;
+        }
+        let frame = Frame {
+            monitor_id: ds.monitor.id,
+            width: reply.header.w,
+            height: reply.header.h,
+            bgra: std::sync::Arc::new(reply.bgra),
+        };
+        match pending.kind {
+            DrawCaptureKind::QuickScreen => {
+                let layout = self.ports.monitors.layout();
+                let synthetic = reply.header.zoomed || reply.header.board || ds.board;
+                self.capture_rect_with_frames(
+                    ds.monitor.bounds,
+                    layout,
+                    vec![frame],
+                    true,
+                    crate::state::CaptureToastSource::QuickScreen,
+                    synthetic,
+                );
+            }
+            DrawCaptureKind::Region => {
+                let resume_view = reply
+                    .header
+                    .resume
+                    .as_ref()
+                    .and_then(|r| r.get("view"))
+                    .and_then(|v| serde_json::from_value::<DrawViewTransform>(v.clone()).ok())
+                    .filter(|v| {
+                        v.s.is_finite()
+                            && v.tx.is_finite()
+                            && v.ty.is_finite()
+                            && v.s >= ink_domain::zoom::DRAW_MIN_ZOOM
+                            && v.s <= ink_domain::zoom::DRAW_MAX_ZOOM
+                    })
+                    .unwrap_or(ds.initial_view);
+                let mut look = self.draw.look.clone();
+                look.zoom = resume_view.s.clamp(ink_domain::zoom::DRAW_MIN_ZOOM, ink_domain::zoom::DRAW_MAX_ZOOM);
+                let sus = SuspendedDraw {
+                    session: ds.clone(),
+                    active_frame: self.draw.active_frame.take(),
+                    resume: reply.header.resume,
+                    view: resume_view,
+                    started_ms: self.draw.active_started_ms,
+                    source_label: self.draw.active_source,
+                    look,
+                    was_restored: self.draw.restored,
+                };
+                if self.draw.suspended_sessions.len() >= 8 {
+                    self.draw.suspended_sessions.pop_front();
+                }
+                self.draw.suspended_sessions.push_back(ds.session);
+                if let Some(s) = self.zoom.suspended.as_mut().filter(|s| s.backdrop_visible) {
+                    s.backdrop_visible = false;
+                    self.zoom.magnifier.hide_paused();
+                }
+                self.draw.session = None;
+                self.draw.entry = None;
+                self.draw.pending_resume = None;
+                self.draw.dialog_open = None;
+                self.mode = self.rest_mode();
+                self.cap.return_target = Some(crate::capture::CaptureReturnTarget::Draw(Box::new(sus)));
+                let mut synthetic = std::collections::BTreeSet::new();
+                if reply.header.zoomed || reply.header.board || ds.board {
+                    synthetic.insert(ds.monitor.id);
+                }
+                if !self.begin_capture_with_frames(
+                    ink_domain::snapshot::CaptureKind::Region,
+                    pending.pressed,
+                    "hotkey",
+                    false,
+                    vec![frame],
+                    synthetic,
+                ) {
+                    if let Some(target) = self.cap.return_target.take() {
+                        self.resume_capture_return_target(target);
+                    }
+                }
+            }
+        }
+    }
+
+    /// 오버레이 합성 응답이 1500ms 내에 오지 않을 때 구버전 전환 경로로 안전 폴백한다.
+    pub fn timeout_draw_capture(&mut self, seq: u64) {
+        let Some(pending) = self.draw.pending_capture else { return };
+        if pending.seq != seq {
+            return;
+        }
+        self.draw.pending_capture = None;
+        self.fallback_draw_capture_async(pending);
+    }
+
+    fn fallback_draw_capture_async(&mut self, pending: PendingDrawCapture) {
+        self.end_draw(EndWhy::Switch);
+        if !self.confirm_zoom_hidden() {
+            self.notify_zoom_hide_pending();
+            return;
+        }
+        match pending.kind {
+            DrawCaptureKind::Region => {
+                self.begin_capture_with_detail(ink_domain::snapshot::CaptureKind::Region, pending.pressed, "hotkey", false);
+            }
+            DrawCaptureKind::QuickScreen => {
+                self.capture_quick_screen();
+            }
+        }
+    }
+
+    /// `F1` 종료·취소 후 일시 정지해 둔 판서·확대판서·칠판 상태로 그대로 복귀한다(새 캡처 토스트 보존).
+    pub(crate) fn resume_draw_from_capture(&mut self, sus: SuspendedDraw) {
+        let layout = self.ports.monitors.layout();
+        let same_layout = layout.fingerprint() == sus.session.layout_fingerprint;
+        let same_mon = same_layout && layout.monitors.iter().any(|m| m.id == sus.session.monitor.id);
+        if !same_mon {
+            self.stash_suspended_draw_kept(&sus);
+            if sus.session.zoom_linked {
+                self.end_suspended_zoom(false);
+            }
+            self.island(IslandEvent::new(IslandKind::Info, self.t("island.draw.displayChanged")));
+            self.emit_state();
+            return;
+        }
+        let kind = if sus.session.board { DrawKind::Board } else { DrawKind::Draw };
+        self.begin_draw_with(
+            kind,
+            Instant::now(),
+            DrawStart {
+                monitor_id: Some(sus.session.monitor.id),
+                frame: sus.active_frame,
+                view: sus.view,
+                source: DrawSource::Key,
+                zoom_linked: sus.session.zoom_linked,
+                preserve_toast: true,
+                resume_state: sus.resume,
+                keep_started_ms: Some(sus.started_ms),
+                keep_source_label: Some(sus.source_label),
+                keep_look: Some(sus.look),
+                was_restored: sus.was_restored,
+            },
+        );
+    }
+
+    /// 복귀 없이 취소·모니터 변경·잠금으로 일시 정지된 판서를 정리할 때 직전 판서 보관(`draw.keep`)을 반영한다.
+    pub(crate) fn stash_suspended_draw_kept(&mut self, sus: &SuspendedDraw) {
+        if !self.settings.bool("draw.keep") {
+            return;
+        }
+        let Some(doc) = sus.resume.as_ref().and_then(|r| r.get("document")).cloned() else {
+            return;
+        };
+        if ink_items(&doc) == 0 {
+            return;
+        }
+        self.draw.kept = Some(KeptInk {
+            monitor_id: sus.session.monitor.id,
+            layout_fingerprint: sus.session.layout_fingerprint.clone(),
+            phys_w: sus.session.monitor.bounds.w.max(0) as u32,
+            phys_h: sus.session.monitor.bounds.h.max(0) as u32,
+            scale: sus.session.monitor.scale,
+            board: sus.session.board,
+            document: doc,
+        });
     }
 
     // ───────────── 내보내기 ─────────────
@@ -1418,9 +1847,10 @@ impl InkService {
             // 복사는 최신 요청만 유효하므로 앞선 미소비 복사 예약을 정리해 저장 예약이 밀리지 않게 한다.
             self.draw.reserved_exports.retain(|t| t.meta.action != ExportAction::Copy);
         }
+        let (monitor_id, scale) = self.draw.session.as_ref().map_or((0, 1.0), |d| (d.monitor.id, d.monitor.scale));
         let save_target = (action == ExportAction::Save).then(|| self.make_draw_save_target());
         let meta = DrawExportMeta { action, w, h, session: Some(session), bgra: false, ticket: Some(seq) };
-        let ticket = DrawExportTicket { session, seq, meta, save_target };
+        let ticket = DrawExportTicket { session, seq, meta, save_target, monitor_id, scale };
         if self.draw.reserved_exports.len() >= 64 {
             if let Some(pos) = self.draw.reserved_exports.iter().position(|t| t.meta.action == ExportAction::Copy) {
                 self.draw.reserved_exports.remove(pos);
@@ -1475,8 +1905,50 @@ impl InkService {
         if meta.action == ExportAction::Copy {
             self.draw.latest_copy_seq = seq;
         }
+        let (monitor_id, scale) = self.draw.session.as_ref().map_or((0, 1.0), |d| (d.monitor.id, d.monitor.scale));
         let save_target = (meta.action == ExportAction::Save).then(|| self.make_draw_save_target());
-        Ok(DrawExportTicket { session, seq, meta, save_target })
+        Ok(DrawExportTicket { session, seq, meta, save_target, monitor_id, scale })
+    }
+
+    /// OS "다른 이름으로 저장…" 대화상자가 열림/닫힘 상태임을 기록한다.
+    pub fn set_draw_dialog_open(&mut self, session: Option<u64>) {
+        self.draw.dialog_open = session;
+    }
+
+    /// OS "다른 이름으로 저장…" 대화상자를 띄우기 직전, 판서 네이티브 정지 덮개와 `ZoomDraw` 동결 배경을 내려
+    /// 저장 패널과 화면이 겹치거나 가려지지 않게 정리한다.
+    pub fn hide_draw_covers_for_dialog(&mut self) {
+        self.ports.overlay.hide_draw_cover();
+        if let Some(s) = self.zoom.suspended.as_mut().filter(|s| s.backdrop_visible) {
+            s.backdrop_visible = false;
+            self.zoom.magnifier.hide_paused();
+        }
+    }
+
+    /// 판서 "다른 이름으로 저장…" 대화상자용 기본 파일명·시작 폴더 후보·인코딩 옵션을 만든다(`capture::save_as_request`와 동일 규칙).
+    pub fn make_draw_save_as_request(&self, ticket: &DrawExportTicket) -> DrawSaveAsRequest {
+        let folder = self.resolve_capture_folder(false);
+        let date_dir = self.current_date_dir();
+        let scale = if ticket.scale.is_finite() && ticket.scale > 0.0 { ticket.scale } else { 1.0 };
+        let mut opts = self.save_opts_for_scale(scale, scale > 0.0, false, false);
+        let (target_w, target_h) = opts.target_size(ticket.meta.w, ticket.meta.h);
+        if opts.format.max_dimension().is_some_and(|limit| target_w.max(target_h) > limit) {
+            opts.format = ink_domain::output::ImageFormat::Png;
+        }
+        let template = self.settings.str("output.template").to_string();
+        let mut t = self.ports.clock.local();
+        t.n = self.peek_save_seq(&template, &t, &folder, date_dir.as_deref(), opts.format.ext());
+        let stem = ink_domain::naming::render(&template, &t).unwrap_or_else(|_| "Shookshok".into());
+        let file_name = format!("{stem}.{}", opts.format.ext());
+        let designated_folder = if folder.trim().is_empty() { self.ports.files.default_folder() } else { folder };
+        let candidates = ink_domain::output::save_as_dir_candidates(
+            self.settings.str("capture.saveAsFolder"),
+            self.settings.str("capture.saveAsBase"),
+            self.settings.str("output.folder"),
+            &designated_folder,
+            date_dir.as_deref(),
+        );
+        DrawSaveAsRequest { file_name, candidates, opts }
     }
 
     fn make_draw_save_target(&mut self) -> DrawSaveTarget {
@@ -1558,6 +2030,52 @@ impl InkService {
         DrawExported { ok, name, error: (!ok).then(|| "save failed".to_string()) }
     }
 
+    /// 3단계(다른 이름으로 저장 반영 · 메인 스레드): 순번·기억 폴더 갱신 + 썸네일/결과/권한 문제 섬을 알린다.
+    pub fn complete_draw_export_save_as(&mut self, ticket: &DrawExportTicket, thumb: (u32, u32, Vec<u8>), result: Result<SavedFile, String>) -> DrawExported {
+        if let Err(e) = self.draw_export_valid(ticket) {
+            return DrawExported::fail(e);
+        }
+        let thumb_url = self.ports.overlay.thumbnail(thumb.0, thumb.1, thumb.2);
+        match result {
+            Ok(saved) => {
+                let t = self.ports.clock.local();
+                let day = (t.year, t.month, t.day);
+                if self.cap.save_day != day {
+                    self.cap.save_day = day;
+                    self.cap.save_seq = 0;
+                }
+                self.cap.save_seq += 1;
+                if let Some(parent) = crate::capture::parent_folder_of(&saved.path) {
+                    self.remember_save_as_folder(Some(&parent));
+                }
+                let mut ev = self.save_result_island(Ok(saved));
+                let name = ev.detail.clone();
+                ev.thumb_url = thumb_url;
+                self.track(
+                    crate::ports::TelemetryEvent::activity("draw_exported", Some("draw"))
+                        .prop("action", "save_as"),
+                );
+                self.island(ev);
+                DrawExported { ok: true, name, error: None }
+            }
+            Err(e) => {
+                log::warn!("draw save-as failed: {e}");
+                let denied = e.starts_with(crate::ports::SAVE_ERR_PERMISSION);
+                if denied {
+                    self.remember_save_as_folder(None);
+                }
+                let key = match (denied, self.platform) {
+                    (true, ink_domain::shortcuts::Platform::Mac) => "island.capture.saveDeniedMac",
+                    (true, _) => "island.capture.saveDeniedWin",
+                    (false, _) => "island.capture.saveError",
+                };
+                self.track_error("draw", "save_failed");
+                self.island(IslandEvent::new(IslandKind::Problem, self.t(key)));
+                DrawExported::fail("save failed")
+            }
+        }
+    }
+
     /// 티켓 발급 전·외부 경로 오류에서도 복사/저장 문제 섬을 띄운다.
     pub fn notify_draw_export_error(&mut self, action: ExportAction, err: &str) -> DrawExported {
         match action {
@@ -1566,7 +2084,7 @@ impl InkService {
                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
                 DrawExported::fail("clipboard")
             }
-            ExportAction::Save => {
+            ExportAction::Save | ExportAction::SaveAs => {
                 log::warn!("save failed: {err}");
                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
                 DrawExported::fail("save failed")
@@ -1611,6 +2129,7 @@ impl InkService {
                 };
                 self.complete_draw_export_save(&resolved_ticket, thumb, res)
             }
+            ExportAction::SaveAs => DrawExported::fail("save-as requires dialog"),
         }
     }
 
@@ -1726,6 +2245,7 @@ mod tests {
         assert_eq!(m.byte_len(), 1920 * 1080 * 4);
         let m = DrawExportMeta::parse(headers(&[("x-ink-action", "save"), ("x-ink-w", "2"), ("x-ink-h", "3"), ("x-ink-session", "7"), ("x-ink-format", "bgra"), ("x-ink-ticket", "42")])).unwrap();
         assert_eq!((m.action, m.session, m.bgra, m.ticket), (ExportAction::Save, Some(7), true, Some(42)));
+        assert!(DrawExportMeta::parse(headers(&[("x-ink-action", "saveAs"), ("x-ink-w", "2"), ("x-ink-h", "3")])).is_ok());
         assert!(DrawExportMeta::parse(headers(&[("x-ink-action", "print"), ("x-ink-w", "2"), ("x-ink-h", "3")])).is_err());
         assert!(DrawExportMeta::parse(headers(&[("x-ink-action", "copy"), ("x-ink-w", "0"), ("x-ink-h", "3")])).is_err());
         assert!(DrawExportMeta::parse(headers(&[("x-ink-action", "copy"), ("x-ink-w", "99999"), ("x-ink-h", "3")])).is_err());
@@ -1827,6 +2347,7 @@ mod tests {
             layout_fingerprint: "0,0,1920,1080@100".into(),
             initial_view: DrawViewTransform::default(),
             restore_on_open: true,
+            resume_on_open: false,
             has_kept: true,
             kept_compatible: KeptCompat::DifferentMonitor,
             cursor: ink_domain::geometry::PhysPoint { x: 5, y: 6 },

@@ -197,6 +197,7 @@
   "draw.action.close": "닫기",
   "draw.action.closeZoomDraw": "확대·그리기 닫기",
   "draw.action.redo": "다시 하기",
+  "draw.action.save": "저장",
   "draw.action.style": "색·굵기",
   "draw.action.toBlackboard": "검은 칠판",
   "draw.action.toBoard": "칠판으로 전환",

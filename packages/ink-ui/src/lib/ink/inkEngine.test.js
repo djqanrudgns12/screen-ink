@@ -2071,3 +2071,45 @@ test('Z-06: 실행 취소 기록이 바이트 예산을 초과하면 오래된 �
   assert.equal(e.undoBytes, 0);
   assert.equal(e.undoStack.length, 0);
 });
+
+test('exportResumeState와 hydrateResumeState는 확대·도구·색·굵기·실행취소 스택을 안내 없이 복원하고 늦은 초기 설정 덮어쓰기를 막는다', () => {
+  const e1 = engine({ settings: { 'draw.color': 'R', 'draw.width': 4 } });
+  e1.setTool('marker');
+  e1.setColor('B');
+  e1.setWidth(14);
+  e1.setView({ s: 2.2, tx: -120, ty: -80 });
+  drag(e1, line(40, 40, 140, 40, 14));
+  drag(e1, line(40, 80, 140, 80, 14));
+  assert.equal(e1.undo(), true);
+  assert.equal(e1.items.length, 1);
+  assert.equal(e1.canUndo, true);
+  assert.equal(e1.canRedo, true);
+
+  const resume = e1.exportResumeState();
+  // 원본 엔진 이후 변경해도 스냅숏은 격리됨
+  e1.undo();
+  assert.equal(e1.items.length, 0);
+
+  const e2 = engine();
+  assert.equal(e2.hydrateResumeState(resume), true);
+  assert.deepEqual(e2.takeEffects(), [], '복귀 재개는 안내 문구를 띄우지 않는다');
+  assert.equal(e2.items.length, 1);
+  assert.equal(e2.view.s, 2.2);
+  assert.equal(e2.view.tx, -120);
+  assert.equal(e2.tool, 'marker');
+  assert.equal(e2.color, 'B');
+  assert.equal(e2.widthPx, 14);
+  assert.equal(e2.canUndo, true);
+  assert.equal(e2.canRedo, true);
+
+  // 늦은 getState({ initial: true })가 와도 복원된 색·굵기를 덮어쓰지 않는다
+  e2.setSettings({ 'draw.color': 'R', 'draw.width': 4 }, { initial: true });
+  assert.equal(e2.color, 'B');
+  assert.equal(e2.widthPx, 14);
+
+  // 복원된 redo/undo 스택이 정상 동작
+  assert.equal(e2.redo(), true);
+  assert.equal(e2.items.length, 2);
+  assert.equal(e2.undo(), true);
+  assert.equal(e2.items.length, 1);
+});

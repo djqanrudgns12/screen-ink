@@ -1967,6 +1967,9 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       island({ kind: 'result', variant: 'result', text: '저장했어요', detail: name, button: { label: '폴더 열기', action: 'folder.openSaved' } });
       return { ok: true, name };
     },
+    async drawCaptureReady(header, rgba) {
+      drawLog.push({ type: 'captureReady', header, bytes: rgba?.byteLength ?? 0 });
+    },
     async drawIsland(patch) {
       const p = patch ?? {};
       if (mode.mode !== 'draw' || (p.session != null && p.session !== mode.session)) return;

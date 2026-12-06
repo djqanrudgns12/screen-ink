@@ -191,6 +191,7 @@ pub fn draw_export_reserve(ink: State<'_, Ink>, action: String, w: u32, h: u32, 
     let act = match action.trim() {
         "copy" => ink_app::ExportAction::Copy,
         "save" => ink_app::ExportAction::Save,
+        "saveAs" | "save-as" => ink_app::ExportAction::SaveAs,
         other => {
             return ink_app::DrawExportReservation {
                 ok: false,
@@ -222,6 +223,9 @@ pub async fn draw_export<R: Runtime>(app: AppHandle<R>, request: tauri::ipc::Req
         Err(e) => return report_draw_export_failure(&app, None, meta.action, format!("main thread: {e}")).await,
     };
 
+    if meta.action == ink_app::ExportAction::SaveAs {
+        return crate::export::run_draw_save_as(app, ticket, px).await;
+    }
     if meta.action == ink_app::ExportAction::Copy {
         let handle = app.clone();
         let work_ticket = ticket.clone();
@@ -240,6 +244,19 @@ pub async fn draw_export<R: Runtime>(app: AppHandle<R>, request: tauri::ipc::Req
         .await
         .map_err(|e| format!("worker panicked: {e}"));
     finish_export(app, ticket, worker_res).await
+}
+
+/// 판서·확대판서·칠판 중 `F1`/`F2` 합성 캡처 응답 — `[머리 길이 u32 LE][머리 JSON][RGBA|BGRA]` 원본 바이트.
+#[tauri::command]
+pub async fn draw_capture_ready<R: Runtime>(app: AppHandle<R>, request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
+        return Err("draw capture reply must be sent as raw bytes".into());
+    };
+    let raw = body.clone();
+    let reply = tauri::async_runtime::spawn_blocking(move || ink_app::DrawCaptureReply::decode(&raw))
+        .await
+        .map_err(|e| format!("draw capture decode failed: {e}"))??;
+    on_main_thread(&app, move |h| h.state::<Ink>().lock().complete_draw_capture(reply)).await
 }
 
 async fn finish_export<R: Runtime>(app: AppHandle<R>, ticket: ink_app::DrawExportTicket,

@@ -26,6 +26,7 @@
   import { BASIC_COLOR_CODES } from '../models/palette.js';
   import { parseAnnotateStyle, serializeAnnotateStyle } from '../models/inkSize.js';
   import { buildDrawIslandPatch, clampDrawSettingWidth } from '../models/drawToolbar.js';
+  import { saveMenuHints } from '../models/captureToolbar.js';
   import { summarizeBoardSession, summarizeDrawSession } from '../models/telemetryUi.js';
   import { fireAndLog, formatErrorMessage } from '../models/safeCall.js';
   import {
@@ -89,8 +90,8 @@
   let frameUrl = $derived(session.board ? '' : session.monitor?.frameUrl || '');
   // 일반 1× 화면 판서는 네이티브 정지 덮개가 이미 1:1 원본을 표시하므로 배경 이미지 도착 전에도 즉시 판서를 시작할 수 있다.
   let nativeCoverReady = $derived(Boolean(frameUrl) && hasNativeDrawCover(session));
-  // Alt+Shift+1 복원이 끝나기 전에는 빈 캔버스가 먼저 보이지 않게 대기한다(W47-A).
-  let restorePending = $state(untrack(() => Boolean(session.restoreOnOpen)));
+  // Alt+Shift+1 / F1 복귀 재개가 끝나기 전에는 빈 캔버스가 먼저 보이지 않게 대기한다(W47-A).
+  let restorePending = $state(untrack(() => Boolean(session.restoreOnOpen || session.resumeOnOpen)));
   let canvasReady = $derived(
     isDrawCanvasReady({ frameUrl, bgFailed, hasBgImage: bgImage !== null, restorePending, nativeCoverReady }),
   );
@@ -128,6 +129,7 @@
   let recentBoards = $state.raw([]);
   /** @type {import('../ink/boardTemplates.js').BoardTemplateId} */
   let defaultBoardId = $state(untrack(() => normalizeBoardTemplateId(session.boardTemplate, DEFAULT_BOARD_ID)));
+  let saveHints = $state(saveMenuHints(null));
   let teleUndoRedoUsed = false;
   let teleClearUsed = false;
   let teleStylePanelUsed = false;
@@ -313,6 +315,7 @@
     if (Array.isArray(state.shortcuts)) engine.setShortcuts(state.shortcuts);
     // 처음 한 번은 펜 색·굵기도 설정값으로(그 뒤에는 그리는 중 바꾼 값을 지킨다)
     if (state.settings) {
+      saveHints = saveMenuHints(state.settings);
       engine.setSettings(state.settings, { initial: !stateApplied });
       recentBoards = updateRecentBoardTemplates(state.settings['board.recentTemplates']);
       defaultBoardId = normalizeBoardTemplateId(state.settings['board.defaultTemplate'], DEFAULT_BOARD_ID);
@@ -631,6 +634,7 @@
     const off = client.subscribe((e) => {
       if (e.type === 'state') applyState(e.state);
       else if (e.type === 'drawCommand' && e.session === sessionId) runCommand(e.command);
+      else if (e.type === 'drawCaptureRequest' && e.session === sessionId) void handleDrawCaptureRequest(e);
     });
     const unsubscribe = engine.subscribe(() => {
       syncMinimap();
@@ -679,6 +683,7 @@
         break;
       case 'copy':
       case 'save':
+      case 'saveAs':
         void exportImage(fx.type);
         break;
       case 'restore':
@@ -730,11 +735,12 @@
   }
 
   /**
-   * Ctrl+C · Ctrl+S: 확대 중이어도 늘 모니터 전체(물리 해상도 그대로, 사용자 결정) — 배경 + 지금 장 합성 → 원본 바이트.
-   * - 입력 즉시 문서를 스냅샷하고 Rust 티켓을 선예약(`drawExportReserve`)해 500ms 디코딩 직후 `Esc` 종료 경합에도 완료를 보장한다.
-   * @param {'copy' | 'save'} action
+   * Ctrl+C · Ctrl+S · 다운로드 메뉴: 현재 보이는 확대·이동 시야(배경/칠판 + 판서 항목)를 모니터 물리 해상도로 합성 → 원본 바이트.
+   * - 입력 즉시 문서를 스냅샷하고 Rust 티켓을 선예약(`drawExportReserve`)해 디코딩 직후 `Esc` 종료 경합에도 완료를 보장한다.
+   * @param {'copy' | 'save' | 'saveAs'} action
    */
   async function exportImage(action) {
+    if (engine.editing) engine.commitText();
     const snapDoc = engine.exportDocument();
     const { w, h } = snapDoc.physSize;
     if (!(w > 0 && h > 0) || typeof document === 'undefined') return;
@@ -769,6 +775,7 @@
             image: bgImage,
             createCanvas,
             minimalSafeOnly: !engine.config.autoInkColor,
+            view: snapDoc.view,
           });
           if (!pixels) return;
         } catch {
@@ -782,7 +789,7 @@
           session: sessionId,
           ...(reserved?.ticket != null ? { ticket: reserved.ticket } : {}),
         });
-        if (exportRes && exportRes.ok === false) {
+        if (exportRes && exportRes.ok === false && exportRes.error !== 'cancelled') {
           logUi('warn', `draw export rejected: ${exportRes.error ?? 'unknown'}`);
         }
       } catch (err) {
@@ -804,12 +811,100 @@
     }
   }
 
-  /** Ctrl+Shift+R · restoreOnOpen — Rust 판정(모니터·배율) → 엔진에 싣기(안내 문구는 엔진이 낸다). */
+  /**
+   * 판서·칠판 중 F1/F2 요청: 현재 보이는 확대·판서 화면(미니맵·툴바·섬 제외)을 모니터 물리 해상도로 합성해 Rust로 돌려준다.
+   * @param {import('@screen-ink/client').DrawCaptureRequest} req
+   */
+  async function handleDrawCaptureRequest(req) {
+    const replyFail = async () => {
+      if (typeof client.drawCaptureReady === 'function') {
+        await fireAndLog(client, 'draw.captureReadyFail', () => client.drawCaptureReady({ seq: req.seq, session: sessionId, ok: false }));
+      }
+    };
+    if (finished || typeof document === 'undefined' || typeof client.drawCaptureReady !== 'function') {
+      await replyFail();
+      return;
+    }
+    const work = (async () => {
+      try {
+        if (engine.editing) engine.commitText();
+        const snapDoc = engine.exportDocument();
+        const { w, h } = snapDoc.physSize;
+        if (!(w > 0 && h > 0)) {
+          await replyFail();
+          return;
+        }
+        const activeBg = snapDoc.pages[snapDoc.activePage]?.background ?? 'frame';
+        if (activeBg === 'frame') {
+          if (!bgImage) {
+            await loadingFrame;
+            if (!bgImage) {
+              await replyFail();
+              return;
+            }
+          }
+        } else {
+          await ensureBoardAssetsLoaded(activeBg, { physW: w, physH: h });
+        }
+        const createCanvas = (/** @type {number} */ mw, /** @type {number} */ mh) =>
+          typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(mw, mh) : Object.assign(document.createElement('canvas'), { width: mw, height: mh });
+        const pixels = exportDrawDocumentRgba(snapDoc, {
+          image: bgImage,
+          createCanvas,
+          minimalSafeOnly: !engine.config.autoInkColor,
+          view: snapDoc.view,
+        });
+        if (!pixels) {
+          await replyFail();
+          return;
+        }
+        const zoomed = Math.abs((snapDoc.view?.s ?? 1) - 1) > 0.001;
+        const board = activeBg !== 'frame';
+        const resume = req.kind === 'region' ? engine.exportResumeState() : undefined;
+        await client.drawCaptureReady(
+          {
+            seq: req.seq,
+            session: sessionId,
+            ok: true,
+            w,
+            h,
+            zoomed,
+            board,
+            format: 'rgba',
+            ...(resume ? { resume } : {}),
+          },
+          pixels,
+        );
+      } catch (err) {
+        logUi('warn', `draw capture synthesis failed: ${formatErrorMessage(err, 'unknown')}`);
+        await replyFail();
+      }
+    })();
+
+    pendingExports.add(work);
+    try {
+      await work;
+    } finally {
+      pendingExports.delete(work);
+      if (pendingExports.size === 0) {
+        if (finished || (bgImage && deferredFrameCloses.has(bgImage))) {
+          bgImage = null;
+        }
+        flushDeferredFrameCloses();
+      }
+    }
+  }
+
+  /** Ctrl+Shift+R · restoreOnOpen · F1 복귀 재개 — Rust 판정/상태 → 엔진에 싣기. */
   async function restore() {
     try {
       const r = await client.drawRestore(sessionId);
       if (finished) return;
-      for (const fx of engine.restoreKept(r?.kept ?? null, r?.status ?? 'none')) handleEffect(fx);
+      if (r?.resume) {
+        engine.hydrateResumeState(r.resume);
+      } else {
+        for (const fx of engine.restoreKept(r?.kept ?? null, r?.status ?? 'none')) handleEffect(fx);
+      }
     } catch (err) {
       logUi('warn', `draw restore failed: ${formatErrorMessage(err, 'unknown')}`);
     } finally {
@@ -818,9 +913,9 @@
     }
   }
 
-  // Alt+Shift+1: 열자마자 복원. 판서 중 다시 누르면 같은 세션이 restoreOnOpen=true로 한 번 더 온다
+  // Alt+Shift+1 또는 F1 복귀 재개: 열자마자 복원. 판서 중 다시 누르면 같은 세션이 true로 한 번 더 온다
   $effect(() => {
-    if (session.restoreOnOpen) untrack(() => restore());
+    if (session.restoreOnOpen || session.resumeOnOpen) untrack(() => restore());
   });
 
   // ───────────── 끝내기 · 늦은 끝 ─────────────
@@ -1010,6 +1105,7 @@
       styleState={drawStyle}
       {recentBoards}
       {defaultBoardId}
+      {saveHints}
       fontFamily={effectiveDrawFont}
       fontWeight={effectiveDrawFontWeight}
       recentFonts={drawRecentFonts}

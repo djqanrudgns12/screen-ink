@@ -9,7 +9,7 @@ use crate::tray_art::TrayMode;
 use crate::{
     adapters, chrome, island_hit, overlay, pin_toolbar, pins, rec_frame, state_lang, timer, update,
     zoom_hud, Ink, CAPTURE_TOAST, EVT_CAPTURE, EVT_CAPTURE_COMMAND, EVT_CAPTURE_GESTURE,
-    EVT_CAPTURE_TOAST, EVT_DRAW, EVT_DRAW_COMMAND, EVT_ISLAND, EVT_ISLAND_GEN, EVT_STATE, ISLAND,
+    EVT_CAPTURE_TOAST, EVT_DRAW, EVT_DRAW_CAPTURE_REQUEST, EVT_DRAW_COMMAND, EVT_ISLAND, EVT_ISLAND_GEN, EVT_STATE, ISLAND,
     POPOVER, TRAY_ID, UPDATE, WIZARD,
 };
 use ink_app::{InkState, IslandEvent, IslandKind, IslandStage, Notifier};
@@ -687,6 +687,29 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
         tauri::async_runtime::spawn(crate::export::run_toolbar_save_as(self.app.clone(), req));
         Ok(())
     }
+
+    fn request_draw_capture(&self, req: ink_app::DrawCaptureRequest) -> bool {
+        let label = overlay::label(req.monitor_id);
+        if self.app.get_webview_window(&label).is_none() {
+            return false;
+        }
+        if let Err(e) = self.app.emit_to(&label, EVT_DRAW_CAPTURE_REQUEST, &req) {
+            log::warn!("emit_to {label} draw capture request failed: {e}");
+            return false;
+        }
+        let app = self.app.clone();
+        let seq = req.seq;
+        tauri::async_runtime::spawn(async move {
+            let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(Duration::from_millis(1500))).await;
+            let h = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(ink) = h.try_state::<Ink>() {
+                    ink.lock().timeout_draw_capture(seq);
+                }
+            });
+        });
+        true
+    }
 }
 
 /// `TauriNotifier`를 앱 상태와 서비스 포트가 함께 공유해 잠금 밖 알림 발행에 쓴다.
@@ -734,6 +757,12 @@ impl<R: Runtime> Notifier for SharedNotifier<R> {
     }
     fn spawn_image_save(&self, ticket: ink_app::ImageSaveTicket) -> bool {
         self.0.spawn_image_save(ticket)
+    }
+    fn request_save_as(&self, req: ink_app::capture::SaveAsRequest) -> Result<(), Box<ink_app::capture::SaveAsRequest>> {
+        self.0.request_save_as(req)
+    }
+    fn request_draw_capture(&self, req: ink_app::DrawCaptureRequest) -> bool {
+        self.0.request_draw_capture(req)
     }
 }
 

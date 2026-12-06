@@ -38,8 +38,9 @@ pub use quick::Delay;
 pub use recent::RecentThumbStore;
 pub use capture::{CaptureInput, ImageSaveTicket, PendingSaveAs, SaveSeqSpec, SaveTicketKind};
 pub use draw::{
-    prepare_draw_export, DrawExportMeta, DrawExportReservation, DrawExportTicket, DrawExported, DrawFinish, DrawFinishAction, DrawIslandPatch, DrawRestoreResult, DrawSaveTarget,
-    ExportAction, KeptInk, KeptPayload, PenSample, PreparedDrawExport, RESULT_ISLAND_TO_DRAW,
+    prepare_draw_export, DrawCaptureKind, DrawCaptureReply, DrawCaptureReplyHeader, DrawCaptureRequest, DrawExportMeta, DrawExportReservation, DrawExportTicket,
+    DrawExported, DrawFinish, DrawFinishAction, DrawIslandPatch, DrawRestoreResult, DrawSaveAsRequest, DrawSaveTarget, ExportAction, KeptInk, KeptPayload, PenSample,
+    PreparedDrawExport, RESULT_ISLAND_TO_DRAW,
 };
 pub use ink_domain::mode::DrawKind;
 pub use vision::VisionEngine;

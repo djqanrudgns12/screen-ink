@@ -52,9 +52,10 @@ pub const ZOOM_KEYS: [&str; 1] = [ZOOM_EXIT_SLOT];
 pub const DRAW_SLOT: &str = "draw";
 
 /// 확대 중 누르면 확대를 끝내고 그 키를 원래대로 처리하는 칸(다른 모드를 여는 키, 03 §3).
-/// 핀·타이머·창 항상 위처럼 화면을 바꾸지 않는 키는 확대를 그대로 둔다. 판서(Alt+1)는 이어받기(`ToDraw`).
-const ENDS_ZOOM: [&str; 14] = [
-    "region", "window", "record", "board", "last", "active", "delay", "restore",
+/// 핀·타이머·창 항상 위처럼 화면을 바꾸지 않는 키는 확대를 그대로 둔다.
+/// `Alt+1`은 이어받기(`ToDraw`), `F1`/`F2`는 확대 화면 유지 캡처(`CaptureRegion`/`CaptureQuick`).
+const ENDS_ZOOM: [&str; 12] = [
+    "record", "board", "last", "active", "delay", "restore",
     // 캡처 더 보기(모든 모니터·창 선택·고정 영역·자유형·스크롤·직전 캡처 반복) — 확대 화면이 찍히거나 휠 탭이 남지 않게
     "desktop", "pickWindow", "fixed", "freehand", "scroll", "repeat",
 ];
@@ -590,6 +591,10 @@ pub enum ZoomCommand {
     EndThenPass,
     /// 확대 중 Alt+1 — 그 순간 확대 화면·배율 그대로 정지 판서로 이어받기(5.3, R-ZOOM-3)
     ToDraw,
+    /// 확대 중 F1 — 현재 확대 화면 그대로 영역 캡처 진입(종료·취소 후 확대로 복귀)
+    CaptureRegion,
+    /// 확대 중 F2 — 확대 상태를 유지한 채 현재 모니터 즉시 캡처
+    CaptureQuick,
 }
 
 /// 모드를 빠짐없이 나열하지 않는다(다른 흐름이 모드를 더해도 이 판정은 그대로 — 모르는 모드에서는 `None`).
@@ -613,6 +618,8 @@ pub fn on_hotkey(mode: &Mode, slot: &str) -> Option<ZoomCommand> {
     match slot {
         ZOOM_EXIT_SLOT => Some(ZoomCommand::End),
         DRAW_SLOT => Some(ZoomCommand::ToDraw),
+        "region" => Some(ZoomCommand::CaptureRegion),
+        "window" => Some(ZoomCommand::CaptureQuick),
         s if ENDS_ZOOM.contains(&s) => Some(ZoomCommand::EndThenPass),
         _ => None,
     }
@@ -901,9 +908,13 @@ mod tests {
         assert_eq!(on_hotkey(&idle, "z-exit"), None);
         assert_eq!(on_hotkey(&zoom, "z-in"), None);
         assert_eq!(on_hotkey(&zoom, "z-out"), None);
-        // 다른 모드 키는 확대를 끝내고 넘긴다, 핀·타이머는 확대를 그대로 둔다
+        // F1·F2는 확대를 유지한 채 확대 화면 캡처, 나머지 다른 모드 키는 확대를 끝내고 넘긴다, 핀·타이머는 확대를 그대로 둔다
+        assert_eq!(on_hotkey(&zoom, "region"), Some(ZoomCommand::CaptureRegion));
+        assert_eq!(on_hotkey(&idle, "region"), None);
+        assert_eq!(on_hotkey(&zoom, "window"), Some(ZoomCommand::CaptureQuick));
+        assert_eq!(on_hotkey(&idle, "window"), None);
         for s in [
-            "region", "window", "record", "board", "last", "active", "delay", "restore", "desktop", "pickWindow", "fixed", "freehand", "scroll", "repeat",
+            "record", "board", "last", "active", "delay", "restore", "desktop", "pickWindow", "fixed", "freehand", "scroll", "repeat",
         ] {
             assert_eq!(on_hotkey(&zoom, s), Some(ZoomCommand::EndThenPass), "{s}");
             assert_eq!(on_hotkey(&idle, s), None, "{s}");

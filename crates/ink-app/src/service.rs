@@ -2808,9 +2808,29 @@ impl InkService {
     }
 
     /// 캡처 먼저 → 표시 나중(R-CAP-1). 창 목록과 이미지는 같은 순간(08 §4.1-2): 창 목록(가벼움)을 바로 앞에서 찍는다.
-    fn begin_capture_with_detail(&mut self, kind: CaptureKind, pressed: Instant, telemetry_source: &'static str, allow_transient: bool) {
+    pub(crate) fn begin_capture_with_detail(&mut self, kind: CaptureKind, pressed: Instant, telemetry_source: &'static str, allow_transient: bool) {
+        let _ = self.begin_capture_with_frames(
+            kind,
+            pressed,
+            telemetry_source,
+            allow_transient,
+            Vec::new(),
+            std::collections::BTreeSet::new(),
+        );
+    }
+
+    /// 사전 합성된 프레임(판서·확대 중 `F1`)이 있으면 해당 모니터는 OS 재촬영 없이 쓰고, 없는 모니터만 찍어 영역 고르기에 들어간다.
+    pub(crate) fn begin_capture_with_frames(
+        &mut self,
+        kind: CaptureKind,
+        pressed: Instant,
+        telemetry_source: &'static str,
+        allow_transient: bool,
+        pre_frames: Vec<crate::Frame>,
+        synthetic_monitors: std::collections::BTreeSet<u32>,
+    ) -> bool {
         if self.shutting_down {
-            return;
+            return false;
         }
         self.cancel_delay_quiet();
         if self.ports.probe.secure_desktop() {
@@ -2818,11 +2838,19 @@ impl InkService {
                 self.secure_notified = true;
                 self.island(IslandEvent::new(IslandKind::Off, self.t("island.security")).variant("security"));
             }
-            return;
+            return false;
         }
         // 맥 스크롤 캡처는 휠 사건을 보내야 한다 — 영역을 고르게 한 뒤에 막지 않고 들어가기 전에 알린다
         if kind == CaptureKind::Scroll && self.scroll_needs_permission() {
-            return;
+            return false;
+        }
+        if pre_frames.is_empty() {
+            if let Some(target) = self.cap.return_target.take() {
+                self.discard_capture_return_target(target);
+            }
+            if let Some((_, target)) = self.cap.deferred_return_for_save_as.take() {
+                self.discard_capture_return_target(target);
+            }
         }
         // 새 캡처가 지난 프리뷰 카드·[판서로]·버린 주석 되살리기를 덮는다 — 쥐어 둔 프레임을 놓는다
         self.dismiss_capture_toast();
@@ -2835,44 +2863,75 @@ impl InkService {
         let cursor = self.ports.monitors.cursor();
         let probe_ms = ms(t.elapsed());
 
+        let mut pre_by_mon = std::collections::HashMap::<u32, crate::Frame>::new();
+        for f in pre_frames {
+            if layout.monitors.iter().any(|m| {
+                m.id == f.monitor_id && f.width == m.bounds.w.max(0) as u32 && f.height == m.bounds.h.max(0) as u32
+            }) {
+                pre_by_mon.insert(f.monitor_id, f);
+            }
+        }
+        let missing_monitors: Vec<_> = layout.monitors.iter().filter(|m| !pre_by_mon.contains_key(&m.id)).cloned().collect();
+
         // `surfaces()`는 Tauri 창 getter를 거쳐 메인 스레드 이벤트 루프를 요구하므로(CORE-01/NEW-01),
         // 반드시 `std::thread::scope` 진입 전에 메인 스레드에서 선행 수집한다(macOS SCK 제외 ID 갱신 포함).
         let t_surf = Instant::now();
         let surfaces = self.ports.windows.surfaces();
         let surf_ms = ms(t_surf.elapsed());
 
-        // 창 목록과 이미지를 나란히 — 같은 순간에 가깝고(08 §4.1-2) 진입 시간도 줄어든다
+        // 창 목록과 이미지를 나란히 — 없는 모니터만 OS에서 찍는다
         let Ports { windows: catalog, screen, .. } = &mut self.ports;
         let catalog: &dyn crate::ports::WindowCatalog = catalog.as_ref();
-        let ((raw, windows_only_ms), (captured, capture_ms)) = std::thread::scope(|s| {
-            let list = s.spawn(|| {
+        let ((raw, windows_only_ms), (captured, capture_ms)) = if missing_monitors.is_empty() {
+            let tw = Instant::now();
+            let raw = catalog.windows();
+            ((raw, ms(tw.elapsed())), (Ok(Vec::new()), 0.0))
+        } else {
+            let missing_layout = MonitorLayout::new(missing_monitors);
+            std::thread::scope(|s| {
+                let list = s.spawn(|| {
+                    let t = Instant::now();
+                    let raw = catalog.windows();
+                    (raw, ms(t.elapsed()))
+                });
                 let t = Instant::now();
-                let raw = catalog.windows();
-                (raw, ms(t.elapsed()))
-            });
-            let t = Instant::now();
-            let captured = screen.capture(&layout);
-            let cap = (captured, ms(t.elapsed()));
-            let listed = list.join().unwrap_or_default();
-            (listed, cap)
-        });
+                let captured = screen.capture(&missing_layout);
+                let cap = (captured, ms(t.elapsed()));
+                let listed = list.join().unwrap_or_default();
+                (listed, cap)
+            })
+        };
         let windows_ms = surf_ms + windows_only_ms;
         // 커서 모양도 같은 순간에(오버레이가 뜨기 전 — 뜬 뒤엔 십자 커서로 바뀜)
-        self.cap.cursor = self.ports.screen.cursor_sprite();
-        let frames = match captured {
-            Ok(f) if !f.is_empty() => f,
+        self.cap.cursor = if !synthetic_monitors.is_empty() && synthetic_monitors.len() >= layout.monitors.len() {
+            None
+        } else {
+            self.ports.screen.cursor_sprite()
+        };
+        let extra_frames = match captured {
+            Ok(f) => f,
             Err(e) if e.starts_with(crate::NO_SCREEN_PERMISSION) => {
                 log::warn!("capture failed: {e}");
                 // 조용히 실패하지 않는다(M10): 단추 하나로 요청 + 설정 칸 열기
                 self.island(self.no_screen_permission_island());
-                return;
+                return false;
             }
-            other => {
-                log::warn!("capture failed: {}", other.err().as_deref().unwrap_or("no frames"));
+            Err(e) => {
+                log::warn!("capture failed: {e}");
                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
-                return;
+                return false;
             }
         };
+        for f in extra_frames {
+            pre_by_mon.insert(f.monitor_id, f);
+        }
+        let frames: Vec<crate::Frame> = layout.monitors.iter().filter_map(|m| pre_by_mon.remove(&m.id)).collect();
+        if frames.is_empty() {
+            log::warn!("capture failed: no frames");
+            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
+            return false;
+        }
+        self.cap.synthetic_monitors = synthetic_monitors;
 
         self.session_seq += 1;
         let session = self.session_seq;
@@ -2933,10 +2992,11 @@ impl InkService {
             Ok(at) => at,
             Err(e) => {
                 log::warn!("overlay show failed: {e}");
+                self.cap.synthetic_monitors.clear();
                 self.ports.overlay.hide(session);
                 self.end_selection();
                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.openError")));
-                return;
+                return false;
             }
         };
         let show_ms = ms(t.elapsed());
@@ -2991,6 +3051,7 @@ impl InkService {
         }
         // 단계 6: F2 = 커서 아래 창 강조 + 창 캡처 준비, F3 = 녹화기 미리 준비
         self.after_entry(kind, cursor);
+        true
     }
 
     /// UI가 정지 화면을 그렸다(단건 호출, 하위 호환) → 계측 한 줄(M1).
@@ -3087,6 +3148,8 @@ impl InkService {
     fn end_capture_internal(&mut self, flush_pins: bool) {
         self.cancel_scroll_capture();
         let Mode::Capture { session, .. } = self.mode else { return };
+        self.cap.synthetic_monitors.clear();
+        let return_target = self.cap.return_target.take();
         self.ports.overlay.hide(session);
         // 녹화 중이면 녹화 상태로 돌아간다(녹화는 캡처와 겹칠 수 있음)
         self.mode = self.rest_mode();
@@ -3108,7 +3171,35 @@ impl InkService {
         if flush_pins {
             self.flush_deferred_pins();
         }
+        if let Some(target) = return_target {
+            if flush_pins {
+                self.resume_capture_return_target(target);
+            } else {
+                self.discard_capture_return_target(target);
+            }
+        }
         self.emit_state();
+    }
+
+    pub(crate) fn resume_capture_return_target(&mut self, target: crate::capture::CaptureReturnTarget) {
+        match target {
+            crate::capture::CaptureReturnTarget::LiveZoom => self.resume_zoom_from_capture(),
+            crate::capture::CaptureReturnTarget::Draw(sus) => self.resume_draw_from_capture(*sus),
+        }
+    }
+
+    pub(crate) fn discard_capture_return_target(&mut self, target: crate::capture::CaptureReturnTarget) {
+        match target {
+            crate::capture::CaptureReturnTarget::LiveZoom => {
+                self.end_suspended_zoom(false);
+            }
+            crate::capture::CaptureReturnTarget::Draw(sus) => {
+                self.stash_suspended_draw_kept(&sus);
+                if sus.session.zoom_linked {
+                    self.end_suspended_zoom(false);
+                }
+            }
+        }
     }
 
     /// 잠금·절전이면 모드를 끝내고, 배치가 바뀌었거나 깨어나면 오버레이를 다시 맞춘다(R-SYS-3, 02 §7).
@@ -3117,6 +3208,12 @@ impl InkService {
         self.zoom_system_event(ev);
         // 잠금·절전·화면 구성 변경 뒤의 프리뷰 카드·[판서로]·되살리기는 쓸 수 없다 — 쥐어 둔 범위·프레임을 놓는다
         if matches!(ev, SystemEvent::Lock | SystemEvent::Suspend | SystemEvent::DisplayChange) {
+            if let Some(target) = self.cap.return_target.take() {
+                self.discard_capture_return_target(target);
+            }
+            if let Some((_, target)) = self.cap.deferred_return_for_save_as.take() {
+                self.discard_capture_return_target(target);
+            }
             self.dismiss_capture_toast();
             self.clear_recent();
             self.cap.handoff = None;

@@ -1103,3 +1103,61 @@ test('회귀: 판서 내보내기 작은 패치는 지금 글꼴로 글자 폭�
   // 패치 왼쪽 = 100 - 12 - 4 = 84 → 오른쪽 끝(200 + 여백)까지 덮으려면 폭 ≥ 116(수정 전: 62)
   assert.ok(patch[0] >= 116 && patch[0] < w, `글자 끝까지 덮는 패치 폭: ${patch[0]}`);
 });
+
+test('확대·이동 view 전달 시 renderDocument와 exportDrawDocumentRgba가 현재 시야 그대로 합성한다', async () => {
+  const { exportDrawDocumentRgba } = await import('./canvasRender.js');
+  const { createRawBgraImage } = await import('../../../../ink-client/src/drawFrame.js');
+
+  const doc = createInkDocument({ docSize: { w: 200, h: 100 }, physSize: { w: 200, h: 100 }, scale: 1 });
+  doc.pages[0].items.push(stroke({ id: 'zoom-s', points: [{ x: 110, y: 20, p: 0.5, t: 0 }, { x: 130, y: 20, p: 0.5, t: 8 }] }));
+  const view = { s: 2, tx: -200, ty: 0 };
+
+  const r = recorder();
+  renderDocument(r.ctx, doc, { image: /** @type {any} */ ({ width: 200, height: 100 }), view });
+  assert.ok(
+    r.calls('setTransform').some((c) => c[1] === 2 && c[4] === 2 && c[5] === -200 && c[6] === 0),
+    `view 변환이 배경과 항목에 적용되어야 한다: ${JSON.stringify(r.calls('setTransform'))}`,
+  );
+  assert.deepEqual(r.calls('drawImage')[0].slice(2), [0, 0, 200, 100], '확대 시 문서 논리 크기로 배경을 그린다');
+
+  // raw-bgra: 왼쪽 절반(x<100) 빨강, 오른쪽 절반(x>=100) 파랑
+  const bgra = new Uint8Array(200 * 100 * 4);
+  for (let y = 0; y < 100; y++) {
+    for (let x = 0; x < 200; x++) {
+      const i = (y * 200 + x) * 4;
+      if (x < 100) {
+        bgra[i] = 0;
+        bgra[i + 1] = 0;
+        bgra[i + 2] = 255;
+      } else {
+        bgra[i] = 255;
+        bgra[i + 1] = 0;
+        bgra[i + 2] = 0;
+      }
+      bgra[i + 3] = 255;
+    }
+  }
+  const raw = createRawBgraImage(bgra, 200, 100);
+  const emptyZoomDoc = createInkDocument({ docSize: { w: 200, h: 100 }, physSize: { w: 200, h: 100 }, scale: 1 });
+  emptyZoomDoc.pages[0].items.push(stroke({ id: 'zs', points: [{ x: 110, y: 25, p: 0.5, t: 0 }, { x: 120, y: 25, p: 0.5, t: 8 }] }));
+  await withPixelOffscreen(() => {
+    const rgba = exportDrawDocumentRgba(emptyZoomDoc, {
+      image: raw,
+      view,
+      createCanvas: (cw, ch) => new PixelCanvas(cw, ch),
+    });
+    assert.ok(rgba && rgba.length === 200 * 100 * 4);
+    const px = (/** @type {number} */ x, /** @type {number} */ y) => Array.from(rgba.subarray((y * 200 + x) * 4, (y * 200 + x) * 4 + 4));
+    // view { s: 2, tx: -200, ty: 0 } 이므로 출력 x=10 은 원본 x=105(파랑), 출력 (20, 50) 은 문서 꼭짓점 (110, 25)의 펜 획
+    assert.deepEqual(px(10, 80), [0, 0, 255, 255], '확대된 시야의 오른쪽 절반이 출력 왼쪽에 그려져야 한다');
+    assert.deepEqual(px(20, 50), parseHex(resolveInkColor('R', 'frame', { tool: 'pen' })), '확대된 좌표의 판서 획도 확대 위치에 그려져야 한다');
+  });
+
+  // 칠판(board) 확대 합성도 동일하게 view가 적용된다
+  const boardDoc = createInkDocument({ mode: 'board', docSize: { w: 200, h: 100 }, physSize: { w: 200, h: 100 }, scale: 1 });
+  boardDoc.pages[0].background = 'white-dot';
+  boardDoc.pages[0].items.push(stroke({ id: 'bs', points: [{ x: 110, y: 20, p: 0.5, t: 0 }, { x: 130, y: 20, p: 0.5, t: 8 }] }));
+  const br = recorder();
+  renderDocument(br.ctx, boardDoc, { view });
+  assert.ok(br.calls('setTransform').some((c) => c[1] === 2 && c[4] === 2 && c[5] === -200 && c[6] === 0));
+});

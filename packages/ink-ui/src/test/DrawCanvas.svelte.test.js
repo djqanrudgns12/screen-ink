@@ -393,3 +393,60 @@ test('Alt+1 판서 커서 링은 cursor:none 없이 SVG 하드웨어 커서를 �
     expect(root.style.cursor).toBe('');
   });
 });
+
+test('DrawCanvas 도구 막대 저장 단추 클릭 시 SaveMenu가 밀착 열리고 지정 폴더/다른 이름으로 저장을 호출한다', async () => {
+  const engine = createInkEngine({ viewport: { w: 1280, h: 720 } });
+  /** @type {any[]} */
+  const effects = [];
+  const { container, getByRole } = render(DrawCanvas, {
+    props: {
+      engine,
+      toolbar: true,
+      saveHints: { designated: '내 캡처', designatedTitle: 'C:\\Shots', recent: '수업자료', recentTitle: 'D:\\수업자료' },
+      onEffect: (fx) => effects.push(fx),
+    },
+  });
+  await tick();
+
+  const saveBtn = /** @type {HTMLButtonElement | null} */ (container.querySelector('[data-action="save"]'));
+  expect(saveBtn).not.toBeNull();
+  saveBtn?.click();
+  await tick();
+
+  const menu = getByRole('menu');
+  expect(menu.textContent).toContain('내 캡처');
+  expect(menu.textContent).toContain('수업자료');
+
+  // Esc 누르면 메뉴만 닫히고 판서 종료(exit)는 발생하지 않는다
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+  await tick();
+  expect(container.querySelector('[role="menu"]')).toBeNull();
+  expect(effects.some((fx) => fx.type === 'exit')).toBe(false);
+
+  // 색 패널 열기 후 저장 단추 클릭 시 색 패널이 닫히고 저장 메뉴가 열린다(상호 배타)
+  const styleBtn = /** @type {HTMLButtonElement | null} */ (container.querySelector('[data-action="style"]'));
+  styleBtn?.click();
+  await tick();
+  expect(container.querySelector('.ink-cw-panel')).not.toBeNull();
+
+  saveBtn?.click();
+  await tick();
+  expect(container.querySelector('.ink-cw-panel')).toBeNull();
+  expect(container.querySelector('[role="menu"]')).not.toBeNull();
+
+  // 지정 폴더 저장
+  const designatedBtn = /** @type {HTMLButtonElement | null} */ (container.querySelector('[data-action="save-designated"]'));
+  designatedBtn?.click();
+  await tick();
+  expect(effects).toContainEqual({ type: 'save' });
+  expect(container.querySelector('[role="menu"]')).toBeNull();
+
+  // 다시 열어 다른 이름으로 저장
+  saveBtn?.click();
+  await tick();
+  const saveAsBtn = /** @type {HTMLButtonElement | null} */ (container.querySelector('[data-action="save-as"]'));
+  saveAsBtn?.click();
+  await tick();
+  expect(effects).toContainEqual({ type: 'saveAs' });
+  expect(container.querySelector('[role="menu"]')).toBeNull();
+});

@@ -36,6 +36,7 @@
    *   hasItems?: boolean,
    *   panelOpen?: boolean,
    *   boardPickerOpen?: boolean,
+   *   saveMenuOpen?: boolean,
    *   dimmed?: boolean,
    *   interactive?: boolean,
    *   platform?: 'windows' | 'macos',
@@ -46,11 +47,13 @@
    *   onRedo?: () => void,
    *   onBoardToggle?: (nextBackground: string) => void,
    *   onBoardPickerToggle?: () => void,
+   *   onSaveToggle?: () => void,
    *   onClear?: () => void,
    *   onClose?: () => void,
    *   onHover?: (over: boolean) => void,
    *   onStyleAnchorChange?: (centerX: number | null) => void,
    *   onBoardAnchorChange?: (centerX: number | null) => void,
+   *   onSaveAnchorChange?: (centerX: number | null) => void,
    * }}
    */
   let {
@@ -67,6 +70,7 @@
     hasItems = false,
     panelOpen = false,
     boardPickerOpen = false,
+    saveMenuOpen = false,
     dimmed = false,
     interactive = true,
     platform = 'windows',
@@ -77,11 +81,13 @@
     onRedo = () => {},
     onBoardToggle = () => {},
     onBoardPickerToggle = undefined,
+    onSaveToggle = () => {},
     onClear = () => {},
     onClose = () => {},
     onHover = () => {},
     onStyleAnchorChange = () => {},
     onBoardAnchorChange = () => {},
+    onSaveAnchorChange = () => {},
   } = $props();
 
   /** @type {HTMLDivElement | null} */
@@ -90,6 +96,8 @@
   let styleBtnEl = $state(null);
   /** @type {HTMLButtonElement | null} */
   let boardBtnEl = $state(null);
+  /** @type {HTMLButtonElement | null} */
+  let saveBtnEl = $state(null);
   let barW = $state(0);
   /** @type {DOMRect | null} */
   let cachedBarRect = null;
@@ -169,7 +177,7 @@
   }
 
   $effect(() => {
-    if (!tip || !tipEl || !rootEl || dimmed || panelOpen || boardPickerOpen) return;
+    if (!tip || !tipEl || !rootEl || dimmed || panelOpen || boardPickerOpen || saveMenuOpen) return;
     void tip.text;
     void barW;
     updateTipPosition();
@@ -193,6 +201,11 @@
     boardBtnEl?.focus?.();
   }
 
+  /** 저장 단추에 포커스를 복귀한다(Esc 닫기 후 접근성). */
+  export function focusSaveButton() {
+    saveBtnEl?.focus?.();
+  }
+
   let boardAction = $derived(resolveBoardToggleAction({ mode, background }));
   let activeBoardMeta = $derived(getBoardTemplate(background));
   let isMarker = $derived(activeTool === 'marker');
@@ -204,24 +217,13 @@
   let boardTip = $derived(
     formatDrawTooltip({ label: t('draw.boardPicker.openButton'), slot: 'd-board-picker' }, combos, platform),
   );
+  let saveTipText = $derived(formatDrawTooltip({ label: t('draw.action.save'), slot: 'd-save' }, combos, platform));
   let clearTipText = $derived(formatDrawTooltip({ label: t('draw.action.clear'), slot: 'd-clear' }, combos, platform));
   let closeTipText = $derived(
     formatDrawTooltip({ label: t(zoomLinked ? 'draw.action.closeZoomDraw' : 'draw.action.close'), slot: 'd-exit' }, combos, platform),
   );
 
-  $effect(() => {
-    void barW;
-    if (!rootEl) {
-      cachedBarRect = null;
-    } else {
-      cachedBarRect = rootEl.getBoundingClientRect();
-    }
-    const onResize = () => {
-      cachedBarRect = rootEl ? rootEl.getBoundingClientRect() : null;
-    };
-    if (typeof window !== 'undefined') {
-      window.addEventListener('resize', onResize, { passive: true });
-    }
+  function reportAnchors() {
     if (styleBtnEl && rootEl) {
       const r = styleBtnEl.getBoundingClientRect();
       onStyleAnchorChange(r.left + r.width / 2);
@@ -234,6 +236,29 @@
     } else {
       onBoardAnchorChange(null);
     }
+    if (saveBtnEl && rootEl) {
+      const r = saveBtnEl.getBoundingClientRect();
+      onSaveAnchorChange(r.left + r.width / 2);
+    } else {
+      onSaveAnchorChange(null);
+    }
+  }
+
+  $effect(() => {
+    void barW;
+    if (!rootEl) {
+      cachedBarRect = null;
+    } else {
+      cachedBarRect = rootEl.getBoundingClientRect();
+    }
+    const onResize = () => {
+      cachedBarRect = rootEl ? rootEl.getBoundingClientRect() : null;
+      reportAnchors();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', onResize, { passive: true });
+    }
+    reportAnchors();
     return () => {
       if (typeof window !== 'undefined') window.removeEventListener('resize', onResize);
     };
@@ -266,7 +291,7 @@
     e.stopPropagation();
   }}
 >
-  {#if tip && !dimmed && !panelOpen && !boardPickerOpen}
+  {#if tip && !dimmed && !panelOpen && !boardPickerOpen && !saveMenuOpen}
     <div
       bind:this={tipEl}
       class="ink-draw-tip"
@@ -397,6 +422,28 @@
       <Icon name={boardAction.icon} size={17} accent={false} />
     {/if}
     <span class="ink-draw-board-caret" aria-hidden="true">▾</span>
+  </button>
+
+  <button
+    bind:this={saveBtnEl}
+    type="button"
+    class="ink-draw-btn"
+    class:active={saveMenuOpen}
+    data-action="save"
+    aria-haspopup="menu"
+    aria-expanded={saveMenuOpen}
+    aria-label={saveTipText}
+    onpointerenter={(e) => scheduleTip(e.currentTarget, saveTipText)}
+    onpointerleave={clearTip}
+    onfocus={(e) => scheduleFocusTip(e.currentTarget, saveTipText)}
+    onblur={clearTip}
+    onclick={(e) => {
+      e.stopPropagation();
+      clearTip();
+      onSaveToggle();
+    }}
+  >
+    <Icon name="save" size={18} accent={false} />
   </button>
 
   <button
