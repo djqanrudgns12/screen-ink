@@ -424,10 +424,34 @@ mod tests {
 
     #[test]
     fn 영역_녹화_크롭은_홀수_원점을_보존하고_크기만_짝수로_맞춘다() {
-        assert_eq!(monitor_crop_rect(PhysRect::new(11, 21, 300, 200), 1920, 1080), Some((11, 21, 300, 200)));
-        assert_eq!(monitor_crop_rect(PhysRect::new(1, 1, 1918, 1078), 1920, 1080), Some((1, 1, 1918, 1078)));
-        assert_eq!(monitor_crop_rect(PhysRect::new(1904, 1064, 16, 16), 1920, 1080), Some((1904, 1064, 16, 16)));
-        assert_eq!(monitor_crop_rect(PhysRect::new(-5, -3, 100, 100), 1920, 1080), Some((0, 0, 100, 100)));
-        assert_eq!(monitor_crop_rect(PhysRect::new(1910, 1070, 12, 12), 1920, 1080), None);
+        assert_eq!(
+            monitor_crop_rect(PhysRect::new(11, 21, 300, 200), 1920, 1080),
+            Some((11, 21, 300, 200))
+        );
+        assert_eq!(
+            monitor_crop_rect(PhysRect::new(11, 21, 301, 201), 1920, 1080),
+            Some((11, 21, 300, 200))
+        );
+        assert_eq!(
+            monitor_crop_rect(PhysRect::new(1, 1, 1919, 1079), 1920, 1080),
+            Some((1, 1, 1918, 1078))
+        );
+        assert_eq!(
+            monitor_crop_rect(PhysRect::new(1904, 1064, 16, 16), 1920, 1080),
+            Some((1904, 1064, 16, 16))
+        );
+        assert_eq!(
+            monitor_crop_rect(PhysRect::new(1905, 1065, 16, 16), 1920, 1080),
+            None
+        );
+        assert_eq!(
+            monitor_crop_rect(PhysRect::new(-5, -3, 100, 100), 1920, 1080),
+            Some((0, 0, 100, 100))
+        );
+        assert_eq!(
+            monitor_crop_rect(PhysRect::new(1910, 1070, 12, 12), 1920, 1080),
+            None
+        );
+        assert_eq!(monitor_crop_rect(PhysRect::new(0, 0, 100, 100), 0, 0), None);
     }
 }

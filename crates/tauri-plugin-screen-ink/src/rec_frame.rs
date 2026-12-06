@@ -168,6 +168,7 @@ fn build_rec_window<R: Runtime>(app: &AppHandle<R>, label: &str) -> tauri::Resul
     // 아래 앱을 그대로 쓸 수 있게(판서·클릭은 녹화 대상 앱으로)
     let _ = w.set_ignore_cursor_events(true);
     crate::chrome::apply_class_b(&w, true);
+    crate::setup::exclude_from_capture(app, label);
     // 맥: 활성화하지 않는 패널 · 모든 Space · 메뉴 막대 위(그림자 없음 Role::RecordFrame)
     #[cfg(target_os = "macos")]
     if let Ok(ns) = w.ns_window() {
@@ -499,6 +500,109 @@ mod tests {
         assert_eq!(single.len(), 1);
         assert_eq!(single[0].0, 1);
         assert_eq!(single[0].2.corners, Some(FrameCorners { tl: true, tr: true, bl: true, br: true }));
+
+        // 세 모니터 횡단(음수 원점 좌측 + 중앙 + 우측): 가운데 모니터는 모서리 0개, 좌측 tl/bl, 우측 tr/br만 표시
+        let three_screens = [
+            (
+                10,
+                PhysRect::new(-1920, 0, 1920, 1080),
+                (-1920.0, 0.0, 1920.0, 1080.0),
+            ),
+            (
+                11,
+                PhysRect::new(0, 0, 1920, 1080),
+                (0.0, 0.0, 1920.0, 1080.0),
+            ),
+            (
+                12,
+                PhysRect::new(1920, 0, 1920, 1080),
+                (1920.0, 0.0, 1920.0, 1080.0),
+            ),
+        ];
+        let three = compute_monitor_slices((-200.0, 100.0, 2320.0, 400.0), &three_screens, true);
+        assert_eq!(three.len(), 3);
+        assert_eq!(three[0].2.x, 1720.0);
+        assert_eq!(three[0].2.width, 200.0);
+        assert_eq!(
+            three[0].2.corners,
+            Some(FrameCorners {
+                tl: true,
+                tr: false,
+                bl: true,
+                br: false
+            })
+        );
+        assert_eq!(three[1].2.x, 0.0);
+        assert_eq!(three[1].2.width, 1920.0);
+        assert_eq!(
+            three[1].2.edges,
+            Some(FrameEdges {
+                top: true,
+                right: false,
+                bottom: true,
+                left: false
+            })
+        );
+        assert_eq!(
+            three[1].2.corners,
+            Some(FrameCorners {
+                tl: false,
+                tr: false,
+                bl: false,
+                br: false
+            })
+        );
+        assert_eq!(three[2].2.x, 0.0);
+        assert_eq!(three[2].2.width, 200.0);
+        assert_eq!(
+            three[2].2.corners,
+            Some(FrameCorners {
+                tl: false,
+                tr: true,
+                bl: false,
+                br: true
+            })
+        );
+
+        // 상하 2모니터 횡단(음수 Y 상단 + 하단)
+        let stacked = [
+            (
+                20,
+                PhysRect::new(0, -1080, 1920, 1080),
+                (0.0, -1080.0, 1920.0, 1080.0),
+            ),
+            (
+                21,
+                PhysRect::new(0, 0, 1920, 1080),
+                (0.0, 0.0, 1920.0, 1080.0),
+            ),
+        ];
+        let vertical = compute_monitor_slices((100.0, -150.0, 600.0, 400.0), &stacked, true);
+        assert_eq!(vertical.len(), 2);
+        assert_eq!(
+            vertical[0].2.corners,
+            Some(FrameCorners {
+                tl: true,
+                tr: true,
+                bl: false,
+                br: false
+            })
+        );
+        assert_eq!(
+            vertical[1].2.corners,
+            Some(FrameCorners {
+                tl: false,
+                tr: false,
+                bl: true,
+                br: true
+            })
+        );
+
+        // 0 크기 및 0.25pt 이하 미세 걸침 무시
+        assert!(compute_monitor_slices((0.0, 0.0, 0.0, 100.0), &screens, true).is_empty());
+        let tiny_overlap = compute_monitor_slices((1919.8, 100.0, 200.0, 200.0), &screens, true);
+        assert_eq!(tiny_overlap.len(), 1);
+        assert_eq!(tiny_overlap[0].0, 1);
     }
 
     #[cfg(target_os = "macos")]

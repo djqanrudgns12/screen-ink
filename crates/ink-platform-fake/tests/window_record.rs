@@ -910,3 +910,29 @@ fn 대체_저장_뒤_결과_섬은_원래_설정이_아닌_실제_저장_경로�
         Some("/Pictures/Shookshok/Shookshok_2026-03-04_1.mp4")
     );
 }
+
+#[test]
+fn 복구한_녹화의_결과_섬이_대체_저장_위치를_연다() {
+    let w = FakeWorld::new();
+    w.recorder.0.lock().unwrap().fallback_dir = Some("/Pictures/Recovered".into());
+    w.recorder.0.lock().unwrap().leftovers = vec![Leftover {
+        path: format!("{}/leftover.mp4", ink_platform_fake::FAKE_TEMP_DIR),
+        bytes: 4096,
+        playable: true,
+    }];
+    let mut s = service(&w);
+    assert!(
+        s.update_setting("output.folder", &serde_json::json!("Z:/MissingUSB"))
+            .ok
+    );
+    s.recover_leftovers(true);
+    let ev = w.last_island().unwrap();
+    assert_eq!(
+        ev.button.as_ref().map(|b| b.action.as_str()),
+        Some("folder.openSaved")
+    );
+    assert_eq!(
+        s.last_saved_island_path().as_deref(),
+        Some("/Pictures/Recovered/Shookshok_2026-03-04_1.mp4")
+    );
+}

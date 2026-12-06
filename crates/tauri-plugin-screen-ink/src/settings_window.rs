@@ -658,6 +658,20 @@ fn wizard_window_size<R: Runtime>(app: &AppHandle<R>) -> ((f64, f64, f64, f64), 
     }
 }
 
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) fn window_fits_in_work_area(
+    pos_x: i32,
+    pos_y: i32,
+    w: i32,
+    h: i32,
+    work: PhysRect,
+) -> bool {
+    pos_x >= work.x
+        && pos_y >= work.y
+        && pos_x.saturating_add(w) <= work.right()
+        && pos_y.saturating_add(h) <= work.bottom()
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn reconcile_wizard_window_on_display_change<R: Runtime>(app: &AppHandle<R>) {
     let Some(w) = app.get_webview_window(WIZARD) else { return };
@@ -678,10 +692,7 @@ pub(crate) fn reconcile_wizard_window_on_display_change<R: Runtime>(app: &AppHan
     let (want_w, want_h, min_w, min_h) = compute_wizard_window_size(mon.work, mon.scale);
     let _ = w.set_min_size(Some(tauri::LogicalSize::new(min_w, min_h)));
     let need_reposition = read_settings_outer(&w).map_or(true, |(pos, size)| {
-        pos.x < mon.work.x
-            || pos.y < mon.work.y
-            || pos.x + size.0 as i32 > mon.work.right()
-            || pos.y + size.1 as i32 > mon.work.bottom()
+        !window_fits_in_work_area(pos.x, pos.y, size.0 as i32, size.1 as i32, mon.work)
     });
     if need_reposition {
         let rect = centered_work_rect_phys(mon.work, want_w, want_h, mon.scale);
@@ -1628,6 +1639,10 @@ mod tests {
             (PhysRect::new(0, 0, 1280, 660), 1.5),
             // 1280x800@200% (작업표시줄 80px 제외)
             (PhysRect::new(0, 0, 1280, 720), 2.0),
+            // 음수 원점 보조 모니터
+            (PhysRect::new(-1280, -200, 1280, 660), 1.5),
+            // 초소형 작업 영역
+            (PhysRect::new(0, 0, 800, 500), 2.0),
         ];
         for (work, scale) in small_cases {
             let (w, h, min_w, min_h) = compute_wizard_window_size(work, scale);
@@ -1637,9 +1652,25 @@ mod tests {
             assert!(h <= avail_h, "height {h} > avail_h {avail_h} for {work:?}@{scale}");
             assert!(min_w <= w && min_h <= h);
             let placed = centered_work_rect_phys(work, w, h, scale);
-            assert!(placed.x >= work.x && placed.y >= work.y);
-            assert!(placed.right() <= work.right(), "right {} > {}", placed.right(), work.right());
-            assert!(placed.bottom() <= work.bottom(), "bottom {} > {}", placed.bottom(), work.bottom());
+            assert!(window_fits_in_work_area(
+                placed.x, placed.y, placed.w, placed.h, work
+            ));
         }
+
+        // 비정상 배율은 1.0으로 안전하게 폴백한다.
+        for bad_scale in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let (w, h, min_w, min_h) =
+                compute_wizard_window_size(PhysRect::new(0, 0, 1280, 660), bad_scale);
+            assert!(w <= 1280.0 && h <= 660.0 && min_w <= w && min_h <= h);
+        }
+
+        // DisplayChange로 작업 영역이 줄어들면 기존 큰 창은 재정렬 대상이 되고 재계산 결과는 안에 들어간다.
+        let small = PhysRect::new(0, 0, 1280, 660);
+        assert!(!window_fits_in_work_area(140, 20, 1500, 960, small));
+        let (nw, nh, _, _) = compute_wizard_window_size(small, 1.5);
+        let refit = centered_work_rect_phys(small, nw, nh, 1.5);
+        assert!(window_fits_in_work_area(
+            refit.x, refit.y, refit.w, refit.h, small
+        ));
     }
 }

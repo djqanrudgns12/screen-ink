@@ -224,20 +224,20 @@ fn place_toolbar_windows_passes(
     // 1단계: 이전 크기 그대로 모니터 경계를 건너 WM_DPICHANGED가 새 크기를 다시 스케일링하지 않게 한다.
     move_only(phys_x, phys_y);
 
-    // 2단계: 도착한 창의 실제 배율 기준으로 목표 물리 크기를 적용한다.
-    let actual_scale = read_scale().unwrap_or(scale).max(0.5);
-    let want_w = (rect_l.w * actual_scale).round().max(1.0) as i32;
-    let want_h = (rect_l.h * actual_scale).round().max(1.0) as i32;
+    // 2단계: 먼저 목표 모니터 배율 기준으로 물리 크기를 지정한다.
+    // 창이 큰 모니터 쪽에 반쯤 걸려 있어도 목표 크기로 줄어들며 경계 안으로 들어오도록 한다.
+    let want_w = (rect_l.w * scale).round().max(1.0) as i32;
+    let want_h = (rect_l.h * scale).round().max(1.0) as i32;
     set_rect(phys_x, phys_y, want_w, want_h);
 
-    // 3단계: OS가 물리 크기를 다시 조정했거나 배율이 뒤늦게 바뀌었다면 최종 크기를 맞춘다.
-    let after_scale = read_scale().unwrap_or(actual_scale).max(0.5);
+    // 3단계: OS가 물리 크기를 다시 조정했거나 실제 창 배율이 목표 배율과 다르면 최종 크기를 맞춘다.
+    let after_scale = read_scale().unwrap_or(scale).max(0.5);
     let adj_w = (rect_l.w * after_scale).round().max(1.0) as i32;
     let adj_h = (rect_l.h * after_scale).round().max(1.0) as i32;
     let size_mismatch = read_outer_size().is_some_and(|(cur_w, cur_h)| {
         (cur_w as i32 - adj_w).abs() > 1 || (cur_h as i32 - adj_h).abs() > 1
     });
-    if size_mismatch || (after_scale - actual_scale).abs() > 0.02 {
+    if size_mismatch || (after_scale - scale).abs() > 0.02 {
         set_rect(phys_x, phys_y, adj_w, adj_h);
     }
 }
@@ -1072,5 +1072,73 @@ mod tests {
             },
         );
         assert_eq!((win_b.borrow().w, win_b.borrow().h), (744, 129));
+    }
+
+    #[test]
+    fn 혼합_dpi_경계_근접_이동시_모니터_겹침과반에_속지_않고_목표_크기를_맞춘다() {
+        // 좌측 음수 원점 100% (-1920..0), 우측 주 모니터 200% (0..3840)
+        let mon_100_neg = Monitor {
+            id: 1,
+            bounds: PhysRect::new(-1920, 0, 1920, 1080),
+            work: PhysRect::new(-1920, 0, 1920, 1040),
+            scale: 1.0,
+            primary: false,
+        };
+        let mon_200 = Monitor {
+            id: 0,
+            bounds: PhysRect::new(0, 0, 3840, 2160),
+            work: PhysRect::new(0, 0, 3840, 2080),
+            scale: 2.0,
+            primary: true,
+        };
+        let rect_l = LogicalRect {
+            x: 1425.0,
+            y: 200.0,
+            w: 496.0,
+            h: 86.0,
+        };
+
+        // 창이 두 화면에 걸치면 더 많이 겹친 화면의 배율이 돌아온다.
+        // 이전 폭 992로 -495에 옮긴 순간에는 여전히 오른쪽 화면의 배율이 200%다.
+        let x = std::cell::Cell::new(100);
+        let size = std::cell::Cell::new((992, 172));
+        place_toolbar_windows_passes(
+            &mon_100_neg,
+            rect_l,
+            |left, _| x.set(left),
+            |left, _, w, h| {
+                x.set(left);
+                size.set((w, h));
+            },
+            || {
+                let width = size.get().0;
+                let overlap = |m: &Monitor| {
+                    ((x.get() + width).min(m.bounds.right()) - x.get().max(m.bounds.x)).max(0)
+                };
+                Some(if overlap(&mon_200) > overlap(&mon_100_neg) {
+                    mon_200.scale
+                } else {
+                    mon_100_neg.scale
+                })
+            },
+            || Some((size.get().0 as u32, size.get().1 as u32)),
+        );
+        assert_eq!((x.get(), size.get()), (-495, (496, 86)));
+
+        for (scale, expected) in [(1.25, (620, 108)), (1.5, (744, 129))] {
+            let monitor = Monitor {
+                scale,
+                ..mon_100_neg.clone()
+            };
+            place_toolbar_windows_passes(
+                &monitor,
+                rect_l,
+                |_, _| {},
+                |_, _, w, h| size.set((w, h)),
+                || Some(scale),
+                || Some((size.get().0 as u32, size.get().1 as u32)),
+            );
+            assert_eq!(size.get(), expected);
+        }
     }
 }

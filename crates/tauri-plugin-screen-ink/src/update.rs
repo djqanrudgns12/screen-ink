@@ -66,18 +66,7 @@ pub(crate) fn compute_update_window_size(work: ink_domain::geometry::PhysRect, s
 }
 
 #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
-pub(crate) fn window_fits_in_work_area(
-    pos_x: i32,
-    pos_y: i32,
-    w: i32,
-    h: i32,
-    work: ink_domain::geometry::PhysRect,
-) -> bool {
-    pos_x >= work.x
-        && pos_y >= work.y
-        && pos_x.saturating_add(w) <= work.right()
-        && pos_y.saturating_add(h) <= work.bottom()
-}
+use crate::settings_window::window_fits_in_work_area;
 
 #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
 fn position_update_window<R: Runtime>(w: &tauri::WebviewWindow<R>, rect: ink_domain::geometry::PhysRect) {
@@ -1161,12 +1150,24 @@ mod tests {
         for (work, scale) in [
             (PhysRect::new(0, 0, 1280, 660), 1.5),
             (PhysRect::new(0, 0, 1280, 720), 2.0),
+            (PhysRect::new(-1280, -200, 1280, 660), 1.5),
+            (PhysRect::new(0, 0, 600, 400), 2.0),
         ] {
             let (w, h) = compute_update_window_size(work, scale);
             let avail_w = f64::from(work.w) / scale;
             let avail_h = f64::from(work.h) / scale;
             assert!(w <= avail_w, "w={w} > avail_w={avail_w}");
             assert!(h <= avail_h, "h={h} > avail_h={avail_h}");
+            let placed = crate::settings_window::centered_work_rect_phys(work, w, h, scale);
+            assert!(window_fits_in_work_area(
+                placed.x, placed.y, placed.w, placed.h, work
+            ));
+        }
+
+        // 비정상 배율은 1.0으로 안전하게 폴백한다.
+        for bad_scale in [0.0, f64::NAN] {
+            let (w, h) = compute_update_window_size(PhysRect::new(0, 0, 1280, 660), bad_scale);
+            assert!((1.0..=344.0).contains(&w) && (1.0..=516.0).contains(&h));
         }
 
         // 중심은 작업 영역 안이지만 하단·우측이 잘리면 false여야 한다.
@@ -1174,5 +1175,12 @@ mod tests {
         assert!(!window_fits_in_work_area(468, 200, 344, 516, work));
         assert!(!window_fits_in_work_area(1000, 100, 344, 400, work));
         assert!(window_fits_in_work_area(468, 12, 516, 636, work));
+        assert!(!window_fits_in_work_area(
+            -1290,
+            -200,
+            344,
+            400,
+            PhysRect::new(-1280, -200, 1280, 660)
+        ));
     }
 }

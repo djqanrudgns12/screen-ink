@@ -16,8 +16,8 @@ use crate::windows::PopoverAnchorWin;
 #[cfg(target_os = "macos")]
 use crate::windows::PopoverAnchor;
 use crate::{
-    adapters, chrome, overlay, pin_toolbar, pins, rec_frame, surfaces, telemetry, timer, update,
-    zoom_hud, Ink, APP_DIR, CAPTURE_TOAST, ISLAND, LEGACY_DIR, POPOVER, TRAY_ID,
+    adapters, chrome, overlay, pin_toolbar, pins, surfaces, telemetry, timer, update, zoom_hud,
+    Ink, APP_DIR, CAPTURE_TOAST, ISLAND, LEGACY_DIR, POPOVER, TRAY_ID,
 };
 use ink_app::ports::PresentationState;
 use ink_app::{
@@ -989,7 +989,6 @@ fn finish_setup<R: Runtime>(
     exclude_from_capture(app, CAPTURE_TOAST);
     exclude_from_capture(app, pin_toolbar::PIN_TOOLBAR);
     exclude_from_capture(app, POPOVER);
-    exclude_from_capture(app, rec_frame::REC_FRAME);
     listen_system_events(app);
     start_ticker(app);
     #[cfg(feature = "perf-trace")]
@@ -1173,7 +1172,7 @@ fn handle_system_event<R: Runtime>(h: &AppHandle<R>, ev: SystemEvent) {
         reconcile_settings_window_on_display_change(h);
         reconcile_wizard_window_on_display_change(h);
         #[cfg(target_os = "macos")]
-        rec_frame::ensure_windows(h);
+        crate::rec_frame::ensure_windows(h);
     }
     match ev {
         SystemEvent::ThemeChange | SystemEvent::Resume | SystemEvent::Unlock | SystemEvent::DisplayChange => {

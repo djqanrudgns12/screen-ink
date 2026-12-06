@@ -496,6 +496,26 @@ mod tests {
         );
         assert!(!saved_file.exists());
 
+        // 저장된 경로 자체가 디렉터리이면 그대로 연다.
+        assert_eq!(
+            resolve_saved_open_target(Some(&pictures), Some(&missing_usb)),
+            Some(SavedOpenTarget::OpenDir(pictures.clone()))
+        );
+
+        // 부모 폴더마저 없으면 fallback_dir로 내려간다.
+        std::fs::remove_dir(&pictures).unwrap();
+        assert_eq!(
+            resolve_saved_open_target(Some(&saved_file), Some(&missing_usb)),
+            Some(SavedOpenTarget::OpenDir(missing_usb.clone()))
+        );
+
+        // 빈 경로·None은 fallback_dir로 내려가고 둘 다 없으면 None.
+        assert_eq!(
+            resolve_saved_open_target(Some(std::path::Path::new("")), Some(&missing_usb)),
+            Some(SavedOpenTarget::OpenDir(missing_usb.clone()))
+        );
+        assert_eq!(resolve_saved_open_target(None, None), None);
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }
