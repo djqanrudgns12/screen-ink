@@ -15,5 +15,6 @@ serde_json.workspace = true
 png = "0.18"
 
 [dev-dependencies]
+ink-app = { workspace = true, features = ["test-util"] }
 ink-domain = { workspace = true, features = ["capture-metrics"] }
 ink-store.workspace = true

@@ -199,6 +199,14 @@ impl DeferredRecordEffects {
     }
 }
 
+fn merge_record_effects(dst: &mut DeferredRecordEffects, src: DeferredRecordEffects) {
+    dst.emit_state |= src.emit_state;
+    if src.record_frame.is_some() {
+        dst.record_frame = src.record_frame;
+    }
+    dst.islands.extend(src.islands);
+}
+
 /// 진행 중인 녹화 워커 작업이 끝날 때까지 잠금 밖에서 기다리는 핸들.
 #[derive(Clone)]
 pub struct RecordWaiter {
@@ -597,7 +605,9 @@ pub struct RecordState {
     last_stats: RecStats,
     recovering_leftovers: bool,
     force_spawn_fail: bool,
+    #[cfg(any(test, feature = "test-util"))]
     wait_reset_before_retry: bool,
+    pending_start_effects: Option<DeferredRecordEffects>,
     pub(crate) scroll_worker: Option<crate::capture_extra::ScrollWorker>,
     pub(crate) phase: RecPhase,
     pub(crate) target: Option<RecTarget>,
@@ -657,7 +667,9 @@ impl Default for RecordState {
             last_stats: RecStats::default(),
             recovering_leftovers: false,
             force_spawn_fail: false,
+            #[cfg(any(test, feature = "test-util"))]
             wait_reset_before_retry: false,
+            pending_start_effects: None,
             scroll_worker: None,
             phase: RecPhase::Idle,
             target: None,
@@ -841,6 +853,7 @@ impl RecordState {
         if guard.rec.try_ensure_worker().is_none() || !guard.rec.enqueue_adapter_reset_if_needed() {
             return Err(Box::new(job));
         }
+        #[cfg(any(test, feature = "test-util"))]
         if guard.rec.wait_reset_before_retry && guard.rec.pending_jobs > 0 {
             let waiter = RecordWaiter {
                 target_seq: guard.rec.submitted_jobs,
@@ -882,6 +895,7 @@ impl InkService {
     }
 
     /// 시험용: 워커 교체 재송신 직전 어댑터 초기화 완료까지 대기한다.
+    #[cfg(any(test, feature = "test-util"))]
     #[doc(hidden)]
     pub fn wait_record_reset_before_retry(&mut self, wait: bool) {
         self.rec.wait_reset_before_retry = wait;
@@ -1764,6 +1778,7 @@ impl InkService {
         self.rec.target = None;
         self.rec.tracked_rect = None;
         self.rec.monitor_bounds = None;
+        self.rec.pending_start_effects = None;
         self.rec.last_stats = RecStats::default();
         if matches!(self.mode, Mode::Recording { .. }) {
             self.mode = Mode::Idle;
@@ -1774,7 +1789,16 @@ impl InkService {
 
     /// 창 추적 녹화 중 대상 창의 화면 자리 변화(`Some(rect)` = 표시/이동, `None` = 최소화·다른 데스크톱/Space로 숨김).
     pub fn on_tracked_window_rect(&mut self, rect: Option<PhysRect>) {
-        self.apply_tracked_window_rect(rect, None);
+        if let Some(effects) = self.on_tracked_window_rect_deferred(rect) {
+            self.apply_record_effects(effects);
+        }
+    }
+
+    /// 창 추적 녹화 중 대상 창의 화면 자리 변화를 잠금 밖 발행을 위한 효과 묶음으로 반환한다.
+    pub fn on_tracked_window_rect_deferred(&mut self, rect: Option<PhysRect>) -> Option<DeferredRecordEffects> {
+        let mut effects = DeferredRecordEffects::default();
+        self.apply_tracked_window_rect(rect, Some(&mut effects));
+        (!effects.is_empty()).then_some(effects)
     }
 
     fn apply_tracked_window_rect(&mut self, rect: Option<PhysRect>, effects: Option<&mut DeferredRecordEffects>) {
@@ -1785,6 +1809,10 @@ impl InkService {
             return;
         }
         self.rec.tracked_rect = Some(rect);
+        if let Some(pending) = self.rec.pending_start_effects.as_mut() {
+            pending.record_frame = Some(rect);
+            return;
+        }
         if let Some(eff) = effects {
             eff.record_frame = Some(rect);
         } else {
@@ -1996,45 +2024,82 @@ impl InkService {
     /// 비동기 녹화 워커에서 완료된 결과 1건을 꺼내 상태만 반영하고, 알림 묶음을 돌려준다.
     /// 채널에 남은 완료 건이 있으면 다음 틱이 이어서 거두도록 티커를 깨운다.
     pub fn poll_record_worker_effects(&mut self) -> Option<DeferredRecordEffects> {
-        let done = match self.rec.worker.as_ref()?.done_rx.try_recv() {
-            Ok(done) => done,
-            Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                log::warn!("record worker channel disconnected; resetting recording session");
-                let mut effects = DeferredRecordEffects::default();
-                self.recover_disconnected_worker_with(&mut effects, None);
-                return Some(effects);
-            }
-        };
-        self.rec.pending_jobs = self.rec.pending_jobs.saturating_sub(1);
-        self.rec.consumed_jobs = self.rec.consumed_jobs.saturating_add(1);
-        let _ = self.rec.in_flight_jobs.pop_front();
-        if self.has_ready_async_work() {
-            self.wake_ticker();
-        }
         let mut effects = DeferredRecordEffects::default();
-        let phase_before = self.rec.phase;
-        self.apply_rec_done_with(&mut effects, done);
-        if phase_before == RecPhase::Starting && self.rec.phase == RecPhase::Recording {
-            self.check_immediate_recording_failure_with(&mut effects);
+        let mut progressed = self.resolve_pending_start_effects_with(&mut effects);
+        if let Some(worker) = self.rec.worker.as_ref() {
+            match worker.done_rx.try_recv() {
+                Ok(done) => {
+                    progressed = true;
+                    self.rec.pending_jobs = self.rec.pending_jobs.saturating_sub(1);
+                    self.rec.consumed_jobs = self.rec.consumed_jobs.saturating_add(1);
+                    let _ = self.rec.in_flight_jobs.pop_front();
+                    if self.has_ready_async_work() {
+                        self.wake_ticker();
+                    }
+                    let mut done_effects = DeferredRecordEffects::default();
+                    let phase_before = self.rec.phase;
+                    self.apply_rec_done_with(&mut done_effects, done);
+                    if phase_before == RecPhase::Starting && self.rec.phase == RecPhase::Recording {
+                        self.check_immediate_recording_failure_with(&mut done_effects);
+                    }
+                    if self.resolve_pending_start_effects_with(&mut effects) {
+                        progressed = true;
+                    }
+                    merge_record_effects(&mut effects, done_effects);
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    log::warn!("record worker channel disconnected; resetting recording session");
+                    self.rec.pending_start_effects = None;
+                    self.recover_disconnected_worker_with(&mut effects, None);
+                    return Some(effects);
+                }
+            }
         }
-        Some(effects)
+        progressed.then_some(effects)
     }
 
     fn check_immediate_recording_failure_with(&mut self, effects: &mut DeferredRecordEffects) {
-        let (failure, stats_now) = match self.rec.try_lock_recorder() {
-            Some(mut rec) => (rec.take_failure(), Some(rec.stats())),
-            None => (None, None),
+        let Some(mut rec) = self.rec.try_lock_recorder() else {
+            // 녹화기 잠금을 얻지 못하면 즉시 실패 여부를 확정할 수 없으므로 시작 효과 발행을 보류한다.
+            self.rec.pending_start_effects = Some(std::mem::take(effects));
+            return;
         };
-        if let Some(st) = stats_now {
-            self.rec.last_stats = st;
-        }
+        let failure = rec.take_failure();
+        let stats_now = rec.stats();
+        drop(rec);
+        self.rec.last_stats = stats_now;
         if let Some(f) = failure {
             log::warn!("recording stopped immediately after start: {f}");
             effects.islands.clear();
             effects.record_frame = None;
             self.handle_recording_failure_with(effects, &f);
         }
+    }
+
+    fn resolve_pending_start_effects_with(&mut self, effects: &mut DeferredRecordEffects) -> bool {
+        if self.rec.pending_start_effects.is_none() {
+            return false;
+        }
+        if self.rec.phase != RecPhase::Recording {
+            self.rec.pending_start_effects = None;
+            return false;
+        }
+        let Some(mut rec) = self.rec.try_lock_recorder() else {
+            return false;
+        };
+        let failure = rec.take_failure();
+        let stats_now = rec.stats();
+        drop(rec);
+        self.rec.last_stats = stats_now;
+        let pending = self.rec.pending_start_effects.take().unwrap_or_default();
+        if let Some(f) = failure {
+            log::warn!("recording stopped while start effects were held: {f}");
+            self.handle_recording_failure_with(effects, &f);
+        } else {
+            merge_record_effects(effects, pending);
+        }
+        true
     }
 
     fn handle_recording_failure_with(&mut self, effects: &mut DeferredRecordEffects, failure: &str) {
@@ -2268,7 +2333,11 @@ impl InkService {
             self.rec.last_status_ms = now;
             // 다른 모드(F1·판서)가 섬을 쓰는 중이거나 안내가 보이는 중이면 덮지 않는다
             // 녹화 위에서 스크롤 캡처 중이면 그 섬([완료]·[취소])을 덮지 않는다
-            if now >= self.rec.quiet_until && matches!(self.mode, Mode::Recording { .. }) && self.cap.scroll.is_none() {
+            if now >= self.rec.quiet_until
+                && matches!(self.mode, Mode::Recording { .. })
+                && self.cap.scroll.is_none()
+                && self.rec.pending_start_effects.is_none()
+            {
                 effects.islands.push(self.record_island(now.saturating_sub(self.rec.started_ms)));
             }
         }

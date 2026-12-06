@@ -497,6 +497,20 @@ impl TrackedWindowRectQueue {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn dispatch_tracked_window_rect<F>(ink: &Ink, queue: &TrackedWindowRectQueue, emit: F)
+where
+    F: FnOnce(ink_app::record::DeferredRecordEffects),
+{
+    let effects = {
+        let mut s = ink.lock();
+        queue.take().and_then(|latest| s.on_tracked_window_rect_deferred(latest))
+    };
+    if let Some(effects) = effects {
+        emit(effects);
+    }
+}
+
 fn package_runtime() -> Box<dyn ink_app::PackageRuntime> {
     #[cfg(windows)]
     {
@@ -688,10 +702,9 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
                 let q = rect_queue.clone();
                 crate::overlay::defer(&h, move |app| {
                     if let Some(ink) = app.try_state::<Ink>() {
-                        let mut s = ink.lock();
-                        if let Some(latest) = q.take() {
-                            s.on_tracked_window_rect(latest);
-                        }
+                        dispatch_tracked_window_rect(&ink, &q, |effects| {
+                            crate::actions::emit_record_effects(app, effects, None);
+                        });
                     } else {
                         let _ = q.take();
                     }
@@ -1400,5 +1413,93 @@ mod ticker_tests {
         worker.request(true).unwrap();
         assert!(worker.drain(Duration::from_millis(1500)));
         assert!(applied.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn 창_추적_콜백은_서비스_잠금을_쥔_채_녹화_프레임_포트를_부르지_않는다() {
+        use ink_app::{CaptureView, DrawSession, IslandEvent, LiveZoomState, Notifier};
+        use ink_domain::geometry::PhysRect;
+        use ink_domain::recording::RecTarget;
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::Ordering as AtomicOrdering;
+
+        struct LockCheckingNotifier {
+            inner: ink_platform_fake::RecordingNotifier,
+            ink_ref: Arc<Mutex<Option<Arc<Ink>>>>,
+            locked_calls: Arc<AtomicUsize>,
+            unlocked_calls: Arc<AtomicUsize>,
+        }
+
+        impl Notifier for LockCheckingNotifier {
+            fn state(&self, state: &InkState) {
+                self.inner.state(state);
+            }
+            fn island(&self, event: &IslandEvent) {
+                self.inner.island(event);
+            }
+            fn capture(&self, view: &CaptureView) {
+                self.inner.capture(view);
+            }
+            fn draw(&self, session: &DrawSession) {
+                self.inner.draw(session);
+            }
+            fn zoom(&self, state: Option<&LiveZoomState>) {
+                self.inner.zoom(state);
+            }
+            fn record_frame(&self, rect: Option<PhysRect>) {
+                if let Some(ink) = self.ink_ref.lock().unwrap().as_ref() {
+                    if ink.0.try_lock().is_err() {
+                        self.locked_calls.fetch_add(1, AtomicOrdering::SeqCst);
+                    } else {
+                        self.unlocked_calls.fetch_add(1, AtomicOrdering::SeqCst);
+                    }
+                }
+                self.inner.record_frame(rect);
+            }
+        }
+
+        let world = ink_platform_fake::FakeWorld::new();
+        let ink_ref = Arc::new(Mutex::new(None));
+        let locked_calls = Arc::new(AtomicUsize::new(0));
+        let unlocked_calls = Arc::new(AtomicUsize::new(0));
+        let notifier = Arc::new(LockCheckingNotifier {
+            inner: world.notifier.clone(),
+            ink_ref: Arc::clone(&ink_ref),
+            locked_calls: Arc::clone(&locked_calls),
+            unlocked_calls: Arc::clone(&unlocked_calls),
+        });
+        struct ArcNotifier(Arc<LockCheckingNotifier>);
+        impl Notifier for ArcNotifier {
+            fn state(&self, state: &InkState) { self.0.state(state); }
+            fn island(&self, event: &IslandEvent) { self.0.island(event); }
+            fn capture(&self, view: &CaptureView) { self.0.capture(view); }
+            fn draw(&self, session: &DrawSession) { self.0.draw(session); }
+            fn zoom(&self, state: Option<&LiveZoomState>) { self.0.zoom(state); }
+            fn record_frame(&self, rect: Option<PhysRect>) { self.0.record_frame(rect); }
+        }
+
+        let mut ports = world.ports();
+        ports.notifier = Box::new(ArcNotifier(Arc::clone(&notifier)));
+        let mut svc = InkService::new(ports, Platform::Mac, "test");
+        svc.start();
+        world.install_recorder(&mut svc);
+        let layout = world.screen.0.lock().unwrap().layout.clone();
+        let r1 = PhysRect::new(100, 120, 640, 480);
+        svc.start_recording(RecTarget::Window { handle: 1, rect: r1 }, &layout);
+        let ink = Arc::new(Ink(Mutex::new(svc)));
+        *ink_ref.lock().unwrap() = Some(Arc::clone(&ink));
+
+        let queue = TrackedWindowRectQueue::default();
+        assert!(queue.push(Some(r1)));
+        let emit_notifier = Arc::clone(&notifier);
+        dispatch_tracked_window_rect(&ink, &queue, |effects| {
+            if let Some(rect) = effects.record_frame {
+                emit_notifier.record_frame(rect);
+            }
+        });
+
+        assert_eq!(locked_calls.load(AtomicOrdering::SeqCst), 0, "서비스 잠금을 쥔 채 record_frame을 부르면 안 된다");
+        assert_eq!(unlocked_calls.load(AtomicOrdering::SeqCst), 1, "잠금을 놓은 뒤 record_frame이 1회 발행되어야 한다");
+        assert_eq!(world.notifier.0.lock().unwrap().record_frames, vec![Some(r1)]);
     }
 }

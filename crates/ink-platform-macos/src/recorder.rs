@@ -37,7 +37,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// 시작(스트림이 첫 프레임을 내기 시작함)·정지·마무리를 기다리는 시간.
 const START_WAIT: Duration = Duration::from_secs(3);
@@ -297,6 +297,7 @@ struct Sink {
     sync: Mutex<SyncTimeline>,
     started: AtomicBool,
     frames: AtomicU64,
+    audio_samples: AtomicU64,
     bytes: AtomicU64,
     temp_path: PathBuf,
     last_bytes_poll: Mutex<Option<Instant>>,
@@ -314,6 +315,10 @@ struct Sink {
 }
 
 impl Sink {
+    fn recorded_media_samples(&self) -> u64 {
+        self.frames.load(Ordering::Acquire).saturating_add(self.audio_samples.load(Ordering::Acquire))
+    }
+
     fn poll_bytes(&self, force: bool) {
         let should_poll = {
             let mut last = self.last_bytes_poll.lock().unwrap_or_else(|e| e.into_inner());
@@ -375,7 +380,7 @@ impl Sink {
             if status != AVAssetWriterStatus::Writing {
                 if status == AVAssetWriterStatus::Failed {
                     let err_code = writer.error().map(|e| e.code()).unwrap_or(0);
-                    let written = self.frames.load(Ordering::Acquire);
+                    let written = self.recorded_media_samples();
                     self.fail(classify_writer_failure(written, &format!("writer status failed: {err_code}")));
                 }
                 return;
@@ -389,7 +394,7 @@ impl Sink {
                     self.poll_bytes(false);
                 } else if writer.status() == AVAssetWriterStatus::Failed {
                     let err_code = writer.error().map(|e| e.code()).unwrap_or(0);
-                    let written = self.frames.load(Ordering::Acquire);
+                    let written = self.recorded_media_samples();
                     self.fail(classify_writer_failure(written, &format!("append video failed: {err_code}")));
                 }
             }
@@ -429,7 +434,7 @@ impl Sink {
             if writer.status() != AVAssetWriterStatus::Writing {
                 if writer.status() == AVAssetWriterStatus::Failed {
                     let err_code = writer.error().map(|e| e.code()).unwrap_or(0);
-                    let written = self.frames.load(Ordering::Acquire);
+                    let written = self.recorded_media_samples();
                     self.fail(classify_writer_failure(written, &format!("writer audio status failed: {err_code}")));
                 }
                 return;
@@ -437,10 +442,11 @@ impl Sink {
             let input = &audio_input.0;
             if input.isReadyForMoreMediaData() {
                 if input.appendSampleBuffer(sample) {
+                    self.audio_samples.fetch_add(1, Ordering::Release);
                     self.poll_bytes(false);
                 } else if writer.status() == AVAssetWriterStatus::Failed {
                     let err_code = writer.error().map(|e| e.code()).unwrap_or(0);
-                    let written = self.frames.load(Ordering::Acquire);
+                    let written = self.recorded_media_samples();
                     self.fail(classify_writer_failure(written, &format!("append audio failed: {err_code}")));
                 }
             }
@@ -831,6 +837,20 @@ fn open_stream(spec: &StreamSpec<'_>, output: &RecOutput) -> Result<Retained<SCS
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HaltRecordingDecision {
+    CancelEmpty,
+    FinishRecorded,
+}
+
+fn decide_halt_recording(started: bool, video_frames: u64, audio_samples: u64) -> HaltRecordingDecision {
+    if started && (video_frames > 0 || audio_samples > 0) {
+        HaltRecordingDecision::FinishRecorded
+    } else {
+        HaltRecordingDecision::CancelEmpty
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WriterFinishDecision {
     FinishWriting,
     AlreadyCompleted,
@@ -898,6 +918,7 @@ impl MacRecorder {
         sink.stopped.store(true, Ordering::Release);
         let wl = sink.writer_lock.lock().unwrap_or_else(|e| e.into_inner());
         let frames = sink.frames.load(Ordering::SeqCst);
+        let audio_samples = sink.audio_samples.load(Ordering::SeqCst);
         let host_now = unsafe { CMClock::host_time_clock().time() };
         let synced_ms = pts_to_ns(host_now.value, host_now.timescale, (host_now.flags.0 & 1) != 0)
             .and_then(|ns| sink.sync.lock().unwrap_or_else(|e| e.into_inner()).active_elapsed_ms(ns));
@@ -911,9 +932,9 @@ impl MacRecorder {
             drop(wl);
             return Some((live.temp, Err("aborted".into())));
         }
-        if !sink.started.load(Ordering::SeqCst) || frames == 0 {
+        if decide_halt_recording(sink.started.load(Ordering::SeqCst), frames, audio_samples) == HaltRecordingDecision::CancelEmpty {
             if unsafe { writer.status() } == AVAssetWriterStatus::Writing {
-                // SAFETY: writer_lock 보유 중이며 stopped=true. 0프레임이라도 열린 파일 핸들을 닫는다.
+                // SAFETY: writer_lock 보유 중이며 stopped=true. 영상·오디오가 모두 비어 있을 때만 취소한다.
                 let _ = crate::guard::objc_guard("recorder.cancelWriting.noFrames", || unsafe { writer.cancelWriting() });
             }
             drop(wl);
@@ -1037,6 +1058,7 @@ impl Recorder for MacRecorder {
                 sync: Mutex::new(SyncTimeline::default()),
                 started: AtomicBool::new(false),
                 frames: AtomicU64::new(0),
+                audio_samples: AtomicU64::new(0),
                 bytes: AtomicU64::new(0),
                 temp_path: opts.temp_path.clone(),
                 last_bytes_poll: Mutex::new(None),
@@ -1268,16 +1290,35 @@ fn parse_warm_pid(name: &str) -> Option<u32> {
     rest.parse::<u32>().ok()
 }
 
-fn cleanup_stale_warm_files(dir: &Path, current_pid: u32) {
+const WARM_STALE_AGE: Duration = Duration::from_secs(10 * 60);
+
+fn should_cleanup_warm_file(
+    pid: u32,
+    current_pid: u32,
+    modified: SystemTime,
+    now: SystemTime,
+    min_age: Duration,
+) -> bool {
+    if pid == current_pid {
+        return false;
+    }
+    now.duration_since(modified).is_ok_and(|age| age >= min_age)
+}
+
+fn cleanup_stale_warm_files_at(dir: &Path, current_pid: u32, now: SystemTime, min_age: Duration) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.filter_map(|e| e.ok()) {
         let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
-        if let Some(pid) = parse_warm_pid(&name) {
-            if pid != current_pid {
-                let _ = std::fs::remove_file(entry.path());
-            }
+        let Some(pid) = parse_warm_pid(&name) else { continue };
+        let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else { continue };
+        if should_cleanup_warm_file(pid, current_pid, modified, now, min_age) {
+            let _ = std::fs::remove_file(entry.path());
         }
     }
+}
+
+fn cleanup_stale_warm_files(dir: &Path, current_pid: u32) {
+    cleanup_stale_warm_files_at(dir, current_pid, SystemTime::now(), WARM_STALE_AGE);
 }
 
 /// 임시 폴더의 `rec-*.mp4` 중 `excluded`에 포함된 경로를 빼고 반환한다.
@@ -1770,6 +1811,7 @@ mod tests {
             sync: Mutex::new(SyncTimeline::default()),
             started: AtomicBool::new(false),
             frames: AtomicU64::new(0),
+            audio_samples: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
             temp_path: active.clone(),
             last_bytes_poll: Mutex::new(None),
@@ -1802,20 +1844,40 @@ mod tests {
 
         let cur_pid = std::process::id();
         let other_pid = cur_pid.saturating_add(1);
+        let recent_other_pid = cur_pid.saturating_add(2);
         let warm_other = dir.join(format!("warm-{other_pid}.mp4"));
+        let warm_recent_other = dir.join(format!("warm-{recent_other_pid}.mp4"));
         let warm_self = dir.join(format!("warm-{cur_pid}.mp4"));
         let rec_leftover = dir.join("rec-101.mp4");
         std::fs::write(&warm_other, b"stale").unwrap();
+        let old_time = std::time::SystemTime::now() - Duration::from_secs(11 * 60);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&warm_other)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(old_time))
+            .unwrap();
+        std::fs::write(&warm_recent_other, b"recent-other").unwrap();
         std::fs::write(&warm_self, b"mine").unwrap();
         std::fs::write(&rec_leftover, b"rec-bytes").unwrap();
 
         let found = scan_leftovers_excluding(&dir, &[]);
         assert_eq!(found.len(), 1);
         assert_eq!(PathBuf::from(&found[0].path), rec_leftover);
-        assert!(!warm_other.exists(), "다른 프로세스의 warm-*.mp4는 정리되어야 한다");
+        assert!(!warm_other.exists(), "오래된 다른 프로세스의 warm-*.mp4는 정리되어야 한다");
+        assert!(warm_recent_other.exists(), "방금 생성된 warm-*.mp4는 PID가 달라도 바로 삭제하지 않는다");
         assert!(warm_self.exists(), "현재 프로세스의 warm-*.mp4는 유지되어야 한다");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 오디오_표본만_기록된_상태로_중지하면_취소하지_않고_정상_마무리로_판정한다() {
+        assert_eq!(decide_halt_recording(true, 0, 1), HaltRecordingDecision::FinishRecorded);
+        assert_eq!(decide_halt_recording(true, 1, 0), HaltRecordingDecision::FinishRecorded);
+        assert_eq!(decide_halt_recording(true, 0, 0), HaltRecordingDecision::CancelEmpty);
+        assert_eq!(decide_halt_recording(false, 0, 5), HaltRecordingDecision::CancelEmpty);
+        assert!(!classify_writer_failure(1, "err").starts_with(REC_ENCODER_FAILED));
     }
 
     #[test]

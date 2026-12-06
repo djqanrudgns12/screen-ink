@@ -1261,6 +1261,8 @@ pub struct RecBook {
     pub start_gate_entered: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     pub stop_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     pub reset_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
+    pub keep_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
+    pub keep_gate_entered: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     /// 비정상 상태 경합 카운터: `!active`에서 `stop()` 호출 / `active`에서 `start()` 호출
     pub empty_handle_stops: usize,
     pub duplicate_starts: usize,
@@ -1317,6 +1319,8 @@ impl Default for RecBook {
             start_gate_entered: None,
             stop_gate: None,
             reset_gate: None,
+            keep_gate: None,
+            keep_gate_entered: None,
             empty_handle_stops: 0,
             duplicate_starts: 0,
             resets: 0,
@@ -1572,10 +1576,16 @@ impl ink_app::Recorder for FakeRecorder {
     }
 
     fn keep_file(&mut self, temp: &std::path::Path, folder: &str, stem: &str) -> Result<ink_app::SavedFile, String> {
-        let delay = self.0.lock().unwrap().keep_delay;
-        if !delay.is_zero() {
-            std::thread::sleep(delay);
+        let (delay, gate, entered) = {
+            let b = self.0.lock().unwrap();
+            (b.keep_delay, b.keep_gate.clone(), b.keep_gate_entered.clone())
+        };
+        if let Some(sig) = entered {
+            let (lock, cv) = &*sig;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            cv.notify_all();
         }
+        wait_rec_gate(gate, delay);
         let mut b = self.0.lock().unwrap();
         let t = temp.to_string_lossy().into_owned();
         if b.fail_keep_paths.contains(&t) {

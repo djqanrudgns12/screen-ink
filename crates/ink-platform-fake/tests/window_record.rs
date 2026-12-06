@@ -2735,3 +2735,192 @@ fn 별도_폴링_경로도_시작_완료와_즉시_실패가_겹치면_오래된
         assert_eq!(w.recorder.0.lock().unwrap().kept.len(), 1);
     }
 }
+
+#[test]
+fn 창_추적_좌표_갱신_효과_분리시_잠금중_창_포트_호출_0회() {
+    use ink_app::{CaptureView, DrawSession, InkState, IslandEvent, LiveZoomState, Notifier};
+    use ink_domain::geometry::PhysRect;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    struct LockCheckingNotifier {
+        inner: ink_platform_fake::RecordingNotifier,
+        svc_ref: Arc<Mutex<Option<Arc<Mutex<InkService>>>>>,
+        locked_calls: Arc<AtomicUsize>,
+    }
+
+    impl Notifier for LockCheckingNotifier {
+        fn state(&self, state: &InkState) { self.inner.state(state); }
+        fn island(&self, event: &IslandEvent) { self.inner.island(event); }
+        fn capture(&self, view: &CaptureView) { self.inner.capture(view); }
+        fn draw(&self, session: &DrawSession) { self.inner.draw(session); }
+        fn zoom(&self, state: Option<&LiveZoomState>) { self.inner.zoom(state); }
+        fn record_frame(&self, rect: Option<PhysRect>) {
+            if let Some(svc) = self.svc_ref.lock().unwrap().as_ref() {
+                if svc.try_lock().is_err() {
+                    self.locked_calls.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            self.inner.record_frame(rect);
+        }
+    }
+
+    let w = FakeWorld::new();
+    let svc_ref: Arc<Mutex<Option<Arc<Mutex<InkService>>>>> = Arc::new(Mutex::new(None));
+    let locked_calls = Arc::new(AtomicUsize::new(0));
+    let mut ports = w.ports();
+    ports.notifier = Box::new(LockCheckingNotifier {
+        inner: w.notifier.clone(),
+        svc_ref: svc_ref.clone(),
+        locked_calls: locked_calls.clone(),
+    });
+    let mut s = InkService::new(ports, Platform::Mac, "test");
+    s.start();
+    w.install_recorder(&mut s);
+    let svc = Arc::new(Mutex::new(s));
+    *svc_ref.lock().unwrap() = Some(svc.clone());
+
+    {
+        let mut g = svc.lock().unwrap();
+        g.on_hotkey("record");
+        g.capture_input(CaptureInput::Move { x: 420, y: 320 });
+        click(&mut g, 420, 320);
+    }
+
+    let r1 = PhysRect::new(100, 120, 800, 600);
+    let effects = svc
+        .lock()
+        .unwrap()
+        .on_tracked_window_rect_deferred(Some(r1))
+        .expect("창 추적 좌표 효과 반환");
+    assert_eq!(locked_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(effects.record_frame, Some(Some(r1)));
+    let notifier = w.notifier.clone();
+    if let Some(rect) = effects.record_frame {
+        notifier.record_frame(rect);
+    }
+    assert_eq!(locked_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(w.notifier.0.lock().unwrap().record_frames, vec![Some(r1)]);
+}
+
+#[test]
+fn 시작_직후_후속_복구가_녹화기_잠금을_쥐고_있으면_실패_확인전까지_시작_효과를_보류한다() {
+    use ink_domain::geometry::PhysRect;
+    use ink_domain::recording::{Leftover, RecPhase, RecTarget};
+    use ink_platform_fake::{wait_rec_gate_entered, RecGateGuard};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Duration;
+
+    // (a) 실패 케이스: Started 직후 후속 복구가 recorder 잠금을 쥔 사이 인코더가 실패한 경우
+    {
+        let w = FakeWorld::new();
+        {
+            let mut b = w.recorder.0.lock().unwrap();
+            b.leftovers = vec![Leftover {
+                path: "T:/tmp/shookshok/rec-leftover-1.mp4".into(),
+                bytes: 2048,
+                playable: true,
+            }];
+        }
+        let mut s = service(&w);
+        s.set_record_async(true);
+        s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+        let layout = w.screen.0.lock().unwrap().layout.clone();
+        w.recorder.0.lock().unwrap().window_rect = Some(Some(PhysRect::new(120, 140, 640, 480)));
+        s.start_recording(
+            RecTarget::Window { handle: 1, rect: PhysRect::new(100, 100, 640, 480) },
+            &layout,
+        );
+        assert!(s.record_waiter().unwrap().wait_timeout(Duration::from_secs(3)));
+
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let _guard = RecGateGuard(gate.clone());
+        {
+            let mut b = w.recorder.0.lock().unwrap();
+            b.keep_gate = Some(gate.clone());
+            b.keep_gate_entered = Some(entered.clone());
+            b.failure = Some(ink_app::REC_ENCODER_FAILED.into());
+        }
+        s.recover_leftovers(true);
+        assert!(wait_rec_gate_entered(&entered, Duration::from_secs(3)));
+
+        if let Some(effects) = s.poll_record_worker_effects() {
+            s.apply_record_effects(effects);
+        }
+        assert!(
+            w.notifier.0.lock().unwrap().islands.iter().all(|ev| ev.kind != IslandKind::Mode),
+            "녹화기 잠금 경합 중에는 실패 확인 전까지 녹화 중(Mode) 안내를 발행하면 안 된다"
+        );
+        assert!(
+            w.notifier.0.lock().unwrap().record_frames.iter().all(|r| r.is_none()),
+            "녹화기 잠금 경합 중에는 실패 확인 전까지 창 추적 프레임을 발행하면 안 된다"
+        );
+
+        _guard.release();
+        wait_record_async_idle(&mut s);
+        assert_eq!(s.state().recording.phase, RecPhase::Idle);
+        assert!(
+            w.notifier.0.lock().unwrap().islands.iter().all(|ev| ev.kind != IslandKind::Mode),
+            "실패 확정 후에도 오래된 녹화 중(Mode) 안내는 끝까지 발행되면 안 된다"
+        );
+        assert!(
+            w.notifier.0.lock().unwrap().record_frames.iter().all(|r| r.is_none()),
+            "실패 확정 후에도 오래된 창 추적 프레임은 끝까지 발행되면 안 된다"
+        );
+        assert_eq!(w.recorder.0.lock().unwrap().aborted, 1);
+    }
+
+    // (b) 정상 케이스: 실패가 없으면 잠금 해제 뒤 보류된 시작 안내와 창 추적 프레임이 정상 발행된다
+    {
+        let w = FakeWorld::new();
+        {
+            let mut b = w.recorder.0.lock().unwrap();
+            b.leftovers = vec![Leftover {
+                path: "T:/tmp/shookshok/rec-leftover-2.mp4".into(),
+                bytes: 2048,
+                playable: true,
+            }];
+        }
+        let mut s = service(&w);
+        s.set_record_async(true);
+        s.update_setting("record.firstHintDone", &serde_json::json!(true));
+
+        let layout = w.screen.0.lock().unwrap().layout.clone();
+        let initial_rect = PhysRect::new(100, 100, 640, 480);
+        w.recorder.0.lock().unwrap().window_rect = Some(Some(initial_rect));
+        s.start_recording(RecTarget::Window { handle: 1, rect: initial_rect }, &layout);
+        assert!(s.record_waiter().unwrap().wait_timeout(Duration::from_secs(3)));
+
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let _guard = RecGateGuard(gate.clone());
+        {
+            let mut b = w.recorder.0.lock().unwrap();
+            b.keep_gate = Some(gate.clone());
+            b.keep_gate_entered = Some(entered.clone());
+        }
+        s.recover_leftovers(true);
+        assert!(wait_rec_gate_entered(&entered, Duration::from_secs(3)));
+
+        if let Some(effects) = s.poll_record_worker_effects() {
+            s.apply_record_effects(effects);
+        }
+        assert!(w.notifier.0.lock().unwrap().islands.iter().all(|ev| ev.kind != IslandKind::Mode));
+        assert!(w.notifier.0.lock().unwrap().record_frames.is_empty());
+
+        _guard.release();
+        wait_record_async_idle(&mut s);
+        assert_eq!(s.state().recording.phase, RecPhase::Recording);
+        assert!(
+            w.notifier.0.lock().unwrap().islands.iter().any(|ev| ev.kind == IslandKind::Mode),
+            "잠금 해제 후 보류된 녹화 중(Mode) 안내가 발행되어야 한다"
+        );
+        assert_eq!(
+            w.notifier.0.lock().unwrap().record_frames,
+            vec![Some(initial_rect)],
+            "잠금 해제 후 보류된 창 추적 프레임이 발행되어야 한다"
+        );
+    }
+}

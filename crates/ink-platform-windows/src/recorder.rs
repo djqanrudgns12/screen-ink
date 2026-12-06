@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use windows::core::{IInspectable, Interface, GUID, HSTRING};
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
@@ -151,14 +151,58 @@ impl TrackedWindow {
     }
 }
 
+struct DrainingEntry {
+    handle: std::thread::JoinHandle<Result<RecStats, String>>,
+    temp: PathBuf,
+    shared: Arc<Shared>,
+}
+
 /// `Recorder` 구현(Windows). `temp_dir` = `%TEMP%\shookshok`, `default_folder` = 저장 폴더가 비었을 때(사진\shookshok).
 pub struct WinRecorder {
     temp_dir: PathBuf,
     default_folder: PathBuf,
     live: Option<Live>,
     shared: Arc<Shared>,
-    /// 시작 타임아웃(`start` 실패)으로 분리된 백그라운드 녹화 스레드·임시 파일 회수 풀(`CAP-15`).
-    draining: Vec<(std::thread::JoinHandle<Result<RecStats, String>>, PathBuf)>,
+    /// 시작 타임아웃(`start` 실패)으로 분리된 백그라운드 녹화 스레드·임시 파일·공유 상태 회수 풀(`CAP-15`).
+    draining: Vec<DrainingEntry>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DrainedTempAction {
+    KeepForRecovery,
+    Delete,
+}
+
+fn decide_drained_temp_action(
+    joined_frames: Option<u64>,
+    shared_frames: u64,
+    file_bytes: u64,
+    playable: bool,
+) -> DrainedTempAction {
+    if file_bytes == 0 {
+        return DrainedTempAction::Delete;
+    }
+    let recorded_frames = joined_frames.unwrap_or(0).max(shared_frames);
+    if recorded_frames > 0 || playable {
+        DrainedTempAction::KeepForRecovery
+    } else {
+        DrainedTempAction::Delete
+    }
+}
+
+fn reap_drained_temp(
+    join_result: std::thread::Result<Result<RecStats, String>>,
+    shared_frames: u64,
+    temp: &Path,
+) -> DrainedTempAction {
+    let joined_frames = join_result.ok().and_then(|r| r.ok()).map(|s| s.frames);
+    let file_bytes = std::fs::metadata(temp).map(|m| m.len()).unwrap_or(0);
+    let playable = file_bytes > 0 && recording::mp4_playable(&mp4_kinds(temp));
+    let action = decide_drained_temp_action(joined_frames, shared_frames, file_bytes, playable);
+    if action == DrainedTempAction::Delete {
+        let _ = std::fs::remove_file(temp);
+    }
+    action
 }
 
 impl WinRecorder {
@@ -172,17 +216,20 @@ impl WinRecorder {
         }
         if wait_briefly {
             let deadline = Instant::now() + Duration::from_millis(250);
-            while self.draining.iter().any(|(t, _)| !t.is_finished()) && Instant::now() < deadline {
+            while self.draining.iter().any(|entry| !entry.handle.is_finished()) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
         let pool = std::mem::take(&mut self.draining);
-        for (handle, temp) in pool {
-            if handle.is_finished() || !wait_briefly {
-                let _ = handle.join();
-                let _ = std::fs::remove_file(&temp);
+        for entry in pool {
+            if entry.handle.is_finished() || !wait_briefly {
+                let _ = reap_drained_temp(
+                    entry.handle.join(),
+                    entry.shared.frames.load(Ordering::Acquire),
+                    &entry.temp,
+                );
             } else {
-                self.draining.push((handle, temp));
+                self.draining.push(entry);
             }
         }
     }
@@ -306,7 +353,7 @@ impl Recorder for WinRecorder {
             }
             Err(_) => {
                 stop.store(true, Ordering::SeqCst);
-                self.draining.push((thread, temp));
+                self.draining.push(DrainingEntry { handle: thread, temp, shared });
                 self.drain_timed_out(true);
                 Err("capture did not start in time".into())
             }
@@ -351,7 +398,7 @@ impl Recorder for WinRecorder {
     }
 
     fn leftovers(&self) -> Vec<Leftover> {
-        let mut excluded: Vec<PathBuf> = self.draining.iter().map(|(_, p)| p.clone()).collect();
+        let mut excluded: Vec<PathBuf> = self.draining.iter().map(|entry| entry.temp.clone()).collect();
         if let Some(l) = &self.live {
             excluded.push(l.temp.clone());
         }
@@ -1249,16 +1296,35 @@ fn parse_warm_pid(name: &str) -> Option<u32> {
     rest.parse::<u32>().ok()
 }
 
-fn cleanup_stale_warm_files(dir: &Path, current_pid: u32) {
+const WARM_STALE_AGE: Duration = Duration::from_secs(10 * 60);
+
+fn should_cleanup_warm_file(
+    pid: u32,
+    current_pid: u32,
+    modified: SystemTime,
+    now: SystemTime,
+    min_age: Duration,
+) -> bool {
+    if pid == current_pid {
+        return false;
+    }
+    now.duration_since(modified).is_ok_and(|age| age >= min_age)
+}
+
+fn cleanup_stale_warm_files_at(dir: &Path, current_pid: u32, now: SystemTime, min_age: Duration) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.filter_map(|e| e.ok()) {
         let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
-        if let Some(pid) = parse_warm_pid(&name) {
-            if pid != current_pid {
-                let _ = std::fs::remove_file(entry.path());
-            }
+        let Some(pid) = parse_warm_pid(&name) else { continue };
+        let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else { continue };
+        if should_cleanup_warm_file(pid, current_pid, modified, now, min_age) {
+            let _ = std::fs::remove_file(entry.path());
         }
     }
+}
+
+fn cleanup_stale_warm_files(dir: &Path, current_pid: u32) {
+    cleanup_stale_warm_files_at(dir, current_pid, SystemTime::now(), WARM_STALE_AGE);
 }
 
 /// 임시 폴더의 `rec-*.mp4` 중 `excluded`에 포함된 경로를 빼고 반환한다.
@@ -1972,22 +2038,87 @@ mod tests {
     }
 
     #[test]
+    fn 타임아웃_회수시_기록된_프레임이나_재생가능한_파일은_복구대상으로_보존하고_빈_0프레임만_지운다() {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+
+        let rec_joined = dir.join("rec-1.mp4");
+        std::fs::write(&rec_joined, b"encoded-frame-bytes").unwrap();
+        let action_joined = reap_drained_temp(
+            Ok(Ok(RecStats { elapsed_ms: 100, bytes: 19, frames: 1, width: 640, height: 480 })),
+            0,
+            &rec_joined,
+        );
+        assert_eq!(action_joined, DrainedTempAction::KeepForRecovery);
+        assert!(rec_joined.exists(), "join 결과가 1프레임 이상이면 임시 파일을 보존해야 한다");
+
+        let rec_shared = dir.join("rec-2.mp4");
+        std::fs::write(&rec_shared, b"partial-frame-bytes").unwrap();
+        let action_shared = reap_drained_temp(Ok(Err("stopped".into())), 2, &rec_shared);
+        assert_eq!(action_shared, DrainedTempAction::KeepForRecovery);
+        assert!(rec_shared.exists(), "shared.frames > 0이면 join이 Err여도 임시 파일을 보존해야 한다");
+
+        let rec_playable = dir.join("rec-3.mp4");
+        let mut good_mp4 = Vec::new();
+        good_mp4.extend_from_slice(&[0, 0, 0, 16, b'f', b't', b'y', b'p', 0, 0, 0, 0, 0, 0, 0, 0]);
+        good_mp4.extend_from_slice(&[0, 0, 0, 8, b'm', b'o', b'o', b'v']);
+        std::fs::write(&rec_playable, &good_mp4).unwrap();
+        let action_playable = reap_drained_temp(Ok(Err("late".into())), 0, &rec_playable);
+        assert_eq!(action_playable, DrainedTempAction::KeepForRecovery);
+        assert!(rec_playable.exists(), "재생 가능한 MP4 상자가 있으면 임시 파일을 보존해야 한다");
+
+        let leftovers = scan_leftovers_excluding(dir, &[]);
+        assert_eq!(leftovers.len(), 3, "보존된 3개 임시 파일이 모두 복구 대상에 올라야 한다");
+
+        let rec_zero = dir.join("rec-4.mp4");
+        std::fs::write(&rec_zero, b"not-mp4-header").unwrap();
+        let action_zero = reap_drained_temp(
+            Ok(Ok(RecStats { elapsed_ms: 0, bytes: 14, frames: 0, width: 640, height: 480 })),
+            0,
+            &rec_zero,
+        );
+        assert_eq!(action_zero, DrainedTempAction::Delete);
+        assert!(!rec_zero.exists(), "0프레임 비재생 임시 파일은 정리되어야 한다");
+
+        let rec_empty = dir.join("rec-5.mp4");
+        std::fs::write(&rec_empty, b"").unwrap();
+        let action_empty = reap_drained_temp(
+            Ok(Ok(RecStats { elapsed_ms: 0, bytes: 0, frames: 1, width: 640, height: 480 })),
+            1,
+            &rec_empty,
+        );
+        assert_eq!(action_empty, DrainedTempAction::Delete);
+        assert!(!rec_empty.exists(), "0바이트 빈 임시 파일은 정리되어야 한다");
+    }
+
+    #[test]
     fn 남은_녹화_스캔이_다른_프로세스의_warm_임시파일을_정리한다() {
         let fixture = tempfile::tempdir().unwrap();
         let dir = fixture.path();
         let cur_pid = std::process::id();
         let other_pid = cur_pid.saturating_add(1);
+        let recent_other_pid = cur_pid.saturating_add(2);
         let warm_other = dir.join(format!("warm-{other_pid}.mp4"));
+        let warm_recent_other = dir.join(format!("warm-{recent_other_pid}.mp4"));
         let warm_self = dir.join(format!("warm-{cur_pid}.mp4"));
         let rec_leftover = dir.join("rec-101.mp4");
         std::fs::write(&warm_other, b"stale").unwrap();
+        let old_time = SystemTime::now() - Duration::from_secs(11 * 60);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&warm_other)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(old_time))
+            .unwrap();
+        std::fs::write(&warm_recent_other, b"recent-other").unwrap();
         std::fs::write(&warm_self, b"mine").unwrap();
         std::fs::write(&rec_leftover, b"rec-bytes").unwrap();
 
         let found = scan_leftovers_excluding(dir, &[]);
         assert_eq!(found.len(), 1);
         assert_eq!(PathBuf::from(&found[0].path), rec_leftover);
-        assert!(!warm_other.exists(), "다른 프로세스의 warm-*.mp4는 정리되어야 한다");
+        assert!(!warm_other.exists(), "오래된 다른 프로세스의 warm-*.mp4는 정리되어야 한다");
+        assert!(warm_recent_other.exists(), "방금 생성된 warm-*.mp4는 PID가 달라도 바로 삭제하지 않는다");
         assert!(warm_self.exists(), "현재 프로세스의 warm-*.mp4는 유지되어야 한다");
     }
 
