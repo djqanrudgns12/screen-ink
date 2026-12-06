@@ -1355,7 +1355,12 @@ fn 녹화_시작_종료_중_연타와_조작이_잠금을_막지_않는다() {
         std::thread::sleep(Duration::from_millis(10));
     }
 
-    // F3 토글 연타로 취소된 경우 다시 1회 정상 녹화 시작 → 종료까지 확인해 MP4 1건 저장 검증
+    // F3 토글 연타로 start() 전 취소된 경우(0건) 또는 start() 후 저장 마무리된 경우(1건) 모두 다시 1회 정상 녹화 → 종료까지 확인한다
+    let kept_from_mash = w.recorder.0.lock().unwrap().kept.len();
+    assert!(
+        kept_from_mash <= 1,
+        "Starting 중 F3 연타는 start() 전 취소(0건) 또는 start() 후 정상 저장(1건)만 허용한다"
+    );
     let cur_phase = measure_lock(&svc, &mut max_hold, "rec_mash_check_phase", |s| s.state().recording.phase);
     if cur_phase == RecPhase::Idle {
         measure_lock(&svc, &mut max_hold, "rec_mash_restart", |s| {
@@ -1400,10 +1405,16 @@ fn 녹화_시작_종료_중_연타와_조작이_잠금을_막지_않는다() {
         RecPhase::Idle
     );
 
+    let expected_kept = if cur_phase == RecPhase::Idle { kept_from_mash + 1 } else { 1 };
     let b = w.recorder.0.lock().unwrap();
     assert_eq!(b.duplicate_starts, 0, "중복 start는 0이어야 합니다");
     assert_eq!(b.empty_handle_stops, 0, "빈 핸들 stop은 0이어야 합니다");
-    assert_eq!(b.kept.len(), 1, "최종 MP4는 정확히 1건 저장되어야 합니다");
+    assert_eq!(b.aborted, 0, "F3 중지는 start() 성공 후 임시 파일을 삭제하면 안 됩니다");
+    assert_eq!(
+        b.kept.len(),
+        expected_kept,
+        "연타 결과({kept_from_mash}건) + 정상 마무리 1건이 정확히 저장되어야 합니다"
+    );
     eprintln!("rec_mash max_hold={max_hold:?} max_setting_hold={max_setting_hold:?}");
     assert!(max_hold <= lock_budget());
 }

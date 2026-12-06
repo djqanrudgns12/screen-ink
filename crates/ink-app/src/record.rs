@@ -1635,12 +1635,12 @@ impl InkService {
         &mut self,
         effects: &mut DeferredRecordEffects,
         job: RecJob,
-    ) -> Result<(), RecJob> {
+    ) -> Result<(), Box<RecJob>> {
         if !matches!(&job, RecJob::RecoverLeftovers { .. }) {
             self.rec.recovering_leftovers = false;
         }
         self.recover_disconnected_worker_with(effects, Some(&job));
-        self.rec.retry_on_fresh_worker(job).map_err(|returned| *returned)
+        self.rec.retry_on_fresh_worker(job)
     }
 
     fn enqueue_record_job_with(&mut self, effects: &mut DeferredRecordEffects, job: RecJob) {
@@ -1650,12 +1650,12 @@ impl InkService {
         } else if !self.rec.enqueue_adapter_reset_if_needed() {
             log::warn!("record worker channel closed before adapter reset; recovering and respawning worker");
             if let Err(returned) = self.retry_enqueue_after_disconnect_with(effects, job) {
-                failed_job = Some(returned);
+                failed_job = Some(*returned);
             }
         } else if let Err(returned) = self.rec.send_job_to_worker(job) {
             log::warn!("record worker channel closed on send; recovering and respawning worker");
             if let Err(returned2) = self.retry_enqueue_after_disconnect_with(effects, *returned) {
-                failed_job = Some(returned2);
+                failed_job = Some(*returned2);
             }
         }
         let Some(job) = failed_job else {
