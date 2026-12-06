@@ -154,6 +154,55 @@ fn 녹화_시작은_일꾼이_읽어_둔_마이크_값을_쓴다() {
 }
 
 #[test]
+fn 첫_녹화에서_권한_탐지가_시간을_넘겨도_동기로_묻지_않는다() {
+    let w = FakeWorld::new();
+    let (mut s, requests) = service(&w, Platform::Win);
+    assert!(s.update_setting("record.mic", &serde_json::json!(true)).ok);
+    reset_reads(&w);
+    requests.take();
+    s.on_hotkey("record");
+    assert_eq!(requests.take(), vec![EnvRefresh::Permissions]);
+    s.apply_environment(snapshot(None, &[]));
+    s.capture_input(CaptureInput::Down { x: 400, y: 300, button: 0 });
+    s.capture_input(CaptureInput::Up { x: 400, y: 300, button: 0 });
+
+    assert!(w.recorder.0.lock().unwrap().started.is_empty());
+    assert_eq!(w.last_island().unwrap().text, "마이크 권한을 확인하고 있어요");
+    s.tick_at(s.clock_ms() + 3_000);
+
+    assert!(s.recording_active());
+    assert_eq!(w.recorder.0.lock().unwrap().mic_reads, 0);
+    assert_eq!(w.recorder.0.lock().unwrap().started.last().unwrap().mic_device, None);
+    let notice = w.last_island().unwrap();
+    assert_eq!(notice.text, "마이크 권한을 확인하고 있어요");
+    assert_eq!(notice.detail.as_deref(), Some("영상만 녹화해요"));
+    s.stop_recording();
+}
+
+#[test]
+fn 첫_녹화_권한_대기는_취소할_수_있고_제때_허용되면_마이크를_켠다() {
+    let w = FakeWorld::new();
+    let (mut s, _) = service(&w, Platform::Win);
+    assert!(s.update_setting("record.mic", &serde_json::json!(true)).ok);
+    for cancel in [true, false] {
+        s.on_hotkey("record");
+        s.capture_input(CaptureInput::Down { x: 400, y: 300, button: 0 });
+        s.capture_input(CaptureInput::Up { x: 400, y: 300, button: 0 });
+        assert!(w.recorder.0.lock().unwrap().started.is_empty());
+        if cancel {
+            s.on_hotkey("record");
+            s.tick_at(s.clock_ms() + 3_000);
+            assert!(!s.recording_active());
+        }
+    }
+    s.apply_environment(snapshot(Some(MicAccess::Granted), &[]));
+    s.tick();
+    assert!(s.state().recording.mic_on);
+    assert_eq!(w.recorder.0.lock().unwrap().mic_reads, 0);
+    s.stop_recording();
+}
+
+#[test]
 fn 마이크를_끈_녹화는_탐지를_부탁하지_않는다() {
     let w = FakeWorld::new();
     let (mut s, requests) = service(&w, Platform::Win);
