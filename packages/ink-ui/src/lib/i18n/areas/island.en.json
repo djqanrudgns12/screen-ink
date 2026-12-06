@@ -140,6 +140,8 @@
   "island.record.lowDisk.one": "About 1 min of space left",
   "island.record.lowDisk.other": "About {n} mins of space left",
   "island.record.maybeUnplayable": "May not be playable",
+  "island.record.mediaFeaturePack": "To record, install Media Feature Pack in Settings › Optional features",
+  "island.record.micChecking": "Checking microphone access",
   "island.record.micDenied": "Microphone access needed",
   "island.record.micDenied~win": "Allow microphone access in Windows Settings",
   "island.record.micPending": "Mic recording coming soon",

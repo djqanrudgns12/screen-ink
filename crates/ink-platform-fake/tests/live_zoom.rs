@@ -182,18 +182,29 @@ fn 마우스_위치대로_후광은_확대와_이동_뒤에도_물리_핫스팟�
 fn check_pointer_halo(platform: Platform) {
     use ink_domain::geometry::{Monitor, MonitorLayout};
 
-    for (left, width, height, dpi, x, y) in [(0, 3840, 2160, 2.0, 1550, 850), (3840, 1920, 1080, 1.0, 4550, 490)] {
+    for (left, top, width, height, dpi, x, y) in [
+        (0, 0, 3840, 2160, 2.0, 1550, 850),
+        (3840, 0, 1920, 1080, 1.0, 4550, 490),
+        (-2560, -300, 2560, 1440, 1.25, -1010, 550),
+        (-2560, -300, 2560, 1440, 1.5, -1010, 550),
+        (-2560, -300, 2560, 1440, 1.75, -1010, 550),
+    ] {
         let w = FakeWorld::new();
-        let bounds = PhysRect::new(left, 0, width, height);
-        w.screen.0.lock().unwrap().layout = MonitorLayout::new(vec![Monitor { id: 0, bounds, work: bounds, scale: dpi, primary: true }]);
+        let bounds = PhysRect::new(left, top, width, height);
+        let mut monitors = vec![Monitor { id: 0, bounds, work: bounds, scale: dpi, primary: left == 0 }];
+        if left != 0 {
+            monitors.push(Monitor { id: 1, bounds: FHD, work: FHD, scale: if dpi == 1.0 { 2.0 } else { 1.0 }, primary: true });
+        }
+        w.screen.0.lock().unwrap().layout = MonitorLayout::new(monitors);
         cursor(&w, x, y);
         let mut s = service_on(&w, platform);
         s.on_hotkey("zoom");
         let check = |x, y| {
             let hud = w.last_zoom().flatten().unwrap();
             let c = hud.cursor_css.unwrap();
-            let dx = left as f64 + c.x * dpi - x as f64;
-            let dy = c.y * dpi - y as f64;
+            assert_eq!(hud.monitor_scale, dpi);
+            let dx = left as f64 + c.x * hud.monitor_scale - x as f64;
+            let dy = top as f64 + c.y * hud.monitor_scale - y as f64;
             assert!(dx.abs() <= 1.0 && dy.abs() <= 1.0, "{platform:?} {dpi}, {}배 ({x}, {y}) 오차 ({dx}, {dy})", hud.scale);
         };
         check(x, y);

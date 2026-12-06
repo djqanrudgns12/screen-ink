@@ -25,7 +25,6 @@
   import {
     DEFAULT_FRAME_MS,
     PRESENT_LEAD_FRAMES,
-    clampPredicted,
     createCursorMotion,
     cursorMotionActive,
     nextFrameMs,
@@ -33,7 +32,7 @@
     pushCursorSample,
     resetCursorMotion,
     sameViewport,
-    snapToDevicePixel,
+    projectHudCursor,
   } from '../models/zoomHudMotion.js';
 
   /** @type {{ client: import('@screen-ink/client').InkClient, class?: string }} */
@@ -143,9 +142,8 @@
     if (!el) return false;
     const p = predictCursor(motion, ts, PRESENT_LEAD_FRAMES * frameMs, frameMs);
     if (!p) return false;
-    const c = clampPredicted(p, motion, vw, vh);
     const dpr = typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
-    const q = { x: snapToDevicePixel(c.x, dpr), y: snapToDevicePixel(c.y, dpr) };
+    const q = projectHudCursor(p, motion, vw, vh, lastRaw?.monitorScale, dpr);
     if (motion.predict && Number.isFinite(motion.at) && motion.t !== lastSampleTLogged && ts >= motion.at) {
       const rafAge = ts - motion.at;
       if (rafAge >= 0 && rafAge < 5000) {
@@ -296,6 +294,15 @@
       drawnX = NaN;
       scheduleFrame();
     };
+    // 논리 창 크기가 같아도 다른 배율의 화면으로 옮기면 정지 표본을 다시 그린다.
+    let resolution = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    const onDprChange = () => {
+      resolution.removeEventListener('change', onDprChange);
+      resolution = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+      resolution.addEventListener('change', onDprChange);
+      syncViewport();
+    };
+    resolution.addEventListener('change', onDprChange);
     syncViewport();
     window.addEventListener('resize', syncViewport);
     let perfRafId = 0;
@@ -386,6 +393,7 @@
     };
     document.addEventListener?.('visibilitychange', onVisibilityChange);
     return () => {
+      resolution.removeEventListener('change', onDprChange);
       window.removeEventListener('resize', syncViewport);
       document.removeEventListener?.('visibilitychange', onVisibilityChange);
       if (perfRafId) cancelAnimationFrame(perfRafId);

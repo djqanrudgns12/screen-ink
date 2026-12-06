@@ -154,6 +154,59 @@ fn 녹화_시작은_일꾼이_읽어_둔_마이크_값을_쓴다() {
 }
 
 #[test]
+fn 첫_녹화에서_권한_탐지가_시간을_넘겨도_동기로_묻지_않는다() {
+    let w = FakeWorld::new();
+    let (mut s, requests) = service(&w, Platform::Win);
+    s.set_record_async(true);
+    assert!(s.update_setting("record.mic", &serde_json::json!(true)).ok);
+    reset_reads(&w);
+    requests.take();
+    s.on_hotkey("record");
+    assert_eq!(requests.take(), vec![EnvRefresh::Permissions]);
+    s.apply_environment(snapshot(None, &[]));
+    s.capture_input(CaptureInput::Down { x: 400, y: 300, button: 0 });
+    s.capture_input(CaptureInput::Up { x: 400, y: 300, button: 0 });
+
+    assert!(w.recorder.0.lock().unwrap().started.is_empty());
+    assert_eq!(w.last_island().unwrap().text, "마이크 권한을 확인하고 있어요");
+    s.tick_at(s.clock_ms() + 3_000);
+
+    let waiter = s.record_waiter().expect("시간 만료 뒤 인코더 시작");
+    assert!(waiter.wait_timeout(std::time::Duration::from_secs(3)));
+    while s.poll_record_worker() {}
+    assert!(s.recording_active());
+    assert_eq!(w.recorder.0.lock().unwrap().mic_reads, 0);
+    assert_eq!(w.recorder.0.lock().unwrap().started.last().unwrap().mic_device, None);
+    let notice = w.last_island().unwrap();
+    assert_eq!(notice.text, "마이크 권한을 확인하고 있어요");
+    assert_eq!(notice.detail.as_deref(), Some("영상만 녹화해요"));
+    s.stop_recording();
+}
+
+#[test]
+fn 첫_녹화_권한_대기는_취소할_수_있고_제때_허용되면_마이크를_켠다() {
+    let w = FakeWorld::new();
+    let (mut s, _) = service(&w, Platform::Win);
+    assert!(s.update_setting("record.mic", &serde_json::json!(true)).ok);
+    for cancel in [true, false] {
+        s.on_hotkey("record");
+        s.capture_input(CaptureInput::Down { x: 400, y: 300, button: 0 });
+        s.capture_input(CaptureInput::Up { x: 400, y: 300, button: 0 });
+        assert!(w.recorder.0.lock().unwrap().started.is_empty());
+        if cancel {
+            s.on_hotkey("record");
+            s.tick_at(s.clock_ms() + 3_000);
+            assert!(!s.recording_active());
+        }
+    }
+    s.apply_environment(snapshot(Some(MicAccess::Granted), &[]));
+    s.tick();
+    assert!(s.state().recording.mic_on);
+    assert_eq!(w.recorder.0.lock().unwrap().mic_reads, 0);
+    s.stop_recording();
+}
+
+#[test]
 fn 마이크를_끈_녹화는_탐지를_부탁하지_않는다() {
     let w = FakeWorld::new();
     let (mut s, requests) = service(&w, Platform::Win);
@@ -210,7 +263,7 @@ fn 녹화기_장착시_마이크_권한을_동기_조회하지_않고_탐지_결
     assert_eq!(s.state().microphone, Some(MicStatus::Denied));
     assert_eq!(w.recorder.0.lock().unwrap().mic_reads, 0);
 
-    // 미확인(None) 상태에서 비동기 녹화를 시작해도 잠금 안에서 mic_access()를 부르지 않고 워커가 잠금 밖에서 읽는다
+    // 탐지 결과가 도착한 뒤에만 비동기 인코더를 시작한다.
     let w2 = FakeWorld::new();
     {
         let mut r = w2.recorder.0.lock().unwrap();
@@ -227,12 +280,18 @@ fn 녹화기_장착시_마이크_권한을_동기_조회하지_않고_탐지_결
 
     s2.start_recording(RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) }, &layout);
     assert_eq!(w2.recorder.0.lock().unwrap().mic_reads, 0, "start_recording 잠금 안에서 마이크 권한을 동기 조회하면 안 된다");
+    assert_eq!(s2.state().recording.phase, RecPhase::Starting);
+    assert!(s2.record_waiter().is_none());
+    assert!(w2.recorder.0.lock().unwrap().started.is_empty());
+    s2.apply_environment(snapshot(Some(MicAccess::Granted), &[]));
+    s2.tick();
     let waiter = s2.record_waiter().expect("시작 작업 대기 핸들");
     assert!(waiter.wait_timeout(std::time::Duration::from_secs(3)));
     while s2.poll_record_worker() {}
     assert_eq!(s2.state().recording.phase, RecPhase::Recording);
     assert_eq!(s2.state().microphone, Some(MicStatus::Granted));
-    assert_eq!(w2.recorder.0.lock().unwrap().mic_reads, 1, "워커 스레드에서만 1회 조회해야 한다");
+    assert!(s2.state().recording.mic_on);
+    assert_eq!(w2.recorder.0.lock().unwrap().mic_reads, 0, "인코더는 탐지 일꾼의 결과만 쓴다");
     s2.stop_recording();
     if let Some(waiter) = s2.record_waiter() {
         assert!(waiter.wait_timeout(std::time::Duration::from_secs(3)));
