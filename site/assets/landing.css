@@ -761,9 +761,7 @@ code { font: 500 0.88em var(--f-mono); padding: 2px 6px; border-radius: 6px; bac
 .makers__works { margin: 2px 0 0; color: var(--text-3); font-size: 13.5px; }
 .makers__works span { margin: 0 10px; opacity: 0.5; }
 
-/* 제작자 아이콘(찰떡쌤 프로필·스파크쌤 클래너 아이콘): 글자 높이에 맞춘 작은 그림 */
+/* 제작자 아이콘(찰떡쌤·스파크쌤 원형 프로필): 글자 높이에 맞춘 작은 그림 */
 .maker-ico { display: inline-block; width: 1.25em; height: 1.25em; margin: 0 0.3em 0 0.1em; vertical-align: -0.28em; border-radius: 50%; object-fit: cover; }
-.maker-ico--app { border-radius: 24%; }
 .makers__names b { display: inline-flex; align-items: center; gap: 10px; }
 .makers__names .maker-ico--lg { width: 44px; height: 44px; margin: 0; vertical-align: middle; box-shadow: 0 0 0 1px var(--line), 0 6px 18px rgba(0, 0, 0, 0.28); }
-.makers__names .maker-ico--app.maker-ico--lg { border-radius: 24%; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28); }
