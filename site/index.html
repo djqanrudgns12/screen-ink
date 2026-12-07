@@ -104,10 +104,14 @@
       </h1>
       <p class="hero__lead">캡처 도구, 판서 앱, 화면 돋보기. 이제 셋을 따로 켜지 마세요.<br class="br-md"> 단축키 한 번이면 지금 화면 위에서 전부 됩니다.</p>
       <div class="hero__cta">
-        <a class="btn btn--lg" data-os-btn="win" href="https://apps.microsoft.com/detail/9p6txtxncl95">
-          <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2.6 6.6 1.8v5.5H1zM7.4 1.7 15 .6v6.7H7.4zM1 8.1h5.6v5.5L1 12.9zM7.4 8.1H15v6.7l-7.6-1.1z"/></svg>
-          Windows용 받기
-        </a>
+        <div class="cta-win">
+          <a class="btn btn--lg" data-os-btn="win" href="https://apps.microsoft.com/detail/9p6txtxncl95">
+            <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2.6 6.6 1.8v5.5H1zM7.4 1.7 15 .6v6.7H7.4zM1 8.1h5.6v5.5L1 12.9zM7.4 8.1H15v6.7l-7.6-1.1z"/></svg>
+            Windows용 받기
+          </a>
+          <!-- 맨 아래 내려받기 줄의 'Windows 설치 파일(.exe)'과 같은 data-dl="exe" — 두 링크는 같은 최신 설치 파일 주소로 함께 바뀐다. -->
+          <a class="link cta-win__help" data-dl="exe" href="https://github.com/djqanrudgns12/screen-ink/releases/latest">설치가 안 되시나요?</a>
+        </div>
         <a class="btn btn--lg" data-os-btn="mac" data-dl="mac" href="https://github.com/djqanrudgns12/screen-ink/releases/latest">
           <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 5.5V3.75A1.75 1.75 0 1 0 3.75 5.5H5.5Zm0 0h5m-5 0v5m5-5V3.75A1.75 1.75 0 1 1 12.25 5.5H10.5Zm0 0v5m0 0h-5m5 0v1.75a1.75 1.75 0 1 0 1.75-1.75H10.5Zm-5 0v1.75A1.75 1.75 0 1 1 3.75 10.5H5.5Z" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
           macOS용 받기
