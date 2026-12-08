@@ -124,6 +124,18 @@ pub struct InkState {
     pub microphone: Option<MicStatus>,
     /// 키보드·기능 키(F1~F12) 동작 상태 및 제조사 힌트
     pub keyboard: KeyboardState,
+    /// Windows 기존 사용자(`F2` → `Ctrl+F1`) 1회 전환 안내 배너 상태
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_key_notice: Option<WindowKeyNoticeView>,
+}
+
+/// Windows 빠른 캡처 기본 키(`F2` → `Ctrl+F1`) 전환 안내 배너 정보.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowKeyNoticeView {
+    pub current_combo: String,
+    pub recommended_combo: String,
+    pub conflict_blocked: bool,
 }
 
 /// 키보드·기능 키(F1~F12) 환경 및 검증 상태.

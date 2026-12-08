@@ -65,10 +65,10 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: 'capture.quickMode',
     tab: 'capture',
     tabKey: 'settings.tab.capture',
-    titleKo: 'F2 눌렀을 때',
-    titleEn: 'When pressing F2',
-    matchTexts: ['F2 눌렀을 때', 'When pressing F2', '빠른 캡처 (F2)', 'Quick capture (F2)'],
-    keywords: ['F2', '빠른 캡처', '화면 전체', '전체 화면', '활성 창', '창 고르기', '즉시 캡처', 'quick capture', 'screen', 'active window'],
+    titleKo: '빠른 캡처 동작',
+    titleEn: 'Quick capture mode',
+    matchTexts: ['빠른 캡처 동작', 'Quick capture mode', '빠른 캡처', 'Quick capture', '눌렀을 때', 'When pressing'],
+    keywords: ['Ctrl+F1', 'F2', '빠른 캡처', '화면 전체', '전체 화면', '활성 창', '창 고르기', '즉시 캡처', 'quick capture', 'screen', 'active window'],
   },
   {
     id: 'capture.quickResult',
@@ -77,7 +77,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     titleKo: '완료 후 동작',
     titleEn: 'After capture',
     matchTexts: ['완료 후 동작', 'After capture'],
-    keywords: ['F2', '빠른 캡처', '복사만', '저장만', '복사+저장', 'quick capture', 'copy', 'save', 'both'],
+    keywords: ['Ctrl+F1', 'F2', '빠른 캡처', '복사만', '저장만', '복사+저장', 'quick capture', 'copy', 'save', 'both'],
   },
   {
     id: 'capture.quickFolder',
@@ -86,7 +86,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     titleKo: '빠른 캡처 저장 위치',
     titleEn: 'Quick capture save folder',
     matchTexts: ['빠른 캡처 저장 위치', 'Quick capture save folder'],
-    keywords: ['F2', '빠른 캡처', '저장 위치', '전용 폴더', '경로', '폴더', '기본값', 'quick folder', 'path', 'save location'],
+    keywords: ['Ctrl+F1', 'F2', '빠른 캡처', '저장 위치', '전용 폴더', '경로', '폴더', '기본값', 'quick folder', 'path', 'save location'],
   },
   {
     id: 'capture.fixedWidth',

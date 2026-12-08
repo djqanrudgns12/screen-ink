@@ -61,7 +61,6 @@ function defaultSettingsFor(platform, lang = 'ko') {
 
 const CAPTURE_ISLAND = {
   region: { text: '범위 캡처', variant: 'region', hints: [{ key: '휠', label: '넓히기·좁히기' }, { key: 'Tab', label: '창' }, { key: 'Enter', label: '복사' }, { key: 'Esc', label: '취소' }] },
-  window: { text: '창 캡처', variant: 'window', hints: [{ key: '클릭', label: '찍기' }, { key: 'F2', label: '활성 창' }, { key: 'Esc', label: '취소' }] },
   record: { text: '녹화 범위', variant: 'region', hints: [{ key: '드래그', label: '범위' }, { key: '클릭', label: '모니터' }, { key: 'Esc', label: '취소' }] },
 };
 const CAPTURE_ACTION = {
@@ -105,10 +104,10 @@ const inkItems = (doc) => {
 };
 
 /**
- * @param {{platform?: 'windows'|'macos', snipasteRunning?: boolean, frameUrl?: string, fakeMonitors?: number, channel?: 'unpackaged'|'msix-store'|'msix-direct', autostartNotice?: string, permissions?: {screen?: boolean, accessibility?: boolean, screenRevoked?: boolean, accessibilityRevoked?: boolean}, keyboard?: Partial<import('./index.js').KeyboardState>, lang?: 'ko'|'en', screenNeedsRelaunch?: boolean, nowMs?: () => number}} [opts]
+ * @param {{platform?: 'windows'|'macos', snipasteRunning?: boolean, frameUrl?: string, fakeMonitors?: number, channel?: 'unpackaged'|'msix-store'|'msix-direct', autostartNotice?: string, permissions?: {screen?: boolean, accessibility?: boolean, screenRevoked?: boolean, accessibilityRevoked?: boolean}, keyboard?: Partial<import('./index.js').KeyboardState>, windowKeyNotice?: import('./index.js').WindowKeyNotice | null, lang?: 'ko'|'en', screenNeedsRelaunch?: boolean, nowMs?: () => number}} [opts]
  *   frameUrl = 미리보기에서 오버레이 바탕으로 쓸 정지 이미지(없으면 오버레이가 빈 바탕)
  */
-export function createFakeClient({ platform = 'windows', snipasteRunning = true, frameUrl = undefined, fakeMonitors = Number(new URLSearchParams(globalThis.location?.search).get('fakeMonitors')), channel = 'unpackaged', autostartNotice = undefined, permissions = undefined, keyboard = undefined, lang = 'ko', screenNeedsRelaunch = false, adminStatsDemo = false, nowMs = () => performance.now() } = {}) {
+export function createFakeClient({ platform = 'windows', snipasteRunning = true, frameUrl = undefined, fakeMonitors = Number(new URLSearchParams(globalThis.location?.search).get('fakeMonitors')), channel = 'unpackaged', autostartNotice = undefined, permissions = undefined, keyboard = undefined, windowKeyNotice = null, lang = 'ko', screenNeedsRelaunch = false, adminStatsDemo = false, nowMs = () => performance.now() } = {}) {
   const screenBounds = { x: 0, y: 0, w: 1920, h: 1080 };
   const captureMonitors = [{ id: 0, bounds: screenBounds, work: { ...screenBounds, h: 1040 }, scale: 1, primary: true, frameUrl }];
   if (fakeMonitors === 2) {
@@ -165,6 +164,11 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         fingerprint: 'win|fn=u|dev=builtin',
       };
   let kb = { ...defaultKb, ...(keyboard ?? {}) };
+  let noticeState = windowKeyNotice ? { ...windowKeyNotice } : null;
+  const captureIslandFor = (kind) =>
+    kind === 'window'
+      ? { text: '창 캡처', variant: 'window', hints: [{ key: '클릭', label: '찍기' }, { key: combos.window || (isMac ? 'F2' : 'Ctrl+F1'), label: '활성 창' }, { key: 'Esc', label: '취소' }] }
+      : CAPTURE_ISLAND[kind];
   const initialFkeyStatus = kb.fkeyStatus;
   /** @type {{ screen: boolean, accessibility: boolean, screenRevoked: boolean, accessibilityRevoked: boolean } | undefined} */
   let perms = permissions
@@ -524,6 +528,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       // 녹화 마이크 권한(두 OS) — 미리보기 기본은 허용됨
       microphone: 'granted',
       keyboard: { ...kb },
+      windowKeyNotice: noticeState ? { ...noticeState } : null,
     };
   };
   // 가져오기 장면: 다른 PC/Mac에서 내보낸 파일(3개가 다름)
@@ -1019,12 +1024,14 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         return { ok: false, status: 'conflict', reason: j.reason, suggestions: suggestPool.filter((c) => !used.has(c) && !SNIPASTE.has(c)).slice(0, 3) };
       }
       history.push({ kind: 'shortcut', id, prev });
+      if (id === 'window' && combo !== 'F2') noticeState = null;
       changed();
       island({ kind: 'result', text: combo ? `${combo.replaceAll('+', ' ')}로 바꿨어요` : '비웠어요 · 트레이 메뉴로 시작할 수 있어요', button: { label: '되돌리기', action: 'undo' } });
       return { ok: true, status: j.status };
     },
     async resetShortcutGroup(group) {
       for (const s of catalog.slots.filter((x) => x.group === group)) combos[s.id] = (platform === 'macos' ? defaults.slots[s.id].mac : defaults.slots[s.id].win) || '';
+      if (combos.window !== 'F2') noticeState = null;
       changed(); return state();
     },
     async undo() {
@@ -1056,6 +1063,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       for (const [path, after] of Object.entries(IMPORT_FILE)) {
         if (path.startsWith('shortcuts.')) combos[path.slice(10)] = after; else settings[path] = after;
       }
+      if (combos.window !== 'F2') noticeState = null;
       settingsRevision += 1;
       changed();
       if (mode.mode === 'liveZoom') emit({ type: 'zoom', zoom: zoomView() });
@@ -1065,6 +1073,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     async resetAll() {
       Object.assign(settings, defaultSettingsFor(platform, 'ko'));
       for (const id of Object.keys(combos)) combos[id] = (isMac ? defaults.slots[id].mac : defaults.slots[id].win) || '';
+      if (combos.window !== 'F2') noticeState = null;
       kb = { ...kb, fkeyStatus: initialFkeyStatus, verified: false };
       history.length = 0;
       if (settings['telemetry.enabled'] === false) {
@@ -2141,7 +2150,32 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         emitCaptureToast({ kind: settings['capture.quickResult'] || 'copy', source: 'quickScreen', rect: r });
         return;
       }
-      if (action === 'settings.reveal' || action === 'settings.open' || action === 'settings.close' || action === 'popover.close' || action === 'snipaste.howto' || action === 'firstRun.open' || action === 'firstRun.closed' || action === 'wizard.open' || action === 'wizard.close' || action === 'wizard.openSettings' || action === 'wizard.relaunchForPerm') return;
+      if (action === 'settings.reveal' || action === 'settings.open' || action === 'settings.openShortcuts' || action === 'settings.close' || action === 'popover.close' || action === 'snipaste.howto' || action === 'firstRun.open' || action === 'firstRun.closed' || action === 'wizard.open' || action === 'wizard.close' || action === 'wizard.openSettings' || action === 'wizard.relaunchForPerm') return;
+      if (action === 'shortcut.windowNotice.switch') {
+        if (!noticeState) return;
+        const target = noticeState.recommendedCombo;
+        if (combos.window !== 'F2') {
+          noticeState = null;
+          changed();
+          return;
+        }
+        const res = await this.setShortcut('window', target);
+        if (!res.ok) {
+          island({
+            kind: 'problem',
+            text: res.reason || '다른 앱이 이미 쓰고 있는 키예요',
+            detail: res.suggestions?.[0] ? `추천 키: ${res.suggestions[0]}` : undefined,
+            button: { label: '단축키 설정', action: 'settings.openShortcuts' },
+          });
+        }
+        return;
+      }
+      if (action === 'shortcut.windowNotice.keep') {
+        noticeState = null;
+        changed();
+        island({ kind: 'result', text: '빠른 캡처는 F2로 유지할게요' });
+        return;
+      }
       if (action === 'pin.releaseAll') {
         if (pinnedCount > 0) {
           pinnedCount = 0;
@@ -2445,7 +2479,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         changed();
         island({
           kind: 'mode', mode: kind,
-          ...(CAPTURE_ISLAND[kind] ?? { variant: 'region', text: {
+          ...(captureIslandFor(kind) ?? { variant: 'region', text: {
             fixed: '고정 영역을 클릭하세요', freehand: '캡처할 모양을 그리세요', scroll: '스크롤할 내용만 드래그하세요',
           }[kind] }),
         });
@@ -2485,7 +2519,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           },
         });
         changed();
-        island({ kind: 'mode', mode: d.kind, ...CAPTURE_ISLAND[d.kind] });
+        island({ kind: 'mode', mode: d.kind, ...captureIslandFor(d.kind) });
         emit({
           type: 'capture',
           view: { session: sessionSeq, phase: 'confirmed', rect: d.rect, path: [], level: -1, guides: [], magnet: true, cursorIncluded: false, help: false },

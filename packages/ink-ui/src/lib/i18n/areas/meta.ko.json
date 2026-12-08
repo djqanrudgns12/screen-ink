@@ -135,7 +135,7 @@
   "meta.setting.capture.historyMax": "캡처 기록",
   "meta.setting.capture.magnet": "자동 맞춤",
   "meta.setting.capture.quickFolder": "빠른 캡처 저장 위치",
-  "meta.setting.capture.quickMode": "F2 눌렀을 때",
+  "meta.setting.capture.quickMode": "빠른 캡처 동작",
   "meta.setting.capture.quickResult": "빠른 캡처 완료 후 동작",
   "meta.setting.capture.result": "Enter · 더블클릭 하면",
   "meta.setting.capture.sound": "찰칵 소리",

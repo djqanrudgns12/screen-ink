@@ -11,7 +11,7 @@
     },
     "window": {
       "scope": "global",
-      "win": "F2",
+      "win": "Ctrl+F1",
       "mac": "F2"
     },
     "record": {

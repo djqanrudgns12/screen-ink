@@ -66,6 +66,12 @@
  * @property {Permissions} [permissions]  맥 화면 기록·손쉬운 사용 권한(M10). Windows는 없음
  * @property {'granted'|'notDetermined'|'denied'|'unsupported'} [microphone]
  * @property {KeyboardState} [keyboard]  키보드·기능 키(F1~F12) 동작 상태 및 제조사 힌트
+ * @property {WindowKeyNotice | null} [windowKeyNotice]  Windows F2→Ctrl+F1 1회 전환 배너 표시 상태
+ *
+ * @typedef {Object} WindowKeyNotice
+ * @property {string} currentCombo
+ * @property {string} recommendedCombo
+ * @property {boolean} conflictBlocked
  *
  * @typedef {Object} Permissions
  * @property {boolean} screen          화면 기록(켠 뒤에는 다시 시작해야 true)
@@ -109,6 +115,7 @@
  *   |'update.check'|'update.open'|'update.install'|'update.relaunch'|'update.retry'|'update.cancel'|'update.snooze'|'update.hide'|'update.openReleaseNotes'
  *   |'pdf.open'|'diag.openFolder'
  *   |'timer.open'|'timer.new'|'timer.closeAll'
+ *   |'settings.openShortcuts'|'shortcut.windowNotice.switch'|'shortcut.windowNotice.keep'
  *   |'fkey.verify'|'fkey.reset'|'fkey.openSettings'|'fkey.openLogi'} InkAction
  *   perm.screen·perm.accessibility = 맥 권한 요청 + 정확한 설정 칸 열기(M10) · app.relaunch = 다시 시작(화면 기록 반영)
  *   draw.acceptSuggestion·draw.undo = 판서 섬 단추([바꾸기]·[되돌리기]) → Rust가 'drawCommand' 이벤트로 오버레이 엔진에

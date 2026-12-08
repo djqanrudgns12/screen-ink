@@ -855,3 +855,34 @@ test('지연 캡처 카운트다운 섬 진행(3→2→1→region)과 재호출 
   assert.equal(events.at(-1).island.kind, 'info');
   assert.equal(events.at(-1).island.text, '지연 캡처를 취소했어요');
 });
+
+test('Windows 기본 창 캡처는 Ctrl+F1(macOS는 F2)이며 1회 전환 알림 액션을 지원한다', async () => {
+  const winDefault = await createFakeClient({ platform: 'windows' }).getState();
+  const macDefault = await createFakeClient({ platform: 'macos' }).getState();
+  assert.equal(winDefault.shortcuts.find((r) => r.id === 'window')?.combo, 'Ctrl+F1');
+  assert.equal(macDefault.shortcuts.find((r) => r.id === 'window')?.combo, 'F2');
+  assert.equal(winDefault.windowKeyNotice, null);
+
+  // [Ctrl+F1으로 바꾸기] 전환 성공 + 배너 해제
+  const notice = { currentCombo: 'F2', recommendedCombo: 'Ctrl+F1', conflictBlocked: false };
+  const cSwitch = createFakeClient({ platform: 'windows', windowKeyNotice: notice });
+  await cSwitch.setShortcut('window', 'F2');
+  assert.equal((await cSwitch.getState()).windowKeyNotice?.recommendedCombo, 'Ctrl+F1');
+  await cSwitch.run('shortcut.windowNotice.switch');
+  const afterSwitch = await cSwitch.getState();
+  assert.equal(afterSwitch.shortcuts.find((r) => r.id === 'window')?.combo, 'Ctrl+F1');
+  assert.equal(afterSwitch.windowKeyNotice, null);
+
+  // [F2 그대로 쓰기] 유지 + 결과 섬
+  const cKeep = createFakeClient({ platform: 'windows', windowKeyNotice: notice });
+  await cKeep.setShortcut('window', 'F2');
+  const keepEvents = [];
+  cKeep.subscribe((e) => keepEvents.push(e));
+  await cKeep.run('shortcut.windowNotice.keep');
+  const afterKeep = await cKeep.getState();
+  assert.equal(afterKeep.shortcuts.find((r) => r.id === 'window')?.combo, 'F2');
+  assert.equal(afterKeep.windowKeyNotice, null);
+  assert.equal(keepEvents.at(-1).island.text, '빠른 캡처는 F2로 유지할게요');
+
+  await cKeep.run('settings.openShortcuts');
+});

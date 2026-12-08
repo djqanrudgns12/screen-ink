@@ -252,5 +252,13 @@
   "island.onboarding.autostartDeferredDetail": "처음 안내를 보려면 눌러 주세요",
   "island.desktopShortcut.created": "바탕화면에 슉쇽 바로가기를 만들었어요",
   "island.desktopShortcut.detail": "설정 › 일반에서 끌 수 있어요",
-  "island.desktopShortcut.remove": "지우기"
+  "island.desktopShortcut.remove": "지우기",
+  "island.windowKeyNotice.title": "빠른 캡처 기본 키가 {new}로 바뀌었어요",
+  "island.windowKeyNotice.detail": "F2는 다른 앱의 이름 바꾸기와 겹쳐요",
+  "island.windowKeyNotice.detail~win": "F2는 탐색기 이름 바꾸기와 겹쳐요",
+  "island.windowKeyNotice.switchBtn": "{new}로 바꾸기",
+  "island.windowKeyNotice.keepBtn": "F2 유지",
+  "island.windowKeyNotice.settingsBtn": "단축키 설정",
+  "island.windowKeyNotice.keptDone": "빠른 캡처는 F2로 유지할게요",
+  "island.windowKeyNotice.suggestDetail": "추천 키: {combo}"
 }

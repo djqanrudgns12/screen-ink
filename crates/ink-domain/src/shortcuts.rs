@@ -1174,14 +1174,20 @@ mod tests {
         let mut env = env_default();
         env.keep.insert("snipaste".into(), true);
         let assigned = c.defaults(Platform::Win);
+        assert_eq!(assigned.get("window").map(String::as_str), Some("Ctrl+F1"));
         let region = c.analyze(c.slot("region").unwrap(), Platform::Win, "F1", &assigned, &env);
         assert_eq!(region.level, Level::Block);
         assert_eq!(region.reason().as_deref(), Some("Snipaste에서 먼저 쓰고 있어요"));
-        let window = c.analyze(c.slot("window").unwrap(), Platform::Win, "F2", &assigned, &env);
-        assert!(window.level < Level::Block);
+        let window_ctrl_f1 = c.analyze(c.slot("window").unwrap(), Platform::Win, "Ctrl+F1", &assigned, &env);
+        assert_eq!(window_ctrl_f1.level, Level::Block);
+        assert_eq!(window_ctrl_f1.reason().as_deref(), Some("Snipaste에서 먼저 쓰고 있어요"));
+        let window_f2 = c.analyze(c.slot("window").unwrap(), Platform::Win, "F2", &assigned, &env);
+        assert!(window_f2.level < Level::Block);
         // 끄면(대체) 막힘이 아니다
         let off = c.analyze(c.slot("region").unwrap(), Platform::Win, "F1", &assigned, &env_default());
         assert!(off.level < Level::Block);
+        let off_win = c.analyze(c.slot("window").unwrap(), Platform::Win, "Ctrl+F1", &assigned, &env_default());
+        assert!(off_win.level < Level::Block);
     }
 
     #[test]

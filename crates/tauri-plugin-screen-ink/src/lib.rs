@@ -62,7 +62,7 @@ mod setup;
 mod tray;
 mod windows;
 
-pub use settings_window::{handle_second_instance, open_settings};
+pub use settings_window::{handle_second_instance, open_settings, open_settings_tab};
 #[allow(unused_imports)]
 pub(crate) use commands::pin::dispatch_pin_menu_action;
 #[allow(unused_imports)]
@@ -84,11 +84,12 @@ use crate::{
         drive_prepared_copy, export_meta, resolve_worker_export_outcome, run_copy_attempt_on_main,
     },
     island::{
-        capture_toast_fallback_ms, capture_toast_placement, island_body_top_y, island_placement,
-        island_window_rect, resolve_island_hidden_cas, should_schedule_island_fallback,
-        CAPTURE_TOAST_CARD_SIZE, CAPTURE_TOAST_SIZE, ISLAND_BODY_MAX_SIZE, ISLAND_SHADOW_PAD_BOTTOM,
-        ISLAND_SHADOW_PAD_TOP, ISLAND_SIZE,
+        capture_toast_fallback_ms, capture_toast_placement, island_body_top_y,
+        island_fallback_duration, island_placement, island_window_rect, resolve_island_hidden_cas,
+        should_schedule_island_fallback, CAPTURE_TOAST_CARD_SIZE, CAPTURE_TOAST_SIZE,
+        ISLAND_BODY_MAX_SIZE, ISLAND_SHADOW_PAD_BOTTOM, ISLAND_SHADOW_PAD_TOP, ISLAND_SIZE,
     },
+    settings_window::settings_webview_url,
     setup::TrackedWindowRectQueue,
     tray::{
         tooltip_for, TrayClickAction, TrayClickState, TRAY_DOUBLE_CLICK_WINDOW,
@@ -171,6 +172,8 @@ pub(crate) const EVT_DRAW_COMMAND: &str = "screen-ink://draw-command";
 pub(crate) const EVT_DRAW_CAPTURE_REQUEST: &str = "screen-ink://draw-capture-request";
 /// 이미 열린 시작 마법사 창(`ink-wizard`)으로 단계·다시 보기 상태를 전달한다
 pub(crate) const EVT_WIZARD_REPLAY: &str = "screen-ink://wizard-replay";
+/// 이미 열린 설정 창(`ink-settings`)으로 지정 탭 전환을 전달한다
+pub(crate) const EVT_SETTINGS_TAB: &str = "screen-ink://settings-tab";
 
 /// 관리 상태: 서비스 하나.
 pub struct Ink(pub(crate) Mutex<InkService>);
@@ -1054,6 +1057,24 @@ mod tests {
         assert!(!should_schedule_island_fallback(IslandKind::Info, true));
         assert!(!should_schedule_island_fallback(IslandKind::End, false));
         assert!(should_schedule_island_fallback(IslandKind::Result, false));
+    }
+
+    #[test]
+    fn 긴_지속시간_섬은_ui_타이머에_여유를_더해_안전_숨김을_잡는다() {
+        assert_eq!(island_fallback_duration(None), Duration::from_secs(8));
+        assert_eq!(island_fallback_duration(Some(1200)), Duration::from_secs(8));
+        assert_eq!(island_fallback_duration(Some(15_000)), Duration::from_secs(19));
+    }
+
+    #[test]
+    fn 설정창_초기_url에_첫실행과_초기_탭을_함께_싣는다() {
+        assert_eq!(settings_webview_url(false, None), "index.html?view=settings");
+        assert_eq!(settings_webview_url(true, None), "index.html?view=settings&first=1");
+        assert_eq!(settings_webview_url(false, Some("shortcuts")), "index.html?view=settings&tab=shortcuts");
+        assert_eq!(
+            settings_webview_url(true, Some("shortcuts")),
+            "index.html?view=settings&first=1&tab=shortcuts"
+        );
     }
 
     #[test]

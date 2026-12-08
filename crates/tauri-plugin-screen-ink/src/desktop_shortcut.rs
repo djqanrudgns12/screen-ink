@@ -39,6 +39,9 @@ static OFFER_PENDING: AtomicBool = AtomicBool::new(false);
 /// 시작 판단보다 마법사 창이 먼저 사라졌는지(그러면 시작 판단이 곧바로 기본값을 적용한다).
 #[cfg_attr(not(windows), allow(dead_code))]
 static WIZARD_CLOSED_EARLY: AtomicBool = AtomicBool::new(false);
+/// 자동 생성된 바탕화면 바로가기 안내 섬이 예약·대기 중인지(다른 1회성 시작 섬과 겹침 방지).
+#[cfg_attr(not(windows), allow(dead_code))]
+static STARTUP_ANNOUNCE_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// 시작할 때 바로가기 판단.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +104,11 @@ pub(crate) fn set<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
 /// 마법사 창이 사라질 때(`WindowEvent::Destroyed`). 창 이벤트 콜백에서 부르므로 여기서는 잠금도 셸 호출도 하지 않는다.
 pub(crate) fn apply_pending_offer<R: Runtime>(app: &AppHandle<R>) {
     run(app, Op::ApplyPendingOffer);
+}
+
+/// 자동 생성된 바탕화면 바로가기 안내 섬이 시작 직후 뜰 예정인지 반환한다.
+pub(crate) fn is_startup_announce_active() -> bool {
+    STARTUP_ANNOUNCE_ACTIVE.load(Ordering::Acquire)
 }
 
 #[cfg(windows)]
@@ -198,8 +206,10 @@ fn run<R: Runtime>(app: &AppHandle<R>, op: Op) {
             }
         });
         if announce && present {
+            STARTUP_ANNOUNCE_ACTIVE.store(true, Ordering::Release);
             drop(serial);
             announce_created(&handle, marker);
+            STARTUP_ANNOUNCE_ACTIVE.store(false, Ordering::Release);
         }
     });
     if let Err(e) = spawned {

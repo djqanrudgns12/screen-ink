@@ -282,7 +282,7 @@
   <Group>
     <Row
       settingId="capture.quickMode"
-      label={t('page.capture.quickMode')}
+      label={quickKey ? t('page.capture.quickMode', { key: quickKey }) : t('page.capture.quickModeUnset')}
       sub={t(`page.capture.quickModeSub.${quickMode}`)}
       stackOnNarrow={true}
     >

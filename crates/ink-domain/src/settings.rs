@@ -16,6 +16,7 @@ pub const SCHEMA_VERSION: u32 = 3;
 pub const MAX_EXCLUDED_APPS: usize = 64;
 pub const MAX_RECENT_BOARDS: usize = 4;
 pub const ONBOARDING_STATES: &[&str] = &["pending", "shown", "completed", "dismissed", "legacy"];
+pub const WINDOW_KEY_NOTICE_STATES: &[&str] = &["none", "pending", "asked", "kept", "switched"];
 
 /// 원본(`from_data_for` 기본값 적용 전) 설정 데이터에서 `onboarding.state`의 원시 형태를 판별한다.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,6 +198,8 @@ fn fields() -> &'static [Field] {
             f("mac.hadAxPerm", Bool, json!(false)),
             // 기능 키(F1~F12) 실기 검증을 통과한 키보드 구성 지문(숨은 값)
             f("keyboard.fkeyVerified", Text(128), json!("")),
+            // Windows 빠른 캡처 기본 키(F2 → Ctrl+F1) 1회 안내 상태(숨은 값)
+            f("keyboard.windowKeyNotice", Choice(WINDOW_KEY_NOTICE_STATES), json!("none")),
             // ── 타이머 4종 고도화 (PRD-타이머-고도화 §7.3, 제목·설명·남은 시간·랩·좌표는 R-LOG-1 비영속) ──
             f("timer.defaultFace", Choice(&["aperture", "flip", "vernier", "swiss"]), json!("aperture")),
             f("timer.defaultDurationSec", IntRange(1, 3600), json!(300)),
@@ -402,6 +405,7 @@ pub const INTERNAL_RUNTIME_KEYS: &[&str] = &[
     "onboarding.completedAtVersion",
     "onboarding.resumeOnceStep",
     "zoom.shareCompatDefaultV2",
+    "keyboard.windowKeyNotice",
     // 이 기기 경로라 내보내기·가져오기·되돌리기에서 뺀다
     "capture.saveAsFolder",
     "capture.saveAsBase",
@@ -644,8 +648,8 @@ impl Settings {
             if path.starts_with("shortcuts.") || field(path).is_none() {
                 continue;
             }
-            if path == "onboarding.state" {
-                // 미래 버전에서 도입한 알 수 없는 온보딩 상태값은 다운그레이드 시에도 경고 없이 그대로 보존한다.
+            if path == "onboarding.state" || path == "keyboard.windowKeyNotice" {
+                // 미래 버전에서 도입한 알 수 없는 내부 상태값은 다운그레이드 시에도 경고 없이 그대로 보존한다.
                 if let Some(raw_state) = v.as_str() {
                     if !raw_state.is_empty() && raw_state.chars().count() <= 32 && !raw_state.chars().any(char::is_control) {
                         s.values.insert(path.clone(), json!(raw_state));
@@ -868,6 +872,29 @@ pub fn migrate_share_compat_default_v2(raw_data: &Value, s: &mut Settings, platf
     let _ = s.set_for("zoom.shareCompat", &Value::Bool(true), platform, lang);
     let _ = s.set_for("zoom.shareCompatDefaultV2", &Value::Bool(true), platform, lang);
     true
+}
+
+/// Windows 기존 설치(`window == "F2"`)에 새 기본 키(`Ctrl+F1`) 전환 안내를 최초 1회 띄우기 위해
+/// 원본 `settings.json`에 `keyboard.windowKeyNotice` 키가 없고 현재 `window == "F2"`이며
+/// 저장 가능한 상태(`!readonly`)일 때만 메모리 상태를 `pending`으로 올린다.
+/// 신규 설치·macOS·커스텀/비움 키·이미 마커가 기록된 파일은 건드리지 않는다.
+pub fn init_window_key_notice(raw_data: &Value, s: &mut Settings, platform: Platform, readonly: bool, lang: Lang) -> bool {
+    if platform != Platform::Win || readonly {
+        return false;
+    }
+    let Some(obj) = raw_data.as_object() else {
+        return false;
+    };
+    let mut flat = Map::new();
+    let values = obj.get("values").unwrap_or(raw_data);
+    flatten("", values, &mut flat);
+    if flat.contains_key("keyboard.windowKeyNotice") {
+        return false;
+    }
+    if s.shortcut("window") != "F2" {
+        return false;
+    }
+    s.set_for("keyboard.windowKeyNotice", &Value::String("pending".into()), platform, lang).is_ok()
 }
 
 #[cfg(test)]
@@ -1588,5 +1615,86 @@ mod tests {
         assert!(settings_section_malformed(&json!({ "sections": { "settings": { "data": { "values": {}, "shortcuts": "x" } } } })));
         assert!(!settings_section_malformed(&json!({ "sections": { "settings": { "data": { "values": {}, "shortcuts": {} } } } })));
         assert!(!settings_section_malformed(&json!({ "sections": { "history": { "data": {} } } })));
+    }
+
+    #[test]
+    fn windows_빠른캡처_1회안내_판정과_마커_격리를_검증한다() {
+        // 1) 구 설정 파일(Windows, window == "F2", 마커 없음, !readonly) → pending 진입
+        let old_f2 = json!({ "values": {}, "shortcuts": { "window": "F2" } });
+        let (mut s_old, _) = Settings::from_data_for(&old_f2, Platform::Win, Lang::Ko);
+        assert_eq!(s_old.str("keyboard.windowKeyNotice"), "none", "from_data_for만으로는 기본값 none");
+        assert!(init_window_key_notice(&old_f2, &mut s_old, Platform::Win, false, Lang::Ko));
+        assert_eq!(s_old.str("keyboard.windowKeyNotice"), "pending");
+
+        // 2) readonly / macOS / 커스텀 키 / 빈 키 → none 유지
+        let (mut s_ro, _) = Settings::from_data_for(&old_f2, Platform::Win, Lang::Ko);
+        assert!(!init_window_key_notice(&old_f2, &mut s_ro, Platform::Win, true, Lang::Ko));
+        assert_eq!(s_ro.str("keyboard.windowKeyNotice"), "none");
+
+        let (mut s_mac, _) = Settings::from_data_for(&old_f2, Platform::Mac, Lang::Ko);
+        assert!(!init_window_key_notice(&old_f2, &mut s_mac, Platform::Mac, false, Lang::Ko));
+        assert_eq!(s_mac.str("keyboard.windowKeyNotice"), "none");
+
+        for custom in ["Alt+W", ""] {
+            let raw = json!({ "values": {}, "shortcuts": { "window": custom } });
+            let (mut s_c, _) = Settings::from_data_for(&raw, Platform::Win, Lang::Ko);
+            assert!(!init_window_key_notice(&raw, &mut s_c, Platform::Win, false, Lang::Ko));
+            assert_eq!(s_c.str("keyboard.windowKeyNotice"), "none");
+        }
+
+        // 3) 구 파일이라도 window 슬롯이 빠져 있었거나 shortcuts 객체가 없으면 새 기본값(Ctrl+F1)이 채워져 대상 아님
+        let no_window = json!({ "values": {}, "shortcuts": { "region": "F1" } });
+        let (mut s_nw, _) = Settings::from_data_for(&no_window, Platform::Win, Lang::Ko);
+        assert_eq!(s_nw.shortcut("window"), "Ctrl+F1");
+        assert!(!init_window_key_notice(&no_window, &mut s_nw, Platform::Win, false, Lang::Ko));
+        assert_eq!(s_nw.str("keyboard.windowKeyNotice"), "none");
+
+        // 4) 이미 마커가 있는 파일(예: 신규 설치 후 사용자가 직접 F2로 바꾼 뒤 재기동) → 마커 보존
+        for state in ["none", "asked", "kept", "switched"] {
+            let marked = json!({
+                "values": { "keyboard.windowKeyNotice": state },
+                "shortcuts": { "window": "F2" }
+            });
+            let (mut s_m, _) = Settings::from_data_for(&marked, Platform::Win, Lang::Ko);
+            assert!(!init_window_key_notice(&marked, &mut s_m, Platform::Win, false, Lang::Ko));
+            assert_eq!(s_m.str("keyboard.windowKeyNotice"), state);
+        }
+
+        // 5) 중첩 형태 values 내 마커도 flat 인식으로 보존
+        let nested_marked = json!({
+            "keyboard": { "windowKeyNotice": "kept" },
+            "shortcuts": { "window": "F2" }
+        });
+        let (mut s_nm, _) = Settings::from_data_for(&nested_marked, Platform::Win, Lang::Ko);
+        assert!(!init_window_key_notice(&nested_marked, &mut s_nm, Platform::Win, false, Lang::Ko));
+        assert_eq!(s_nm.str("keyboard.windowKeyNotice"), "kept");
+
+        // 6) 내보내기·diff·보존 격리 확인
+        let exported = export_file(&s_old);
+        assert!(!exported["settings"]["values"].as_object().unwrap().contains_key("keyboard.windowKeyNotice"));
+        let diff = s_old.diff_user_settings(&Settings::defaults(Platform::Win));
+        assert!(diff.iter().all(|c| c.path != "keyboard.windowKeyNotice"));
+
+        let mut target = Settings::defaults(Platform::Win);
+        target.preserve_internal_runtime_from(&s_old);
+        assert_eq!(target.str("keyboard.windowKeyNotice"), "pending");
+
+        // 7) 미래 판 알 수 없는 값 또는 비정상 타입도 사용자 경고 배너(warnings)를 만들지 않는다
+        let future = json!({
+            "values": { "keyboard.windowKeyNotice": "v2_snoozed" },
+            "shortcuts": { "window": "F2" }
+        });
+        let (mut s_f, w_f) = Settings::from_data_for(&future, Platform::Win, Lang::Ko);
+        assert!(w_f.is_empty());
+        assert_eq!(s_f.str("keyboard.windowKeyNotice"), "v2_snoozed");
+        assert!(!init_window_key_notice(&future, &mut s_f, Platform::Win, false, Lang::Ko));
+
+        let bad_type = json!({
+            "values": { "keyboard.windowKeyNotice": 99 },
+            "shortcuts": { "window": "F2" }
+        });
+        let (s_bt, w_bt) = Settings::from_data_for(&bad_type, Platform::Win, Lang::Ko);
+        assert!(w_bt.is_empty());
+        assert_eq!(s_bt.str("keyboard.windowKeyNotice"), "none");
     }
 }

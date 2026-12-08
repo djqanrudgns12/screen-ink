@@ -162,4 +162,10 @@ test('저장 해상도(1920·50%·Original size)와 고정 영역 검색을 지�
   const hitEn = rShortcutEnFallback.find((r) => r.id === 'shortcut:capture.region');
   assert.ok(hitEn);
   assert.equal(hitEn.tabLabel, 'Shortcuts');
+
+  // 빠른 캡처 검색은 Ctrl+F1·F2·중립 이름 모두에서 찾는다
+  for (const q of ['Ctrl+F1', 'F2', '빠른 캡처']) {
+    const hits = searchSettings(q, { lang: 'ko', translate: (k) => TR_KO[k] });
+    assert.ok(hits.some((r) => r.id === 'capture.quickMode'), `${q} 검색에 capture.quickMode 누락`);
+  }
 });
