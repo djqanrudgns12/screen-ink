@@ -593,12 +593,19 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: 'telemetry.enabled',
-    tab: 'general',
-    tabKey: 'settings.tab.general',
-    titleKo: '익명 사용 통계 보내기',
-    titleEn: 'Send anonymous usage statistics',
-    matchTexts: ['익명 사용 통계 보내기', 'Send anonymous usage statistics', '최근 보낸 항목 보기', 'View recent items'],
-    keywords: ['통계', '텔레메트리', '익명', '개인정보', '전송', '사용 통계', 'telemetry', 'analytics', 'usage', 'privacy', 'anonymous', 'opt-out'],
+    tab: 'info',
+    tabKey: 'settings.tab.info',
+    titleKo: '앱 품질 개선 참여 (익명)',
+    titleEn: 'Help improve ShookShok (anonymous)',
+    matchTexts: [
+      '개인정보 보호 · 앱 개선',
+      'Privacy & app improvement',
+      '앱 품질 개선 참여 (익명)',
+      'Help improve ShookShok (anonymous)',
+      '익명 사용 통계 보내기',
+      'Send anonymous usage statistics',
+    ],
+    keywords: ['통계', '텔레메트리', '익명', '개인정보', '전송', '사용 통계', '품질 개선', 'telemetry', 'analytics', 'usage', 'privacy', 'anonymous', 'improve', 'opt-out'],
   },
 
   // ── 10 사용 설명서 9종 + 문제 해결 ──

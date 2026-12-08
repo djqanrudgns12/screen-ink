@@ -4,7 +4,7 @@
 - **Package ID**: `com.ssamuniverse.shookshok`
 - **Publisher**: 찰떡쌤 (Chaltteok-ssaem; Microsoft Store publisher account)
 - **Developers**: 찰떡쌤 · 스파크쌤 (Chaltteok-ssaem & Spark-ssaem)
-- **Effective Date**: 2026-12-01
+- **Effective Date**: 2026-12-08
 - **Support / Contact**: `https://github.com/djqanrudgns12/screen-ink/issues`
 
 ShookShok is an offline-first desktop screen capture, screen drawing, live magnifier, and screen recording tool built for presenters and teachers. This Privacy Policy explains what personal data ShookShok does not collect, how captures and drawings are processed locally on your device, and how optional update checks and opt-out anonymous feature statistics operate.
@@ -17,7 +17,7 @@ ShookShok **does not collect, store on external servers, or transmit any persona
 
 - No user accounts, sign-in, advertisements, or persistent cross-day device identifiers.
 - No screenshots, drawn/typed text, window titles, personal file paths, or IP addresses are collected or transmitted.
-- **Optional anonymous feature usage statistics (`telemetry.enabled`, opt-out anytime)**: Records anonymous feature counters (tool usage counts, bucketed stroke/duration ranges, app version, OS/architecture, and distribution channel) to improve app quality. You can disable this anytime in **Settings > General > Anonymous usage statistics** and inspect the exact last 20 sent payloads via **View recently sent items**.
+- **Optional anonymous feature usage statistics (`telemetry.enabled`, opt-out anytime)**: Records anonymous feature counters (tool usage counts, bucketed stroke/duration ranges, app version, OS/architecture, and distribution channel) to improve app quality. You can disable this anytime in **Settings > About > Privacy & network > Manage** and inspect the exact last 20 sent payloads in the same sheet.
 - External networking uses a minimal HTTPS client strictly for opt-out anonymous statistics (via our first-party proxy `https://telemetry.ssamuniverse.com/v1/batch`) and optional release metadata checks on direct editions. The embedded WebView remains restricted by a local-only Content Security Policy (`connect-src 'self' ipc: ... ink:`), and WebView2 background networking and proxy auto-detection remain disabled on Windows. As the only exception, on a computer where the developers have placed an admin key file (`admin-stats.json`) in the app's settings folder, a **Settings > Usage stats** screen appears and reads aggregated anonymous counts from the PostHog query API (`https://us.posthog.com`). Ordinary installations have no such file, so this traffic is zero; the lookup sends no user data and only receives aggregate numbers.
 
 ---
@@ -62,7 +62,7 @@ All core features work offline. The only outbound HTTPS requests ShookShok can p
    - **What is sent**: Strictly non-identifying usage events (event name, tool category, bucketed counts/durations, app version, OS/arch, and distribution channel `win-store` / `win-nsis` / `win-portable` / `mac-app`).
    - **Daily ephemeral ID (no cross-day tracking)**: Uses a random ID rotated daily at midnight KST so devices or users cannot be linked across days. Screenshots, text content, window titles, file names, and IP addresses are never sent or stored.
    - **First-party IP-stripping proxy**: Events are posted to `https://telemetry.ssamuniverse.com/v1/batch` (Cloudflare Worker), which overwrites client IP (`$ip: '0.0.0.0'`), sets `$geoip_disable: true` and `$process_person_profile: false`, and strips any non-whitelisted properties before forwarding strictly anonymous counts to PostHog.
-   - **How to disable & inspect**: Turning off **Settings > General > Anonymous usage statistics** (`telemetry.enabled`) immediately purges any queued local events and reduces telemetry network requests to zero. You can inspect the exact last 20 transmitted payloads anytime via **View recently sent items**.
+   - **How to disable & inspect**: Turning off **Settings > About > Privacy & network > Manage** (`telemetry.enabled`) immediately purges any queued local events and reduces telemetry network requests to zero. You can inspect the exact last 20 transmitted payloads anytime in the same sheet.
 
 ---
 

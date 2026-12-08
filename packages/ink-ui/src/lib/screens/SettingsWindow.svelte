@@ -867,7 +867,7 @@
     {:else if activeTab === 'stats'}
       <AdminStatsPage {client} status={adminStatus} />
     {:else}
-      <AboutPage {client} onNavigateTab={(tabId) => switchTab(tabId)} />
+      <AboutPage {client} />
     {/if}
   </main>
 </div>
