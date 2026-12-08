@@ -308,7 +308,10 @@ button { font: inherit; color: inherit; }
 .is-loaded .hero__title .line:nth-child(1) > span { transition-delay: 0.55s; }
 .is-loaded .hero__title .line:nth-child(2) > span { transition-delay: 0.68s; }
 .hero__lead { margin: 22px 0 0; font-size: clamp(17px, 1.5vw, 20px); color: var(--text-2); line-height: 1.6; }
-.hero__cta { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 30px; }
+.hero__cta { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: center; gap: 12px; margin-top: 30px; }
+.cta-win { display: grid; justify-items: center; gap: 12px; }
+.cta-win__help { font-size: 14px; color: var(--text-2); text-decoration-color: rgba(255, 255, 255, 0.4); }
+.cta-win__help:hover { color: var(--text); }
 .hero__meta { margin: 18px 0 0; font-size: 14px; color: var(--text-3); }
 .hero__meta .ver:not(:empty)::before { content: '· '; }
 .js .hero__copy .eyebrow, .js .hero__lead, .js .hero__cta, .js .hero__meta { opacity: 0; transform: translateY(16px); }
@@ -622,7 +625,7 @@ code { font: 500 0.88em var(--f-mono); padding: 2px 6px; border-radius: 6px; bac
 
 /* 휴대폰·태블릿(html.handheld): 데스크톱 앱이라 큰 내려받기 단추를 감추고 'PC에서 받기' 안내만 둔다. 상단 메뉴 단추는 그대로. */
 .handheld-note { display: none; }
-.handheld .hero__cta > a.btn, .handheld .download__cta > a.btn, .handheld .download__alt { display: none; }
+.handheld .hero__cta > a.btn, .handheld .hero__cta > .cta-win, .handheld .download__cta > a.btn, .handheld .download__alt { display: none; }
 .handheld .handheld-note { display: grid; justify-items: center; gap: 14px; text-align: center; }
 .handheld-note p { margin: 0; font-size: 15px; line-height: 1.55; color: var(--text-2); }
 .handheld-note b { display: block; margin-bottom: 2px; font-size: 17px; color: var(--text); }
@@ -677,6 +680,7 @@ code { font: 500 0.88em var(--f-mono); padding: 2px 6px; border-radius: 6px; bac
   .hero__lead { font-size: 16px; }
   .hero__cta { flex-direction: column; width: 100%; max-width: 340px; gap: 10px; }
   .hero__cta .btn { width: 100%; }
+  .hero__cta .cta-win { width: 100%; }
   .hero__caption { font-size: 11px; padding: 9px 14px; white-space: normal; width: max-content; max-width: calc(100vw - 32px); text-align: left; }
   .hero__island { top: calc(var(--nav-h) + 26px); }
   .island { font-size: 12px; min-height: 34px; padding: 0 12px 0 11px; }
