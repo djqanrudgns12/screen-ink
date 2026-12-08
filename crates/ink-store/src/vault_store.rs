@@ -1,8 +1,11 @@
 use crate::write_bytes_atomic;
-use ink_domain::vault::{VaultHandoff, VaultImageFormat, VaultIndex};
+use ink_domain::vault::{VaultHandoff, VaultImageFormat, VaultIndex, VAULT_SCHEMA_VERSION};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const VAULT_DIR_NAME: &str = "clipboard-vault";
 const INDEX_FILE: &str = "index.json";
@@ -19,10 +22,45 @@ pub fn is_safe_entry_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// 인덱스 읽기 결과 분류.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VaultLoadStatus {
+    Loaded,
+    Missing,
+    ReadError(String),
+    CorruptJson(String),
+    UnsupportedSchema { found: u32, supported: u32 },
+}
+
+/// 인덱스 읽기 상세 결과(실패 시 원본 보존 모드 활성화 여부 포함).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VaultLoadOutcome {
+    pub index: VaultIndex,
+    pub status: VaultLoadStatus,
+}
+
+impl VaultLoadOutcome {
+    pub fn warning(&self) -> Option<String> {
+        match &self.status {
+            VaultLoadStatus::Loaded | VaultLoadStatus::Missing => None,
+            VaultLoadStatus::ReadError(e) | VaultLoadStatus::CorruptJson(e) => Some(e.clone()),
+            VaultLoadStatus::UnsupportedSchema { found, supported } => Some(format!(
+                "vault index unsupported schema_version {found} (supported <= {supported})"
+            )),
+        }
+    }
+
+    pub fn is_preserved(&self) -> bool {
+        !matches!(self.status, VaultLoadStatus::Loaded | VaultLoadStatus::Missing)
+    }
+}
+
 /// `<data_dir>/clipboard-vault/` 격리 저장소. 모든 디스크 I/O는 `Ink::lock()` 밖에서 호출한다.
 #[derive(Clone, Debug)]
 pub struct VaultStore {
     root: PathBuf,
+    /// 시작 로드 실패(읽기 오류·손상·상위 스키마) 시 원본 `index.json`·`blobs/`·`thumbs/` 덮어쓰기·삭제를 막는다.
+    preserve_on_disk: Arc<AtomicBool>,
 }
 
 impl VaultStore {
@@ -30,6 +68,42 @@ impl VaultStore {
     pub fn new(data_dir: impl AsRef<Path>) -> Self {
         Self {
             root: data_dir.as_ref().join(VAULT_DIR_NAME),
+            preserve_on_disk: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// 원본 보호 모드(읽기 실패·손상·상위 스키마 감지) 여부를 반환한다.
+    pub fn is_preserve_mode(&self) -> bool {
+        self.preserve_on_disk.load(Ordering::Acquire)
+    }
+
+    fn backup_raw_index(&self, kind: &str, raw: &[u8]) {
+        if let Ok(entries) = fs::read_dir(&self.root) {
+            for item in entries.flatten() {
+                let name = item.file_name().to_string_lossy().into_owned();
+                if name.starts_with("index.json.")
+                    && name.ends_with(".bak")
+                    && fs::read(item.path()).ok().as_deref() == Some(raw)
+                {
+                    return;
+                }
+            }
+        }
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        for n in 0..16u32 {
+            let file_name = if n == 0 {
+                format!("{INDEX_FILE}.{kind}-{ts}.bak")
+            } else {
+                format!("{INDEX_FILE}.{kind}-{ts}-{n}.bak")
+            };
+            let dest = self.root.join(file_name);
+            if !dest.exists() {
+                let _ = write_bytes_atomic(&dest, raw);
+                return;
+            }
         }
     }
 
@@ -68,28 +142,57 @@ impl VaultStore {
         Ok(self.thumbs_dir().join(format!("{id}.webp")))
     }
 
-    /// 인덱스를 읽고, 없거나 손상되었으면 기본값과 경고 문구를 반환한다.
-    pub fn load_index_with_warning(&self) -> (VaultIndex, Option<String>) {
+    /// 인덱스를 읽고, 읽기 오류·손상·상위 스키마 버전이면 원본을 백업·보존 모드로 전환한다.
+    pub fn load_index_checked(&self) -> VaultLoadOutcome {
         let path = self.index_path();
         let raw = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return (VaultIndex::default(), None);
+                return VaultLoadOutcome {
+                    index: VaultIndex::default(),
+                    status: VaultLoadStatus::Missing,
+                };
             }
             Err(e) => {
-                return (
-                    VaultIndex::default(),
-                    Some(format!("vault index read failed: {e}")),
-                );
+                self.preserve_on_disk.store(true, Ordering::Release);
+                return VaultLoadOutcome {
+                    index: VaultIndex::default(),
+                    status: VaultLoadStatus::ReadError(format!("vault index read failed: {e}")),
+                };
             }
         };
         match serde_json::from_slice::<VaultIndex>(&raw) {
-            Ok(idx) => (idx, None),
-            Err(e) => (
-                VaultIndex::default(),
-                Some(format!("vault index corrupt json: {e}")),
-            ),
+            Ok(idx) if idx.schema_version > VAULT_SCHEMA_VERSION => {
+                self.preserve_on_disk.store(true, Ordering::Release);
+                self.backup_raw_index(&format!("schema-v{}", idx.schema_version), &raw);
+                VaultLoadOutcome {
+                    index: VaultIndex::default(),
+                    status: VaultLoadStatus::UnsupportedSchema {
+                        found: idx.schema_version,
+                        supported: VAULT_SCHEMA_VERSION,
+                    },
+                }
+            }
+            Ok(idx) => VaultLoadOutcome {
+                index: idx,
+                status: VaultLoadStatus::Loaded,
+            },
+            Err(e) => {
+                self.preserve_on_disk.store(true, Ordering::Release);
+                self.backup_raw_index("corrupt", &raw);
+                VaultLoadOutcome {
+                    index: VaultIndex::default(),
+                    status: VaultLoadStatus::CorruptJson(format!("vault index corrupt json: {e}")),
+                }
+            }
         }
+    }
+
+    /// 인덱스를 읽고, 없거나 손상되었으면 기본값과 경고 문구를 반환한다.
+    pub fn load_index_with_warning(&self) -> (VaultIndex, Option<String>) {
+        let out = self.load_index_checked();
+        let warn = out.warning();
+        (out.index, warn)
     }
 
     /// 인덱스를 읽는다(미존재·손상 시 안전 기본값 폴백).
@@ -99,6 +202,9 @@ impl VaultStore {
 
     /// 인덱스를 임시 파일 + `sync_all`로 원자 교체한다.
     pub fn save_index(&self, index: &VaultIndex) -> Result<(), String> {
+        if self.is_preserve_mode() {
+            return Err("vault index preserved after load failure".into());
+        }
         let bytes = serde_json::to_vec_pretty(index).map_err(|e| format!("serialize vault index: {e}"))?;
         write_bytes_atomic(&self.index_path(), &bytes)
     }
@@ -144,6 +250,9 @@ impl VaultStore {
 
     /// `index.json`에 없는 고아 `blobs/`·`thumbs/` 파일을 정리하고 삭제된 파일 수를 반환한다.
     pub fn gc_orphans(&self, index: &VaultIndex) -> usize {
+        if self.is_preserve_mode() {
+            return 0;
+        }
         let live: HashSet<&str> = index
             .entries
             .iter()
@@ -306,5 +415,102 @@ mod tests {
         assert!(store.take_handoff().is_none());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 손상_인덱스_기동_시_원본_백업과_블롭_보존_및_덮어쓰기_차단을_검증한다() {
+        let dir = temp_dir("corrupt-preserve");
+        let store = VaultStore::new(&dir);
+
+        // 기존 잠금 항목의 이미지 파일과 손상된 index.json 준비
+        store.write_blob("pinned-1", VaultImageFormat::Png, b"pinned-png").unwrap();
+        store.write_thumb("pinned-1", b"pinned-thumb").unwrap();
+        let broken = b"{broken-json-payload";
+        fs::write(store.index_path(), broken).unwrap();
+
+        let (idx, warn) = store.load_index_with_warning();
+        assert!(warn.is_some(), "손상 JSON은 경고를 반환해야 한다");
+        assert!(idx.entries.is_empty(), "손상 시 메모리 인덱스는 빈 상태로 동작해야 한다");
+
+        // 기동 정산과 동일하게 gc_orphans·save_index를 호출해도 원본과 블롭이 살아 있어야 한다
+        let cleaned = store.gc_orphans(&idx);
+        assert_eq!(cleaned, 0, "손상 로드 뒤에는 고아 정리가 기존 파일을 지우면 안 된다");
+        assert!(store.save_index(&idx).is_err(), "손상 로드 뒤에는 index.json 덮어쓰기를 막아야 한다");
+        assert_eq!(fs::read(store.index_path()).unwrap(), broken, "원본 index.json이 덮어쓰이면 안 된다");
+        assert_eq!(
+            store.read_blob("pinned-1", VaultImageFormat::Png).as_deref(),
+            Some(b"pinned-png".as_slice()),
+            "손상 로드 뒤 blobs 파일이 보존되어야 한다"
+        );
+        assert_eq!(
+            store.read_thumb("pinned-1").as_deref(),
+            Some(b"pinned-thumb".as_slice()),
+            "손상 로드 뒤 thumbs 파일이 보존되어야 한다"
+        );
+
+        let has_backup = fs::read_dir(store.root())
+            .unwrap()
+            .flatten()
+            .any(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.starts_with("index.json.corrupt-") && fs::read(e.path()).ok().as_deref() == Some(broken.as_slice())
+            });
+        assert!(has_backup, "손상 원본을 corrupt- 백업 파일로 보존해야 한다");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 상위_스키마_버전과_읽기_오류_시_원본과_블롭을_보존한다() {
+        // 1) 상위 schema_version
+        let dir_future = temp_dir("future-schema");
+        let store_future = VaultStore::new(&dir_future);
+        store_future.write_blob("future-1", VaultImageFormat::Webp, b"future-blob").unwrap();
+        store_future.write_thumb("future-1", b"future-thumb").unwrap();
+        let future_json = br#"{"schemaVersion":99,"lastAppVersion":"9.9.9","cleanExit":true,"entries":[]}"#;
+        fs::write(store_future.index_path(), future_json).unwrap();
+
+        let (idx_f, warn_f) = store_future.load_index_with_warning();
+        assert!(warn_f.is_some(), "상위 schema_version은 경고를 반환해야 한다");
+        assert!(idx_f.entries.is_empty());
+        assert_eq!(store_future.gc_orphans(&idx_f), 0);
+        assert!(store_future.save_index(&idx_f).is_err());
+        assert_eq!(fs::read(store_future.index_path()).unwrap(), future_json);
+        assert_eq!(
+            store_future.read_blob("future-1", VaultImageFormat::Webp).as_deref(),
+            Some(b"future-blob".as_slice())
+        );
+        let has_future_backup = fs::read_dir(store_future.root())
+            .unwrap()
+            .flatten()
+            .any(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.starts_with("index.json.") && name.ends_with(".bak")
+                    && fs::read(e.path()).ok().as_deref() == Some(future_json.as_slice())
+            });
+        assert!(has_future_backup, "상위 스키마 원본도 백업 파일로 보존해야 한다");
+        let _ = fs::remove_dir_all(&dir_future);
+
+        // 2) 읽기 오류 (index.json 자리에 디렉터리가 있어 fs::read 실패)
+        let dir_io = temp_dir("read-error");
+        let store_io = VaultStore::new(&dir_io);
+        store_io.write_blob("locked-1", VaultImageFormat::Png, b"locked-blob").unwrap();
+        store_io.write_thumb("locked-1", b"locked-thumb").unwrap();
+        fs::create_dir_all(store_io.index_path()).unwrap();
+
+        let (idx_io, warn_io) = store_io.load_index_with_warning();
+        assert!(warn_io.is_some(), "읽기 오류는 경고를 반환해야 한다");
+        assert!(idx_io.entries.is_empty());
+        assert_eq!(store_io.gc_orphans(&idx_io), 0);
+        assert!(store_io.save_index(&idx_io).is_err());
+        assert_eq!(
+            store_io.read_blob("locked-1", VaultImageFormat::Png).as_deref(),
+            Some(b"locked-blob".as_slice())
+        );
+        assert_eq!(
+            store_io.read_thumb("locked-1").as_deref(),
+            Some(b"locked-thumb".as_slice())
+        );
+        let _ = fs::remove_dir_all(&dir_io);
     }
 }

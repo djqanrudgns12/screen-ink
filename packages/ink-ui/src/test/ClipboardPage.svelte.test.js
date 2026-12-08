@@ -169,3 +169,36 @@ test('ClipboardPage는 Group 안 설정 Row(enabled, maxItems, maxBytes, retenti
   expect(calls.updateSetting).toContainEqual({ path: 'clipboard.retention', value: '24h' });
   expect(calls.updateSetting).toContainEqual({ path: 'clipboard.excludedApps', value: ['1Password'] });
 });
+
+test('ClipboardPage는 제외 앱 입력창에서 한글 IME 조합 중 Enter로 조기 등록하지 않는다', async () => {
+  const { client, calls } = createSpiedVaultClient();
+  const { container } = renderWithClient(ClipboardPage, { client });
+  await flushClientState();
+
+  const addAppBtn = container.querySelector('[data-setting-id="clipboard.excludedApps"] button.ink-btn');
+  expect(addAppBtn).toBeTruthy();
+  await fireEvent.click(/** @type {HTMLButtonElement} */ (addAppBtn));
+  await flushClientState();
+
+  const appInput = /** @type {HTMLInputElement} */ (
+    container.querySelector('[data-setting-id="clipboard.excludedApps"] .ink-tag-input')
+  );
+  expect(appInput).toBeTruthy();
+  await fireEvent.input(appInput, { target: { value: '비밀번호앱' } });
+
+  // IME 조합 중 Enter는 등록하지 않고 입력창을 유지해야 한다
+  await fireEvent.keyDown(appInput, { key: 'Enter', isComposing: true });
+  await fireEvent.keyDown(appInput, { key: 'Enter', keyCode: 229 });
+  await flushClientState();
+
+  expect(calls.updateSetting.filter((c) => c.path === 'clipboard.excludedApps')).toEqual([]);
+  expect(container.querySelector('[data-setting-id="clipboard.excludedApps"] .ink-tag-input')).toBeTruthy();
+
+  // 조합 완료 후 일반 Enter에서는 정상 등록된다
+  await fireEvent.keyDown(appInput, { key: 'Enter' });
+  await flushClientState();
+  expect(calls.updateSetting).toContainEqual({
+    path: 'clipboard.excludedApps',
+    value: ['비밀번호앱'],
+  });
+});

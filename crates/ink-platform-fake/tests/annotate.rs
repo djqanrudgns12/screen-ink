@@ -601,3 +601,52 @@ fn hover_복귀_타임아웃_실패응답_및_clear_redo_동기화() {
     let cmds = w2.notifier.0.lock().unwrap().capture_commands.clone();
     assert!(cmds.contains(&(sess2, 0, "clear-redo".to_string())), "commands={cmds:?}");
 }
+
+#[test]
+fn f1_캡처_클립보드_복사와_핀_저장_복사에_cc_by_요소_출처가_전달된다() {
+    // 1) F1 캡처 주석(CC-BY 요소 포함) → 클립보드 복사
+    let w = world();
+    let mut s = service(&w);
+    let session = open(&mut s);
+    s.capture_input(CaptureInput::Down { x: 420, y: 320, button: 0 });
+    s.capture_input(CaptureInput::Up { x: 420, y: 320, button: 0 });
+    s.capture_annotations(session, 0, 1);
+    s.capture_input(cmd("copy"));
+    let req_copy = w.overlay.0.lock().unwrap().commit_requests[0];
+    let mut commit_copy = answer(&req_copy);
+    commit_copy.meta.attribution = Some("OpenMoji (CC BY-SA 4.0)".into());
+    s.capture_commit_annotated(commit_copy);
+
+    assert_eq!(
+        w.desk.0.lock().unwrap().image_attributions.last().cloned(),
+        Some(Some("OpenMoji (CC BY-SA 4.0)".into())),
+        "F1 캡처 클립보드 복사에도 요소 출처가 전달되어야 한다"
+    );
+
+    // 2) F1 캡처 주석(CC-BY 요소 포함) → 핀 고정 → pin_save 및 pin_copy
+    let session2 = open(&mut s);
+    s.capture_input(CaptureInput::Down { x: 420, y: 320, button: 0 });
+    s.capture_input(CaptureInput::Up { x: 420, y: 320, button: 0 });
+    s.capture_annotations(session2, 0, 1);
+    s.capture_input(cmd("pin"));
+    let req_pin = *w.overlay.0.lock().unwrap().commit_requests.last().unwrap();
+    let mut commit_pin = answer(&req_pin);
+    commit_pin.meta.attribution = Some("Illustration Author (CC-BY 4.0)".into());
+    s.capture_commit_annotated(commit_pin);
+    assert_eq!(s.pin_count(), 1);
+    let pin_id = *w.pins.0.lock().unwrap().open.keys().next().unwrap();
+
+    s.pin_save(pin_id);
+    assert_eq!(
+        w.desk.0.lock().unwrap().saved_attributions.last().cloned(),
+        Some(Some("Illustration Author (CC-BY 4.0)".into())),
+        "pin_save 저장 경로에도 핀에 포함된 요소 출처가 전달되어야 한다"
+    );
+
+    s.pin_copy(pin_id).unwrap();
+    assert_eq!(
+        w.desk.0.lock().unwrap().image_attributions.last().cloned(),
+        Some(Some("Illustration Author (CC-BY 4.0)".into())),
+        "pin_copy 클립보드 복사에도 요소 출처가 전달되어야 한다"
+    );
+}

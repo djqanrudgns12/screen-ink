@@ -54,6 +54,35 @@ pub enum VaultClipboardRead {
     Error(String),
 }
 
+/// 존재만으로 보관함 비밀 차단 대상이 되는 Windows 클립보드 형식 이름 목록.
+pub const VAULT_CONCEALED_FORMAT_NAMES: &[&str] = &[
+    "ExcludeClipboardContentFromMonitorProcessing",
+    "Clipboard Viewer Ignore",
+];
+
+/// `CanIncludeInClipboardHistory` 형식 바이트가 명시적 기록 제외(DWORD 0)인지 판정한다.
+pub fn history_flag_disallowed(bytes: &[u8]) -> bool {
+    bytes.len() >= 4 && u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) == 0
+}
+
+/// Windows 클립보드의 비밀 마커 존재 여부를 판정한다(`read_for_vault`·단위 시험 공용).
+pub fn is_vault_concealed_windows(
+    mut has_format: impl FnMut(&str) -> bool,
+    mut read_format_bytes: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> bool {
+    if VAULT_CONCEALED_FORMAT_NAMES.iter().any(|name| has_format(name)) {
+        return true;
+    }
+    if has_format("CanIncludeInClipboardHistory") {
+        if let Some(bytes) = read_format_bytes("CanIncludeInClipboardHistory") {
+            if history_flag_disallowed(&bytes) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 const BI_RGB: u32 = 0;
 const BI_BITFIELDS: u32 = 3;
 const BI_ALPHABITFIELDS: u32 = 6;
@@ -851,21 +880,22 @@ mod win32 {
         let guard = ClipboardGuard;
         let owner_app = current_owner_app();
 
-        if ignore_concealed {
-            let fmt_exclude = reg_format("ExcludeClipboardContentFromMonitorProcessing");
-            if fmt_exclude != 0 && unsafe { IsClipboardFormatAvailable(fmt_exclude) } != 0 {
-                return (seq, VaultClipboardRead::Concealed);
-            }
-            let fmt_history = reg_format("CanIncludeInClipboardHistory");
-            if fmt_history != 0 && unsafe { IsClipboardFormatAvailable(fmt_history) } != 0 {
-                if let Ok(bytes) = copy_global_bytes(unsafe { GetClipboardData(fmt_history) }, 64) {
-                    if bytes.len() >= 4
-                        && u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) == 0
-                    {
-                        return (seq, VaultClipboardRead::Concealed);
+        if ignore_concealed
+            && is_vault_concealed_windows(
+                |name| {
+                    let fmt = reg_format(name);
+                    fmt != 0 && unsafe { IsClipboardFormatAvailable(fmt) } != 0
+                },
+                |name| {
+                    let fmt = reg_format(name);
+                    if fmt == 0 {
+                        return None;
                     }
-                }
-            }
+                    copy_global_bytes(unsafe { GetClipboardData(fmt) }, 64).ok()
+                },
+            )
+        {
+            return (seq, VaultClipboardRead::Concealed);
         }
 
         // 파일·폴더 드롭은 본문 수집에서 제외한다.
@@ -1009,6 +1039,7 @@ mod win32 {
     struct WatcherContext {
         active: std::sync::Arc<std::sync::atomic::AtomicBool>,
         tx: std::sync::mpsc::Sender<u32>,
+        listener_registered: std::sync::atomic::AtomicBool,
     }
 
     impl WindowsClipboardWatcher {
@@ -1026,10 +1057,20 @@ mod win32 {
             use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
             use windows_sys::Win32::UI::WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-                GetWindowLongPtrW, PostQuitMessage, RegisterClassW, SetWindowLongPtrW,
+                GetWindowLongPtrW, IsWindow, PostQuitMessage, RegisterClassW, SetWindowLongPtrW,
                 TranslateMessage, GWLP_USERDATA, HWND_MESSAGE, MSG, WM_CLOSE, WM_DESTROY,
                 WNDCLASSW,
             };
+
+            unsafe fn detach_listener(hwnd: HWND) {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WatcherContext;
+                if !ptr.is_null() {
+                    let ctx = &*ptr;
+                    if ctx.listener_registered.swap(false, Ordering::AcqRel) {
+                        let _ = RemoveClipboardFormatListener(hwnd);
+                    }
+                }
+            }
 
             unsafe extern "system" fn wndproc(
                 hwnd: HWND,
@@ -1049,10 +1090,13 @@ mod win32 {
                     return 0;
                 }
                 if msg == WM_CLOSE {
+                    detach_listener(hwnd);
                     DestroyWindow(hwnd);
                     return 0;
                 }
                 if msg == WM_DESTROY {
+                    detach_listener(hwnd);
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                     PostQuitMessage(0);
                     return 0;
                 }
@@ -1090,6 +1134,7 @@ mod win32 {
                     let ctx = Box::new(WatcherContext {
                         active: active_ctx,
                         tx,
+                        listener_registered: AtomicBool::new(false),
                     });
                     let ctx_ptr = Box::into_raw(ctx);
                     // SAFETY: 메시지 전용 창과 루프는 이 스레드에서만 소유한다.
@@ -1124,7 +1169,9 @@ mod win32 {
                             return;
                         }
                         SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx_ptr as isize);
-                        let _ = AddClipboardFormatListener(hwnd);
+                        if AddClipboardFormatListener(hwnd) != 0 {
+                            (*ctx_ptr).listener_registered.store(true, Ordering::Release);
+                        }
                         hwnd_out.store(hwnd as isize, Ordering::Release);
                         let _ = ready_tx.send(Ok(()));
 
@@ -1134,8 +1181,11 @@ mod win32 {
                             DispatchMessageW(&msg);
                         }
                         hwnd_out.store(0, Ordering::Release);
-                        let _ = RemoveClipboardFormatListener(hwnd);
-                        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                        if IsWindow(hwnd) != 0 {
+                            detach_listener(hwnd);
+                            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                            let _ = DestroyWindow(hwnd);
+                        }
                         drop(Box::from_raw(ctx_ptr));
                     }
                 })
@@ -1239,6 +1289,27 @@ mod tests {
         bad[4..8].copy_from_slice(&1i32.to_le_bytes());
         bad[8..12].copy_from_slice(&i32::MIN.to_le_bytes());
         assert!(matches!(decode_dib(&bad), Err(DibError::Invalid(_))));
+    }
+
+    #[test]
+    fn windows_비밀_클립보드_마커에_clipboard_viewer_ignore와_기록제외가_포함된다() {
+        assert!(is_vault_concealed_windows(
+            |name| name == "ExcludeClipboardContentFromMonitorProcessing",
+            |_| None,
+        ));
+        assert!(is_vault_concealed_windows(
+            |name| name == "Clipboard Viewer Ignore",
+            |_| None,
+        ));
+        assert!(is_vault_concealed_windows(
+            |name| name == "CanIncludeInClipboardHistory",
+            |_| Some(0u32.to_le_bytes().to_vec()),
+        ));
+        assert!(!is_vault_concealed_windows(
+            |name| name == "CanIncludeInClipboardHistory",
+            |_| Some(1u32.to_le_bytes().to_vec()),
+        ));
+        assert!(!is_vault_concealed_windows(|_| false, |_| None));
     }
 
     #[cfg(windows)]

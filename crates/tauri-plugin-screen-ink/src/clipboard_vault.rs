@@ -9,9 +9,14 @@ use ink_domain::vault::{
 use ink_store::VaultStore;
 use serde::Serialize;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WindowEvent};
+#[cfg(any(target_os = "macos", test))]
+use ink_domain::geometry::LogicalRect;
+#[cfg(any(windows, test))]
+use ink_domain::geometry::{Monitor, MonitorLayout, PhysPoint, PhysRect};
 
 pub(crate) const CLIPBOARD: &str = "ink-clipboard";
 pub(crate) const EVT_VAULT: &str = "screen-ink://vault";
@@ -284,6 +289,41 @@ fn lang_for_app<R: Runtime>(app: &AppHandle<R>) -> ink_domain::i18n::Lang {
         .unwrap_or_default()
 }
 
+/// 앱 기동 시 인덱스 로드·정산·고아 정리·저장을 수행한다.
+/// 읽기 오류·손상·상위 스키마로 원본 보호 모드가 켜지면 `handoff.json`·`index.json`·`blobs/`·`thumbs/`를 건드리지 않는다.
+fn reconcile_store_on_startup(
+    store: &VaultStore,
+    policy: &VaultPolicy,
+    current_ver: &str,
+    now_ms: u64,
+) -> (VaultIndex, usize) {
+    let loaded = store.load_index_checked();
+    if let Some(warn) = loaded.warning() {
+        log::warn!("clipboard vault index preserved after load failure: {warn}");
+    }
+    if loaded.is_preserved() {
+        return (VaultIndex::default(), 0);
+    }
+    let mut index = loaded.index;
+    let handoff = store.take_handoff();
+    let reconcile = index.reconcile_startup(current_ver, policy.retention, handoff.as_ref(), now_ms);
+    for id in &reconcile.removed_ids {
+        store.remove_entry_files(id);
+    }
+    let policy_removed = index.apply_policy(policy, now_ms);
+    for id in &policy_removed {
+        store.remove_entry_files(id);
+    }
+    let gc_count = store.gc_orphans(&index);
+    if gc_count > 0 {
+        log::info!("clipboard vault startup gc removed {gc_count} orphan files");
+    }
+    if let Err(e) = store.save_index(&index) {
+        log::warn!("clipboard vault startup save_index failed: {e}");
+    }
+    (index, reconcile.updated_restored_count)
+}
+
 /// 앱 설정/인덱스 로드, 업데이트 보존 판정, 고아 정리, OS 감시자 기동.
 pub(crate) fn init_on_setup<R: Runtime>(app: &AppHandle<R>, data_dir: &PathBuf) {
     let mgr = Arc::new(VaultManager::new(data_dir));
@@ -299,31 +339,13 @@ pub(crate) fn init_on_setup<R: Runtime>(app: &AppHandle<R>, data_dir: &PathBuf) 
     let now_ms = now_epoch_ms();
     let (restored_after_update, should_watch) = {
         let mut rt = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
-        let (mut index, warn) = rt.store.load_index_with_warning();
-        if let Some(w) = warn {
-            log::warn!("clipboard vault index fallback: {w}");
-        }
-        let handoff = rt.store.take_handoff();
-        let reconcile = index.reconcile_startup(&current_ver, policy.retention, handoff.as_ref(), now_ms);
-        for id in &reconcile.removed_ids {
-            rt.store.remove_entry_files(id);
-        }
-        let policy_removed = index.apply_policy(&policy, now_ms);
-        for id in &policy_removed {
-            rt.store.remove_entry_files(id);
-        }
-        let gc_count = rt.store.gc_orphans(&index);
-        if gc_count > 0 {
-            log::info!("clipboard vault startup gc removed {gc_count} orphan files");
-        }
-        if let Err(e) = rt.store.save_index(&index) {
-            log::warn!("clipboard vault startup save_index failed: {e}");
-        }
+        let (index, updated_restored_count) =
+            reconcile_store_on_startup(&rt.store, &policy, &current_ver, now_ms);
         let watch = policy.enabled && !index.is_paused_at(now_ms);
         rt.policy = policy;
-        rt.pending_update_restored = reconcile.updated_restored_count;
+        rt.pending_update_restored = updated_restored_count;
         rt.index = index;
-        (reconcile.updated_restored_count, watch)
+        (updated_restored_count, watch)
     };
 
     let (tx, rx) = mpsc::channel::<VaultJob>();
@@ -984,6 +1006,67 @@ pub(crate) fn hide_window<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn widget_rect_in_logical_work(work: LogicalRect) -> LogicalRect {
+    let w = WIDGET_W.min(work.w.max(1.0));
+    let h = WIDGET_H.min(work.h.max(1.0));
+    let max_x = work.x + (work.w - w).max(0.0);
+    let max_y = work.y + (work.h - h).max(0.0);
+    let x = (work.x + (work.w - w) / 2.0).clamp(work.x, max_x);
+    let y = (work.y + (work.h - h) / 2.0).clamp(work.y, max_y);
+    LogicalRect { x, y, w, h }
+}
+
+#[cfg(any(windows, test))]
+fn widget_rect_in_phys_work(work: PhysRect, scale: f64) -> PhysRect {
+    let eff_scale = scale.max(0.5);
+    let w = ((WIDGET_W * eff_scale).round() as i32).clamp(1, work.w.max(1));
+    let h = ((WIDGET_H * eff_scale).round() as i32).clamp(1, work.h.max(1));
+    let max_x = work.x + (work.w - w).max(0);
+    let max_y = work.y + (work.h - h).max(0);
+    let x = (work.x + (work.w - w) / 2).clamp(work.x, max_x);
+    let y = (work.y + (work.h - h) / 2).clamp(work.y, max_y);
+    PhysRect::new(x, y, w, h)
+}
+
+#[cfg(any(windows, test))]
+fn widget_placement_phys(layout: &MonitorLayout, cursor: PhysPoint) -> Option<(Monitor, PhysRect)> {
+    let mon = layout
+        .monitor_at(cursor)
+        .or_else(|| layout.nearest(cursor))
+        .or_else(|| layout.primary())?
+        .clone();
+    let rect = widget_rect_in_phys_work(mon.work, mon.scale);
+    Some((mon, rect))
+}
+
+#[cfg(any(windows, test))]
+fn place_widget_windows_passes(
+    mon: &Monitor,
+    rect: PhysRect,
+    mut move_only: impl FnMut(i32, i32),
+    mut set_rect: impl FnMut(i32, i32, i32, i32),
+    mut read_scale: impl FnMut() -> Option<f64>,
+    mut read_outer_size: impl FnMut() -> Option<(u32, u32)>,
+) {
+    let target_scale = mon.scale.max(0.5);
+    // 1단계: 위치만 먼저 대상 모니터로 옮겨 WM_DPICHANGED가 새 크기를 왜곡하지 않게 한다.
+    move_only(rect.x, rect.y);
+
+    // 2단계: 대상 모니터 작업 영역 안으로 클램프된 물리 위치·크기를 원자 적용한다.
+    set_rect(rect.x, rect.y, rect.w, rect.h);
+
+    // 3단계: OS가 물리 크기를 다시 조정했거나 실제 창 배율이 목표 배율과 다르면 최종 보정한다.
+    let after_scale = read_scale().unwrap_or(target_scale).max(0.5);
+    let adj = widget_rect_in_phys_work(mon.work, after_scale);
+    let size_mismatch = read_outer_size().is_some_and(|(cur_w, cur_h)| {
+        (cur_w as i32 - adj.w).abs() > 1 || (cur_h as i32 - adj.h).abs() > 1
+    });
+    if size_mismatch || (after_scale - target_scale).abs() > 0.02 {
+        set_rect(adj.x, adj.y, adj.w, adj.h);
+    }
+}
+
 pub(crate) fn toggle_window<R: Runtime>(app: &AppHandle<R>) {
     let Some(w) = app.get_webview_window(CLIPBOARD) else {
         return;
@@ -1016,12 +1099,23 @@ pub(crate) fn toggle_window<R: Runtime>(app: &AppHandle<R>) {
         let space = ink_platform_macos::space();
         let cursor_phys = space.to_phys(cursor.0, cursor.1);
         let layout = space.layout();
-        if let Some(mon) = layout.nearest(cursor_phys) {
+        if let Some(mon) = layout
+            .monitor_at(cursor_phys)
+            .or_else(|| layout.nearest(cursor_phys))
+            .or_else(|| layout.primary())
+        {
             let work_pt = space.rect_to_points(mon.work);
-            let tx = (work_pt.x + (work_pt.w - WIDGET_W) / 2.0).max(work_pt.x + 8.0);
-            let ty = (work_pt.y + (work_pt.h - WIDGET_H) / 2.0).max(work_pt.y + 8.0);
+            let rect_l = widget_rect_in_logical_work(LogicalRect {
+                x: work_pt.x,
+                y: work_pt.y,
+                w: work_pt.w,
+                h: work_pt.h,
+            });
             if let Ok(ns) = w.ns_window() {
-                ink_platform_macos::window::move_top_left_logical(ns, tx, ty);
+                let rf = ink_platform_macos::coords::RectF::new(
+                    rect_l.x, rect_l.y, rect_l.w, rect_l.h,
+                );
+                ink_platform_macos::window::place_rect_logical(ns, rf);
                 ink_platform_macos::window::configure(ns, ink_platform_macos::window::Role::Popover);
                 ink_platform_macos::window::order_front(ns);
                 ink_platform_macos::window::make_key(ns);
@@ -1036,36 +1130,147 @@ pub(crate) fn toggle_window<R: Runtime>(app: &AppHandle<R>) {
     {
         let cursor = ink_platform_windows::screen::cursor_pos();
         let layout = ink_platform_windows::screen::monitor_layout();
-        if let Some(mon) = layout.nearest(cursor) {
-            let ww = (WIDGET_W * mon.scale).round() as i32;
-            let wh = (WIDGET_H * mon.scale).round() as i32;
-            let x = (mon.work.x + (mon.work.w - ww) / 2).max(mon.work.x);
-            let y = (mon.work.y + (mon.work.h - wh) / 2).max(mon.work.y);
-            let _ = w.set_size(tauri::LogicalSize::new(WIDGET_W, WIDGET_H));
-            let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+        if let Some((mon, rect)) = widget_placement_phys(&layout, cursor) {
+            if let Ok(hwnd) = w.hwnd() {
+                let h = hwnd.0 as isize;
+                place_widget_windows_passes(
+                    &mon,
+                    rect,
+                    |x, y| {
+                        let _ = ink_platform_windows::events::move_window_nosize(h, x, y, true);
+                    },
+                    |x, y, ww, wh| {
+                        let _ = ink_platform_windows::events::set_window_rect_atomic(
+                            h, x, y, ww, wh, true,
+                        );
+                    },
+                    || w.scale_factor().ok(),
+                    || w.outer_size().ok().map(|s| (s.width, s.height)),
+                );
+            } else {
+                let _ = w.set_position(tauri::PhysicalPosition::new(rect.x, rect.y));
+                let _ = w.set_size(tauri::PhysicalSize::new(rect.w as u32, rect.h as u32));
+            }
         }
         let _ = w.show();
         let _ = w.set_focus();
     }
 }
 
+pub(crate) fn empty_snapshot() -> VaultSnapshot {
+    VaultSnapshot {
+        enabled: true,
+        paused: false,
+        paused_until: None,
+        pause_indefinite: false,
+        access_denied: false,
+        total_bytes: 0,
+        max_bytes: ink_domain::vault::DEFAULT_MAX_BYTES,
+        max_items: ink_domain::vault::DEFAULT_MAX_ITEMS,
+        pinned_count: 0,
+        auto_paste: false,
+        retention: VaultRetention::Session,
+        entries: Vec::new(),
+    }
+}
+
 pub(crate) fn list_snapshot<R: Runtime>(app: &AppHandle<R>) -> VaultSnapshot {
     app.try_state::<Arc<VaultManager>>()
         .map(|m| m.snapshot())
-        .unwrap_or_else(|| VaultSnapshot {
-            enabled: true,
-            paused: false,
-            paused_until: None,
-            pause_indefinite: false,
-            access_denied: false,
-            total_bytes: 0,
-            max_bytes: ink_domain::vault::DEFAULT_MAX_BYTES,
-            max_items: ink_domain::vault::DEFAULT_MAX_ITEMS,
-            pinned_count: 0,
-            auto_paste: false,
-            retention: VaultRetention::Session,
-            entries: Vec::new(),
-        })
+        .unwrap_or_else(empty_snapshot)
+}
+
+struct SharedPrepared<P> {
+    prepared: Mutex<Option<P>>,
+    cancelled: AtomicBool,
+}
+
+type MainThreadTask = Box<dyn FnOnce() + Send + 'static>;
+
+fn dispatch_prepared_clipboard_with_retry<P: Send + 'static>(
+    prepared: P,
+    max_attempts: usize,
+    timeout: Duration,
+    retry_delay: Duration,
+    mut dispatch_main: impl FnMut(MainThreadTask) -> Result<(), ()>,
+    try_put: impl Fn(&mut P) -> Result<(), adapters::ClipboardPutError> + Send + Sync + 'static,
+) -> Result<(), String> {
+    let shared = Arc::new(SharedPrepared {
+        prepared: Mutex::new(Some(prepared)),
+        cancelled: AtomicBool::new(false),
+    });
+    let try_put = Arc::new(try_put);
+    let mut ok = false;
+
+    for attempt in 0..max_attempts {
+        let (tx, rx) = mpsc::sync_channel::<Result<(), adapters::ClipboardPutError>>(1);
+        let shared_main = shared.clone();
+        let try_put_main = try_put.clone();
+        let dispatched = dispatch_main(Box::new(move || {
+            if shared_main.cancelled.load(Ordering::Acquire) {
+                if let Ok(mut g) = shared_main.prepared.try_lock() {
+                    g.take();
+                }
+                return;
+            }
+            let mut guard = shared_main.prepared.lock().unwrap_or_else(|e| e.into_inner());
+            if shared_main.cancelled.load(Ordering::Acquire) {
+                guard.take();
+                return;
+            }
+            let res = match guard.as_mut() {
+                Some(prep) => {
+                    let r = try_put_main(prep);
+                    if r.is_ok() {
+                        guard.take();
+                    }
+                    r
+                }
+                None => Err(adapters::ClipboardPutError::Failed(
+                    "clipboard payload unavailable".into(),
+                )),
+            };
+            let _ = tx.send(res);
+        }));
+        if dispatched.is_err() {
+            shared.cancelled.store(true, Ordering::Release);
+            if let Ok(mut g) = shared.prepared.try_lock() {
+                g.take();
+            }
+            return Err("main thread unavailable".into());
+        }
+        match rx.recv_timeout(timeout) {
+            Ok(Ok(())) => {
+                ok = true;
+                break;
+            }
+            Ok(Err(adapters::ClipboardPutError::Busy)) if attempt + 1 < max_attempts => {
+                if !retry_delay.is_zero() {
+                    std::thread::sleep(retry_delay);
+                }
+            }
+            Ok(Err(adapters::ClipboardPutError::Busy)) => {
+                shared.cancelled.store(true, Ordering::Release);
+                return Err("clipboard busy".into());
+            }
+            Ok(Err(adapters::ClipboardPutError::Failed(e))) => {
+                shared.cancelled.store(true, Ordering::Release);
+                return Err(e);
+            }
+            Err(_) => {
+                shared.cancelled.store(true, Ordering::Release);
+                if let Ok(mut g) = shared.prepared.try_lock() {
+                    g.take();
+                }
+                return Err("clipboard write timed out".into());
+            }
+        }
+    }
+
+    if !ok {
+        return Err("clipboard write failed".into());
+    }
+    Ok(())
 }
 
 pub(crate) fn copy_entry<R: Runtime>(app: &AppHandle<R>, id: &str, from_widget: bool) -> Result<VaultCopyResult, String> {
@@ -1083,41 +1288,17 @@ pub(crate) fn copy_entry<R: Runtime>(app: &AppHandle<R>, id: &str, from_widget: 
 
     if entry.kind == VaultKind::Image {
         let (w, h, bgra, _alpha, png) = decode_entry_bgra(&store, &entry)?;
-        let mut prepared = adapters::prepare_clipboard_image(w, h, &bgra, png)?;
-        let mut ok = false;
-        for attempt in 0..4 {
-            let h_dispatch = app.clone();
-            let h_main = app.clone();
-            let (tx, rx) = mpsc::sync_channel::<Result<(), adapters::ClipboardPutError>>(1);
-            let prep_ptr = &mut prepared as *mut adapters::PreparedClipboardImage as usize;
-            if h_dispatch
-                .run_on_main_thread(move || {
-                    // SAFETY: rx.recv()가 끝날 때까지 호출자 스택의 `prepared`는 살아 있다.
-                    let prep = unsafe { &mut *(prep_ptr as *mut adapters::PreparedClipboardImage) };
-                    let _ = tx.send(adapters::try_put_prepared_clipboard(&h_main, prep));
-                })
-                .is_err()
-            {
-                return Err("main thread unavailable".into());
-            }
-            match rx.recv_timeout(Duration::from_secs(2)) {
-                Ok(Ok(())) => {
-                    ok = true;
-                    break;
-                }
-                Ok(Err(adapters::ClipboardPutError::Busy)) if attempt < 3 => {
-                    std::thread::sleep(Duration::from_millis(40));
-                }
-                Ok(Err(adapters::ClipboardPutError::Busy)) => {
-                    return Err("clipboard busy".into());
-                }
-                Ok(Err(adapters::ClipboardPutError::Failed(e))) => return Err(e),
-                Err(_) => return Err("clipboard write timed out".into()),
-            }
-        }
-        if !ok {
-            return Err("clipboard write failed".into());
-        }
+        let prepared = adapters::prepare_clipboard_image(w, h, &bgra, png)?;
+        let h_dispatch = app.clone();
+        let h_main = app.clone();
+        dispatch_prepared_clipboard_with_retry(
+            prepared,
+            4,
+            Duration::from_secs(2),
+            Duration::from_millis(40),
+            move |task| h_dispatch.run_on_main_thread(task).map_err(|_| ()),
+            move |prep| adapters::try_put_prepared_clipboard(&h_main, prep),
+        )?;
     } else {
         let text = entry
             .text
@@ -1445,4 +1626,181 @@ pub(crate) fn run_action<R: Runtime>(app: &AppHandle<R>, id: &str, action: &str)
 pub(crate) fn open_settings<R: Runtime>(app: &AppHandle<R>) {
     hide_window(app);
     crate::settings_window::open_settings_tab(app, "clipboard");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn 이미지_복사_타임아웃_후_지연_실행과_busy_재시도가_안전하게_동작한다() {
+        // 1) Busy 2회 후 3회째 성공 — prepared 소유권이 재시도 동안 유지된다.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+        let res = dispatch_prepared_clipboard_with_retry(
+            vec![1u8, 2, 3, 4],
+            4,
+            Duration::from_millis(200),
+            Duration::ZERO,
+            |task| {
+                task();
+                Ok(())
+            },
+            move |payload| {
+                assert_eq!(payload.as_slice(), &[1, 2, 3, 4]);
+                let n = calls_ref.fetch_add(1, Ordering::SeqCst);
+                if n < 2 {
+                    Err(adapters::ClipboardPutError::Busy)
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(res.is_ok(), "{res:?}");
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+        // 2) 타임아웃으로 호출자 스택이 반환된 뒤 메인 스레드 클로저가 지연 실행되어도 안전하게 무시된다.
+        let delayed: Arc<Mutex<Vec<MainThreadTask>>> = Arc::new(Mutex::new(Vec::new()));
+        let delayed_ref = delayed.clone();
+        let put_hits = Arc::new(AtomicUsize::new(0));
+        let put_hits_ref = put_hits.clone();
+        let timed_out = dispatch_prepared_clipboard_with_retry(
+            vec![9u8; 64],
+            4,
+            Duration::from_millis(15),
+            Duration::ZERO,
+            move |task| {
+                delayed_ref.lock().unwrap().push(task);
+                Ok(())
+            },
+            move |_payload| {
+                put_hits_ref.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        );
+        assert_eq!(timed_out.err().as_deref(), Some("clipboard write timed out"));
+        let tasks: Vec<_> = delayed.lock().unwrap().drain(..).collect();
+        assert_eq!(tasks.len(), 1);
+        for task in tasks {
+            task();
+        }
+        assert_eq!(
+            put_hits.load(Ordering::SeqCst),
+            0,
+            "타임아웃 취소 후 지연 실행된 클로저는 클립보드를 덮어쓰지 않아야 한다"
+        );
+    }
+
+    #[test]
+    fn 기동_정산은_손상_인덱스일_때_블롭과_핸드오프를_삭제하지_않는다() {
+        let dir = std::env::temp_dir().join(format!(
+            "shookshok-vault-reconcile-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let store = VaultStore::new(&dir);
+        store.write_blob("keep-1", VaultImageFormat::Png, b"png-bytes").unwrap();
+        store.write_thumb("keep-1", b"thumb-bytes").unwrap();
+        store
+            .write_handoff(&VaultHandoff {
+                reason: HandoffReason::Update,
+                from_version: "1.9.1".into(),
+                written_at: 1000,
+            })
+            .unwrap();
+        std::fs::write(store.index_path(), b"{corrupt").unwrap();
+
+        let (idx, restored) = reconcile_store_on_startup(&store, &VaultPolicy::default(), "1.10.0", 2000);
+        assert!(idx.entries.is_empty());
+        assert_eq!(restored, 0);
+        assert!(store.is_preserve_mode());
+        assert_eq!(store.read_blob("keep-1", VaultImageFormat::Png).as_deref(), Some(b"png-bytes".as_slice()));
+        assert_eq!(store.read_thumb("keep-1").as_deref(), Some(b"thumb-bytes".as_slice()));
+        assert!(store.has_handoff(), "손상 보호 모드에서는 handoff.json도 소비하지 않는다");
+        assert_eq!(std::fs::read(store.index_path()).unwrap(), b"{corrupt");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 혼합_배율_200퍼센트_주모니터와_100퍼센트_보조모니터에서_위젯_배치와_순서를_검증한다() {
+        let primary = Monitor {
+            id: 1,
+            bounds: PhysRect::new(0, 0, 3840, 2160),
+            work: PhysRect::new(0, 0, 3840, 2080),
+            scale: 2.0,
+            primary: true,
+        };
+        let secondary = Monitor {
+            id: 2,
+            bounds: PhysRect::new(3840, 0, 1920, 1080),
+            work: PhysRect::new(3840, 0, 1920, 1040),
+            scale: 1.0,
+            primary: false,
+        };
+        let layout = MonitorLayout {
+            monitors: vec![primary.clone(), secondary.clone()],
+        };
+
+        // 1) 200% 주 모니터 커서 → 944×792 중앙 배치, 작업 영역 안
+        let (m1, r1) = widget_placement_phys(&layout, PhysPoint { x: 1000, y: 500 }).unwrap();
+        assert_eq!(m1.id, 1);
+        assert_eq!((r1.w, r1.h), (944, 792));
+        assert!(r1.x >= primary.work.x && r1.right() <= primary.work.right());
+        assert!(r1.y >= primary.work.y && r1.bottom() <= primary.work.bottom());
+
+        // 2) 100% 보조 모니터 커서 → 472×396 중앙 배치, 보조 작업 영역 안
+        let (m2, r2) = widget_placement_phys(&layout, PhysPoint { x: 4200, y: 300 }).unwrap();
+        assert_eq!(m2.id, 2);
+        assert_eq!((r2.w, r2.h), (472, 396));
+        assert_eq!(r2.x, 3840 + (1920 - 472) / 2);
+        assert_eq!(r2.y, (1040 - 396) / 2);
+        assert!(r2.x >= secondary.work.x && r2.right() <= secondary.work.right());
+        assert!(r2.y >= secondary.work.y && r2.bottom() <= secondary.work.bottom());
+
+        // 3) 200% → 100% 전환 시 위치 이동(move_only)을 크기 설정(set_rect)보다 먼저 수행하고,
+        //    OS가 200% 크기로 튀었으면 3단계에서 100% 크기로 보정한다.
+        let ops = std::cell::RefCell::new(Vec::<String>::new());
+        let mut read_count = 0usize;
+        place_widget_windows_passes(
+            &m2,
+            r2,
+            |x, y| ops.borrow_mut().push(format!("move:{x},{y}")),
+            |x, y, w, h| ops.borrow_mut().push(format!("rect:{x},{y},{w},{h}")),
+            || Some(1.0),
+            || {
+                read_count += 1;
+                Some((944, 792))
+            },
+        );
+        assert_eq!(read_count, 1);
+        assert_eq!(
+            ops.into_inner(),
+            vec![
+                format!("move:{},{}", r2.x, r2.y),
+                format!("rect:{},{},472,396", r2.x, r2.y),
+                format!("rect:{},{},472,396", r2.x, r2.y),
+            ]
+        );
+
+        // 4) 작은 작업 영역(400×300)에서도 영역 밖으로 넘치지 않게 클램프된다.
+        let tiny = Monitor {
+            id: 3,
+            bounds: PhysRect::new(-400, 0, 400, 300),
+            work: PhysRect::new(-400, 0, 400, 300),
+            scale: 1.0,
+            primary: false,
+        };
+        let tiny_layout = MonitorLayout { monitors: vec![tiny.clone()] };
+        let (_, rt) = widget_placement_phys(&tiny_layout, PhysPoint { x: -200, y: 150 }).unwrap();
+        assert_eq!(rt, PhysRect::new(-400, 0, 400, 300));
+
+        // 5) 논리 좌표 배치(macOS)도 작은 작업 영역에서 클램프된다.
+        let l_small = widget_rect_in_logical_work(LogicalRect { x: 100.0, y: 50.0, w: 360.0, h: 280.0 });
+        assert_eq!(l_small, LogicalRect { x: 100.0, y: 50.0, w: 360.0, h: 280.0 });
+    }
 }

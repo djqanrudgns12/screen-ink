@@ -262,10 +262,36 @@ impl<R: Runtime> TauriClipboard<R> {
     }
 }
 
+pub(crate) fn encode_clipboard_png(
+    w: u32,
+    h: u32,
+    bgra: &[u8],
+    preserve_alpha: bool,
+    xmp_attribution: Option<&str>,
+) -> Option<Vec<u8>> {
+    let mut png = if preserve_alpha {
+        encode_png_with(w, h, bgra, png::Compression::Fast, true).ok()?
+    } else {
+        encode_png(w, h, bgra).ok()?
+    };
+    if let Some(attr) = xmp_attribution {
+        png = crate::elements::xmp::inject_png_xmp(&png, attr);
+    }
+    Some(png)
+}
+
 impl<R: Runtime> Clipboard for TauriClipboard<R> {
     fn set_image(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
-        ink_app::lock_guard::assert_no_ink_lock("TauriClipboard::set_image");
-        let png = encode_png(w, h, bgra).ok();
+        self.set_image_with_xmp(w, h, bgra, None)
+    }
+
+    fn set_image_preserving_alpha(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
+        self.set_image_preserving_alpha_with_xmp(w, h, bgra, None)
+    }
+
+    fn set_image_with_xmp(&mut self, w: u32, h: u32, bgra: &[u8], attribution: Option<&str>) -> Result<(), String> {
+        ink_app::lock_guard::assert_no_ink_lock("TauriClipboard::set_image_with_xmp");
+        let png = encode_clipboard_png(w, h, bgra, false, attribution);
         #[cfg(windows)]
         {
             ink_platform_windows::clipboard::set_image(self.owner(), w, h, bgra, png.as_deref())
@@ -281,9 +307,15 @@ impl<R: Runtime> Clipboard for TauriClipboard<R> {
         }
     }
 
-    fn set_image_preserving_alpha(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
-        ink_app::lock_guard::assert_no_ink_lock("TauriClipboard::set_image_preserving_alpha");
-        let png = encode_png_with(w, h, bgra, png::Compression::Fast, true).ok();
+    fn set_image_preserving_alpha_with_xmp(
+        &mut self,
+        w: u32,
+        h: u32,
+        bgra: &[u8],
+        attribution: Option<&str>,
+    ) -> Result<(), String> {
+        ink_app::lock_guard::assert_no_ink_lock("TauriClipboard::set_image_preserving_alpha_with_xmp");
+        let png = encode_clipboard_png(w, h, bgra, true, attribution);
         #[cfg(windows)]
         {
             ink_platform_windows::clipboard::set_image(self.owner(), w, h, bgra, png.as_deref())
@@ -1560,6 +1592,23 @@ mod tests {
         let bytes_plain = std::fs::read(&saved_plain.path).unwrap();
         assert!(!bytes_plain.windows(b"XML:com.adobe.xmp".len()).any(|w| w == b"XML:com.adobe.xmp"));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn 클립보드_png_인코딩_시_cc_by_요소_출처가_있으면_xmp_청크를_삽입한다() {
+        let bgra = vec![120u8; 4 * 4 * 4];
+        let png_opaque = encode_clipboard_png(4, 4, &bgra, false, Some("Clip Creator (CC-BY 4.0)"))
+            .expect("png encoded");
+        assert!(png_opaque.windows(b"XML:com.adobe.xmp".len()).any(|w| w == b"XML:com.adobe.xmp"));
+        assert!(png_opaque.windows(b"Clip Creator (CC-BY 4.0)".len()).any(|w| w == b"Clip Creator (CC-BY 4.0)"));
+
+        let png_alpha = encode_clipboard_png(4, 4, &bgra, true, Some("Alpha Author (CC-BY 4.0)"))
+            .expect("alpha png encoded");
+        assert!(png_alpha.windows(b"XML:com.adobe.xmp".len()).any(|w| w == b"XML:com.adobe.xmp"));
+        assert!(png_alpha.windows(b"Alpha Author (CC-BY 4.0)".len()).any(|w| w == b"Alpha Author (CC-BY 4.0)"));
+
+        let png_plain = encode_clipboard_png(4, 4, &bgra, false, None).expect("plain png encoded");
+        assert!(!png_plain.windows(b"XML:com.adobe.xmp".len()).any(|w| w == b"XML:com.adobe.xmp"));
     }
 
 }
