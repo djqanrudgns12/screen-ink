@@ -69,4 +69,8 @@ permissions = [
   "allow-report-self-layout",
   "allow-analytics-track",
   "allow-get-telemetry-preview",
+  "allow-admin-stats-status",
+  "allow-admin-stats-query",
+  "allow-admin-stats-save-report",
+  "allow-admin-stats-open-link",
 ]

@@ -1,5 +1,6 @@
 // FakeInkClient — 브라우저 미리보기·UI 시험용. 확정본 v1과 단축키 카탈로그를 그대로 쓰고,
 // "이 PC에 Snipaste가 켜져 있다"는 장면(F04 시안)을 흉내 낸다. 판정은 단순화본(진짜는 Rust ink-domain).
+import { DEMO_ADMIN_STATUS, demoAdminStatsQuery } from './fakeAdminStats.js';
 import defaults from '../../../docs/shortcuts/defaults-v1.json' with { type: 'json' };
 import catalog from '../../../docs/shortcuts/catalog-v1.json' with { type: 'json' };
 
@@ -107,7 +108,7 @@ const inkItems = (doc) => {
  * @param {{platform?: 'windows'|'macos', snipasteRunning?: boolean, frameUrl?: string, fakeMonitors?: number, channel?: 'unpackaged'|'msix-store'|'msix-direct', autostartNotice?: string, permissions?: {screen?: boolean, accessibility?: boolean, screenRevoked?: boolean, accessibilityRevoked?: boolean}, keyboard?: Partial<import('./index.js').KeyboardState>, lang?: 'ko'|'en', screenNeedsRelaunch?: boolean, nowMs?: () => number}} [opts]
  *   frameUrl = 미리보기에서 오버레이 바탕으로 쓸 정지 이미지(없으면 오버레이가 빈 바탕)
  */
-export function createFakeClient({ platform = 'windows', snipasteRunning = true, frameUrl = undefined, fakeMonitors = Number(new URLSearchParams(globalThis.location?.search).get('fakeMonitors')), channel = 'unpackaged', autostartNotice = undefined, permissions = undefined, keyboard = undefined, lang = 'ko', screenNeedsRelaunch = false, nowMs = () => performance.now() } = {}) {
+export function createFakeClient({ platform = 'windows', snipasteRunning = true, frameUrl = undefined, fakeMonitors = Number(new URLSearchParams(globalThis.location?.search).get('fakeMonitors')), channel = 'unpackaged', autostartNotice = undefined, permissions = undefined, keyboard = undefined, lang = 'ko', screenNeedsRelaunch = false, adminStatsDemo = false, nowMs = () => performance.now() } = {}) {
   const screenBounds = { x: 0, y: 0, w: 1920, h: 1080 };
   const captureMonitors = [{ id: 0, bounds: screenBounds, work: { ...screenBounds, h: 1040 }, scale: 1, primary: true, frameUrl }];
   if (fakeMonitors === 2) {
@@ -130,6 +131,16 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   let lastEndSoundAt = 0;
   /** @type {import('./index.js').TelemetryPreviewItem[]} */
   const telemetryItems = [];
+  /** 관리자 통계: 기본은 키 파일 없음(탭이 보이지 않음) */
+  /** @type {{ status: import('./index.js').AdminStatsStatus, query: null | ((sql: string, force: boolean) => Promise<any>), saveReport?: null | ((fileName: string, data: Uint8Array | ArrayBuffer | string) => Promise<import('./index.js').AdminStatsSavedReport>) }} */
+  let adminStatsFake = adminStatsDemo
+    ? { status: { ...DEMO_ADMIN_STATUS }, query: demoAdminStatsQuery }
+    : { status: { supported: true, present: false, ready: false, problem: 'NOT_CONFIGURED' }, query: null };
+  /** 관리자 통계 내보내기·링크 기록(저장은 하지 않고 이름·크기만 남긴다) */
+  /** @type {Array<{ fileName: string, bytes: number }>} */
+  const adminStatsReports = [];
+  /** @type {string[]} */
+  const adminStatsLinks = [];
   /** @type {import('./index.js').KeyboardState} */
   const defaultKb = isMac
     ? {
@@ -2653,6 +2664,35 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         endpoint: 'https://telemetry.ssamuniverse.com/v1/batch',
         items: [...telemetryItems].reverse(),
       };
+    },
+    async adminStatsStatus() {
+      return { ...adminStatsFake.status };
+    },
+    async adminStatsQuery(sql, force = false) {
+      if (!adminStatsFake.query) throw { code: 'NOT_CONFIGURED', retryable: false };
+      return adminStatsFake.query(String(sql), Boolean(force));
+    },
+    /** 저장했다고 치고 기록만 남긴다(saveReport를 바꾸면 그 결과를 돌려준다) */
+    async adminStatsSaveReport(fileName, data) {
+      const name = String(fileName);
+      if (adminStatsFake.saveReport) return adminStatsFake.saveReport(name, data);
+      const bytes = typeof data === 'string'
+        ? Math.floor((data.replace(/=+$/, '').length * 3) / 4)
+        : Number(/** @type {ArrayBuffer | Uint8Array} */ (data)?.byteLength ?? 0);
+      adminStatsReports.push({ fileName: name, bytes });
+      return { saved: true, path: isMac ? `/Users/…/Downloads/${name}` : `C:\\Users\\…\\Downloads\\${name}` };
+    },
+    /** 브라우저를 열지 않고 기록만 남긴다 */
+    async adminStatsOpenLink(url) {
+      adminStatsLinks.push(String(url));
+    },
+    /** 시험용: 저장했다고 친 보고서(이름·바이트 수) */
+    get adminStatsReports() { return adminStatsReports.map((r) => ({ ...r })); },
+    /** 시험용: 열려고 한 바깥 주소 */
+    get adminStatsLinks() { return [...adminStatsLinks]; },
+    /** 시험·미리보기용: 관리자 통계 키 파일 상태와 조회 응답을 바꾼다(query: (sql, force) => 결과, saveReport: (이름, 바이트) => 결과) */
+    setAdminStats(patch) {
+      adminStatsFake = { ...adminStatsFake, ...patch };
     },
     /** 시험·미리보기용: 업데이트 팝업 상태를 직접 바꾼다 */
     setUpdateState(patch) {

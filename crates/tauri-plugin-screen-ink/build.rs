@@ -64,6 +64,10 @@ const COMMANDS: &[&str] = &[
     "report_self_layout",
     "analytics_track",
     "get_telemetry_preview",
+    "admin_stats_status",
+    "admin_stats_query",
+    "admin_stats_save_report",
+    "admin_stats_open_link",
 ];
 
 fn validate_telemetry_build_config() {

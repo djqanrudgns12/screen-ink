@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-admin-stats-status"
+description = "Enables the admin_stats_status command without any pre-configured scope."
+commands.allow = ["admin_stats_status"]
+
+[[permission]]
+identifier = "deny-admin-stats-status"
+description = "Denies the admin_stats_status command without any pre-configured scope."
+commands.deny = ["admin_stats_status"]

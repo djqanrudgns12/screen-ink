@@ -94,6 +94,7 @@ export const ICON_NAMES = [
   'chevron-down',
   'book-open',
   'file-text',
+  'bar-chart',
 ];
 
 /** "지금 고른 도구"용 채움 변형 9종 */
@@ -892,6 +893,16 @@ export const ICONS = {
       { tag: 'path', attrs: { d: 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z' } },
       { tag: 'path', attrs: { d: 'M14 2v4a2 2 0 0 0 2 2h4' } },
       { tag: 'path', attrs: { d: 'M10 9H8M16 13H8M16 17H8' } },
+    ],
+  },
+  'bar-chart': {
+    label: '통계',
+    labelKey: 'icon.barChart',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M4 19.5h16' } },
+      { tag: 'rect', attrs: { x: 5.5, y: 12, width: 3, height: 5, rx: 1 } },
+      { tag: 'rect', attrs: { x: 10.5, y: 7.5, width: 3, height: 9.5, rx: 1 } },
+      { tag: 'rect', attrs: { x: 15.5, y: 4.5, width: 3, height: 12.5, rx: 1 } },
     ],
   },
 };

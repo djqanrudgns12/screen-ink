@@ -48,6 +48,7 @@ mod tray_art;
 mod zoom_hud;
 mod update;
 mod telemetry;
+mod admin_stats;
 mod actions;
 mod commands;
 mod desktop_shortcut;
@@ -420,7 +421,11 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::capture::set_capture_toast_focusable,
             commands::capture::report_self_layout,
             telemetry::analytics_track,
-            telemetry::get_telemetry_preview
+            telemetry::get_telemetry_preview,
+            admin_stats::admin_stats_status,
+            admin_stats::admin_stats_query,
+            admin_stats::admin_stats_save_report,
+            admin_stats::admin_stats_open_link
         ])
         .register_asynchronous_uri_scheme_protocol(overlay::SCHEME, |ctx, req, responder| {
             let app = ctx.app_handle().clone();
