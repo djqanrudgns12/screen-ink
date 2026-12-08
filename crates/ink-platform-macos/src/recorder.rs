@@ -188,8 +188,48 @@ struct Hold<T>(T);
 unsafe impl<T> Send for Hold<T> {}
 unsafe impl<T> Sync for Hold<T> {}
 
-/// 녹화(`excludingWindows`)에서 제외할(캡처 제외가 켜진) 타이머 창 `CGWindowID` 목록.
-static TIMER_EXCLUDE_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+#[derive(Default)]
+struct RecorderExcludeState {
+    timers: Vec<u32>,
+    popover: Option<u32>,
+}
+
+/// 녹화(`excludingWindows`)에서 제외할 타이머·팝오버 창 `CGWindowID` 상태.
+static RECORDER_EXCLUDES: Mutex<RecorderExcludeState> = Mutex::new(RecorderExcludeState {
+    timers: Vec::new(),
+    popover: None,
+});
+
+pub(crate) fn merged_recorder_exclude_ids(timer_ids: &[u32], popover_id: Option<u32>) -> Vec<u32> {
+    let mut out = timer_ids.to_vec();
+    if let Some(pid) = popover_id {
+        out.push(pid);
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn current_recorder_exclude_ids() -> Vec<u32> {
+    let g = RECORDER_EXCLUDES.lock().unwrap_or_else(|e| e.into_inner());
+    merged_recorder_exclude_ids(&g.timers, g.popover)
+}
+
+fn apply_recorder_exclude_change(merged: Vec<u32>, target_gen: Option<u64>) {
+    crate::capture::set_recorder_exclude_ids(merged.clone());
+    let Some(target_gen) = target_gen else {
+        return;
+    };
+    let active = ACTIVE_REC
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|(disp, s)| (*disp, Hold(s.0.clone())));
+    let Some((display_id, stream)) = active else {
+        return;
+    };
+    spawn_live_filter_sync(display_id, stream, merged, target_gen);
+}
 /// 타이머 녹화 제외 필터 갱신 단조 증가 세대 번호(`NEON-02`: 스레드 완료 역전으로 구 필터가 최신 필터를 덮어쓰는 레이스 차단).
 static TIMER_FILTER_GEN: AtomicU64 = AtomicU64::new(0);
 /// `updateContentFilter` 최종 적용 직렬화 잠금(세대 검사와 스트림 필터 교체를 원자적으로 묶는다).
@@ -257,28 +297,32 @@ fn spawn_live_filter_sync(display_id: u32, stream: Hold<Retained<SCStream>>, ids
 pub fn set_timer_recorder_exclude_windows(mut ids: Vec<u32>) {
     ids.sort_unstable();
     ids.dedup();
-    let next_gen = {
-        let mut g = TIMER_EXCLUDE_IDS.lock().unwrap_or_else(|e| e.into_inner());
-        if *g == ids {
+    let (merged, next_gen) = {
+        let mut g = RECORDER_EXCLUDES.lock().unwrap_or_else(|e| e.into_inner());
+        let next_gen = if g.timers == ids {
             None
         } else {
-            *g = ids.clone();
+            g.timers = ids;
             Some(TIMER_FILTER_GEN.fetch_add(1, Ordering::SeqCst) + 1)
-        }
+        };
+        (merged_recorder_exclude_ids(&g.timers, g.popover), next_gen)
     };
-    crate::capture::set_recorder_exclude_ids(ids.clone());
-    let Some(target_gen) = next_gen else {
-        return;
+    apply_recorder_exclude_change(merged, next_gen);
+}
+
+/// 녹화 중 트레이 팝오버 임시 제외 창 `CGWindowID`를 갱신하고, 라이브 스트림 필터에 반영한다.
+pub fn set_popover_recorder_exclude_window(id: Option<u32>) {
+    let (merged, next_gen) = {
+        let mut g = RECORDER_EXCLUDES.lock().unwrap_or_else(|e| e.into_inner());
+        let next_gen = if g.popover == id {
+            None
+        } else {
+            g.popover = id;
+            Some(TIMER_FILTER_GEN.fetch_add(1, Ordering::SeqCst) + 1)
+        };
+        (merged_recorder_exclude_ids(&g.timers, g.popover), next_gen)
     };
-    let active = ACTIVE_REC
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .map(|(disp, s)| (*disp, Hold(s.0.clone())));
-    let Some((display_id, stream)) = active else {
-        return;
-    };
-    spawn_live_filter_sync(display_id, stream, ids, target_gen);
+    apply_recorder_exclude_change(merged, next_gen);
 }
 
 fn classify_writer_failure(frames_written: u64, err: &str) -> String {
@@ -694,7 +738,7 @@ fn filter_for(target: &RecTarget, space: &Space) -> Result<(Retained<SCContentFi
     match *target {
         RecTarget::Monitor { monitor_id, rect } | RecTarget::Region { monitor_id, rect } => {
             let s = space.screens.iter().find(|s| s.id == monitor_id).ok_or("monitor gone")?;
-            let excluded_ids = TIMER_EXCLUDE_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let excluded_ids = current_recorder_exclude_ids();
             let filter = build_display_recording_filter(s.display, &excluded_ids)?;
             let source = matches!(target, RecTarget::Region { .. }).then(|| {
                 let p = space.rect_to_points(rect);
@@ -1149,9 +1193,9 @@ impl Recorder for MacRecorder {
         if let RecTarget::Monitor { monitor_id, .. } | RecTarget::Region { monitor_id, .. } = opts.target {
             if let Some(s) = space.screens.iter().find(|s| s.id == monitor_id) {
                 *ACTIVE_REC.lock().unwrap_or_else(|e| e.into_inner()) = Some((s.display, Hold(stream.clone())));
-                // 스트림 시작 대기 중 타이머 제외 목록이 바뀌었으면 최신 세대로 즉시 한 번 더 맞춘다.
+                // 스트림 시작 대기 중 타이머·팝오버 제외 목록이 바뀌었으면 최신 세대로 즉시 한 번 더 맞춘다.
                 let (cur_ids, cur_gen) = {
-                    let ids = TIMER_EXCLUDE_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let ids = current_recorder_exclude_ids();
                     let gen = TIMER_FILTER_GEN.load(Ordering::Acquire);
                     (ids, gen)
                 };
@@ -2246,5 +2290,12 @@ mod tests {
         unsafe { reader.cancelReading() };
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 녹화_제외_병합은_타이머와_팝오버_식별자를_서로_덮어쓰지_않는다() {
+        assert_eq!(merged_recorder_exclude_ids(&[30, 10], Some(20)), vec![10, 20, 30]);
+        assert_eq!(merged_recorder_exclude_ids(&[10, 20], Some(20)), vec![10, 20]);
+        assert_eq!(merged_recorder_exclude_ids(&[30, 10], None), vec![10, 30]);
     }
 }

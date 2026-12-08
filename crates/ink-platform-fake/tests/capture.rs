@@ -2010,3 +2010,153 @@ fn 스크롤_워커_캡처중_포인터가_이동하면_휠을_보내지_않고_
     assert_eq!(w.screen.0.lock().unwrap().scrolls, 0, "포인터가 이동했으면 휠을 보내지 않고 건너뛰어야 한다");
     s.cancel_scroll_capture();
 }
+
+#[test]
+fn 트레이_팝오버는_f1에서_포함되고_f3과_활성창에서는_제외된다() {
+    use ink_domain::snapshot::{SurfaceRecord, SurfaceRole, SurfaceSnapshot};
+
+    let own_pid = std::process::id();
+    let popover_handle = 8801;
+    let popover_rect = PhysRect::new(1350, 700, 252, 300);
+    let w = FakeWorld::new();
+    {
+        let mut sc = w.screen.0.lock().unwrap();
+        sc.windows.insert(
+            0,
+            RawWindow {
+                handle: popover_handle,
+                pid: own_pid,
+                topmost: true,
+                rect: popover_rect,
+                visible: true,
+                ..Default::default()
+            },
+        );
+        sc.self_surfaces = SurfaceSnapshot {
+            records: vec![SurfaceRecord {
+                handle: popover_handle,
+                label: "ink-popover".into(),
+                role: SurfaceRole::TransientMenu,
+                content_bounds: None,
+                effective_exclude: false,
+                geometry_rev: 1,
+            }],
+        };
+    }
+
+    let mut s = service(&w);
+
+    // 1) F1 단축키 진입: 열려 있는 트레이 팝오버가 스냅숏 창 목록에 포함된다
+    assert_eq!(s.on_hotkey_at("region", Instant::now()), HotkeyOutcome::Captured);
+    let snap_handles: Vec<u64> = s.snapshot().unwrap().windows.iter().map(|win| win.handle).collect();
+    assert!(
+        snap_handles.contains(&popover_handle),
+        "F1 단축키 진입 시 트레이 팝오버가 스냅숏에 포함되어야 한다: {snap_handles:?}"
+    );
+    s.end_capture();
+
+    // 2) F3 녹화 고르기: 팝오버는 임시 제외 대상으로 스냅숏에서 빠진다
+    assert_eq!(s.on_hotkey_at("record", Instant::now()), HotkeyOutcome::Captured);
+    let rec_handles: Vec<u64> = s.snapshot().unwrap().windows.iter().map(|win| win.handle).collect();
+    assert!(
+        !rec_handles.contains(&popover_handle),
+        "F3 고르기에는 트레이 팝오버가 포함되지 않아야 한다: {rec_handles:?}"
+    );
+    s.end_capture();
+
+    // 3) Shift+F2 활성 창 캡처: 뒤쪽 실제 창만 대상으로 삼고 팝오버는 제외한다
+    {
+        let mut sc = w.screen.0.lock().unwrap();
+        let px: Vec<u8> = (0..1920 * 1080).flat_map(|_| [40u8, 80, 120, 255]).collect();
+        sc.frames = Some(vec![ink_app::Frame {
+            monitor_id: 0,
+            width: 1920,
+            height: 1080,
+            bgra: std::sync::Arc::new(px),
+        }]);
+    }
+    w.probe.0.lock().unwrap().foreground = Some(popover_handle);
+    s.capture_active_window();
+    assert!(
+        w.screen.0.lock().unwrap().window_captures.is_empty(),
+        "활성 창 캡처는 트레이 팝오버를 찍지 않아야 한다"
+    );
+    assert!(w.desk.0.lock().unwrap().images.is_empty());
+}
+
+#[test]
+fn f2_창고르기는_트레이_팝오버를_정지프레임에서_즉시_크롭한다() {
+    use ink_app::CaptureInput;
+    use ink_domain::geometry::PhysPoint;
+    use ink_domain::snapshot::{SurfaceRecord, SurfaceRole, SurfaceSnapshot};
+
+    let own_pid = std::process::id();
+    let popover_handle = 8802;
+    let popover_rect = PhysRect::new(1350, 700, 252, 300);
+    let w = FakeWorld::new();
+    {
+        let mut sc = w.screen.0.lock().unwrap();
+        let px: Vec<u8> = (0..1920 * 1080).flat_map(|_| [40u8, 80, 120, 255]).collect();
+        sc.frames = Some(vec![ink_app::Frame {
+            monitor_id: 0,
+            width: 1920,
+            height: 1080,
+            bgra: std::sync::Arc::new(px),
+        }]);
+        sc.cursor = PhysPoint { x: 1450, y: 800 };
+        sc.windows.insert(
+            0,
+            RawWindow {
+                handle: popover_handle,
+                pid: own_pid,
+                topmost: true,
+                rect: popover_rect,
+                visible: true,
+                ..Default::default()
+            },
+        );
+        sc.self_surfaces = SurfaceSnapshot {
+            records: vec![SurfaceRecord {
+                handle: popover_handle,
+                label: "ink-popover".into(),
+                role: SurfaceRole::TransientMenu,
+                content_bounds: None,
+                effective_exclude: false,
+                geometry_rev: 1,
+            }],
+        };
+    }
+
+    let mut s = service(&w);
+    assert!(s.update_setting("capture.quickMode", &json!("pick")).ok);
+    assert_eq!(s.on_hotkey_at("window", Instant::now()), HotkeyOutcome::Captured);
+    assert!(
+        w.screen.0.lock().unwrap().prepared_windows.iter().all(Option::is_none),
+        "숨겨질 TransientMenu 창은 단독 창 캡처 사전 준비 대상에서 제외해야 한다"
+    );
+
+    s.capture_input(CaptureInput::Down { x: 1450, y: 800, button: 0 });
+    s.capture_input(CaptureInput::Up { x: 1450, y: 800, button: 0 });
+
+    assert!(
+        w.screen.0.lock().unwrap().window_captures.is_empty(),
+        "TransientMenu 확정 시 OS 창 단독 캡처 대기를 건너뛰어야 한다"
+    );
+    assert_eq!(w.desk.0.lock().unwrap().images, vec![(252, 300)]);
+    assert_eq!(s.mode(), Mode::Idle);
+}
+
+#[test]
+fn 판서_시작시_화면캡처보다_먼저_surfaces를_동기화한다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    s.start_draw(ink_app::DrawKind::Draw);
+
+    let sc = w.screen.0.lock().unwrap();
+    assert!(sc.surfaces_calls >= 1, "start_draw 시 surfaces()를 선행 호출해야 한다");
+    assert_eq!(
+        sc.surfaces_at_capture.first().copied(),
+        Some(1),
+        "첫 screen.capture 전에 surfaces() 호출이 완료되어 있어야 한다"
+    );
+}

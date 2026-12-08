@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Power::{RegisterPowerSettingNotification, UnregisterPowerSettingNotification, POWERBROADCAST_SETTING};
 use windows_sys::Win32::System::RemoteDesktop::{
@@ -325,6 +326,16 @@ pub fn exclude_from_capture(hwnd: isize, exclude: bool) -> bool {
         OWN_EXCLUDED.record(hwnd, exclude);
     }
     ok
+}
+
+/// 팝오버를 숨긴 직후 DWM 합성 1프레임이 반영될 때까지 기다려 닫히는 잔상 촬영을 막는다.
+pub fn settle_window_hide_for_capture() {
+    let started = Instant::now();
+    // SAFETY: 인자 없는 DWM VSync 대기 호출.
+    let dwm_ok = unsafe { DwmFlush() } >= 0;
+    if crate::chrome::should_fallback_sleep_after_dwm(dwm_ok, started.elapsed()) {
+        std::thread::sleep(Duration::from_millis(32));
+    }
 }
 
 /// Phase 0 실측용 Win32 커서·히트 창 진단 표본(핫패스 외 진입/종료/1Hz 샘플링에만 사용).

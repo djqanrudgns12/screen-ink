@@ -6,6 +6,7 @@
   import Switch from '../components/Switch.svelte';
   import Keycap from '../components/Keycap.svelte';
   import { syncLang, t } from '../i18n/index.svelte.js';
+  import { attachSelfLayoutReporter } from '../models/selfLayoutReporter.js';
   import { primaryShortcut } from '../models/shortcutDisplay.js';
   import { EXTRA_CAPTURE_ACTIONS, formatElapsed, resolveTrayStatus, resolveTrayTiles } from '../models/trayMenu.js';
 
@@ -21,7 +22,11 @@
 
   let state = $state.raw(null);
   let captureExpanded = $state(false);
+  /** @type {HTMLElement | null} */
+  let popoverEl = $state(null);
   const extraGroupId = $props.id();
+
+  $effect(() => attachSelfLayoutReporter(popoverEl, client, 'ink-popover'));
 
   $effect(() => {
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -99,6 +104,7 @@
 </script>
 
 <TrayPopover
+  bind:rootEl={popoverEl}
   label={t('tray.menu.aria')}
   {platform}
   onClose={() => {
@@ -124,6 +130,7 @@
         type="button"
         class="ink-tray-status ink-tray-status-btn ink-focus"
         data-tone="attn"
+        data-self-role="interactiveControl"
         onclick={() => runAction(status.action ?? 'firstRun.open')}
       >
         <i class="ink-tray-dot" data-tone="attn"></i>
@@ -139,6 +146,7 @@
         type="button"
         class="ink-tray-status ink-tray-status-btn ink-focus"
         data-tone="attn"
+        data-self-role="interactiveControl"
         onclick={() => runAction(status.action ?? 'settings.open')}
       >
         <i class="ink-tray-dot" data-tone="attn"></i>
@@ -152,7 +160,7 @@
     {/if}
   {/snippet}
 
-  <div class="ink-tray-tiles" role="group" aria-label={t('tray.menu.aria')}>
+  <div class="ink-tray-tiles" role="group" aria-label={t('tray.menu.aria')} data-self-role="cardGroup">
     {#each tiles as tile (tile.id)}
       {@const isRec = tile.id === 'record' && recording}
       {@const tileLabel = isRec ? t('tray.tile.recordStop') : t(tile.labelKey)}
@@ -163,6 +171,7 @@
         class="ink-tray-tile"
         data-recording={isRec ? 'true' : undefined}
         data-menu-label={tileLabel}
+        data-self-role="interactiveControl"
         onclick={() => runAction(tile.action)}
       >
         <span class="ink-tray-tile-top">
@@ -197,7 +206,7 @@
     {/snippet}
   </MenuRow>
   {#if captureExpanded}
-    <div id={extraGroupId} class="ink-extra-capture" role="group" aria-label={t('tray.capture.more')}>
+    <div id={extraGroupId} class="ink-extra-capture" role="group" aria-label={t('tray.capture.more')} data-self-role="cardGroup">
       {#each EXTRA_CAPTURE_ACTIONS as { id, icon } (id)}
         <MenuRow
           {icon}
@@ -250,7 +259,7 @@
   />
 
   {#if platform !== 'macos'}
-    <div class="ink-pin-row">
+    <div class="ink-pin-row" data-self-role="rowItem">
       <MenuRow
         icon="window-top"
         label={t('tray.item.topmost')}
@@ -269,6 +278,7 @@
         <button
           type="button"
           class="ink-pin-release ink-focus"
+          data-self-role="interactiveControl"
           aria-label={t('topmost.trayRelease', { n: pinnedCount })}
           title={t('topmost.trayRelease', { n: pinnedCount })}
           onclick={() => runAction('pin.releaseAll')}
@@ -290,10 +300,10 @@
     onclick={() => runAction('draw.restore')}
   />
   {#if recentCaptures.length}
-    <div class="ink-tray-recent" role="group" aria-label={t('tray.recent.label')}>
+    <div class="ink-tray-recent" role="group" aria-label={t('tray.recent.label')} data-self-role="cardGroup">
       {#each recentCaptures as capture (capture.id)}
         {@const label = recentLabel(capture.capturedAt)}
-        <button type="button" role="menuitem" class="ink-focus" aria-label={label} title={label}
+        <button type="button" role="menuitem" class="ink-focus" data-self-role="interactiveControl" aria-label={label} title={label}
           data-menu-label={label} onclick={() => client.run('capture.reopen', capture.id)}>
           <img src={capture.thumbUrl} alt="" />
         </button>
@@ -308,7 +318,7 @@
   />
 
   {#if pinCount > 0}
-    <div class="ink-pin-row" data-hidden={allPinsHidden ? 'true' : undefined}>
+    <div class="ink-pin-row" data-hidden={allPinsHidden ? 'true' : undefined} data-self-role="rowItem">
       <MenuRow
         icon="pin"
         label={allPinsHidden
@@ -323,6 +333,7 @@
       <button
         type="button"
         class="ink-pin-release ink-focus"
+        data-self-role="interactiveControl"
         onclick={() => runAction('pins.closeAll')}
       >
         {t('tray.action.closeAll')}
@@ -331,7 +342,7 @@
   {/if}
 
   {#snippet footer()}
-    <div class="ink-hotkey-row">
+    <div class="ink-hotkey-row" data-self-role="rowItem">
       <span class="ink-hotkey-label">{t('tray.footer.shortcuts')}</span>
       <Keycap combo={comboOf('pause')} {platform} variant={hotkeysEnabled ? 'default' : 'dim'} class="ink-foot-keycap" />
       <Switch
@@ -340,7 +351,7 @@
         onCheckedChange={(v) => client.setHotkeysEnabled(v)}
       />
     </div>
-    <div class="ink-foot-split">
+    <div class="ink-foot-split" data-self-role="rowItem">
       <MenuRow
         label={t('tray.footer.settings')}
         combo={settingsCombo}

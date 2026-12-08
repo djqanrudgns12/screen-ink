@@ -108,6 +108,12 @@ pub fn target_corner_radius_px(zoomed: bool, win11: bool, dwm_ok: bool, pref: i3
     }
 }
 
+/// `DwmFlush` 결과와 소요 시간으로 창 숨김 직후 폴백 대기 필요 여부를 판정한다.
+/// 실패했거나 `DWM_MIN_WAIT`(500 µs) 미만으로 즉시 반환된 경우(RDP·가상 디스플레이·절전) 폴백 대기가 필요하다.
+pub fn should_fallback_sleep_after_dwm(dwm_ok: bool, elapsed: std::time::Duration) -> bool {
+    !dwm_ok || elapsed < crate::magnifier::DWM_MIN_WAIT
+}
+
 #[cfg(windows)]
 mod win {
     use super::*;
@@ -365,5 +371,12 @@ mod tests {
         assert_eq!(target_corner_radius_px(false, true, true, DWMWCP_ROUND, false), 8);
         assert_eq!(target_corner_radius_px(false, true, true, DWMWCP_DEFAULT, true), 8);
         assert_eq!(target_corner_radius_px(false, true, true, DWMWCP_DEFAULT, false), 0);
+    }
+
+    #[test]
+    fn 창_숨김_후_dwm_폴백_대기_판정() {
+        assert!(!should_fallback_sleep_after_dwm(true, std::time::Duration::from_millis(8)));
+        assert!(should_fallback_sleep_after_dwm(true, std::time::Duration::from_micros(50)));
+        assert!(should_fallback_sleep_after_dwm(false, std::time::Duration::from_millis(8)));
     }
 }

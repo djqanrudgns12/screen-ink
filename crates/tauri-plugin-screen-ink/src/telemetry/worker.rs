@@ -1317,7 +1317,7 @@ mod tests {
         impl TelemetryTransport for SharedTransport {
             fn send_batch(&mut self, _endpoint: &str, events: &[QueuedEvent]) -> SendOutcome {
                 self.0.lock().unwrap().push(events.to_vec());
-                SendOutcome::Accepted
+                SendOutcome::Accepted { transmitted: true }
             }
             fn reset_client(&mut self) {}
         }

@@ -75,7 +75,7 @@ pub enum SurfaceRole {
     UserPin,
     /// 업데이트 알림 창(`ink-updater`)
     UserUpdater,
-    /// 트레이 메뉴·핀 서식 팝오버(`ink-popover`, `ink-pinbar`) — `Alt+F1` 지연 촬영 만료 시에만 허용
+    /// 트레이 메뉴 팝오버(`ink-popover`) — 단축키 캡처 진입 시 허용, 활성 창/녹화 고르기 및 `effective_exclude` 시 제외
     TransientMenu,
     /// 캡처·판서 오버레이, 섬, 토스트, 확대 HUD 등 캡처 인프라 — 항상 제외
     CaptureInfra,
@@ -535,5 +535,12 @@ mod tests {
         let delayed = filter_windows_with_surfaces(&raw, &layout(), own_pid, &[], &surfaces, true);
         let d_handles: Vec<u64> = delayed.iter().map(|w| w.handle).collect();
         assert_eq!(d_handles, vec![14, 13, 11, 10, 17]);
+
+        // 녹화·숨김 등 effective_exclude=true인 임시 메뉴는 allow_transient=true여도 제외
+        let mut excluded_popover = surfaces.clone();
+        excluded_popover.records[4].effective_exclude = true;
+        let blocked = filter_windows_with_surfaces(&raw, &layout(), own_pid, &[], &excluded_popover, true);
+        let b_handles: Vec<u64> = blocked.iter().map(|w| w.handle).collect();
+        assert_eq!(b_handles, vec![13, 11, 10, 17]);
     }
 }

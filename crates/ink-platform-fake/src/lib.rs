@@ -141,6 +141,10 @@ pub struct Screen {
     pub window_captures: Vec<u64>,
     /// 비오버레이 즉시 캡처 뒤 `clear_cached_frames` 호출 횟수
     pub cached_clears: usize,
+    /// `WindowCatalog::surfaces` 호출 횟수
+    pub surfaces_calls: usize,
+    /// 각 `ScreenSource::capture` 시점에 기록된 누적 `surfaces_calls`
+    pub surfaces_at_capture: Vec<usize>,
 }
 
 impl Default for Screen {
@@ -183,6 +187,8 @@ impl Default for Screen {
             prepared_windows: Vec::new(),
             window_captures: Vec::new(),
             cached_clears: 0,
+            surfaces_calls: 0,
+            surfaces_at_capture: Vec::new(),
         }
     }
 }
@@ -197,6 +203,8 @@ impl ScreenSource for FakeScreen {
             return Err(s.fail_reason.clone().unwrap_or_else(|| "capture failed".into()));
         }
         s.captures += 1;
+        let sc = s.surfaces_calls;
+        s.surfaces_at_capture.push(sc);
         if let Some(f) = &s.frames {
             return Ok(f.clone());
         }
@@ -248,7 +256,9 @@ impl WindowCatalog for FakeScreen {
     }
 
     fn surfaces(&self) -> SurfaceSnapshot {
-        self.0.lock().unwrap().self_surfaces.clone()
+        let mut s = self.0.lock().unwrap();
+        s.surfaces_calls += 1;
+        s.self_surfaces.clone()
     }
 
     fn self_dom(&self, window: u64, _expected_frame: PhysRect) -> Vec<SelfDomNode> {

@@ -1347,6 +1347,7 @@ impl InkService {
         } else if let Some(f) = reuse {
             Some(f)
         } else {
+            let _ = self.ports.windows.surfaces();
             match self.ports.screen.capture(&MonitorLayout::new(vec![mon.clone()])) {
                 Ok(frames) => match frames.into_iter().find(|f| f.monitor_id == mon.id) {
                     Some(f) => Some(f),
