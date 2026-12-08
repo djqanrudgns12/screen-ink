@@ -313,7 +313,7 @@ pub enum CaptureInput {
 
 fn normalize_annot_tool(tool: Option<String>) -> Option<String> {
     match tool.as_deref() {
-        Some("line" | "rect" | "ellipse" | "arrow" | "pen" | "marker" | "mosaic" | "text" | "eraser") => tool,
+        Some("line" | "rect" | "ellipse" | "arrow" | "pen" | "marker" | "mosaic" | "text" | "eraser" | "select" | "element") => tool,
         _ => None,
     }
 }
@@ -412,6 +412,8 @@ pub struct ImageSaveTicket {
     /// 자동 저장이면 일련번호 사양 — 저장 워커가 잠금 밖에서 같은 이름 파일을 건너뛰어 `stem`을 정한다.
     /// [다른 위치…] 저장처럼 이름이 정해진 티켓은 `None`.
     pub seq: Option<SaveSeqSpec>,
+    /// CC-BY 요소가 포함된 경우 PNG `iTXt` XMP에 기록할 출처 요약(일반 캡처는 `None`).
+    pub attribution: Option<String>,
 }
 
 impl ImageSaveTicket {
@@ -498,6 +500,7 @@ pub(crate) struct LastCapture {
     pub source_scale: f64,
     pub scale_known: bool,
     pub spans_mixed_dpi: bool,
+    pub attribution: Option<String>,
 }
 
 /// 결과 섬 [판서로]가 정지 프레임을 쥐고 있는 시간(B §2.3·§5 — M3 대기 메모리). 지나면 프레임만 놓고,
@@ -540,7 +543,7 @@ pub(crate) struct CaptureHandoff {
 #[derive(Clone)]
 pub(crate) enum PinContent {
     Image {
-        capture: LastCapture,
+        capture: Box<LastCapture>,
         has_alpha: bool,
     },
     Color(pin_math::ParsedColor),
@@ -2307,6 +2310,7 @@ impl InkService {
         let bgra = Arc::new(px);
         self.cap.capture_seq += 1;
         let cap_id = self.cap.capture_seq;
+        let attribution = self.cap.annot.layer.as_ref().and_then(|l| l.attribution.clone());
         let mut capture = LastCapture {
             id: cap_id,
             w,
@@ -2332,6 +2336,7 @@ impl InkService {
             source_scale,
             scale_known,
             spans_mixed_dpi,
+            attribution,
         };
         let thumb_url = self.remember_prepared_capture(&capture, previews);
         capture.thumb_url = Some(thumb_url);
@@ -2423,6 +2428,7 @@ impl InkService {
                 is_toast_trigger: false,
                 expected_toast_id: None,
                 seq: Some(seq),
+                attribution: last.attribution.clone(),
             }
         });
         let content = ClipboardContent::image(&last);
@@ -2618,6 +2624,7 @@ impl InkService {
             source_scale,
             scale_known,
             spans_mixed_dpi,
+            attribution: None,
         }
     }
 
@@ -2808,7 +2815,7 @@ impl InkService {
                 );
                 (
                     "image",
-                    PinContent::Image { capture, has_alpha },
+                    PinContent::Image { capture: Box::new(capture), has_alpha },
                     base_logical,
                     zoom,
                     !live_zoom,
@@ -3272,7 +3279,7 @@ impl InkService {
                 self.cap.pins.insert(
                     id,
                     PinRecord {
-                        content: PinContent::Image { capture, has_alpha },
+                        content: PinContent::Image { capture: Box::new(capture), has_alpha },
                         visible: true,
                         deferred_show: false,
                         natural_logical: base_logical,
@@ -3360,7 +3367,8 @@ impl InkService {
                 return Ok(());
             }
             PinContent::Text { full } => (full, false),
-            PinContent::Image { capture: mut p, has_alpha } => {
+            PinContent::Image { capture: p, has_alpha } => {
+                let mut p = *p;
                 p.has_alpha |= has_alpha;
                 self.cap.capture_seq += 1;
                 p.id = self.cap.capture_seq;
@@ -3417,7 +3425,8 @@ impl InkService {
     /// 핀 메뉴·웹뷰 [저장] / 단축키 ⌘S — 백그라운드 워커 비동기 저장 및 늦은 핀 저장의 최신 캡처 덮어쓰기 차단(`B-08`).
     pub fn pin_save(&mut self, id: u64) {
         let Some(rec) = self.cap.pins.get(&id).cloned() else { return };
-        let PinContent::Image { capture: mut p, has_alpha } = rec.content else { return };
+        let PinContent::Image { capture: p, has_alpha } = rec.content else { return };
+        let mut p = *p;
         let folder = self.resolve_capture_folder(false);
         p.target_folder = folder.clone();
         let fallback = self.ports.overlay.recent_thumbnail_url(id);
@@ -3452,6 +3461,7 @@ impl InkService {
             is_toast_trigger: false,
             expected_toast_id: None,
             seq: Some(seq),
+            attribution: None,
         };
         self.track(crate::ports::TelemetryEvent::activity("pin_action", Some("pin")).prop("action", "save"));
         self.dispatch_image_save(ticket);
@@ -3527,6 +3537,7 @@ impl InkService {
             is_toast_trigger: true,
             expected_toast_id,
             seq: Some(seq),
+            attribution: last.attribution.clone(),
         };
         self.dispatch_image_save(ticket);
     }
@@ -3541,7 +3552,7 @@ impl InkService {
             let files = &self.ports.files;
             ticket.resolve_seq(|name| files.file_exists(&folder, date_dir.as_deref(), name));
         }
-        let res = self.ports.files.save_image(
+        let res = self.ports.files.save_image_with_xmp(
             &ticket.folder,
             &ticket.stem,
             ticket.w,
@@ -3549,6 +3560,7 @@ impl InkService {
             &ticket.bgra,
             &ticket.opts,
             ticket.date_dir.as_deref(),
+            ticket.attribution.as_deref(),
         );
         self.complete_image_save(ticket, res);
     }
@@ -3607,6 +3619,7 @@ impl InkService {
                         source_scale: ticket.opts.source_scale,
                         scale_known: ticket.opts.scale_known,
                         spans_mixed_dpi: ticket.opts.spans_mixed_dpi,
+                        attribution: ticket.attribution,
                     };
                     self.cap.handoff = None;
                     self.cap.last = Some(pin_last.clone());
@@ -3828,6 +3841,7 @@ impl InkService {
             is_toast_trigger,
             expected_toast_id,
             seq: Some(spec),
+            attribution: last.attribution.clone(),
         };
         SaveAsRequest { ticket, file_name, candidates }
     }
@@ -3930,8 +3944,9 @@ impl InkService {
             is_toast_trigger: true,
             expected_toast_id: self.cap.last_toast.as_ref().map(|t| t.id),
             seq: None,
+            attribution: last.attribution.clone(),
         };
-        let res = self.ports.files.save_image_to_path(path, ticket.w, ticket.h, &ticket.bgra, &opts);
+        let res = self.ports.files.save_image_to_path_with_xmp(path, ticket.w, ticket.h, &ticket.bgra, &opts, ticket.attribution.as_deref());
         self.complete_image_save(ticket, res);
     }
 
@@ -3942,7 +3957,7 @@ impl InkService {
             return;
         };
         ticket.seq = None;
-        let res = self.ports.files.save_image_to_path(path, ticket.w, ticket.h, &ticket.bgra, &ticket.opts);
+        let res = self.ports.files.save_image_to_path_with_xmp(path, ticket.w, ticket.h, &ticket.bgra, &ticket.opts, ticket.attribution.as_deref());
         self.complete_image_save(ticket, res);
     }
 
@@ -4180,6 +4195,9 @@ pub struct CommitMeta {
     /// 프런트엔드 커밋 준비 실패/무효 응답 표시(`CAP-02`/`NEW-05` — 즉시 pending 해제용).
     #[serde(default)]
     pub failed: bool,
+    /// CC-BY 요소 포함 시 PNG XMP에 넣을 출처 요약.
+    #[serde(default)]
+    pub attribution: Option<String>,
 }
 
 /// 원본 바이트 IPC 본문을 푼 것.
@@ -4214,6 +4232,7 @@ impl AnnotatedCommit {
 pub(crate) struct AnnotLayer {
     mosaics: Vec<image::MosaicRect>,
     overlays: Vec<Vec<u8>>,
+    attribution: Option<String>,
 }
 
 impl AnnotLayer {
@@ -4233,6 +4252,7 @@ struct CommitPart {
     monitor_id: Option<u32>,
     mosaics: Vec<image::MosaicRect>,
     overlay: Vec<u8>,
+    attribution: Option<String>,
 }
 
 pub(crate) fn parent_folder_of(path: &str) -> Option<String> {
@@ -4691,14 +4711,22 @@ impl InkService {
         p.parts.sort_by_key(|part| (part.order, part.monitor_id.unwrap_or(u32::MAX)));
         let mut mosaics = Vec::new();
         let mut overlays = Vec::new();
+        let mut attrs: Vec<String> = Vec::new();
         for part in p.parts {
             mosaics.extend(part.mosaics);
             if !part.overlay.is_empty() {
                 overlays.push(part.overlay);
             }
+            if let Some(a) = part.attribution {
+                let t = a.trim();
+                if !t.is_empty() && !attrs.iter().any(|x| x == t) {
+                    attrs.push(t.to_string());
+                }
+            }
         }
         mosaics.truncate(MAX_COMMIT_MOSAICS);
-        self.cap.annot.layer = Some(AnnotLayer { mosaics, overlays });
+        let attribution = if attrs.is_empty() { None } else { Some(attrs.join(" | ")) };
+        self.cap.annot.layer = Some(AnnotLayer { mosaics, overlays, attribution });
         self.commit_plain_with_opts(p.request.action, p.request.rect, p.save_opts);
         self.cap.annot.layer = None;
     }
@@ -4778,7 +4806,13 @@ impl InkService {
             return;
         }
         let order_key = self.cap.annot.order.get(&mid).copied().unwrap_or(u64::MAX);
-        pending.parts.push(CommitPart { order: order_key, monitor_id: Some(mid), mosaics: meta.mosaics, overlay });
+        pending.parts.push(CommitPart {
+            order: order_key,
+            monitor_id: Some(mid),
+            mosaics: meta.mosaics,
+            overlay,
+            attribution: meta.attribution,
+        });
         if pending.expected.is_subset(&pending.received) {
             self.finish_pending_commit();
         }

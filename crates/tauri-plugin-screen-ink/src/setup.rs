@@ -791,6 +791,8 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     log::info!("ShookShok ready: {} hotkey(s) not registered", failed);
     app.manage(overlay::CaptureChannels::default());
     app.manage(overlay::LastOutsideCursor::default());
+    app.manage(std::sync::Arc::new(crate::elements::ElementBlobStore::default()));
+    app.manage(std::sync::Arc::new(crate::elements::ElementService::new(resolve_elements_dir(app))));
     app.manage(Ink(Mutex::new(service)));
     // 시작 때 건너뛴 마이크 권한을 채운다(반영은 이벤트 루프가 돌기 시작한 뒤).
     env_probe.request(ink_app::EnvRefresh::Full);
@@ -812,6 +814,31 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
         }
     });
     Ok(())
+}
+
+fn resolve_elements_dir<R: Runtime>(app: &AppHandle<R>) -> std::path::PathBuf {
+    let mut candidates = Vec::new();
+    if let Ok(res_dir) = app.path().resource_dir() {
+        candidates.push(res_dir.join("elements"));
+        candidates.push(res_dir.join("resources").join("elements"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent.join("elements"));
+        }
+    }
+    #[cfg(debug_assertions)]
+    {
+        let dev_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/screen-ink/src-tauri/resources/elements");
+        candidates.push(dev_dir);
+    }
+    for c in &candidates {
+        if c.join("elements-manifest.json").exists() || c.join("THIRD-PARTY-NOTICES.txt").exists() {
+            return c.clone();
+        }
+    }
+    candidates.into_iter().next().unwrap_or_else(|| std::path::PathBuf::from("elements"))
 }
 
 fn is_autostart_launch() -> bool {

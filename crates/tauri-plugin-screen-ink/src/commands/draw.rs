@@ -1,6 +1,6 @@
 use crate::export::{
     export_meta, finish_prepared_copy, on_main_thread, output_folder,
-    report_draw_export_failure, resolve_worker_export_outcome, run_export_blocking,
+    report_draw_export_failure, resolve_worker_export_outcome, run_export_blocking_with_xmp,
     PreparedExportOutput,
 };
 use crate::{adapters, telemetry, tr, Ink};
@@ -176,7 +176,14 @@ pub async fn draw_finish<R: Runtime>(
     payload: ink_app::DrawFinish,
     summary: Option<Value>,
 ) -> Result<(), String> {
-    on_main_thread(&app, move |h| h.state::<Ink>().lock().draw_finish_with_summary(payload, summary)).await
+    let keep = payload.keep;
+    let res = on_main_thread(&app, move |h| h.state::<Ink>().lock().draw_finish_with_summary(payload, summary)).await;
+    if !keep {
+        if let Some(store) = app.try_state::<std::sync::Arc<crate::elements::ElementBlobStore>>() {
+            store.clear();
+        }
+    }
+    res
 }
 
 /// Ctrl+Shift+R · Alt+Shift+1 복원 판정(모니터·배율 규칙).
@@ -211,6 +218,12 @@ pub fn draw_export_reserve(ink: State<'_, Ink>, action: String, w: u32, h: u32, 
 #[tauri::command]
 pub async fn draw_export<R: Runtime>(app: AppHandle<R>, request: tauri::ipc::Request<'_>) -> Result<ink_app::DrawExported, String> {
     let meta = export_meta(request.headers())?;
+    let xmp_attribution = request
+        .headers()
+        .get("x-ink-attribution")
+        .and_then(|v| v.to_str().ok())
+        .map(percent_decode_utf8)
+        .filter(|s| !s.trim().is_empty());
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("draw_export expects raw bytes".into());
     };
@@ -224,13 +237,14 @@ pub async fn draw_export<R: Runtime>(app: AppHandle<R>, request: tauri::ipc::Req
     };
 
     if meta.action == ink_app::ExportAction::SaveAs {
-        return crate::export::run_draw_save_as(app, ticket, px).await;
+        return crate::export::run_draw_save_as_with_xmp(app, ticket, px, xmp_attribution).await;
     }
     if meta.action == ink_app::ExportAction::Copy {
         let handle = app.clone();
         let work_ticket = ticket.clone();
+        let attr_copy = xmp_attribution.clone();
         let result = app.state::<adapters::ClipboardWorker>().draw_copy(move || {
-            let output = run_export_blocking(&work_ticket, px, None);
+            let output = run_export_blocking_with_xmp(&work_ticket, px, None, attr_copy.as_deref());
             tauri::async_runtime::block_on(finish_export(handle, work_ticket, Ok(output)))
         }).await;
         return match result {
@@ -240,9 +254,11 @@ pub async fn draw_export<R: Runtime>(app: AppHandle<R>, request: tauri::ipc::Req
     }
     let pictures = Some(adapters::pictures_dir(&app));
     let ticket_for_worker = ticket.clone();
-    let worker_res = tauri::async_runtime::spawn_blocking(move || run_export_blocking(&ticket_for_worker, px, pictures))
-        .await
-        .map_err(|e| format!("worker panicked: {e}"));
+    let worker_res = tauri::async_runtime::spawn_blocking(move || {
+        run_export_blocking_with_xmp(&ticket_for_worker, px, pictures, xmp_attribution.as_deref())
+    })
+    .await
+    .map_err(|e| format!("worker panicked: {e}"));
     finish_export(app, ticket, worker_res).await
 }
 

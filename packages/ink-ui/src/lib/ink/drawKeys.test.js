@@ -63,13 +63,13 @@ test('판서_화면안키_설정값_반영_및_맥_Cmd', () => {
   assert.equal(matchDrawKey({ code: 'KeyY', ctrlKey: true }, win), 'd-redo');
 });
 
-test('확정본_39칸_기본값이_모두_판정된다', () => {
-  assert.equal(DRAW_KEY_IDS.length, 39);
+test('확정본_40칸_기본값이_모두_판정된다', () => {
+  assert.equal(DRAW_KEY_IDS.length, 40);
   const drawSlots = catalog.slots.filter((s) => s.scope === 'draw').map((s) => s.id);
   assert.deepEqual([...DRAW_KEY_IDS].sort(), [...drawSlots].sort(), 'catalog-v1 scope "draw"와 같은 칸');
   for (const platform of /** @type {const} */ (['windows', 'macos'])) {
     const map = buildDrawKeymap(null, platform);
-    assert.equal(map.size, 39, `${platform} 39칸 모두 서로 다른 키`);
+    assert.equal(map.size, 40, `${platform} 40칸 모두 서로 다른 키`);
     for (const id of DRAW_KEY_IDS) {
       const combo = defaultDrawCombo(id, platform);
       assert.ok(combo, `${id} 기본값`);
@@ -78,7 +78,7 @@ test('확정본_39칸_기본값이_모두_판정된다', () => {
   }
   assert.equal(defaultDrawCombo('d-board-picker', 'windows'), 'Shift+B');
   assert.equal(defaultDrawCombo('d-board-picker', 'macos'), 'Shift+B');
-  assert.deepEqual([...LATER_DRAW_KEYS], ['d-spot', 'd-check', 'd-number']);
+  assert.deepEqual([...LATER_DRAW_KEYS], ['d-spot']);
   assert.equal(DRAW_SHAPE_KEYS['d-line'], 'line');
   assert.equal(DRAW_SHAPE_KEYS['d-arrow'], 'arrow');
   assert.equal(CAPTURE_SHARED_TOOL_KEYS['d-mosaic'], 'mosaic');
@@ -89,7 +89,7 @@ test('확정본_39칸_기본값이_모두_판정된다', () => {
 test('비운칸은_동작하지_않는다', () => {
   const map = buildDrawKeymap([{ id: 'd-clear', combo: '' }]);
   assert.equal(matchDrawKey({ code: 'KeyE' }, map), null);
-  assert.equal(map.size, 38);
+  assert.equal(map.size, 39);
 });
 
 test('한글_자판에서도_물리키로_판정한다', () => {

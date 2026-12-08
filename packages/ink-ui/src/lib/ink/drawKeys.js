@@ -21,7 +21,7 @@ import { formatComboReadable } from '../models/shortcutDisplay.js';
  * @property {boolean} [repeat]
  */
 
-/** 확정본 v1 판서 화면 안 38칸(catalog-v1 · ink-domain::shortcuts scope "draw"). */
+/** 확정본 v1 판서 화면 안 40칸(catalog-v1 · ink-domain::shortcuts scope "draw"). */
 export const DRAW_KEY_IDS = Object.freeze([
   'd-pen',
   'd-marker',
@@ -33,6 +33,7 @@ export const DRAW_KEY_IDS = Object.freeze([
   'd-ellipse',
   'd-arrow',
   'd-mosaic',
+  'd-element',
   'd-clear',
   'd-red',
   'd-yellow',
@@ -65,7 +66,7 @@ export const DRAW_KEY_IDS = Object.freeze([
 ]);
 
 /** 칸은 있지만 1차에서 동작하지 않는 후속 키(R-DRAW-7). */
-export const LATER_DRAW_KEYS = Object.freeze(['d-spot', 'd-check', 'd-number']);
+export const LATER_DRAW_KEYS = Object.freeze(['d-spot']);
 
 /** 조합이 끝난 직후 새어 나오는 키를 막는 시간(ms). */
 export const IME_GUARD_MS = 40;
@@ -99,15 +100,19 @@ export const DRAW_SHAPE_KEYS = Object.freeze({
   'd-arrow': 'arrow',
 });
 
-/** F1 캡처 주석에서 공용으로 동작하는 도구·도형·모자이크 키(안 1-B). */
+/** F1 캡처 주석에서 공용으로 동작하는 도구·도형·모자이크·요소·스탬프 키(안 1-B). */
 export const CAPTURE_SHARED_TOOL_KEYS = Object.freeze({
   'd-line': 'line',
   'd-rect': 'rect',
   'd-ellipse': 'ellipse',
   'd-arrow': 'arrow',
+  'd-mosaic': 'mosaic',
+  'd-select': 'select',
+  'd-element': 'element',
+  'd-check': 'check',
+  'd-number': 'number',
   'd-pen': 'pen',
   'd-marker': 'marker',
-  'd-mosaic': 'mosaic',
   'd-text': 'text',
   'd-eraser': 'eraser',
 });

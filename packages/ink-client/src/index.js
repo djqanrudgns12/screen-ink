@@ -357,6 +357,7 @@
  * @property {string} [boardTemplate]        칠판 기본 템플릿 ID('white-dot' 등 10종)
  * @property {boolean} [autoInkColor]        칠판 자동 색 추천 사용 여부
  * @property {string} [initialDrawColor]     일반 판서 기본 색 코드('R' 등)
+ * @property {string} [initialAction]        실시간 확대 중 단축키로 전환된 초기 액션('element'|'number'|'check')
  *
  * @typedef {Object} KeptInk  보관 판서(메모리 한 장, 디스크에 쓰지 않음) — 모니터·지문·크기·배율은 Rust가 세션에서 채움
  * @property {number} monitorId
@@ -399,6 +400,7 @@
  * @property {number} [session]      있으면 지금 세션일 때만 받음
  * @property {'rgba'|'bgra'} [format] 기본 rgba(캔버스 getImageData 그대로)
  * @property {number} [ticket]       입력 시점 `drawExportReserve`로 예약한 순번 티켓
+ * @property {string} [attribution]  CC-BY 요소 출처 표기 문자열(PNG XMP 기록용)
  *
  * @typedef {Object} DrawIslandPatch  판서 섬 한 줄(보낸 것만 바뀜)
  * @property {number} [session]
@@ -592,6 +594,12 @@
  * @property {(active: boolean) => Promise<void>} [timerSetActive]  타이머 창 활성 세션 여부 보고
  * @property {() => Promise<void>} [timerForceCloseAll]  열린 모든 타이머 창 강제 일괄 닫기
  * @property {(payload: {label?: string, boxes: Array<{x: number, y: number, w: number, h: number, role: string, interactive?: boolean, splitAxis?: number | null, depth?: number, stableId?: number}>, rev?: number, scale?: number}) => Promise<void>} [reportSelfLayout]  자체 창 비식별 DOM 레이아웃 보고(v3)
+ * @property {() => Promise<{ ready: boolean, degraded?: boolean, degradedReason: string | null, totalCount: number, assetBaseUrl?: string, categories?: string[], styles?: string[], packs: Array<{ kind: string, count: number, sha256?: string, compatible: boolean, reason?: string | null }> }>} [elementsStatus]
+ * @property {(query: { q?: string, query?: string, category?: string, style?: string, pack?: string, onlyNoAttribution?: boolean, attributionFreeOnly?: boolean, classroomSafe?: boolean, classroomSafeOnly?: boolean, groupVariants?: boolean, offset?: number, limit?: number, recentIds?: string[], favoriteIds?: string[] }) => Promise<{ total: number, offset?: number, limit?: number, hasMore?: boolean, correctedQuery?: string | null, degradedReason?: string | null, items: Array<Record<string, any>> }>} [elementsSearch]
+ * @property {(id: string) => Promise<Record<string, any> | null>} [elementsMeta]
+ * @property {(bytes: Uint8Array | ArrayBuffer, mime?: string) => Promise<{ assetRef: string, url: string }>} [elementsBlobPut]
+ * @property {() => Promise<string>} [elementsNotices]
+ * @property {(open: boolean) => Promise<void>} [elementsTouchIdle]
  * @property {(handler: (e: {type: 'state', state: InkState} | {type: 'island', island: IslandEvent} | {type: 'captureToast', toast: CaptureToastEvent | null} | {type: 'captureToastDialog', open: boolean} | {type: 'overlay', overlay: OverlaySession} | {type: 'capture', view: CaptureView} | {type: 'afterimage', afterimage: AfterimageEvent} | {type: 'zoom', zoom: LiveZoomState | null} | {type: 'draw', draw: DrawSession} | ({type: 'drawCommand'} & DrawCommand) | ({type: 'drawCaptureRequest'} & DrawCaptureRequest) | ({type: 'captureCommand'} & CaptureCommand) | {type: 'captureCommit', request: CaptureCommitRequest} | {type: 'update', update: {revision: number, snapshot: UpdateState | null} | UpdateState | null} | {type: 'updateCheckFinished', result: UpdateCheckFinished | null} | {type: 'systemPower', kind?: string} | {type: 'timerAudioOwner', owner: string | null} | {type: 'timerCloseAll', promptOwner: string | null, force?: boolean} | {type: 'pinStyle', id: number, themeId: PinThemeId, imageFrame: PinImageFrame, layoutRev: number} | {type: 'pinImageReady', id: number, url: string, rev: number} | {type: 'pinToolbarOpen', payload: any} | {type: 'pinToolbarSync', payload: any} | {type: 'pinToolbarHide', sessionSeq?: number} | {type: 'pinToolbarCmd', sessionSeq: number, pinId: number, cmd: any} | {type: 'pinToolbarState', sessionSeq: number, pinId: number, open: boolean, mode: string, focusBorrowed: boolean, subOpen: boolean}) => void) => () => void} subscribe
  */
 

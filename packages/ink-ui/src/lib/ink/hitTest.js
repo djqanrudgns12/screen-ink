@@ -1,7 +1,7 @@
 // 지우개·고르기(S)용 충돌 판정(A §2.4) — 항목 bbox, 점/선분 거리, 지우개 쓸기, 모서리 핸들. 문서 좌표. DOM 의존 0.
 
 /** @typedef {{ x: number, y: number, w: number, h: number }} Rect */
-/** @typedef {'nw' | 'ne' | 'sw' | 'se'} Handle */
+/** @typedef {'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' | 'w'} Handle */
 /** @typedef {import('./inkEngine.js').Item} Item */
 
 /** 화살표 머리 날개 각도(도). */
@@ -197,6 +197,7 @@ export function itemBBox(item) {
     }
     case 'text':
     case 'mosaic':
+    case 'element':
       return { x: item.x, y: item.y, w: item.w, h: item.h };
     default:
       return { x: 0, y: 0, w: 0, h: 0 };
@@ -270,7 +271,7 @@ function halfWidth(item) {
 export function hitItemAtPoint(item, x, y, tol) {
   const bb = item.bbox ?? itemBBox(item);
   if (!pointInRect(inflateRect(bb, tol), x, y)) return false;
-  if (item.kind === 'text' || item.kind === 'mosaic') return true;
+  if (item.kind === 'text' || item.kind === 'mosaic' || item.kind === 'element') return true;
   const reach = tol + halfWidth(item);
   for (const line of outlines(item)) {
     if (line.length === 1 && Math.hypot(line[0].x - x, line[0].y - y) <= reach) return true;
@@ -291,7 +292,7 @@ export function hitItemBySegment(item, ax, ay, bx, by, radius) {
   const bb = item.bbox ?? itemBBox(item);
   const sweep = inflateRect(rectFromPoints(ax, ay, bx, by), radius);
   if (!rectsIntersect(sweep, bb)) return false;
-  if (item.kind === 'text' || item.kind === 'mosaic') {
+  if (item.kind === 'text' || item.kind === 'mosaic' || item.kind === 'element') {
     const box = inflateRect(bb, radius);
     if (pointInRect(box, ax, ay) || pointInRect(box, bx, by)) return true;
     const corners = [
@@ -354,14 +355,16 @@ export function itemsInRect(items, rect) {
 }
 
 /**
- * 고른 상자의 모서리 핸들 판정.
+ * 고른 상자의 모서리(및 요소 선택 시 4변 중앙) 핸들 판정.
+ * 작은 요소 보호: 화면상 너비 < radius*3 이면 n/s 숨김, 높이 < radius*3 이면 e/w 숨김.
  * @param {Rect} box
  * @param {number} x
  * @param {number} y
  * @param {number} radius  문서 px(화면 핸들 크기 / 배율)
+ * @param {{ includeEdges?: boolean, viewScale?: number }} [opts]
  * @returns {Handle | null}
  */
-export function hitHandle(box, x, y, radius) {
+export function hitHandle(box, x, y, radius, opts = {}) {
   /** @type {Array<[Handle, number, number]>} */
   const corners = [
     ['nw', box.x, box.y],
@@ -370,6 +373,18 @@ export function hitHandle(box, x, y, radius) {
     ['se', box.x + box.w, box.y + box.h],
   ];
   for (const [h, cx, cy] of corners) if (Math.abs(x - cx) <= radius && Math.abs(y - cy) <= radius) return h;
+  if (opts?.includeEdges) {
+    const minSpan = radius * 3;
+    /** @type {Array<[Handle, number, number]>} */
+    const edges = [];
+    if (box.w >= minSpan) {
+      edges.push(['n', box.x + box.w / 2, box.y], ['s', box.x + box.w / 2, box.y + box.h]);
+    }
+    if (box.h >= minSpan) {
+      edges.push(['w', box.x, box.y + box.h / 2], ['e', box.x + box.w, box.y + box.h / 2]);
+    }
+    for (const [h, cx, cy] of edges) if (Math.abs(x - cx) <= radius && Math.abs(y - cy) <= radius) return h;
+  }
   return null;
 }
 

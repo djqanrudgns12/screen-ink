@@ -307,9 +307,9 @@ test('업스트림 429·500·400·네트워크 예외를 안전하게 매핑한�
   assert.equal(resErr.headers.get('retry-after'), '120');
 });
 
-test('PRD §2.4 및 시작 마법사 38개 표준 이벤트 화이트리스트가 누락 없이 등록되어 있다', () => {
-  assert.equal(ALLOWED_EVENTS.size, 38);
-  for (const name of ['active_minute', 'tool_active_minute', 'app_error', 'capture_completed', 'board_session_finished', 'update_action', 'onboarding_decision', 'onboarding_state']) {
+test('PRD §2.4 및 시작 마법사 39개 표준 이벤트 화이트리스트가 누락 없이 등록되어 있다', () => {
+  assert.equal(ALLOWED_EVENTS.size, 39);
+  for (const name of ['active_minute', 'tool_active_minute', 'app_error', 'capture_completed', 'board_session_finished', 'update_action', 'onboarding_decision', 'onboarding_state', 'element_placed']) {
     assert.equal(ALLOWED_EVENTS.has(name), true);
   }
 });
@@ -340,6 +340,37 @@ test('update_action은 공통 channel과 update_channel 속성을 모두 보존�
   assert.equal(forwarded.batch[0].properties.channel, 'win-nsis');
   assert.equal(forwarded.batch[0].properties.update_channel, 'win-portable');
   assert.equal(forwarded.batch[0].properties.action, 'install_started');
+});
+
+test('element_placed는 pack_kind와 mode만 보존하고 검색어 등 비허용 속성을 제거한다', async () => {
+  let forwarded = null;
+  const res = await handleRequest(
+    makeJsonReq({
+      batch: [
+        {
+          event: 'element_placed',
+          distinct_id: VALID_ID,
+          properties: {
+            pack_kind: 'fluent-emoji-color',
+            mode: 'capture',
+            query: '민감 검색어',
+            search_term: 'teacher secret',
+          },
+        },
+      ],
+    }),
+    VALID_ENV,
+    async (req) => {
+      forwarded = await req.json();
+      return new Response('{}', { status: 200 });
+    },
+  );
+  assert.equal(res.status, 202);
+  const props = forwarded.batch[0].properties;
+  assert.equal(props.pack_kind, 'fluent-emoji-color');
+  assert.equal(props.mode, 'capture');
+  assert.equal(props.query, undefined);
+  assert.equal(props.search_term, undefined);
 });
 
 test('정확한 media-type·Content-Length·토큰 선검증 및 IP/제어문자/비ISO timestamp 차단이 동작한다', async () => {
@@ -587,7 +618,7 @@ test('사이트 경로: 공식 Origin의 text/plain(sendBeacon)만 열고 site_*
   assert.equal(forwarded.headers.referer, undefined);
   assert.equal(forwarded.headers['cf-connecting-ip'], undefined);
   assert.equal(SITE_EVENTS.has('site_download_click'), true);
-  assert.equal(ALLOWED_EVENTS.has('site_pageview'), false, '앱 화이트리스트(38종)와 분리');
+  assert.equal(ALLOWED_EVENTS.has('site_pageview'), false, '앱 화이트리스트(39종)와 분리');
 });
 
 test('사이트 경로: 다른 Origin·Origin 없음의 text/plain은 415, 앱 이벤트·불량 값은 버리고 JSON 앱 경로는 site_*를 받지 않는다', async () => {

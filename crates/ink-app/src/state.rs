@@ -522,6 +522,9 @@ pub struct DrawSession {
     pub auto_ink_color: bool,
     /// 일반 판서 기본 펜 색 코드 (`draw.color`)
     pub initial_draw_color: String,
+    /// `Alt+2` 실시간 확대 중 단축키로 전환된 경우 열 초기 도구/스탬프 액션 (`"element" | "number" | "check"`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_action: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

@@ -4395,6 +4395,8 @@ dependencies = [
 name = "tauri-plugin-screen-ink"
 version = "1.9.9"
 dependencies = [
+ "crc32fast",
+ "flate2",
  "getrandom 0.3.4",
  "ink-app",
  "ink-domain",
@@ -4409,6 +4411,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tauri",
  "tauri-plugin",
  "tauri-plugin-autostart",

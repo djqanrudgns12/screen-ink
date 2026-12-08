@@ -25,6 +25,7 @@
 *.dll binary
 *.msix binary
 *.dmg binary
+*.pak binary
 
 # 생성물: PR 화면에서 접어 둔다(원본을 고친 뒤 생성 명령으로 다시 만든다 — AGENTS.md §1)
 packages/ink-ui/src/lib/i18n/ko.json linguist-generated

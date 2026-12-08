@@ -155,13 +155,22 @@ pub fn capture_annotations(ink: State<'_, Ink>, session: u64, monitor_id: u32, i
 /// `[머리 길이 u32 LE][머리 JSON][주석 층 RGBA]`(base64 없음, B §2.1). 합성·복사·저장·핀은 서비스가.
 #[tauri::command]
 pub async fn capture_commit_annotated<R: Runtime>(app: AppHandle<R>, request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let attr = request
+        .headers()
+        .get("x-ink-attribution")
+        .and_then(|v| v.to_str().ok())
+        .map(crate::commands::draw::percent_decode_utf8)
+        .filter(|s| !s.trim().is_empty());
     let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
         return Err("annotation layer must be sent as raw bytes".into());
     };
     let raw = body.clone();
-    let commit = tauri::async_runtime::spawn_blocking(move || ink_app::capture::AnnotatedCommit::decode(&raw))
+    let mut commit = tauri::async_runtime::spawn_blocking(move || ink_app::capture::AnnotatedCommit::decode(&raw))
         .await
         .map_err(|e| format!("annotation decode failed: {e}"))??;
+    if commit.meta.attribution.is_none() {
+        commit.meta.attribution = attr;
+    }
     on_main_thread(&app, move |h| h.state::<Ink>().lock().capture_commit_annotated(commit)).await
 }
 

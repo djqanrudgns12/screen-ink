@@ -116,6 +116,7 @@ export const ALLOWED_EVENT_PROPS = Object.freeze({
   onboarding_step: new Set(['step']),
   ui_surface_opened: new Set(['surface', 'key']),
   update_action: new Set(['action', 'channel', 'update_channel', 'error_code']),
+  element_placed: new Set(['pack_kind', 'mode']),
 });
 
 export const ALLOWED_EVENTS = new Set(Object.keys(ALLOWED_EVENT_PROPS));

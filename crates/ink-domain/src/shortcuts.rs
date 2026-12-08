@@ -366,7 +366,7 @@ pub fn slot_activation_mask(slot: &SlotDef) -> u8 {
             _ => ACT_CAPTURE_HOVER | ACT_CAPTURE_CONFIRMED | ACT_CAPTURE_ANNOT,
         },
         "draw" => match slot.id.as_str() {
-            "d-line" | "d-rect" | "d-ellipse" | "d-arrow" | "d-mosaic" | "d-pen" | "d-marker" | "d-text" | "d-eraser" | "d-style" | "d-undo" | "d-redo" | "d-clear" => {
+            "d-line" | "d-rect" | "d-ellipse" | "d-arrow" | "d-mosaic" | "d-element" | "d-select" | "d-check" | "d-number" | "d-pen" | "d-marker" | "d-text" | "d-eraser" | "d-style" | "d-undo" | "d-redo" | "d-clear" => {
                 ACT_CAPTURE_CONFIRMED | ACT_CAPTURE_ANNOT | ACT_DRAW
             }
             "d-red" | "d-yellow" | "d-green" | "d-orange" | "d-blue" | "d-lime" | "d-color-white" | "d-color-black" | "d-wup" | "d-wdown" => {
@@ -1037,13 +1037,13 @@ mod tests {
     }
 
     #[test]
-    fn 카탈로그와_기본값이_74칸으로_맞는다() {
+    fn 카탈로그와_기본값이_75칸으로_맞는다() {
         let c = catalog();
-        assert_eq!(c.slots().len(), 74);
+        assert_eq!(c.slots().len(), 75);
         let scopes = |s: &str| c.slots().iter().filter(|x| x.scope == s).count();
-        assert_eq!((scopes("global"), scopes("capture"), scopes("draw"), scopes("zoom")), (21, 13, 39, 1));
-        assert_eq!(c.defaults(Platform::Win).len(), 74);
-        assert_eq!(c.defaults(Platform::Mac).len(), 73, "맥은 창 항상 위 칸이 없다");
+        assert_eq!((scopes("global"), scopes("capture"), scopes("draw"), scopes("zoom")), (21, 13, 40, 1));
+        assert_eq!(c.defaults(Platform::Win).len(), 75);
+        assert_eq!(c.defaults(Platform::Mac).len(), 74, "맥은 창 항상 위 칸이 없다");
         assert_eq!(c.default_combo("region", Platform::Win), "F1");
         assert_eq!(c.default_combo("pause", Platform::Win), "Alt+`");
         assert_eq!(c.default_combo("c-pin", Platform::Win), "Ctrl+V");

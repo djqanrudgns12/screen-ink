@@ -52,6 +52,7 @@ mod admin_stats;
 mod actions;
 mod commands;
 mod desktop_shortcut;
+mod elements;
 mod env_probe;
 mod export;
 mod island;
@@ -425,7 +426,13 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             admin_stats::admin_stats_status,
             admin_stats::admin_stats_query,
             admin_stats::admin_stats_save_report,
-            admin_stats::admin_stats_open_link
+            admin_stats::admin_stats_open_link,
+            commands::elements::elements_status,
+            commands::elements::elements_search,
+            commands::elements::elements_meta,
+            commands::elements::elements_blob_put,
+            commands::elements::elements_notices,
+            commands::elements::elements_touch_idle
         ])
         .register_asynchronous_uri_scheme_protocol(overlay::SCHEME, |ctx, req, responder| {
             let app = ctx.app_handle().clone();

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ANNOT_TOOL_IDS,
   MOSAIC_BLOCK_DEFAULT,
   annotDocOptions,
   annotEngineSettings,
@@ -609,4 +610,70 @@ test('회귀: 큰 캡처의 작은 캔버스 내보내기는 지금 글꼴로 �
   allocSizes.length = 0;
   exportAnnotation(/** @type {any} */ ([text]), { ...opts, createCanvas: factory(false) });
   assert.ok(allocSizes.some(([w, h]) => w === fullW && h === fullH), `전체 크기 폴백: ${JSON.stringify(allocSizes)}`);
+});
+
+test('select/element 도구 화이트리스트, 검색 입력 IME/키 격리 및 모자이크 위 element z-order를 유지한다', () => {
+  const k = (/** @type {string} */ code, mods = {}) => ({ code, key: code.replace(/^Key|^Digit/, '').toLowerCase(), ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods });
+  assert.equal(ANNOT_TOOL_IDS.includes('select'), true);
+  assert.equal(ANNOT_TOOL_IDS.includes('element'), true);
+  assert.deepEqual(annotTarget('select'), { engineTool: 'select', shape: null, mosaic: false });
+
+  // 패널 검색창 입력 중에는 Enter/Ctrl+S/1/R/IME 등이 캡처로 새지 않고 'text' 또는 차단
+  const keymap = buildDrawKeymap(null, 'windows');
+  assert.equal(annotKeyRoute(k('Enter'), { editing: false, panelInputFocused: true, toolActive: true, keymap }), 'text');
+  assert.equal(annotKeyRoute(k('Digit1'), { editing: false, panelInputFocused: true, toolActive: true, keymap }), 'text');
+  assert.equal(annotKeyRoute(k('KeyE', { isComposing: true }), { editing: false, panelInputFocused: true, toolActive: true, keymap }), 'text');
+  assert.equal(annotKeyRoute(k('KeyE', { isComposing: true }), { editing: false, panelInputFocused: false, toolActive: true, keymap }), 'capture');
+  const blocked = matchCaptureAnnotKey(k('KeyR'), { confirmed: true, toolActive: true, panelOpen: true, panelInputFocused: true });
+  assert.deepEqual(blocked, { type: 'text' });
+
+  // 모자이크 뒤에 추가된 L1 element는 모자이크 이후 z-order로 그려져야 한다
+  const r = recorder();
+  for (const m of ['arc', 'roundRect', 'translate', 'scale', 'rotate', 'bezierCurveTo', 'clip', 'rect']) {
+    r.ctx[m] = (/** @type {any[]} */ ...a) => r.log.push([m, ...a, { alpha: r.ctx.globalAlpha }]);
+  }
+  const mosaic = withBBox({ id: 'm1', kind: 'mosaic', x: 10, y: 10, w: 100, h: 100, blockSize: 10 });
+  const badge = withBBox({
+    id: 'el-top',
+    kind: 'element',
+    elementId: 'parametric:badge-num',
+    assetKind: 'parametric',
+    x: 20,
+    y: 20,
+    w: 40,
+    h: 40,
+    aspectRatio: 1,
+    recolorable: true,
+    color: 'R',
+    opacity: 1,
+    params: { tpl: 'badge-num', text: '1', style: 'filled' },
+  });
+  const opts = { anchor: { x: 0, y: 0 }, rect: { x: 0, y: 0, w: 300, h: 300 }, scale: 1, createCanvas: () => ({ width: 300, height: 300, getContext: () => r.ctx }) };
+  exportAnnotation(/** @type {any} */ ([mosaic, badge]), opts);
+  const clearIdx = r.log.findIndex((c) => c[0] === 'clearRect');
+  const drawAfterClear = r.log.slice(clearIdx + 1).some((c) => c[0] === 'arc' || c[0] === 'fillText' || c[0] === 'fill');
+  assert.equal(clearIdx >= 0 && drawAfterClear, true, `모자이크 clearRect 뒤에 element가 그려짐 (log=${JSON.stringify(r.names())})`);
+
+  // d-number / d-check 스탬프 단축키 라우팅 검증
+  const numCombo = [...keymap.entries()].find(([, v]) => v === 'd-number')?.[0];
+  const chkCombo = [...keymap.entries()].find(([, v]) => v === 'd-check')?.[0];
+  assert.ok(numCombo && chkCombo, '기본 keymap에 d-number/d-check 포함');
+  const parseComboEv = (/** @type {string} */ combo) => {
+    const parts = combo.split('+');
+    const code = parts[parts.length - 1];
+    return k(code, {
+      shiftKey: parts.includes('Shift'),
+      ctrlKey: parts.includes('Ctrl'),
+      altKey: parts.includes('Alt'),
+      metaKey: parts.includes('Cmd'),
+    });
+  };
+  assert.deepEqual(
+    matchCaptureAnnotKey(parseComboEv(numCombo), { confirmed: true, keymap, platform: 'windows' }),
+    { type: 'stamp', mode: 'number' },
+  );
+  assert.deepEqual(
+    matchCaptureAnnotKey(parseComboEv(chkCombo), { confirmed: true, keymap, platform: 'windows' }),
+    { type: 'stamp', mode: 'check' },
+  );
 });

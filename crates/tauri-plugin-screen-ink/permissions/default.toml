@@ -73,4 +73,10 @@ permissions = [
   "allow-admin-stats-query",
   "allow-admin-stats-save-report",
   "allow-admin-stats-open-link",
+  "allow-elements-status",
+  "allow-elements-search",
+  "allow-elements-meta",
+  "allow-elements-blob-put",
+  "allow-elements-notices",
+  "allow-elements-touch-idle",
 ]

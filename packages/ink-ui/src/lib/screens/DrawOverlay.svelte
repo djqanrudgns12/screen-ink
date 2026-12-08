@@ -10,9 +10,10 @@
   import CheatSheet from './CheatSheet.svelte';
   import DrawCanvas from '../components/DrawCanvas.svelte';
   import MiniMap from '../components/MiniMap.svelte';
-  import { syncLang } from '../i18n/index.svelte.js';
+  import { syncLang, t } from '../i18n/index.svelte.js';
   import { InkEngine, documentOptionsFromSession } from '../ink/inkEngine.js';
-  import { exportDrawDocumentRgba } from '../ink/canvasRender.js';
+  import { exportDrawDocumentRgbaAsync } from '../ink/canvasRender.js';
+  import { collectDocumentAttributions } from '../ink/elementParametric.js';
   import { ensureBoardAssetsLoaded } from '../ink/boardSurface.js';
   import { DEFAULT_BOARD_ID, isLightBoard, normalizeBoardTemplateId, updateRecentBoardTemplates } from '../ink/boardTemplates.js';
   import {
@@ -260,6 +261,14 @@
   }
 
   onMount(() => {
+    const initAct = session?.initialAction;
+    if (initAct === 'element') {
+      queueMicrotask(() => {
+        if (!finished) canvasRef?.openElementsPanel?.();
+      });
+    } else if (initAct === 'number' || initAct === 'check') {
+      engine.setStampConfig({ mode: initAct });
+    }
     readyWatchdog = setTimeout(() => {
       readyWatchdog = null;
       if (readySent || finished) return;
@@ -767,16 +776,22 @@
         if (action === 'copy' && seq !== latestCopySeq) return;
 
         let pixels;
+        const activeItems = snapDoc.pages[snapDoc.activePage]?.items ?? [];
+        const attrInfo = collectDocumentAttributions(activeItems);
         try {
           /** @param {number} mw @param {number} mh */
           const createCanvas = (mw, mh) =>
             typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(mw, mh) : Object.assign(document.createElement('canvas'), { width: mw, height: mh });
-          pixels = exportDrawDocumentRgba(snapDoc, {
+          const exported = await exportDrawDocumentRgbaAsync(snapDoc, {
             image: bgImage,
             createCanvas,
             minimalSafeOnly: !engine.config.autoInkColor,
             view: snapDoc.view,
           });
+          if (exported?.elementDecodeFallback) {
+            logUi('warn', 'draw export element decode fallback');
+          }
+          pixels = exported?.rgba ?? null;
           if (!pixels) return;
         } catch {
           logUi('warn', '판서 내보내기에서 캔버스 픽셀을 읽지 못했습니다');
@@ -788,9 +803,12 @@
           h,
           session: sessionId,
           ...(reserved?.ticket != null ? { ticket: reserved.ticket } : {}),
+          ...(attrInfo.count > 0 ? { attribution: attrInfo.summary } : {}),
         });
         if (exportRes && exportRes.ok === false && exportRes.error !== 'cancelled') {
           logUi('warn', `draw export rejected: ${exportRes.error ?? 'unknown'}`);
+        } else if (attrInfo.count > 0 && action !== 'copy') {
+          handleEffect({ type: 'notice', text: t('elements.ccby.islandNotice', { n: attrInfo.count }) });
         }
       } catch (err) {
         logUi('warn', `draw export failed: ${formatErrorMessage(err, 'unknown')}`);
@@ -848,12 +866,16 @@
         }
         const createCanvas = (/** @type {number} */ mw, /** @type {number} */ mh) =>
           typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(mw, mh) : Object.assign(document.createElement('canvas'), { width: mw, height: mh });
-        const pixels = exportDrawDocumentRgba(snapDoc, {
+        const exported = await exportDrawDocumentRgbaAsync(snapDoc, {
           image: bgImage,
           createCanvas,
           minimalSafeOnly: !engine.config.autoInkColor,
           view: snapDoc.view,
         });
+        if (exported?.elementDecodeFallback) {
+          logUi('warn', 'draw capture element decode fallback');
+        }
+        const pixels = exported?.rgba ?? null;
         if (!pixels) {
           await replyFail();
           return;
@@ -1092,6 +1114,7 @@
   <div class="ink-draw-canvas-wrap" data-ready={canvasReady ? 'true' : undefined}>
     <DrawCanvas
       bind:this={canvasRef}
+      {client}
       {engine}
       backgroundImage={bgImage}
       {bgFailed}

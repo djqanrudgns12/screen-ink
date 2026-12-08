@@ -103,24 +103,35 @@ pub(crate) enum PreparedExportOutput {
     },
 }
 
-/// 작업 스레드에서 순수 픽셀 변환·PNG 인코딩·DIB 생성(또는 디스크 저장)을 수행한다.
-pub(crate) fn run_export_blocking(
+/// 작업 스레드에서 순수 픽셀 변환·PNG 인코딩·DIB 생성(또는 디스크 저장)을 수행한다(필요 시 XMP 출처 기록).
+pub(crate) fn run_export_blocking_with_xmp(
     ticket: &ink_app::DrawExportTicket,
     px: Vec<u8>,
     pictures: Option<std::path::PathBuf>,
+    xmp_attribution: Option<&str>,
 ) -> Result<PreparedExportOutput, &'static str> {
     let prep = ink_app::prepare_draw_export(ticket.meta, px)?;
     let thumb = (prep.thumb_w, prep.thumb_h, prep.thumb_bgra);
     match ticket.meta.action {
         ink_app::ExportAction::Copy => {
-            let png = adapters::encode_png(prep.meta.w, prep.meta.h, &prep.bgra).ok();
+            let mut png = adapters::encode_png(prep.meta.w, prep.meta.h, &prep.bgra).ok();
+            if let (Some(bytes), Some(attr)) = (png.as_mut(), xmp_attribution) {
+                *bytes = crate::elements::xmp::inject_png_xmp(bytes, attr);
+            }
             let clipboard = adapters::prepare_clipboard_image(prep.meta.w, prep.meta.h, &prep.bgra, png);
             Ok(PreparedExportOutput::Copy { thumb, clipboard })
         }
         ink_app::ExportAction::Save => {
             let mut save_target = ticket.save_target.clone();
             let saved = match (save_target.as_mut(), pictures.as_deref()) {
-                (Some(target), Some(pic_dir)) => adapters::save_draw_export_blocking(pic_dir, target, prep.meta.w, prep.meta.h, &prep.bgra),
+                (Some(target), Some(pic_dir)) => adapters::save_draw_export_blocking_with_xmp(
+                    pic_dir,
+                    target,
+                    prep.meta.w,
+                    prep.meta.h,
+                    &prep.bgra,
+                    xmp_attribution,
+                ),
                 _ => Err("missing save target".into()),
             };
             Ok(PreparedExportOutput::Save { thumb, save_target: save_target.map(Box::new), saved })
@@ -427,10 +438,11 @@ impl<R: Runtime> Drop for DrawDialogRestoreGuard<'_, R> {
 
 /// 판서/확대판서/칠판 도구 막대 `다른 이름으로 저장…`.
 /// 픽셀 변환 뒤 오버레이를 잠시 내려 OS 저장 대화상자를 열고, 취소/저장 완료 뒤 직전 판서 화면으로 복귀한다.
-pub(crate) async fn run_draw_save_as<R: Runtime>(
+pub(crate) async fn run_draw_save_as_with_xmp<R: Runtime>(
     app: AppHandle<R>,
     ticket: ink_app::DrawExportTicket,
     px: Vec<u8>,
+    xmp_attribution: Option<String>,
 ) -> Result<ink_app::DrawExported, String> {
     let Some(_guard) = SaveAsGuard::acquire(&app) else {
         return Ok(ink_app::DrawExported::fail("dialog open"));
@@ -495,7 +507,7 @@ pub(crate) async fn run_draw_save_as<R: Runtime>(
     let w = prep.meta.w;
     let h = prep.meta.h;
     let save_res = match tauri::async_runtime::spawn_blocking(move || {
-        adapters::save_image_to_path_direct(&path, w, h, &bgra, &opts)
+        adapters::save_image_to_path_direct_with_xmp(&path, w, h, &bgra, &opts, xmp_attribution.as_deref())
     })
     .await
     {

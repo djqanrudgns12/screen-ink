@@ -91,3 +91,19 @@ test('AboutPage는 언마운트 뒤 도착한 updateCheckFinished 이벤트를 �
     }
   }).not.toThrow();
 });
+
+test('AboutPage는 전체 라이선스·요소 고지 모달을 열고 닫는다', async () => {
+  const base = createFakeClient({ state: { channel: 'direct', version: '1.9.9' } });
+  const { getByRole, findByText, queryByRole, unmount } = renderWithClient(AboutPage, { client: base });
+  await flushClientState();
+
+  const btn = getByRole('button', { name: '전체 라이선스·요소 고지 보기' });
+  await fireEvent.click(btn);
+  await findByText(/Unicode CLDR/);
+
+  expect(getByRole('dialog', { name: '오픈소스 · 글꼴 · 요소 라이선스 고지' })).toBeTruthy();
+  const closeBtn = getByRole('button', { name: '닫기' });
+  await fireEvent.click(closeBtn);
+  expect(queryByRole('dialog')).toBeNull();
+  unmount();
+});

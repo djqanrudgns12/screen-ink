@@ -24,6 +24,37 @@
   let checkingUpdate = $state(false);
   let checkNotice = $state('');
   let scrolled = $state(false);
+  let noticesOpen = $state(false);
+  let noticesLoading = $state(false);
+  let noticesText = $state('');
+
+  async function openNoticesModal() {
+    noticesOpen = true;
+    if (noticesText) return;
+    noticesLoading = true;
+    try {
+      const txt = typeof client?.elementsNotices === 'function' ? await client.elementsNotices() : '';
+      noticesText = txt || '';
+    } catch (err) {
+      logUiError(client, 'about.elementsNotices', err);
+      noticesText = '';
+    } finally {
+      noticesLoading = false;
+    }
+  }
+
+  function closeNoticesModal() {
+    noticesOpen = false;
+  }
+
+  /** @param {KeyboardEvent} e */
+  function handleNoticesKeydown(e) {
+    if (noticesOpen && e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeNoticesModal();
+    }
+  }
 
   const checkCtrl = createUpdateCheckController({
     getClient: () => client,
@@ -186,12 +217,52 @@
       <div class="ink-oss-list">
         <span class="ink-oss-line ink-mono">{t('about.ossFonts')}</span>
         <span class="ink-oss-line ink-mono">{t('about.ossLibs')}</span>
+        <button
+          type="button"
+          class="ink-btn is-sm ink-focus ink-oss-btn"
+          onclick={openNoticesModal}
+        >
+          {t('about.ossNoticesBtn')}
+        </button>
       </div>
     </Row>
   </Group>
     </div>
   </div>
 </div>
+
+{#if noticesOpen}
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <div
+    class="ink-notices-scrim"
+    role="dialog"
+    aria-modal="true"
+    aria-label={t('about.ossModalTitle')}
+    tabindex="-1"
+    onkeydown={handleNoticesKeydown}
+    onclick={(e) => {
+      if (e.target === e.currentTarget) closeNoticesModal();
+    }}
+  >
+    <div class="ink-notices-dialog">
+      <div class="ink-notices-head">
+        <h3 class="ink-notices-title">{t('about.ossModalTitle')}</h3>
+        <button type="button" class="ink-btn is-sm ink-focus" onclick={closeNoticesModal}>
+          {t('about.ossModalClose')}
+        </button>
+      </div>
+      <div class="ink-notices-body ink-scroll">
+        {#if noticesLoading}
+          <p class="ink-notices-empty">{t('about.ossLoading')}</p>
+        {:else if noticesText}
+          <pre class="ink-notices-pre ink-mono">{noticesText}</pre>
+        {:else}
+          <p class="ink-notices-empty">{t('about.ossEmpty')}</p>
+        {/if}
+      </div>
+    </div>
+  </div>
+{/if}
 
 <style>
   .ink-about-hero {
@@ -291,5 +362,71 @@
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
+  }
+
+  .ink-oss-btn {
+    margin-top: 4px;
+  }
+
+  .ink-notices-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: var(--ink-scrim);
+  }
+
+  .ink-notices-dialog {
+    width: min(680px, 100%);
+    max-height: 82vh;
+    display: flex;
+    flex-direction: column;
+    border-radius: var(--ink-r-modal);
+    background: var(--ink-surface);
+    border: 1px solid var(--ink-card-border);
+    box-shadow: var(--ink-shadow-modal);
+    overflow: hidden;
+  }
+
+  .ink-notices-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--ink-line);
+    background: var(--ink-raised);
+  }
+
+  .ink-notices-title {
+    margin: 0;
+    font-size: var(--ink-fs-md);
+    font-weight: 700;
+    color: var(--ink-text);
+  }
+
+  .ink-notices-body {
+    padding: 14px 16px;
+    overflow: auto;
+    flex: 1 1 auto;
+  }
+
+  .ink-notices-pre {
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: var(--ink-text-2);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .ink-notices-empty {
+    margin: 24px 0;
+    text-align: center;
+    font-size: var(--ink-fs-sm);
+    color: var(--ink-sub);
   }
 </style>

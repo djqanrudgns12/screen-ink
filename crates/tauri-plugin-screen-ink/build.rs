@@ -68,6 +68,12 @@ const COMMANDS: &[&str] = &[
     "admin_stats_query",
     "admin_stats_save_report",
     "admin_stats_open_link",
+    "elements_status",
+    "elements_search",
+    "elements_meta",
+    "elements_blob_put",
+    "elements_notices",
+    "elements_touch_idle",
 ];
 
 fn validate_telemetry_build_config() {
