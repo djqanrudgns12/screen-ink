@@ -70,6 +70,8 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 - `allow-report-self-layout`
 - `allow-analytics-track`
 - `allow-get-telemetry-preview`
+- `allow-admin-stats-status`
+- `allow-admin-stats-query`
 
 ## Permission Table
 
@@ -79,6 +81,58 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`screen-ink:allow-admin-stats-query`
+
+</td>
+<td>
+
+Enables the admin_stats_query command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-admin-stats-query`
+
+</td>
+<td>
+
+Denies the admin_stats_query command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-admin-stats-status`
+
+</td>
+<td>
+
+Enables the admin_stats_status command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-admin-stats-status`
+
+</td>
+<td>
+
+Denies the admin_stats_status command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>

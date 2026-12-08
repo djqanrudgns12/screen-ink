@@ -14,6 +14,8 @@ store-build = ["ink-platform-windows/store-build"]
 exe-updater = ["ink-platform-windows/exe-updater"]
 require-authenticode = ["exe-updater", "ink-platform-windows/require-authenticode"]
 telemetry = ["dep:reqwest", "dep:getrandom"]
+# 관리자 PC에 키 파일이 있을 때만 쓰는 사용 통계 조회(키는 바이너리에 없음)
+admin-stats = ["dep:reqwest"]
 perf-trace = []
 qa-harness = ["perf-trace"]
 

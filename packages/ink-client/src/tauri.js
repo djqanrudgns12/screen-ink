@@ -240,6 +240,8 @@ export function createTauriClient(opts = {}) {
     drawFinish: (payload, summary) => callCmd('draw_finish', summary ? { payload, summary } : { payload }),
     analyticsTrack: (event, payload) => callCmd('analytics_track', payload ? { event, payload } : { event }),
     getTelemetryPreview: () => callCmd('get_telemetry_preview'),
+    adminStatsStatus: () => callCmd('admin_stats_status'),
+    adminStatsQuery: (sql, force = false) => callCmd('admin_stats_query', { sql, force: Boolean(force) }),
     drawRestore: (session) => callCmd('draw_restore', { session }),
     drawExportReserve: (action, w, h, session) => callCmd('draw_export_reserve', { action, w, h, session }),
     drawExport: (action, bytes, meta) => {

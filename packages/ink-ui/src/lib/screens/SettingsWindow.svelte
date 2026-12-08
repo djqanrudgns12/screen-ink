@@ -16,6 +16,7 @@
   import GeneralPage from './GeneralPage.svelte';
   import HelpPage from './HelpPage.svelte';
   import AboutPage from './AboutPage.svelte';
+  import AdminStatsPage from './AdminStatsPage.svelte';
   import FirstRunSheet from './FirstRunSheet.svelte';
   import { searchSettings } from '../models/settingsSearch.js';
   import { attachSelfLayoutReporter } from '../models/selfLayoutReporter.js';
@@ -30,7 +31,7 @@
    * 설정 창 안 Undo / Find 단축키 지원.
    * @type {{
    *   client: import('@screen-ink/client').InkClient,
-   *   initialTab?: 'capture' | 'recording' | 'draw' | 'zoom' | 'pin' | 'timer' | 'storage' | 'shortcuts' | 'general' | 'help' | 'info' | 'guide' | 'about',
+   *   initialTab?: 'capture' | 'recording' | 'draw' | 'zoom' | 'pin' | 'timer' | 'storage' | 'shortcuts' | 'general' | 'help' | 'info' | 'guide' | 'about' | 'stats',
    *   firstRun?: boolean,
    *   firstRunNonce?: number,
    *   initialHelpGuide?: string | null,
@@ -84,9 +85,32 @@
     ...FOOTER_NAV_ITEMS.map((x) => x.id),
   ]);
 
+  // 관리자 통계 탭: 이 PC에 관리자 키 파일이 있을 때만 보인다(키 값은 화면에 오지 않는다).
+  const STATS_NAV_ITEM = { id: 'stats', key: 'settings.tab.stats', icon: 'bar-chart' };
+  /** @type {import('@screen-ink/client').AdminStatsStatus | null} */
+  let adminStatus = $state.raw(null);
+  let footerNavItems = $derived(adminStatus?.present ? [STATS_NAV_ITEM, ...FOOTER_NAV_ITEMS] : FOOTER_NAV_ITEMS);
+  $effect(() => {
+    const probe = client?.adminStatsStatus;
+    if (typeof probe !== 'function') return;
+    let alive = true;
+    probe()
+      .then((st) => {
+        if (!alive) return;
+        adminStatus = st;
+        // 통계 탭으로 열라고 했는데 상태가 늦게 왔으면 지금 연다.
+        if (st?.present && untrack(() => initialTab) === 'stats') activeTab = 'stats';
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  });
+
   function normalizeTabId(tabId) {
     if (tabId === 'guide') return 'help';
     if (tabId === 'about') return 'info';
+    if (tabId === 'stats') return untrack(() => adminStatus?.present) ? 'stats' : 'capture';
     return VALID_TABS.has(tabId) ? tabId : 'capture';
   }
 
@@ -296,7 +320,8 @@
 
   function switchTab(tabId) {
     const target = normalizeTabId(tabId);
-    if (activeTab !== target && settingsSurfaceThrottle.shouldTrack(`settings_tab:${target}`)) {
+    // 관리자 통계 탭 열람은 사용 통계에 남기지 않는다.
+    if (activeTab !== target && target !== 'stats' && settingsSurfaceThrottle.shouldTrack(`settings_tab:${target}`)) {
       trackUi(client, 'ui_surface_opened', { surface: 'settings_tab', key: target });
     }
     activeTab = target;
@@ -661,7 +686,7 @@
     <div class="ink-nav-spacer" data-tauri-drag-region></div>
     <div class="ink-nav-divider" aria-hidden="true"></div>
 
-    {#each FOOTER_NAV_ITEMS as item (item.id)}
+    {#each footerNavItems as item (item.id)}
       {@render navButton(item)}
     {/each}
   </nav>
@@ -839,6 +864,8 @@
           fireAndLog(client, 'settings.openWizard', () => client.run('wizard.open'));
         }}
       />
+    {:else if activeTab === 'stats'}
+      <AdminStatsPage {client} status={adminStatus} />
     {:else}
       <AboutPage {client} onNavigateTab={(tabId) => switchTab(tabId)} />
     {/if}

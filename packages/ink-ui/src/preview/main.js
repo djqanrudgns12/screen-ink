@@ -34,6 +34,7 @@ const client = createFakeClient({
   screenNeedsRelaunch: params.get('relaunch') === '1',
   frameUrl: sampleFrameUrl,
   permissions: resolvePreviewPermissions(perm),
+  adminStatsDemo: params.get('adminStats') === 'demo',
 });
 
 const stepParam = params.get('step');

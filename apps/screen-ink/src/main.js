@@ -57,7 +57,7 @@ async function bootstrap() {
   } else if (import.meta.env.DEV || import.meta.env.VITE_ALLOW_FAKE_CLIENT === '1') {
     const { createFakeClient } = await import('@screen-ink/client/fake');
     const previewPlatform = params.get('platform') === 'macos' ? 'macos' : params.get('platform') === 'windows' ? 'windows' : navigator.platform?.toLowerCase().includes('mac') ? 'macos' : 'windows';
-    client = createFakeClient({ platform: previewPlatform, lang: initialLang });
+    client = createFakeClient({ platform: previewPlatform, lang: initialLang, adminStatsDemo: params.get('adminStats') === 'demo' });
     const themeQ = params.get('theme');
     const scaleQ = params.get('textScale');
     if (themeQ === 'light' || themeQ === 'dark' || themeQ === 'system') {

@@ -666,6 +666,27 @@ test('익명 사용 통계 미리보기 기록 및 옵트아웃 시 즉시 폐�
   assert.equal(snap.items.length, 0);
 });
 
+test('관리자 통계: 기본은 키 파일 없음, 조회는 NOT_CONFIGURED로 거부하고 바꾼 응답을 돌려준다', async () => {
+  const c = createFakeClient();
+  const st = await c.adminStatsStatus();
+  assert.equal(st.present, false);
+  assert.equal(st.ready, false);
+  await assert.rejects(c.adminStatsQuery('SELECT 1'), (e) => e.code === 'NOT_CONFIGURED');
+
+  /** @type {Array<[string, boolean]>} */
+  const calls = [];
+  c.setAdminStats({
+    status: { supported: true, present: true, ready: true, projectId: '1' },
+    query: async (sql, force) => {
+      calls.push([sql, force]);
+      return { results: [[1]] };
+    },
+  });
+  assert.equal((await c.adminStatsStatus()).ready, true);
+  assert.deepEqual(await c.adminStatsQuery('SELECT 1', true), { results: [[1]] });
+  assert.deepEqual(calls, [['SELECT 1', true]]);
+});
+
 test('저장 폴더 통계(getStorageStats)와 영역 기록 개수(historyCount)를 반환·갱신한다', async () => {
   const c = createFakeClient();
   const s0 = await c.getState();

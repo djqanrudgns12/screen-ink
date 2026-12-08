@@ -589,6 +589,7 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     let channel = pkg_runtime.channel();
     let (dir, portable) = ink_store::resolve_dir(&exe_dir, &user_dir, channel);
     let telemetry_dir = dir.clone();
+    app.manage(crate::admin_stats::AdminStatsState::new(&dir));
     let probe_arc = presentation_probe();
     let presentation_blocked = probe_arc.probe() == PresentationState::Blocked;
     let autostart_launch = is_autostart_launch();
