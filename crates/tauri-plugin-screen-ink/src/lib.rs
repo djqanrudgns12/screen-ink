@@ -55,6 +55,7 @@ mod admin_stats;
 mod actions;
 mod commands;
 mod desktop_shortcut;
+mod elements;
 mod env_probe;
 mod export;
 mod island;
@@ -449,7 +450,13 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::vault::vault_action,
             commands::vault::vault_open_settings,
             commands::vault::vault_close,
-            commands::vault::vault_set_blur_guard
+            commands::vault::vault_set_blur_guard,
+            commands::elements::elements_status,
+            commands::elements::elements_search,
+            commands::elements::elements_meta,
+            commands::elements::elements_blob_put,
+            commands::elements::elements_notices,
+            commands::elements::elements_touch_idle
         ])
         .register_asynchronous_uri_scheme_protocol(overlay::SCHEME, |ctx, req, responder| {
             let app = ctx.app_handle().clone();

@@ -423,6 +423,26 @@ try {
     throw "makepri new 실패 (종료 코드 $LASTEXITCODE)"
   }
 
+  $elementsSrcDir = Join-Path $TauriDir 'resources\elements'
+  $elementsStageDir = Join-Path $stagingRoot 'elements'
+  New-Item -ItemType Directory -Path $elementsStageDir -Force | Out-Null
+  $requiredElementFiles = @(
+    'elements-manifest.json',
+    'THIRD-PARTY-NOTICES.txt',
+    'emoji-3d.pak',
+    'emoji-vec.pak',
+    'graphics.pak',
+    'illust.pak',
+    'icons.pak'
+  )
+  foreach ($ef in $requiredElementFiles) {
+    $ep = Join-Path $elementsSrcDir $ef
+    if (-not (Test-Path -LiteralPath $ep)) {
+      throw "필수 요소 자산 파일을 찾을 수 없습니다: $ep"
+    }
+    Copy-Item -Path $ep -Destination (Join-Path $elementsStageDir $ef) -Force
+  }
+
   # ── 5. makeappx pack (의미 검사 활성 — /nv 사용 안 함) ──
   New-Item -ItemType Directory -Path $resolvedOutDir -Force | Out-Null
   $channelSuffix = if ($Channel -eq 'store') { 'store' } else { 'direct' }
@@ -521,6 +541,19 @@ try {
       foreach ($icon in ($requiredIcons + $unplatedIcons)) {
         if (-not (Test-Path (Join-Path $unpackDir "Assets\$icon"))) {
           throw "검증 실패: Assets\$icon 누락"
+        }
+      }
+      foreach ($ef in $requiredElementFiles) {
+        $unpackedEl = Join-Path $unpackDir "elements\$ef"
+        $srcEl = Join-Path $elementsSrcDir $ef
+        if (-not (Test-Path -LiteralPath $unpackedEl)) {
+          throw "검증 실패: elements\$ef 누락"
+        }
+        if ((Get-Item -LiteralPath $unpackedEl).Length -le 0) {
+          throw "검증 실패: elements\$ef 크기가 0입니다"
+        }
+        if ((Get-FileHash -LiteralPath $unpackedEl).Hash -ne (Get-FileHash -LiteralPath $srcEl).Hash) {
+          throw "검증 실패: 압축을 푼 elements\$ef 해시가 원본과 다릅니다"
         }
       }
       $unpackedPri = Join-Path $unpackDir 'resources.pri'

@@ -103,7 +103,7 @@ test('크기 배지 형식과 자리 규칙(범위 왼쪽 위 바깥 → 안쪽)
 });
 
 test('툴바 주석도구 토글 및 색·굵기 패널(R2-FIX-11) 단추 위 배치', () => {
-  assert.deepEqual(TOOLBAR_ANNOTATE_TOOLS.map((t) => t.id), ['line', 'rect', 'ellipse', 'arrow', 'pen', 'marker', 'mosaic', 'text', 'eraser']);
+  assert.deepEqual(TOOLBAR_ANNOTATE_TOOLS.map((t) => t.id), ['select', 'line', 'rect', 'ellipse', 'arrow', 'pen', 'marker', 'mosaic', 'text', 'element', 'eraser']);
   assert.equal(TOOLBAR_ANNOTATE_TOOLS.every((t) => !('key' in t) && typeof t.slot === 'string' && t.slot.startsWith('d-')), true, '하드코딩 key 제거 · 통합 d-* 슬롯 사용');
   assert.deepEqual(TOOLBAR_HISTORY.map((t) => t.id), ['undo', 'redo']);
   assert.equal(TOOLBAR_STYLE_TRIGGER.id, 'style');
@@ -120,6 +120,8 @@ test('툴바 주석도구 토글 및 색·굵기 패널(R2-FIX-11) 단추 위 �
   assert.equal(annotOptionsKind('text'), 'text');
   assert.equal(annotOptionsKind('mosaic'), 'mosaic');
   assert.equal(annotOptionsKind('eraser'), 'eraser');
+  assert.equal(annotOptionsKind('select'), 'none');
+  assert.equal(annotOptionsKind('element'), 'none');
   assert.equal(annotOptionsKind(null), 'none');
 
   assert.deepEqual(ANNOT_COLORS, ['R', 'Y', 'G', 'O', 'B', 'L']);
@@ -127,7 +129,7 @@ test('툴바 주석도구 토글 및 색·굵기 패널(R2-FIX-11) 단추 위 �
   assert.deepEqual(MOSAIC_BLOCKS.map((b) => b.px), [6, 10, 16]);
 
   const w = estimateToolbarWidth([TOOLBAR_ANNOTATE_TOOLS, [TOOLBAR_STYLE_TRIGGER], TOOLBAR_HISTORY, TOOLBAR_ACTIONS]);
-  assert.equal(w, 16 * 34 + 3 * 9 + 8);
+  assert.equal(w, 18 * 34 + 3 * 9 + 8);
   assert.equal(estimateToolbarWidth([[], [], TOOLBAR_ACTIONS]), 4 * 34 + 8, '빈 묶음은 구분선 없음');
 
   // R2-FIX-11: 고른 도구 단추 위에 붙는 카드 (위 우선, 모자라면 아래)

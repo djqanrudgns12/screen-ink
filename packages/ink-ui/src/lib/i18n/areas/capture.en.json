@@ -101,11 +101,13 @@
   "capture.tool.arrow": "Arrow",
   "capture.tool.ellipse": "Ellipse",
   "capture.tool.eraser": "Eraser",
+  "capture.tool.element": "Elements",
   "capture.tool.line": "Line",
   "capture.tool.marker": "Highlighter",
   "capture.tool.mosaic": "Mosaic",
   "capture.tool.pen": "Pen",
   "capture.tool.rect": "Rectangle",
+  "capture.tool.select": "Select & resize",
   "capture.tool.text": "Text",
   "capture.toolbar.label": "Capture toolbar",
   "page.capture.fixedSub": "The actual pixel size of the saved image. It looks smaller on high-density displays."

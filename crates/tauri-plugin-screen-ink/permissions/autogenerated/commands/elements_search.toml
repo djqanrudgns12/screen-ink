@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-elements-search"
+description = "Enables the elements_search command without any pre-configured scope."
+commands.allow = ["elements_search"]
+
+[[permission]]
+identifier = "deny-elements-search"
+description = "Denies the elements_search command without any pre-configured scope."
+commands.deny = ["elements_search"]

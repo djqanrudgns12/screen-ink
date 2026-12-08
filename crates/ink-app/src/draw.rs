@@ -820,6 +820,7 @@ pub(crate) struct DrawStart {
     pub keep_source_label: Option<&'static str>,
     pub keep_look: Option<Look>,
     pub was_restored: bool,
+    pub initial_action: Option<String>,
 }
 
 impl Default for DrawStart {
@@ -836,6 +837,7 @@ impl Default for DrawStart {
             keep_source_label: None,
             keep_look: None,
             was_restored: false,
+            initial_action: None,
         }
     }
 }
@@ -1264,6 +1266,7 @@ impl InkService {
             keep_source_label,
             keep_look,
             was_restored,
+            initial_action,
         } = start;
         let wanted = monitor_id.and_then(|id| layout.monitors.iter().find(|m| m.id == id)).cloned();
         if let (Some(id), None) = (monitor_id, wanted.as_ref()) {
@@ -1416,6 +1419,7 @@ impl InkService {
             board_template,
             auto_ink_color,
             initial_draw_color,
+            initial_action,
         };
 
         self.draw.active_frame = frame.clone();
@@ -1873,6 +1877,7 @@ impl InkService {
                 keep_source_label: Some(sus.source_label),
                 keep_look: Some(sus.look),
                 was_restored: sus.was_restored,
+                initial_action: None,
             },
         );
     }
@@ -2434,6 +2439,7 @@ mod tests {
             board_template: "green-chalk".into(),
             auto_ink_color: true,
             initial_draw_color: "R".into(),
+            initial_action: None,
         };
         let v = serde_json::to_value(&ds).unwrap();
         assert_eq!(v["layoutFingerprint"], "0,0,1920,1080@100");

@@ -27,6 +27,22 @@ try {
   $reader.Dispose()
 }
 $license = Join-Path $root 'LICENSE'
+$elementsDir = Join-Path $root 'apps\screen-ink\src-tauri\resources\elements'
+$requiredElementFiles = @(
+  'elements-manifest.json',
+  'THIRD-PARTY-NOTICES.txt',
+  'emoji-3d.pak',
+  'emoji-vec.pak',
+  'graphics.pak',
+  'illust.pak',
+  'icons.pak'
+)
+foreach ($ef in $requiredElementFiles) {
+  $ep = Join-Path $elementsDir $ef
+  if (-not (Test-Path -LiteralPath $ep)) {
+    throw "필수 요소 자산 파일을 찾을 수 없습니다: $ep"
+  }
+}
 $out = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir))
 $name = "$($config.productName)_$($config.version)_${arch}-portable.zip"
 $zipPath = Join-Path $out.FullName $name
@@ -39,6 +55,10 @@ try {
     [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $exe, "$($config.productName).exe") | Out-Null
     $zip.CreateEntry('Shookshok.portable') | Out-Null
     [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $license, 'LICENSE') | Out-Null
+    foreach ($ef in $requiredElementFiles) {
+      $ep = Join-Path $elementsDir $ef
+      [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $ep, "elements/$ef") | Out-Null
+    }
   } finally {
     $zip.Dispose()
   }

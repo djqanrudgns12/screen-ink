@@ -135,6 +135,7 @@ fn sim4_b07_주석_있을때와_주석_취소_0개일때_모두_save_with_옵션
             h: 160,
             mosaics: vec![],
             failed: false,
+            attribution: None,
         },
         overlay: vec![0; 200 * 160 * 4],
     });

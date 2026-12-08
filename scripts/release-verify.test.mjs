@@ -148,20 +148,32 @@ function makeFakePe(extraText = '') {
   return Buffer.concat([header, Buffer.from(extraText, 'utf8')]);
 }
 
+function makePortableZip(exeText = 'clean-portable', opts = {}) {
+  const { includePortableMarker = true, excludeName = null, overrideEntry = null } = opts;
+  const entries = [
+    ['Shookshok.exe', makeFakePe(exeText)],
+    ...(includePortableMarker ? [['Shookshok.portable', Buffer.alloc(0)]] : []),
+    ['LICENSE', Buffer.from('MIT')],
+    ['elements/elements-manifest.json', Buffer.from('{}')],
+    ['elements/THIRD-PARTY-NOTICES.txt', Buffer.from('notices')],
+    ['elements/emoji-3d.pak', Buffer.from('SHOKELM1\0\0\0\0')],
+    ['elements/emoji-vec.pak', Buffer.from('SHOKELM1\0\0\0\0')],
+    ['elements/graphics.pak', Buffer.from('SHOKELM1\0\0\0\0')],
+    ['elements/illust.pak', Buffer.from('SHOKELM1\0\0\0\0')],
+    ['elements/icons.pak', Buffer.from('SHOKELM1\0\0\0\0')],
+  ]
+    .filter(([name]) => name !== excludeName)
+    .map(([name, buf]) => (overrideEntry && overrideEntry[0] === name ? [name, overrideEntry[1]] : [name, buf]));
+  return makeMinimalZip(entries);
+}
+
 test('release-verify: 정상 스테이징 통과 및 금지 파일·서명 변조·누락·Store 격리 위반 차단', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'shookshok-verify-'));
   try {
     const nsis = path.join(tmp, 'Shookshok_1.0.1_x64-setup.exe');
     const portable = path.join(tmp, 'Shookshok_1.0.1_x64-portable.zip');
     fs.writeFileSync(nsis, makeFakePe('clean-nsis'));
-    fs.writeFileSync(
-      portable,
-      makeMinimalZip([
-        ['Shookshok.exe', makeFakePe('clean-portable')],
-        ['Shookshok.portable', Buffer.alloc(0)],
-        ['LICENSE', Buffer.from('MIT')],
-      ]),
-    );
+    fs.writeFileSync(portable, makePortableZip('clean-portable'));
 
     const kp = generateKeyPair('verify-test');
     const pubkeys = [{ name: 'TEST', keyId: kp.keyId, publicKeyBase64: kp.publicKeyBase64 }];
@@ -198,24 +210,34 @@ test('release-verify: 정상 스테이징 통과 및 금지 파일·서명 변�
     assert.throws(() => verifyLocalStage({ dir: tmp, tag: 'v1.0.1', pubkeys }));
     fs.writeFileSync(sigPath, origSig);
 
+    const rebuildWinFeed = () =>
+      generateWinExeFeed({
+        version: '1.0.1',
+        releaseSeq: 2,
+        nsisPath: nsis,
+        portablePath: portable,
+        outDir: tmp,
+        privateKeyInput: kp.secretPayload,
+        pubkeys,
+      });
+
     // 3. Shookshok.portable 누락 차단
-    fs.writeFileSync(
-      portable,
-      makeMinimalZip([
-        ['Shookshok.exe', makeFakePe('clean-portable')],
-        ['LICENSE', Buffer.from('MIT')],
-      ]),
-    );
-    generateWinExeFeed({
-      version: '1.0.1',
-      releaseSeq: 2,
-      nsisPath: nsis,
-      portablePath: portable,
-      outDir: tmp,
-      privateKeyInput: kp.secretPayload,
-      pubkeys,
-    });
+    fs.writeFileSync(portable, makePortableZip('clean-portable', { includePortableMarker: false }));
+    rebuildWinFeed();
     assert.throws(() => verifyLocalStage({ dir: tmp, tag: 'v1.0.1', pubkeys }), /Shookshok\.portable/);
+
+    // 4. elements 팩 누락 · 0바이트 · 헤더 불량 차단
+    fs.writeFileSync(portable, makePortableZip('clean-portable', { excludeName: 'elements/emoji-3d.pak' }));
+    rebuildWinFeed();
+    assert.throws(() => verifyLocalStage({ dir: tmp, tag: 'v1.0.1', pubkeys }), /elements\/emoji-3d\.pak/);
+
+    fs.writeFileSync(portable, makePortableZip('clean-portable', { overrideEntry: ['elements/emoji-3d.pak', Buffer.alloc(0)] }));
+    rebuildWinFeed();
+    assert.throws(() => verifyLocalStage({ dir: tmp, tag: 'v1.0.1', pubkeys }), /비어 있습니다/);
+
+    fs.writeFileSync(portable, makePortableZip('clean-portable', { overrideEntry: ['elements/emoji-3d.pak', Buffer.from('BADMAGIC')] }));
+    rebuildWinFeed();
+    assert.throws(() => verifyLocalStage({ dir: tmp, tag: 'v1.0.1', pubkeys }), /SHOKELM1/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -342,14 +364,7 @@ test('release-verify: expires_at NaN·SHA256SUMS 누락·--require-mac 정합성
     const nsis = path.join(tmp, 'Shookshok_1.0.1_x64-setup.exe');
     const portable = path.join(tmp, 'Shookshok_1.0.1_x64-portable.zip');
     fs.writeFileSync(nsis, makeFakePe('clean-nsis'));
-    fs.writeFileSync(
-      portable,
-      makeMinimalZip([
-        ['Shookshok.exe', makeFakePe('clean-portable')],
-        ['Shookshok.portable', Buffer.alloc(0)],
-        ['LICENSE', Buffer.from('MIT')],
-      ]),
-    );
+    fs.writeFileSync(portable, makePortableZip('clean-portable'));
 
     const kp = generateKeyPair('verify-strict');
     const pubkeys = [{ name: 'TEST', keyId: kp.keyId, publicKeyBase64: kp.publicKeyBase64 }];
@@ -437,14 +452,7 @@ test('release-verify: perf-trace 및 qa-harness 금지 문자열을 Store PE·�
     const nsis = path.join(tmp, 'Shookshok_1.0.1_x64-setup.exe');
     const portable = path.join(tmp, 'Shookshok_1.0.1_x64-portable.zip');
     fs.writeFileSync(nsis, makeFakePe('clean-nsis'));
-    fs.writeFileSync(
-      portable,
-      makeMinimalZip([
-        ['Shookshok.exe', makeFakePe('perf: lock leaked')],
-        ['Shookshok.portable', Buffer.alloc(0)],
-        ['LICENSE', Buffer.from('MIT')],
-      ]),
-    );
+    fs.writeFileSync(portable, makePortableZip('perf: lock leaked'));
     const kp = generateKeyPair('qa-guard');
     const pubkeys = [{ name: 'TEST', keyId: kp.keyId, publicKeyBase64: kp.publicKeyBase64 }];
     generateWinExeFeed({

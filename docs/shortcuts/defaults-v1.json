@@ -204,6 +204,11 @@
       "win": "5",
       "mac": "5"
     },
+    "d-element": {
+      "scope": "draw",
+      "win": "6",
+      "mac": "6"
+    },
     "d-pen": {
       "scope": "draw",
       "win": "P",

@@ -12,6 +12,17 @@ const SNIPASTE = new Set(['F1', 'F3', 'Shift+F1']);
 const SUGGEST_WIN = ['Ctrl+Alt+1', 'Ctrl+Alt+2', 'Ctrl+Alt+3', 'Alt+Shift+2', 'Alt+Shift+3', 'Ctrl+Shift+F1', 'Alt+Shift+F1', 'Ctrl+Alt+Q'];
 const SUGGEST_MAC = ['Cmd+Option+1', 'Cmd+Option+2', 'Cmd+Option+3', 'Option+Shift+2', 'Option+Shift+3', 'Cmd+Shift+F1', 'Option+Shift+F1', 'Cmd+Option+Q'];
 
+const FAKE_ELEMENTS = [
+  { id: 'shookshok-signature:sig-cloud-sky', pak: 'shookshok-signature', assetKind: 'svg', w: 160, h: 110, recolorable: false, classroomSafe: true, quality: 92, category: 'watercolor', style: 'watercolor', conceptId: null, koName: '수채화 하늘 구름', enName: 'watercolor sky cloud', tags: ['수채화', '구름', '하늘'], sourceId: 'shookshok-signature', attribution: { spdx: 'MIT', author: 'ShookShok Contributors', sourceUrl: 'https://github.com/djqanrudgns12/screen-ink', requiresUserAttribution: false, modifiedNote: 'Original' }, variants: [] },
+  { id: 'shookshok-signature:sig-stamp-goodjob', pak: 'shookshok-signature', assetKind: 'webp', w: 256, h: 256, recolorable: false, classroomSafe: true, quality: 95, category: 'stamps', style: 'stamp', conceptId: null, koName: '참 잘했어요 도장', enName: 'good job stamp', tags: ['도장', '스탬프', '칭찬'], sourceId: 'shookshok-signature', attribution: { spdx: 'MIT', author: 'ShookShok Contributors', sourceUrl: 'https://github.com/djqanrudgns12/screen-ink', requiresUserAttribution: false, modifiedNote: 'Original' }, variants: [] },
+  { id: 'fluent-emoji-3d:star', pak: 'fluent-emoji-3d', assetKind: 'webp', w: 192, h: 192, recolorable: false, classroomSafe: true, quality: 94, category: 'emoji', style: '3d', conceptId: 'emoji:2b50', koName: '별', enName: 'star', tags: ['별', '중요', '핵심', 'star'], sourceId: 'fluent-emoji-3d', attribution: { spdx: 'MIT', author: 'Microsoft Corporation', sourceUrl: 'https://github.com/microsoft/fluentui-emoji', requiresUserAttribution: false, modifiedNote: 'Resized WebP' }, variants: [{ id: 'fluent-emoji-3d:star', style: '3d', assetKind: 'webp' }, { id: 'fluent-emoji-color:star', style: 'color', assetKind: 'svg' }, { id: 'fluent-emoji-flat:star', style: 'flat', assetKind: 'svg' }] },
+  { id: 'fluent-emoji-3d:rocket', pak: 'fluent-emoji-3d', assetKind: 'webp', w: 192, h: 192, recolorable: false, classroomSafe: true, quality: 94, category: 'emoji', style: '3d', conceptId: 'emoji:1f680', koName: '로켓', enName: 'rocket', tags: ['로켓', '우주', 'rocket'], sourceId: 'fluent-emoji-3d', attribution: { spdx: 'MIT', author: 'Microsoft Corporation', sourceUrl: 'https://github.com/microsoft/fluentui-emoji', requiresUserAttribution: false, modifiedNote: 'Resized WebP' }, variants: [] },
+  { id: 'shookshok-signature:sig-brush-arrow-curve', pak: 'shookshok-signature', assetKind: 'svg', w: 128, h: 128, recolorable: true, classroomSafe: true, quality: 90, category: 'arrows', style: 'hand-drawn', conceptId: null, koName: '곡선 손그림 화살표', enName: 'curved hand arrow', tags: ['화살표', '손그림', 'arrow'], sourceId: 'shookshok-signature', attribution: { spdx: 'MIT', author: 'ShookShok Contributors', sourceUrl: 'https://github.com/djqanrudgns12/screen-ink', requiresUserAttribution: false, modifiedNote: 'Original' }, variants: [] },
+  { id: 'dicebear-open-peeps:open-peeps-mina', pak: 'dicebear-open-peeps', assetKind: 'svg', w: 128, h: 128, recolorable: false, classroomSafe: true, quality: 88, category: 'characters', style: 'open-peeps', conceptId: 'char:mina', koName: '캐릭터 미나', enName: 'open peeps character mina', tags: ['캐릭터', '사람', 'character'], sourceId: 'dicebear-open-peeps', attribution: { spdx: 'CC0-1.0', author: 'Pablo Stanley', sourceUrl: 'https://github.com/dicebear/dicebear', requiresUserAttribution: false, modifiedNote: 'Pre-generated SVG' }, variants: [] },
+  { id: 'lets-icons:star-duotone', pak: 'lets-icons', assetKind: 'svg', w: 24, h: 24, recolorable: false, classroomSafe: true, quality: 82, category: 'icons', style: 'duotone', conceptId: null, koName: '별 배지', enName: 'star duotone', tags: ['별', '배지', 'star'], sourceId: 'lets-icons', attribution: { spdx: 'CC-BY-4.0', author: 'Leonid Tsvetkov', sourceUrl: 'https://www.figma.com/community/file/886554014393250663', requiresUserAttribution: true, modifiedNote: 'Sanitized SVG' }, variants: [] },
+  { id: 'lucide:sparkles', pak: 'lucide', assetKind: 'svg', w: 24, h: 24, recolorable: true, classroomSafe: true, quality: 86, category: 'icons', style: 'line', conceptId: null, koName: '반짝이', enName: 'sparkles', tags: ['반짝', '별', 'sparkles'], sourceId: 'lucide', attribution: { spdx: 'ISC', author: 'Lucide Contributors', sourceUrl: 'https://github.com/lucide-icons/lucide', requiresUserAttribution: false, modifiedNote: 'Sanitized SVG' }, variants: [] },
+];
+
 function defaultSettingsFor(platform, lang = 'ko') {
   const isMac = platform === 'macos';
   return {
@@ -3142,6 +3153,67 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       return vaultSnapshot();
     },
     get vaultActionsLog() { return [...vaultActionsLog]; },
+    async elementsStatus() {
+      return {
+        ready: true,
+        degraded: false,
+        degradedReason: null,
+        totalCount: FAKE_ELEMENTS.length,
+        assetBaseUrl: 'ink://localhost',
+        categories: ['emoji', 'watercolor', 'stamps', 'shapes', 'arrows', 'characters', 'education', 'icons'],
+        styles: ['3d', 'color', 'flat', 'watercolor', 'stamp', 'hand-drawn', 'line', 'open-peeps', 'duotone'],
+        packs: [
+          { kind: 'emoji-3d', count: 2, sha256: 'fake', compatible: true },
+          { kind: 'emoji-vec', count: 2, sha256: 'fake', compatible: true },
+          { kind: 'graphics', count: 6, sha256: 'fake', compatible: true },
+          { kind: 'illust', count: 4, sha256: 'fake', compatible: true },
+          { kind: 'icons', count: 4, sha256: 'fake', compatible: true },
+        ],
+      };
+    },
+    async elementsSearch(query = {}) {
+      const q = String(query.q ?? query.query ?? '').trim().toLowerCase();
+      const cat = query.category && query.category !== 'all' ? String(query.category).toLowerCase() : null;
+      const sty = query.style && query.style !== 'all' ? String(query.style).toLowerCase() : null;
+      const noAttr = Boolean(query.onlyNoAttribution ?? query.attributionFreeOnly);
+      const safeOnly = Boolean(query.classroomSafe ?? query.classroomSafeOnly);
+      const filtered = FAKE_ELEMENTS.filter((it) => {
+        if (noAttr && it.attribution?.requiresUserAttribution) return false;
+        if (safeOnly && !it.classroomSafe) return false;
+        if (cat && it.category !== cat) return false;
+        if (sty && it.style !== sty) return false;
+        if (!q) return true;
+        const hay = `${it.koName} ${it.enName} ${(it.tags || []).join(' ')} ${it.category} ${it.style}`.toLowerCase();
+        return hay.includes(q);
+      });
+      const offset = Number(query.offset || 0);
+      const limit = Number(query.limit || 36);
+      const items = filtered.slice(offset, offset + limit);
+      return {
+        total: filtered.length,
+        offset,
+        limit,
+        hasMore: offset + items.length < filtered.length,
+        degradedReason: null,
+        items,
+      };
+    },
+    async elementsMeta(id) {
+      return FAKE_ELEMENTS.find((it) => it.id === id) || null;
+    },
+    async elementsBlobPut(_bytes, _mime) {
+      return { assetRef: 'sha256:0000', url: 'ink://localhost/blob/0000' };
+    },
+    async elementsNotices() {
+      return [
+        'ShookShok (screen-ink) - Third-Party Software, Font & Asset Notices',
+        '',
+        '1. Fonts: Freesentation · Paperlogy · IBM Plex Mono · Pretendard (SIL OFL 1.1)',
+        '2. Unicode CLDR (Unicode License v3) · Emojibase (MIT)',
+        '3. Elements Library: CC0-1.0 / MIT / Apache-2.0 / ISC / CC-BY-3.0 / CC-BY-4.0',
+      ].join('\n');
+    },
+    async elementsTouchIdle() {},
     subscribe(handler) { subs.add(handler); return () => subs.delete(handler); },
   };
 }

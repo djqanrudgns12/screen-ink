@@ -469,6 +469,21 @@ pub trait FileSink: Send {
     ) -> Result<SavedFile, String> {
         self.save_png(folder, stem, w, h, bgra)
     }
+    /// `save_image`와 동일하되, PNG 저장 시 요소 CC-BY 출처 XMP 메타데이터를 함께 삽입한다.
+    #[allow(clippy::too_many_arguments)]
+    fn save_image_with_xmp(
+        &mut self,
+        folder: &str,
+        stem: &str,
+        w: u32,
+        h: u32,
+        bgra: &[u8],
+        opts: &ink_domain::output::SaveImageOpts,
+        date_dir: Option<&str>,
+        _attribution: Option<&str>,
+    ) -> Result<SavedFile, String> {
+        self.save_image(folder, stem, w, h, bgra, opts, date_dir)
+    }
     /// 일회성 다른 이름으로 저장: 설정 폴더를 바꾸지 않고 지정한 경로에 그대로 쓴다.
     fn save_png_to_path(&mut self, _path: &str, _w: u32, _h: u32, _bgra: &[u8]) -> Result<SavedFile, String> {
         Err("save_png_to_path not supported".into())
@@ -491,6 +506,18 @@ pub trait FileSink: Send {
         _opts: &ink_domain::output::SaveImageOpts,
     ) -> Result<SavedFile, String> {
         self.save_png_to_path(path, w, h, bgra)
+    }
+    /// `save_image_to_path`와 동일하되, PNG 저장 시 요소 CC-BY 출처 XMP 메타데이터를 함께 삽입한다.
+    fn save_image_to_path_with_xmp(
+        &mut self,
+        path: &str,
+        w: u32,
+        h: u32,
+        bgra: &[u8],
+        opts: &ink_domain::output::SaveImageOpts,
+        _attribution: Option<&str>,
+    ) -> Result<SavedFile, String> {
+        self.save_image_to_path(path, w, h, bgra, opts)
     }
     /// 인식 시험 사례 쓰기(개발용, `case::Case`): `dir/<id>.json` + 모니터별 PNG(`case.monitors[].frame`). 쓴 JSON 경로.
     fn write_case(&mut self, _dir: &str, _case: &crate::case::Case, _frames: &[Frame]) -> Result<String, String> {

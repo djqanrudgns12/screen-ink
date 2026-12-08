@@ -76,7 +76,7 @@ const MOSAIC: MosaicRect = MosaicRect { x: 100, y: 0, w: 20, h: 20, block: 10 };
 
 fn answer(req: &CommitRequest) -> AnnotatedCommit {
     AnnotatedCommit {
-        meta: CommitMeta { session: req.session, seq: req.seq, action: req.action, monitor_id: None, w: RANGE.w as u32, h: RANGE.h as u32, mosaics: vec![MOSAIC], failed: false },
+        meta: CommitMeta { session: req.session, seq: req.seq, action: req.action, monitor_id: None, w: RANGE.w as u32, h: RANGE.h as u32, mosaics: vec![MOSAIC], failed: false, attribution: None },
         overlay: layer(),
     }
 }
@@ -416,6 +416,7 @@ fn 두_모니터_각각_그린_주석을_모두_합성한다() {
             h: 400,
             mosaics: vec![MosaicRect { x: 400, y: 20, w: 20, h: 20, block: 10 }],
             failed: false,
+            attribution: None,
         },
         overlay: layer1.clone(),
     });
@@ -423,7 +424,7 @@ fn 두_모니터_각각_그린_주석을_모두_합성한다() {
 
     // 모니터 1 중복 답은 무시
     s.capture_commit_annotated(AnnotatedCommit {
-        meta: CommitMeta { session, seq: req.seq, action: CommitAction::Save, monitor_id: Some(1), w: 600, h: 400, mosaics: vec![], failed: false },
+        meta: CommitMeta { session, seq: req.seq, action: CommitAction::Save, monitor_id: Some(1), w: 600, h: 400, mosaics: vec![], failed: false, attribution: None },
         overlay: layer1,
     });
     assert!(matches!(s.mode(), Mode::Capture { .. }));
@@ -442,6 +443,7 @@ fn 두_모니터_각각_그린_주석을_모두_합성한다() {
             h: 400,
             mosaics: vec![MosaicRect { x: 20, y: 20, w: 20, h: 20, block: 10 }],
             failed: false,
+            attribution: None,
         },
         overlay: layer0,
     });
@@ -558,7 +560,7 @@ fn hover_복귀_타임아웃_실패응답_및_clear_redo_동기화() {
     s.capture_input(cmd("pin"));
     let req0 = w.overlay.0.lock().unwrap().commit_requests[0];
     s.capture_commit_annotated(AnnotatedCommit {
-        meta: CommitMeta { session: req0.session, seq: req0.seq, action: req0.action, monitor_id: Some(0), w: 0, h: 0, mosaics: vec![], failed: true },
+        meta: CommitMeta { session: req0.session, seq: req0.seq, action: req0.action, monitor_id: Some(0), w: 0, h: 0, mosaics: vec![], failed: true, attribution: None },
         overlay: Vec::new(),
     });
     assert!(matches!(s.mode(), Mode::Capture { .. }));

@@ -20,6 +20,7 @@ function exportRequest(action, bytes, meta) {
   if (meta.session != null) headers['x-ink-session'] = String(meta.session);
   if (meta.format) headers['x-ink-format'] = meta.format;
   if (meta.ticket != null) headers['x-ink-ticket'] = String(meta.ticket);
+  if (meta.attribution) headers['x-ink-attribution'] = encodeURIComponent(String(meta.attribution));
   return { body, headers };
 }
 
@@ -271,7 +272,10 @@ export function createTauriClient(opts = {}) {
     zoomInput: (input) => callCmd('zoom_input', { input }),
     captureAnnotations: (session, monitorId, items, data) => callCmd('capture_annotations', data !== undefined ? { session, monitorId, items, data } : { session, monitorId, items }),
     // 원본 바이트 IPC(tauri::ipc::Request body) — base64 없음
-    captureCommitAnnotated: (meta, rgba) => invokeFn('plugin:screen-ink|capture_commit_annotated', encodeAnnotatedCommit(meta, rgba)),
+    captureCommitAnnotated: (meta, rgba) => {
+      const headers = meta?.attribution ? { 'x-ink-attribution': encodeURIComponent(String(meta.attribution)) } : undefined;
+      return invokeFn('plugin:screen-ink|capture_commit_annotated', encodeAnnotatedCommit(meta, rgba), headers ? { headers } : undefined);
+    },
     exportDiagnostics: (opts) => callCmd('export_diagnostics', { includeShortcuts: opts?.includeShortcuts ?? true }),
     getUpdateState: () => callCmd('get_update_state'),
     timerReady: () => callCmd('timer_ready'),
@@ -307,6 +311,15 @@ export function createTauriClient(opts = {}) {
     timerResizeStart: (dir) => callCmd('timer_resize_start', { dir }),
     timerResizeEnd: () => callCmd('timer_resize_end'),
     reportSelfLayout: (payload) => callCmd('report_self_layout', payload),
+    elementsStatus: () => callCmd('elements_status'),
+    elementsSearch: (query = {}) => callCmd('elements_search', { query }),
+    elementsMeta: (id) => callCmd('elements_meta', { id: String(id) }),
+    elementsBlobPut: (bytes, mime = 'image/png') => {
+      const body = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      return callCmd('elements_blob_put', body, { headers: { 'x-ink-mime': String(mime) } });
+    },
+    elementsNotices: () => callCmd('elements_notices'),
+    elementsTouchIdle: (open) => callCmd('elements_touch_idle', { open: Boolean(open) }),
     getUpdateCheckResult: (requestId) => callCmd('get_update_check_result', { requestId }),
     uiLog: (level, message) => callCmd('ui_log', { level, message: String(message ?? '').slice(0, 400) }).catch(() => {}),
     whenUpdateReady() {

@@ -42,6 +42,7 @@ import {
   normalizeTextBgStyle,
   textBoxMetrics,
 } from './textStyle.js';
+import { formatStampText, CHECK_STAMP_SYMBOLS } from './elementParametric.js';
 import {
   DRAW_COLOR_KEYS,
   DRAW_SHAPE_KEYS,
@@ -132,7 +133,26 @@ import { pickSmartInkColor, resolveBoardInkColor } from './boardContrast.js';
  * @property {number} blockSize
  * @property {Rect} [bbox]
  *
- * @typedef {StrokeItem | ShapeItem | TextItem | MosaicItem} Item
+ * @typedef {Object} ElementItem
+ * @property {string} id
+ * @property {'element'} kind
+ * @property {string} elementId
+ * @property {'svg' | 'webp' | 'parametric'} assetKind
+ * @property {string} [assetRef]
+ * @property {Record<string, any>} [params]
+ * @property {number} x
+ * @property {number} y
+ * @property {number} w
+ * @property {number} h
+ * @property {number} aspectRatio
+ * @property {boolean} recolorable
+ * @property {InkColor} [color]
+ * @property {boolean} [requiresAttribution]
+ * @property {string} [attributionText]
+ * @property {number} opacity
+ * @property {Rect} [bbox]
+ *
+ * @typedef {StrokeItem | ShapeItem | TextItem | MosaicItem | ElementItem} Item
  * @typedef {{ id: string, background: InkBackground, items: Item[] }} BoardPage
  *
  * @typedef {Object} InkDocument  스키마 v1(A §2.2) — Rust keptInk와 같은 JSON
@@ -175,6 +195,7 @@ import { pickSmartInkColor, resolveBoardInkColor } from './boardContrast.js';
  *   | { type: 'suggest', text: string, shape: 'line' | 'circle' | 'ellipse' | 'rect' | 'arrow' }
  *   | { type: 'suggestEnd', accepted: boolean }
  *   | { type: 'toggleBoardPicker' }
+ *   | { type: 'toggleElements' }
  *   | { type: 'boardChanged', templateId: import('./boardTemplates.js').BoardTemplateId }} InkEffect
  *   suggest = 0.5초 멈춤 도형 제안(draw.shapeApply 'suggest') — 섬에 "원으로 바꿀까요? · Enter", 섬 클릭 = acceptSuggestion()
  *   suggestEnd = 제안이 끝남(수락 또는 버림) — 섬 제안을 걷는다
@@ -281,6 +302,9 @@ const NO_REPEAT = new Set([
   'd-center',
   'd-help',
   'd-exit',
+  'd-element',
+  'd-check',
+  'd-number',
 ]);
 const MOD_CODES = new Set(['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight']);
 
@@ -377,6 +401,11 @@ function cloneItemDeep(item) {
     if (bbox) out.bbox = bbox;
     return out;
   }
+  if (item.kind === 'element') {
+    const out = { ...item, ...(item.params ? { params: cloneJsonValue(item.params) } : {}) };
+    if (bbox) out.bbox = bbox;
+    return out;
+  }
   const out = { ...item };
   if (bbox) out.bbox = bbox;
   return out;
@@ -465,6 +494,8 @@ export function scaleItem(item, k) {
     if (it.headLen != null) out.headLen = it.headLen * k;
   } else if (it.kind === 'text') {
     out = { ...it, x: it.x * k, y: it.y * k, w: it.w * k, h: it.h * k, fontSize: it.fontSize * k };
+  } else if (it.kind === 'element') {
+    out = { ...it, x: it.x * k, y: it.y * k, w: it.w * k, h: it.h * k };
   } else {
     out = { ...it, x: it.x * k, y: it.y * k, w: it.w * k, h: it.h * k, blockSize: it.blockSize * k };
   }
@@ -647,6 +678,7 @@ function estimateItemBytes(item) {
   if (!item) return 0;
   if (item.kind === 'stroke') return 160 + (item.points?.length ?? 0) * 40;
   if (item.kind === 'text') return 160 + (item.text?.length ?? 0) * 2;
+  if (item.kind === 'element') return 320 + (item.params ? JSON.stringify(item.params).length * 2 : 0);
   return 128;
 }
 
@@ -809,6 +841,12 @@ export class InkEngine {
     this.hoveredTextId = null;
     /** @type {import('./hitTest.js').Handle | null} */
     this.hoveredHandle = null;
+    /** @type {'none' | 'number' | 'check'} */
+    this.stampMode = 'none';
+    this.stampCounter = 1;
+    this.stampFormat = 'arabic';
+    this.stampStyle = 'filled';
+    this.checkVariant = 'check';
     this.helpOpen = false;
     /** @type {{ x: number, y: number } | null} */
     this.cursor = null;
@@ -1039,7 +1077,14 @@ export class InkEngine {
       helpOpen: this.helpOpen,
       selection: this.selection.slice(),
       selectionBox: this.selectionBox(),
+      selectionHandlesEightWay: this.isSingleElementSelected(),
+      selectedElement: this.selectedElementItem(),
       selectedText: this.selectedTextItem(),
+      stampMode: this.stampMode,
+      stampCounter: this.stampCounter,
+      stampFormat: this.stampFormat,
+      stampStyle: this.stampStyle,
+      checkVariant: this.checkVariant,
       hoverBox: this.hoverBox(),
       hoverCursor: this.hoverCursor(),
       textAlign: this.textAlign,
@@ -1185,18 +1230,39 @@ export class InkEngine {
     return it.bbox ?? { x: it.x, y: it.y, w: it.w, h: it.h };
   }
 
+  /** 단일 선택된 ElementItem(없거나 복수 선택/다른 종류면 null). */
+  selectedElementItem() {
+    if (this.selection.length !== 1) return null;
+    const it = this.items.find((i) => i.id === this.selection[0]);
+    return it && it.kind === 'element' ? it : null;
+  }
+
+  /** 단일 선택이 element인지 여부 (8방향 핸들 표시/판정 기준). */
+  isSingleElementSelected() {
+    return this.selectedElementItem() != null;
+  }
+
+  /** @param {string} h */
+  _cursorForHandle(h) {
+    if (h === 'nw' || h === 'se') return 'nwse-resize';
+    if (h === 'ne' || h === 'sw') return 'nesw-resize';
+    if (h === 'n' || h === 's') return 'ns-resize';
+    if (h === 'w' || h === 'e') return 'ew-resize';
+    return null;
+  }
+
   /**
-   * 글자·고르기 도구에서의 문맥 커서('nwse-resize' | 'nesw-resize' | 'move' | 'grabbing' | null).
-   * @returns {'nwse-resize' | 'nesw-resize' | 'move' | 'grabbing' | null}
+   * 글자·고르기 도구에서의 문맥 커서.
+   * @returns {'nwse-resize' | 'nesw-resize' | 'ns-resize' | 'ew-resize' | 'move' | 'grabbing' | null}
    */
   hoverCursor() {
     if (this.editing) return null;
     const g = this.gesture;
     if (g?.kind === 'move') return 'grabbing';
-    if (g?.kind === 'resize') return g.handle === 'nw' || g.handle === 'se' ? 'nwse-resize' : 'nesw-resize';
+    if (g?.kind === 'resize') return this._cursorForHandle(g.handle);
     if (this.tool !== 'text' && this.tool !== 'select') return null;
     if (this.hoveredHandle) {
-      return this.hoveredHandle === 'nw' || this.hoveredHandle === 'se' ? 'nwse-resize' : 'nesw-resize';
+      return this._cursorForHandle(this.hoveredHandle);
     }
     if (this.hoveredTextId) return 'move';
     return null;
@@ -1228,7 +1294,7 @@ export class InkEngine {
       const s = this.view.s;
       const box = this.selectionBox();
       if (box && this.selection.length === 1) {
-        nextHandle = hitHandle(box, d.x, d.y, HANDLE_RADIUS_PX / s);
+        nextHandle = hitHandle(box, d.x, d.y, HANDLE_RADIUS_PX / s, { includeEdges: this.isSingleElementSelected() });
       }
       if (!nextHandle) {
         const grid = this._getSpatialGrid();
@@ -1660,6 +1726,7 @@ export class InkEngine {
       this.dropSuggestion();
       this.shapeTool = null;
     }
+    if (tool !== 'select') this.stampMode = 'none';
     if (this.editing) this.commitText();
     if (tool !== 'select' && tool !== 'pan' && this.selection.length) this.selection = [];
     this.clearHover();
@@ -2274,6 +2341,190 @@ export class InkEngine {
   }
 
   /**
+   * 요소(ElementItem) 배치: 현재 확대 배율에 맞춰 화면 목표 크기(defaultSizePx / view.s)로 배치하고 select 상태 전환.
+   * @param {Record<string, any>} spec
+   * @param {{ x?: number, y?: number, docPoint?: { x: number, y: number }, keepStampMode?: boolean }} [pos]
+   */
+  placeElement(spec, pos = {}) {
+    if (this.editing) this.commitText();
+    this.cancelGesture();
+    const s = Math.max(0.25, this.view.s);
+    const c = pos?.docPoint
+      ? pos.docPoint
+      : typeof pos?.x === 'number' && typeof pos?.y === 'number'
+        ? this.docPoint({ x: pos.x, y: pos.y })
+        : this.docPoint({ x: this.viewport.w / 2, y: this.viewport.h / 2 });
+    const rawAspect = spec.aspectRatio ?? spec.defaultAspect ?? 1;
+    const aspectRatio = Number.isFinite(rawAspect) && rawAspect > EPS ? rawAspect : 1;
+    const targetPx = Number.isFinite(spec.defaultSizePx) && spec.defaultSizePx > 0 ? spec.defaultSizePx : 72;
+    const docW = Math.max(12 / s, targetPx / s);
+    const docH = Math.max(12 / s, docW / aspectRatio);
+    const item = /** @type {ElementItem} */ (
+      withBBox({
+        id: this.nextId(),
+        kind: 'element',
+        elementId: String(spec.elementId ?? spec.id ?? 'parametric:num-circled'),
+        assetKind: spec.assetKind ?? 'parametric',
+        ...(spec.assetRef ? { assetRef: String(spec.assetRef) } : {}),
+        ...(spec.params ? { params: cloneJsonValue(spec.params) } : {}),
+        x: c.x - docW / 2,
+        y: c.y - docH / 2,
+        w: docW,
+        h: docH,
+        aspectRatio,
+        recolorable: Boolean(spec.recolorable),
+        ...(spec.recolorable ? { color: spec.color ?? this.color } : {}),
+        ...(spec.attribution?.requiresUserAttribution || spec.requiresUserAttribution || spec.requiresAttribution
+          ? {
+              requiresAttribution: true,
+              attributionText: String(
+                spec.attributionText
+                  || (spec.attribution
+                    ? `${spec.attribution.author} (${spec.attribution.spdx}, ${spec.attribution.sourceUrl})`
+                    : ''),
+              ),
+              ...(spec.attribution ? { attribution: cloneJsonValue(spec.attribution) } : {}),
+            }
+          : {}),
+        opacity: Number.isFinite(spec.opacity) ? clamp(spec.opacity, 0.1, 1) : 1,
+      })
+    );
+    this.push({ type: 'add', page: this.doc.activePage, item });
+    this.tool = 'select';
+    this.shapeTool = null;
+    if (!pos?.keepStampMode) this.stampMode = 'none';
+    this.selection = [item.id];
+    this.clearHover();
+    this.revs.active++;
+    this.notify();
+    return item;
+  }
+
+  /** @param {number} [startNum] */
+  resetStampCounter(startNum = 1) {
+    this.stampCounter = Math.max(1, Math.min(999, Math.round(Number(startNum) || 1)));
+    this.revs.active++;
+    this.notify();
+  }
+
+  /** @param {{ mode?: 'none' | 'number' | 'check', format?: string, style?: string, checkVariant?: string }} patch */
+  setStampConfig(patch) {
+    if (patch.mode) {
+      this.stampMode = patch.mode;
+      if (patch.mode !== 'none') {
+        this.tool = 'select';
+        this.selection = [];
+      }
+    }
+    if (patch.format) this.stampFormat = patch.format;
+    if (patch.style) this.stampStyle = patch.style;
+    if (patch.checkVariant) this.checkVariant = patch.checkVariant;
+    this.revs.active++;
+    this.notify();
+  }
+
+  /** @param {{ x?: number, y?: number, docPoint?: { x: number, y: number } }} [pos] */
+  stampNextNumber(pos = {}) {
+    const n = this.stampCounter;
+    const text = formatStampText(n, this.stampFormat);
+    const wide = text.length >= 4 || this.stampFormat === 'step' || this.stampStyle === 'ribbon';
+    const item = this.placeElement(
+      {
+        elementId: 'parametric:badge-num',
+        assetKind: 'parametric',
+        defaultSizePx: wide ? 104 : 52,
+        defaultAspect: wide ? 2.1 : 1,
+        recolorable: true,
+        params: { tpl: 'badge-num', number: n, text, format: this.stampFormat, style: this.stampStyle },
+      },
+      { ...pos, keepStampMode: true },
+    );
+    this.stampCounter = n + 1;
+    this.stampMode = 'number';
+    this.revs.active++;
+    this.notify();
+    return item;
+  }
+
+  /** @param {{ x?: number, y?: number, docPoint?: { x: number, y: number } }} [pos] */
+  stampCheck(pos = {}) {
+    const variant = this.checkVariant || 'check';
+    const symbol = CHECK_STAMP_SYMBOLS[variant] ?? '✔';
+    const item = this.placeElement(
+      {
+        elementId: `parametric:stamp-${variant}`,
+        assetKind: 'parametric',
+        defaultSizePx: 54,
+        defaultAspect: 1,
+        recolorable: true,
+        params: { tpl: 'stamp-mark', variant, symbol, filled: true },
+      },
+      { ...pos, keepStampMode: true },
+    );
+    this.stampMode = 'check';
+    this.revs.active++;
+    this.notify();
+    return item;
+  }
+
+  /** @param {'front' | 'back'} dir */
+  reorderSelected(dir) {
+    if (!this.selection.length) return false;
+    const selSet = new Set(this.selection);
+    const items = this.items;
+    const selected = items.filter((it) => selSet.has(it.id));
+    const others = items.filter((it) => !selSet.has(it.id));
+    if (!selected.length) return false;
+    const nextItems = dir === 'front' ? [...others, ...selected] : [...selected, ...others];
+    const unchanged = nextItems.every((it, idx) => it.id === items[idx]?.id);
+    if (unchanged) return false;
+    const before = { pages: this.doc.pages.map((p) => ({ ...p, items: p.items.slice() })), activePage: this.doc.activePage };
+    const afterPages = this.doc.pages.map((p, idx) => (idx === this.doc.activePage ? { ...p, items: nextItems } : { ...p, items: p.items.slice() }));
+    this.push({ type: 'replaceDoc', before, after: { pages: afterPages, activePage: this.doc.activePage } });
+    this.notify();
+    return true;
+  }
+
+  /**
+   * 단일 요소(ElementItem)의 색상·투명도·L1 파라메트릭 속성을 Undo/Redo 가능하게 갱신한다.
+   * @param {string} id
+   * @param {{ color?: string, opacity?: number, params?: Record<string, any> }} patch
+   */
+  updateElementProps(id, patch) {
+    const it = this.items.find((x) => x.id === id && x.kind === 'element');
+    if (!it || !patch || typeof patch !== 'object') return false;
+    /** @type {Record<string, any>} */
+    const prev = {};
+    /** @type {Record<string, any>} */
+    const next = {};
+    if (patch.color !== undefined) {
+      prev.color = it.color;
+      next.color = patch.color;
+    }
+    if (patch.opacity !== undefined) {
+      prev.opacity = it.opacity ?? 1;
+      const rawOp = Number(patch.opacity);
+      next.opacity = Number.isFinite(rawOp) ? clamp(rawOp, 0.1, 1) : 1;
+    }
+    if (patch.params !== undefined) {
+      prev.params = cloneJsonValue(it.params ?? {});
+      next.params = cloneJsonValue(patch.params ?? {});
+    }
+    if (!Object.keys(next).length) return false;
+    this.push({
+      type: 'setAttr',
+      page: this.doc.activePage,
+      ids: [id],
+      prev: { [id]: prev },
+      next: { [id]: next },
+      patch: next,
+    });
+    this.revs.active++;
+    this.notify();
+    return true;
+  }
+
+  /**
    * @param {PointerSample} e
    * @returns {InkEffect[]}
    */
@@ -2320,7 +2571,17 @@ export class InkEngine {
     }
     const d = this.docPoint(e);
     if (isPenEraser) this.startErase(d);
-    else if (this.tool === 'pen' || this.tool === 'marker') this.startDraw(e, d);
+    else if (this.tool === 'select' && this.stampMode === 'number') {
+      this.stampNextNumber({ docPoint: d });
+      this.gesture = { kind: 'swallow', button };
+      this.notify();
+      return [...fx, ...this.takeEffects()];
+    } else if (this.tool === 'select' && this.stampMode === 'check') {
+      this.stampCheck({ docPoint: d });
+      this.gesture = { kind: 'swallow', button };
+      this.notify();
+      return [...fx, ...this.takeEffects()];
+    } else if (this.tool === 'pen' || this.tool === 'marker') this.startDraw(e, d);
     else if (this.tool === 'eraser') this.startErase(d);
     else if (this.tool === 'select') this.startSelect(e, d);
     else if (this.tool === 'text') this.startTextToolPointerDown(e, d);
@@ -2857,15 +3118,16 @@ export class InkEngine {
     const s = this.view.s;
     const box = this.selectionBox();
     if (box && this.selection.length === 1) {
-      const handle = hitHandle(box, d.x, d.y, HANDLE_RADIUS_PX / s);
       const it = this.items.find((i) => i.id === this.selection[0]);
+      const handle = hitHandle(box, d.x, d.y, HANDLE_RADIUS_PX / s, { includeEdges: it?.kind === 'element' });
       if (handle && it) {
         const before = itemGeomRect(it);
         const fixed = {
-          x: handle === 'nw' || handle === 'sw' ? before.x + before.w : before.x,
-          y: handle === 'nw' || handle === 'ne' ? before.y + before.h : before.y,
+          x: handle === 'nw' || handle === 'sw' || handle === 'w' ? before.x + before.w : before.x,
+          y: handle === 'nw' || handle === 'ne' || handle === 'n' ? before.y + before.h : before.y,
         };
-        this.gesture = { kind: 'resize', id: it.id, handle, before, fixed, after: null, fontBefore: it.kind === 'text' ? it.fontSize : undefined };
+        this.hoveredHandle = handle;
+        this.gesture = { kind: 'resize', id: it.id, handle, before, fixed, after: null, lastDoc: d, fontBefore: it.kind === 'text' ? it.fontSize : undefined };
         return;
       }
     }
@@ -2895,8 +3157,45 @@ export class InkEngine {
     const min = 1 / this.view.s;
     const it = this.items.find((i) => i.id === g.id);
     if (!it) return;
+    g.lastDoc = d;
     let after = rectFromPoints(g.fixed.x, g.fixed.y, d.x, d.y);
-    if (it.kind === 'text' && g.before.h > EPS) {
+    if (it.kind === 'element') {
+      const minDoc = 12 / this.view.s;
+      const hdl = g.handle;
+      if (hdl === 'n') {
+        const y = Math.min(g.fixed.y - minDoc, d.y);
+        after = { x: g.before.x, y, w: g.before.w, h: g.fixed.y - y };
+      } else if (hdl === 's') {
+        after = { x: g.before.x, y: g.fixed.y, w: g.before.w, h: Math.max(minDoc, d.y - g.fixed.y) };
+      } else if (hdl === 'w') {
+        const x = Math.min(g.fixed.x - minDoc, d.x);
+        after = { x, y: g.before.y, w: g.fixed.x - x, h: g.before.h };
+      } else if (hdl === 'e') {
+        after = { x: g.fixed.x, y: g.before.y, w: Math.max(minDoc, d.x - g.fixed.x), h: g.before.h };
+      } else {
+        const dirX = hdl === 'nw' || hdl === 'sw' ? -1 : 1;
+        const dirY = hdl === 'nw' || hdl === 'ne' ? -1 : 1;
+        const rawW = (d.x - g.fixed.x) * dirX;
+        const rawH = (d.y - g.fixed.y) * dirY;
+        let nw;
+        let nh;
+        if (this.mods.shift) {
+          nw = Math.max(minDoc, rawW);
+          nh = Math.max(minDoc, rawH);
+        } else {
+          const ratio = g.before.h > EPS && g.before.w > EPS ? g.before.w / g.before.h : (it.aspectRatio > EPS ? it.aspectRatio : 1);
+          const minW = ratio >= 1 ? minDoc * ratio : minDoc;
+          nw = Math.max(minW, rawW, rawH * ratio);
+          nh = nw / ratio;
+        }
+        after = {
+          x: dirX < 0 ? g.fixed.x - nw : g.fixed.x,
+          y: dirY < 0 ? g.fixed.y - nh : g.fixed.y,
+          w: nw,
+          h: nh,
+        };
+      }
+    } else if (it.kind === 'text' && g.before.h > EPS) {
       const baseFont = g.fontBefore ?? it.fontSize;
       const minFont = Math.min(baseFont, TEXT_MIN_FONT_SIZE / this.view.s);
       const maxFont = Math.max(baseFont, TEXT_MAX_FONT_SIZE / this.view.s);
@@ -3103,6 +3402,9 @@ export class InkEngine {
     if (modsChanged && this.gesture?.kind === 'draw') {
       this.revs.active++;
       this.notify();
+    } else if (modsChanged && this.gesture?.kind === 'resize' && this.gesture.lastDoc) {
+      this.updateResize(this.gesture.lastDoc);
+      this.notify();
     }
     if (this.ime.blocks(e, t)) return { handled: false, effects };
     const primary = this.platform === 'macos' ? Boolean(e.metaKey) : Boolean(e.ctrlKey);
@@ -3195,6 +3497,9 @@ export class InkEngine {
     if (changed && this.gesture?.kind === 'draw') {
       this.revs.active++;
       this.notify();
+    } else if (changed && this.gesture?.kind === 'resize' && this.gesture.lastDoc) {
+      this.updateResize(this.gesture.lastDoc);
+      this.notify();
     }
     return { handled: e.code === 'Tab' || Boolean(e.code?.startsWith('Alt')), effects: [] };
   }
@@ -3223,6 +3528,14 @@ export class InkEngine {
     if (LATER_DRAW_KEYS.includes(id)) return [];
     switch (id) {
       case 'd-mosaic':
+        return [];
+      case 'd-element':
+        return [{ type: 'toggleElements' }];
+      case 'd-number':
+        this.setStampConfig({ mode: this.stampMode === 'number' ? 'none' : 'number' });
+        return [];
+      case 'd-check':
+        this.setStampConfig({ mode: this.stampMode === 'check' ? 'none' : 'check' });
         return [];
       case 'd-style':
         return [{ type: 'toggleStyle' }];
@@ -3289,6 +3602,7 @@ export class InkEngine {
       if (this.editing) this.commitText();
       this.cancelGesture();
       this.dropSuggestion();
+      this.stampMode = 'none';
       return [{ type: 'exit', reason: 'esc' }];
     }
     if (this.helpOpen) {
@@ -3303,6 +3617,11 @@ export class InkEngine {
     }
     if (this.selection.length) {
       this.selection = [];
+      this.revs.active++;
+      return [];
+    }
+    if (this.stampMode && this.stampMode !== 'none') {
+      this.stampMode = 'none';
       this.revs.active++;
       return [];
     }

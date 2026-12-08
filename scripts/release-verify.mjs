@@ -43,7 +43,18 @@ const FORBIDDEN_PUBLIC_ASSET_PATTERNS = [
   /\.appinstaller$/i,
   /\.msix$/i,
 ];
-const REQUIRED_PORTABLE_ENTRIES = ['Shookshok.exe', 'Shookshok.portable', 'LICENSE'];
+const REQUIRED_PORTABLE_ENTRIES = [
+  'Shookshok.exe',
+  'Shookshok.portable',
+  'LICENSE',
+  'elements/elements-manifest.json',
+  'elements/THIRD-PARTY-NOTICES.txt',
+  'elements/emoji-3d.pak',
+  'elements/emoji-vec.pak',
+  'elements/graphics.pak',
+  'elements/illust.pak',
+  'elements/icons.pak',
+];
 
 /**
  * 순수 Node.js로 ZIP 중앙 디렉터리와 엔트리 바이트 추출 기능을 제공한다(크로스플랫폼).
@@ -429,12 +440,22 @@ export function verifyLocalStage({
     verifiedPaths[target] = { buf, sha256: actualSha, path: assetFilePath };
   }
 
-  // 7. 포터블 ZIP 내부 구성 3종 및 금지 계측/QA 문자열 검사
+  // 7. 포터블 ZIP 내부 구성(요소 팩 비어 있지 않음 및 SHOKELM1 헤더 포함) 및 금지 계측/QA 문자열 검사
   const portRawEntries = parseZipEntries(verifiedPaths['portable-x64'].buf);
-  const portZipEntries = portRawEntries.map((e) => e.name);
+  const portByName = new Map(portRawEntries.map((e) => [e.name, e]));
   for (const req of REQUIRED_PORTABLE_ENTRIES) {
-    if (!portZipEntries.includes(req)) {
+    const entry = portByName.get(req);
+    if (!entry) {
       throw new Error(`포터블 ZIP 안에 필수 파일(${req})이 없습니다.`);
+    }
+    if (req.startsWith('elements/')) {
+      const entryBuf = extractZipEntryBuffer(verifiedPaths['portable-x64'].buf, entry);
+      if (entryBuf.length === 0) {
+        throw new Error(`포터블 ZIP 안의 필수 요소 파일(${req})이 비어 있습니다.`);
+      }
+      if (req.endsWith('.pak') && entryBuf.subarray(0, 8).toString('ascii') !== 'SHOKELM1') {
+        throw new Error(`포터블 ZIP 안의 요소 팩(${req}) 헤더가 SHOKELM1이 아닙니다.`);
+      }
     }
   }
   assertNoDevTraceStrings(verifiedPaths['nsis-x64'].buf, expectedTargets['nsis-x64']);

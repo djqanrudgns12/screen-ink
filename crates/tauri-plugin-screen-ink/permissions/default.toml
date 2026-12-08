@@ -91,4 +91,10 @@ permissions = [
   "allow-vault-open-settings",
   "allow-vault-close",
   "allow-vault-set-blur-guard",
+  "allow-elements-status",
+  "allow-elements-search",
+  "allow-elements-meta",
+  "allow-elements-blob-put",
+  "allow-elements-notices",
+  "allow-elements-touch-idle",
 ]

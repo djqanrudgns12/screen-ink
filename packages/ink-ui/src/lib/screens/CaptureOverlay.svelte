@@ -3,6 +3,7 @@
   import AnnotateLayer from '../components/AnnotateLayer.svelte';
   import CaptureToolbar from '../components/CaptureToolbar.svelte';
   import ColorWidthPanel from '../components/ColorWidthPanel.svelte';
+  import ElementPanel from '../components/ElementPanel.svelte';
   import SaveOptionsPopover from '../components/SaveOptionsPopover.svelte';
   import SaveMenu from '../components/SaveMenu.svelte';
   import Magnifier from '../components/Magnifier.svelte';
@@ -36,6 +37,7 @@
     annotTarget,
     buildCaptureKeymap,
     clampMosaicBlock,
+    cssToDoc,
     exportAnnotationAsync,
     matchCaptureAnnotKey,
     normalizeAnnotTool,
@@ -43,6 +45,7 @@
     syncAnnotToolFromView,
     wheelStep,
   } from '../models/captureAnnotate.js';
+  import { collectDocumentAttributions } from '../ink/elementParametric.js';
   import { buildDrawKeymap } from '../ink/drawKeys.js';
   import { eventToCombo } from '../models/keyCombo.js';
   import {
@@ -296,7 +299,19 @@
   let fontFallbackNotice = $state('');
   /** @type {ReturnType<typeof setTimeout> | null} */
   let fontFallbackTimer = null;
+  let ccbyNotice = $state('');
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let ccbyNoticeTimer = null;
   let panelOpen = $state(false);
+  let elementPanelOpen = $state(false);
+  let overElementPanel = $state(false);
+  let elementSearchFocused = $state(false);
+  let elementMiniTextFocused = $state(false);
+  /** @type {'none' | 'number' | 'check'} */
+  let stampMode = $state('none');
+  let stampCounter = $state(1);
+  /** @type {(() => void) | null} */
+  let elementDragCleanup = null;
   let saveMenuOpen = $state(false);
   // `[저장]` 단추 메뉴(지정 폴더에 저장 · 다른 이름으로 저장…) — `▾` 옵션 팝오버(`saveMenuOpen`)와 동시에 열리지 않는다
   let saveChoiceOpen = $state(false);
@@ -783,6 +798,8 @@
     annotHasMosaic = engine.items.some((it) => it.kind === 'mosaic');
     annotColor = engine.color;
     annotWidth = engine.widthPx;
+    stampMode = engine.stampMode ?? 'none';
+    stampCounter = engine.stampCounter ?? 1;
     if (effectiveCount !== annotReported || (effectiveCount > 0 && docRev !== annotReportedDocRev)) {
       annotReported = effectiveCount;
       annotReportedDocRev = docRev;
@@ -899,6 +916,24 @@
     }, 3200);
   }
 
+  function clearCcbyNotice() {
+    if (ccbyNoticeTimer !== null) {
+      clearTimeout(ccbyNoticeTimer);
+      ccbyNoticeTimer = null;
+    }
+    ccbyNotice = '';
+  }
+
+  /** @param {string} msg */
+  function showCcbyNotice(msg) {
+    clearCcbyNotice();
+    ccbyNotice = msg;
+    ccbyNoticeTimer = setTimeout(() => {
+      ccbyNoticeTimer = null;
+      ccbyNotice = '';
+    }, 3400);
+  }
+
   /** @param {string} family @param {number} weight */
   function setAnnotFont(family, weight) {
     const normW = normalizeFontWeight(weight);
@@ -952,6 +987,15 @@
     annotWheel = 0;
     annotFontPreview = null;
     panelOpen = false;
+    elementPanelOpen = false;
+    overElementPanel = false;
+    elementSearchFocused = false;
+    elementMiniTextFocused = false;
+    stampMode = 'none';
+    stampCounter = 1;
+    elementDragCleanup?.();
+    elementDragCleanup = null;
+    clearCcbyNotice();
     saveMenuOpen = false;
     saveChoiceOpen = false;
     eyedropperActive = false;
@@ -1000,11 +1044,21 @@
       }
       applyToolStyleToEngine(norm, a.engine, annotStyle);
       a.engine.notify();
+      if (norm === 'element') {
+        elementPanelOpen = true;
+      } else {
+        elementPanelOpen = false;
+        overElementPanel = false;
+        a.engine.setStampConfig?.({ mode: 'none' });
+      }
       // 도구를 고를 때 색·굵기 패널을 저절로 열지 않는다 — 패널이 범위(그릴 자리)를 가린다(2026-11-27 실기).
       // 패널은 색·굵기 단추로만 연다.
     } else {
       flushAnnotText();
       panelOpen = false;
+      elementPanelOpen = false;
+      overElementPanel = false;
+      annot?.engine?.setStampConfig?.({ mode: 'none' });
     }
     saveMenuOpen = false;
     saveChoiceOpen = false;
@@ -1016,10 +1070,88 @@
    * @param {string} id
    */
   function selectTool(id) {
+    if (id === 'element' && annotTool === 'element' && !elementPanelOpen) {
+      elementPanelOpen = true;
+      return;
+    }
     const next = toggleAnnotTool(annotTool, id);
     if (next === annotTool) return;
     applyAnnotTool(next);
     sendCaptureInput({ type: 'annotTool', tool: annotTool });
+  }
+
+  /** @param {any} spec @param {{ x: number, y: number }} docPoint */
+  function placeCaptureElementAt(spec, docPoint) {
+    const a = ensureAnnot();
+    if (!a) return;
+    a.engine.placeElement(spec, { docPoint });
+    trackUi(client, 'element_placed', {
+      pack_kind: spec.assetKind === 'parametric' ? 'parametric' : (spec.sourceId || 'pack'),
+      mode: 'capture',
+    });
+    if (spec.requiresUserAttribution) {
+      const info = collectDocumentAttributions(a.engine.items);
+      if (info.count > 0) {
+        showCcbyNotice(t('elements.ccby.islandNotice', { n: info.count }));
+      }
+    }
+  }
+
+  /** @param {any} spec */
+  function handleElementPanelPlace(spec) {
+    const mon = monitor;
+    const anchor = annot?.anchor ?? (effectiveView?.rect ? { x: effectiveView.rect.x, y: effectiveView.rect.y } : null);
+    const rect = displayFrame;
+    const docPoint =
+      rect && mon && anchor
+        ? cssToDoc(rect.x + rect.width / 2, rect.y + rect.height / 2, anchorToCss(anchor, mon))
+        : { x: 120, y: 120 };
+    placeCaptureElementAt(spec, docPoint);
+  }
+
+  /** @param {any} spec @param {PointerEvent} ev */
+  function handleElementDragStart(spec, ev) {
+    if (typeof window === 'undefined') return;
+    elementDragCleanup?.();
+    let done = false;
+    const cleanup = () => {
+      if (done) return;
+      done = true;
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', cleanup, true);
+      if (elementDragCleanup === cleanup) elementDragCleanup = null;
+    };
+    /** @param {PointerEvent} up */
+    const onUp = (up) => {
+      cleanup();
+      const el = up.target instanceof Element ? up.target : null;
+      if (el?.closest('.ink-el-panel')) return;
+      const rect = measureRootRect();
+      const cssX = up.clientX - (rect?.left ?? 0);
+      const cssY = up.clientY - (rect?.top ?? 0);
+      const a = ensureAnnot();
+      const anchorCss = a && monitor ? anchorToCss(a.anchor, monitor) : { x: 0, y: 0 };
+      placeCaptureElementAt(spec, cssToDoc(cssX, cssY, anchorCss));
+    };
+    void ev;
+    elementDragCleanup = cleanup;
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', cleanup, true);
+  }
+
+  /** @param {'none' | 'number' | 'check'} mode @param {{ resetCounter?: number }} [opts] */
+  function handleSetCaptureStampMode(mode, opts = {}) {
+    if (annotTool !== 'element') {
+      applyAnnotTool('element');
+      elementPanelOpen = true;
+      sendCaptureInput({ type: 'annotTool', tool: annotTool });
+    }
+    const a = ensureAnnot();
+    if (!a) return;
+    if (typeof opts?.resetCounter === 'number') {
+      a.engine.resetStampCounter(opts.resetCounter);
+    }
+    a.engine.setStampConfig({ mode });
   }
 
   /**
@@ -1029,11 +1161,13 @@
    */
   function closePanelOnOutsidePress(e) {
     // 스포이트로 색을 따는 누름은 그대로(따고 나면 패널이 다시 열린다)
-    if ((!panelOpen || eyedropperActive) && !saveMenuOpen && !saveChoiceOpen) return;
+    if ((!(panelOpen || elementPanelOpen) || eyedropperActive) && !saveMenuOpen && !saveChoiceOpen) return;
     const el = /** @type {Element | null} */ (e.target instanceof Element ? e.target : null);
-    if (el?.closest('.ink-cw-panel, .ink-save-popover, .ink-save-menu, [role="toolbar"]')) return;
+    if (el?.closest('.ink-cw-panel, .ink-el-panel, .ink-el-minibar, .ink-save-popover, .ink-save-menu, [role="toolbar"]')) return;
     const closingSaveMenuOnly = (saveMenuOpen || saveChoiceOpen) && !annotTool;
     panelOpen = false;
+    elementPanelOpen = false;
+    overElementPanel = false;
     saveMenuOpen = false;
     saveChoiceOpen = false;
     overOpts = false;
@@ -1049,6 +1183,8 @@
   function toggleStylePanel() {
     saveMenuOpen = false;
     saveChoiceOpen = false;
+    elementPanelOpen = false;
+    overElementPanel = false;
     if (!annotTool) {
       // 색·굵기 단추는 패널을 열라고 누르는 것 — 도구가 없으면 펜을 고르면서 패널도 연다(첫 누름에 안 열리던 것, 2026-11-28 화면 확인)
       selectTool('pen');
@@ -1062,6 +1198,8 @@
   function toggleSaveMenu() {
     if (!saveMenuOpen) {
       panelOpen = false;
+      elementPanelOpen = false;
+      overElementPanel = false;
       saveChoiceOpen = false;
       setEyedropperActive(false);
     }
@@ -1071,6 +1209,8 @@
   function toggleSaveChoice() {
     if (!saveChoiceOpen) {
       panelOpen = false;
+      elementPanelOpen = false;
+      overElementPanel = false;
       saveMenuOpen = false;
       setEyedropperActive(false);
     }
@@ -1276,7 +1416,20 @@
           }),
         );
       }
-      await client.captureCommitAnnotated({ session: req.session, seq: req.seq, action: req.action, monitorId: mon.id, w: out.w, h: out.h, mosaics: out.mosaics }, out.rgba);
+      const attrInfo = collectDocumentAttributions(items);
+      await client.captureCommitAnnotated(
+        {
+          session: req.session,
+          seq: req.seq,
+          action: req.action,
+          monitorId: mon.id,
+          w: out.w,
+          h: out.h,
+          mosaics: out.mosaics,
+          ...(attrInfo.count > 0 ? { attribution: attrInfo.summary } : {}),
+        },
+        out.rgba,
+      );
     } catch {
       if (activeSession === req.session && monitor?.id === mon.id) {
         sendFailed();
@@ -1590,6 +1743,9 @@
       clearOverlay();
       clearAfterimage();
       clearFontFallbackNotice();
+      clearCcbyNotice();
+      elementDragCleanup?.();
+      elementDragCleanup = null;
       if (renderMeasureChannel) {
         renderMeasureChannel.port1.onmessage = null;
         renderMeasureChannel.port1.close();
@@ -2425,10 +2581,11 @@
     }
     const annotKey = matchCaptureAnnotKey(e, {
       editing: annotEditing,
+      panelInputFocused: elementSearchFocused || elementMiniTextFocused,
       eyedropper: eyedropperActive,
       confirmed,
       toolActive: Boolean(annotTool),
-      panelOpen: toolbarShown && panelOpen,
+      panelOpen: toolbarShown && (panelOpen || elementPanelOpen),
       keymap: drawKeymap,
       captureKeymap,
       platform,
@@ -2441,13 +2598,15 @@
       }
       if (annotKey.type === 'text') return;
       e.preventDefault();
-      if (e.repeat && (annotKey.type === 'tool' || annotKey.type === 'style' || annotKey.type === 'clear' || annotKey.type === 'closePanel' || annotKey.type === 'cancelEyedropper')) {
+      if (e.repeat && (annotKey.type === 'tool' || annotKey.type === 'stamp' || annotKey.type === 'style' || annotKey.type === 'clear' || annotKey.type === 'closePanel' || annotKey.type === 'cancelEyedropper')) {
         return;
       }
       if (annotKey.type === 'cancelEyedropper') {
         setEyedropperActive(false);
       } else if (annotKey.type === 'closePanel') {
         panelOpen = false;
+        elementPanelOpen = false;
+        overElementPanel = false;
       } else if (annotKey.type === 'style') {
         toggleStylePanel();
       } else if (annotKey.type === 'clear') {
@@ -2457,6 +2616,18 @@
         }
       } else if (annotKey.type === 'tool') {
         selectTool(annotKey.id);
+      } else if (annotKey.type === 'stamp') {
+        if (annotTool !== 'element') {
+          applyAnnotTool('element');
+          elementPanelOpen = false;
+          sendCaptureInput({ type: 'annotTool', tool: annotTool });
+        }
+        const a = ensureAnnot();
+        if (a) {
+          a.engine.setStampConfig({
+            mode: a.engine.stampMode === annotKey.mode ? 'none' : annotKey.mode,
+          });
+        }
       } else if (annotKey.type === 'color') {
         setAnnotColor(annotKey.code);
       } else if (annotKey.type === 'size') {
@@ -2468,7 +2639,13 @@
       return;
     }
     if (annot) {
-      const route = annotKeyRoute(e, { editing: annotEditing, toolActive: Boolean(annotTool), keymap: drawKeymap, platform });
+      const route = annotKeyRoute(e, {
+        editing: annotEditing,
+        panelInputFocused: elementSearchFocused || elementMiniTextFocused,
+        toolActive: Boolean(annotTool),
+        keymap: drawKeymap,
+        platform,
+      });
       if (route === 'text') return;
       if (route === 'release') {
         // 선택된 텍스트가 있으면 첫 Esc = 선택 해제, 다음 Esc = 도구 해제(주석 유지), 도구가 없을 때 Esc = 캡처 취소(Rust)
@@ -2963,7 +3140,7 @@
         cursorCss &&
         cursorPhys &&
         (!annotTool || eyedropperActive) &&
-        !(toolbarShown && (overToolbar || overOpts || saveMenuOpen || saveChoiceOpen)) &&
+        !(toolbarShown && (overToolbar || overOpts || overElementPanel || saveMenuOpen || saveChoiceOpen)) &&
         (!movingSelection || eyedropperActive),
     ),
   );
@@ -3006,7 +3183,7 @@
       activeFrame?.state ?? (confirmedClientRect ? 'confirmed' : undefined),
       annotTool,
       eyedropperActive,
-      toolbarShown && (overToolbar || overOpts) ? '' : gripCss,
+      toolbarShown && (overToolbar || overOpts || overElementPanel) ? '' : gripCss,
       effectiveView?.phase === 'drag',
     )}
     role="application"
@@ -3110,6 +3287,8 @@
         liveClip={effectiveView?.phase === 'drag'}
         onFontFallback={showFontFallbackNotice}
         onRightClick={() => annotTool && selectTool(annotTool)}
+        onElementTextFocusChange={(f) => (elementMiniTextFocused = f)}
+        onCopyAttribution={() => showCcbyNotice(t('elements.ccby.copied'))}
       />
     {/if}
 
@@ -3263,6 +3442,27 @@
           onHover={(v) => (overOpts = v)}
         />
       {/if}
+      {#if toolbarShown && elementPanelOpen}
+        <ElementPanel
+          {client}
+          open={true}
+          viewport={{ w: viewportW, h: viewportH }}
+          initialX={Math.max(12, Math.min(viewportW - 344, toolbarPos.x))}
+          initialY={Math.max(12, Math.min(viewportH - 472, toolbarPos.y - 472))}
+          {stampMode}
+          {stampCounter}
+          focusDetail="annot-elements"
+          onClose={() => {
+            elementPanelOpen = false;
+            overElementPanel = false;
+          }}
+          onPlace={handleElementPanelPlace}
+          onDragStartElement={handleElementDragStart}
+          onSetStampMode={handleSetCaptureStampMode}
+          onSearchFocusChange={(f) => (elementSearchFocused = f)}
+          onHover={(v) => (overElementPanel = v)}
+        />
+      {/if}
     {/if}
 
     {#if stageHint && stageHintText}
@@ -3300,14 +3500,14 @@
   </div>
 {/if}
 
-{#if fontFallbackNotice}
+{#if fontFallbackNotice || ccbyNotice}
   <div
     class="ink-font-notice"
     style:top={!islandAtBottom && topIslandRect ? `${Math.round(topIslandRect.y + topIslandRect.h + 8)}px` : undefined}
     role="status"
     aria-live="polite"
   >
-    {fontFallbackNotice}
+    {fontFallbackNotice || ccbyNotice}
   </div>
 {/if}
 

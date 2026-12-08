@@ -403,6 +403,15 @@
       "windowsOnly": false
     },
     {
+      "id": "d-element",
+      "scope": "draw",
+      "group": "draw-mode",
+      "label": "요소(스티커·도장)",
+      "required": false,
+      "later": false,
+      "windowsOnly": false
+    },
+    {
       "id": "d-pen",
       "scope": "draw",
       "group": "draw-mode",

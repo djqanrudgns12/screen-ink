@@ -1,0 +1,1601 @@
+ShookShok (screen-ink) - Third-Party Software, Font & Asset Notices
+
+Important Archive & License Notice (CC BY 4.0 Section 2(a)(5)(C) & 3(a)(1)(B)):
+- The bundled element archive files (*.pak) use an unencrypted, openly documented
+  binary format (SHOKELM1: raw stored WebP images and standard raw-deflate SVG/JSON)
+  without DRM or technological protection measures.
+- Elements licensed under CC BY 4.0 / CC BY 3.0 remain governed strictly by their
+  respective Creative Commons licenses, independent of application or store EULAs.
+- Modifications made by ShookShok for compatibility, quality, and offline size
+  are documented per asset pack below.
+
+================================================================================
+1. BUNDLED FONTS (SIL OPEN FONT LICENSE 1.1)
+================================================================================
+
+--- Freesentation-OFL.txt ---
+Copyright © 2024 PT& (Freesentation, https://freesentation.blog/freesentation)
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+http://scripts.sil.org/OFL
+
+
+-----------------------------------------------------------
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded,
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+
+--- IBMPlexMono-OFL.txt ---
+Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-ThinItalic.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-ExtraLight.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-ExtraLightItalic.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-Light.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-LightItalic.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-Regular.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-Italic.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-Medium.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-MediumItalic.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-SemiBold.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-SemiBoldItalic.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-Bold.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-BoldItalic.ttf: Copyright 2017 IBM Corp. All rights reserved.
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+http://scripts.sil.org/OFL
+
+
+-----------------------------------------------------------
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded,
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+
+--- Paperlogy-OFL.txt ---
+Copyright © 2024 PT& (Paperlogy, https://freesentation.blog/paperlogyfont)
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+http://scripts.sil.org/OFL
+
+
+-----------------------------------------------------------
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded,
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+
+--- Pretendard-OFL.txt ---
+Copyright (c) 2021 Kil Hyung-jin (https://github.com/orioncactus/pretendard)
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+http://scripts.sil.org/OFL
+
+
+-----------------------------------------------------------
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded,
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to remain
+under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+
+================================================================================
+2. UNICODE CLDR & SEARCH DATA (UNICODE LICENSE V3 / MIT)
+================================================================================
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright (c) 1991-2026 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE
+DATA FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+
+- Emojibase Unicode CLDR Korean & English Emoji Annotations (emojibase-data@18.0.0)
+  SPDX: MIT AND Unicode-3.0 | Author: Miles Johnson & Unicode, Inc.
+  Source: https://github.com/milesj/emojibase
+- Rough.js Sketchy Vector Engine (roughjs@4.6.6)
+  SPDX: MIT | Author: Preet Shihn
+  Source: https://github.com/rough-stuff/rough
+
+================================================================================
+3. ELEMENTS LIBRARY ASSET PACKS
+================================================================================
+
+Creative Commons Attribution 4.0 International: https://creativecommons.org/licenses/by/4.0/
+Creative Commons Attribution 3.0 Unported:      https://creativecommons.org/licenses/by/3.0/
+CC0 1.0 Universal Public Domain Dedication:    https://creativecommons.org/publicdomain/zero/1.0/
+
+* ShookShok Original Signature Pack [shookshok-signature]
+  Archive: graphics.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) ShookShok Contributors
+  Source: https://github.com/djqanrudgns12/screen-ink
+  Pinned Revision: self-authored
+  Modifications: Original watercolor clouds, paper ribbons, masking tape, Korean classroom stamps, and mascot stickers
+
+* Microsoft Fluent UI Emoji (3D) [fluent-emoji-3d]
+  Archive: emoji-3d.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Microsoft Corporation
+  Source: https://github.com/microsoft/fluentui-emoji
+  Pinned Revision: 1ffb34c752ecf5d402f04cfb4b392c77f57c54bc
+  Modifications: Default skin-tone 3D PNG assets resized and lossy-alpha encoded to 192x192 WebP (q80)
+
+* Microsoft Fluent UI Emoji (Color SVG) [fluent-emoji-color]
+  Archive: emoji-vec.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Microsoft Corporation
+  Source: https://github.com/microsoft/fluentui-emoji
+  Pinned Revision: 1ffb34c752ecf5d402f04cfb4b392c77f57c54bc
+  Modifications: Default skin-tone Color SVG sanitized for WebView rendering and raw-deflate packed
+
+* Microsoft Fluent UI Emoji (Flat SVG) [fluent-emoji-flat]
+  Archive: emoji-vec.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Microsoft Corporation
+  Source: https://github.com/microsoft/fluentui-emoji
+  Pinned Revision: 1ffb34c752ecf5d402f04cfb4b392c77f57c54bc
+  Modifications: Default skin-tone Flat SVG sanitized for WebView rendering and raw-deflate packed
+
+* Google Noto Emoji SVG [noto-emoji]
+  Archive: emoji-vec.pak | License: Apache-2.0 | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Google LLC
+  Source: https://github.com/googlefonts/noto-emoji
+  Pinned Revision: 99701e07d3d1fe1bdbcdb14964547f0fd592966f
+  Modifications: Selected non-flag Apache-2.0 SVG emoji assets (OFL font subtree excluded); sanitized and deflate-packed
+
+* Fluent UI System Color Icons [fluent-color]
+  Archive: graphics.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Microsoft Corporation
+  Source: https://github.com/microsoft/fluentui-system-icons
+  Pinned Revision: 01621fd8adfdf16355d997c5bb144d00a9fc6ce8
+  Modifications: Trademark filtered, sanitized, and raw-deflate packed
+
+* Flat Color Icons (MIT option) [flat-color-icons]
+  Archive: graphics.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Icons8
+  Source: https://github.com/icons8/flat-Color-icons
+  Pinned Revision: 1bf90d5ff118bc6690120ff9fdfe234565b7e414
+  Modifications: Redistributed under the MIT License option (LICENSE.md dual-offers MIT or Good Boy License); trademark filtered and sanitized
+
+* ByteDance IconPark [icon-park]
+  Archive: graphics.pak | License: Apache-2.0 | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) ByteDance
+  Source: https://github.com/bytedance/IconPark
+  Pinned Revision: 8dc132da4c85671ba6a5962c87aa2bdafbf158e9
+  Modifications: Trademark filtered, sanitized, and raw-deflate packed
+
+* Meteocons Weather Icons [meteocons]
+  Archive: graphics.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Bas Milius
+  Source: https://github.com/basmilius/weather-icons
+  Pinned Revision: 70dfb1d6e30dc9e791cfb0e4c5b5e5e60e972aa0
+  Modifications: SMIL animation tags stripped for static crisp rendering and WebView performance
+
+* Circle Flags (Classroom & Store-safe subset) [circle-flags]
+  Archive: graphics.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) HatScripts
+  Source: https://github.com/HatScripts/circle-flags
+  Pinned Revision: 0f94d537e974943ed747e05f9f2c97b4320f85b4
+  Modifications: Filtered to ISO 3166-1 classroom-safe flags; brand/political symbol variants excluded
+
+* 3dicons [3dicons]
+  Archive: graphics.pak | License: CC0-1.0 | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Vijay Verma (realvjy)
+  Source: https://github.com/realvjy/3dicons
+  Pinned Revision: 8884d59e68a7bae0e0e2163af5b6c2ad992c01c8
+  Modifications: Resized and encoded to 192x192 WebP (q80) for offline bundle
+
+* Coolshapes Abstract Gradients [coolshapes]
+  Archive: graphics.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Vijay Verma (realvjy)
+  Source: https://github.com/realvjy/coolshapes-react
+  Pinned Revision: e1ed6806c439b327863bfb93822d7c2255432610
+  Modifications: Extracted standalone static gradient SVG shapes and sanitized for WebView rendering
+
+* Lets Icons (Duotone/Color) [lets-icons]
+  Archive: graphics.pak | License: CC-BY-4.0 | User Output Attribution Required: Yes
+  Copyright / Rights Holder: Copyright (c) Leonid Tsvetkov
+  Source: https://www.figma.com/community/file/886554014393250663
+  Pinned Revision: npm:@iconify-json/lets-icons@1.2.2
+  Modifications: Color/duotone subset sanitized (scripts/unsupported tags stripped), normalized viewBox, and deflate-packed
+
+* Pastelki Illustrations [pastelki]
+  Archive: illust.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Pastelki (pastelki.club)
+  Source: https://github.com/tobob/pastelki-assets
+  Pinned Revision: 475056a4494ad5b3302c5bc7dedbd4d2c8e3b41c
+  Modifications: Includes NOTICE.md Additional Permission (no attribution needed in user-created works); sanitized and packed
+
+* Kitbitz Hand-Drawn Illustration Kits [kits-library]
+  Archive: illust.pak | License: CC0-1.0 | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Kitbitz Contributors (CaptExcellent)
+  Source: https://github.com/CaptExcellent/kits-library-assets
+  Pinned Revision: c67532ddf21cef61827de203344282cc9c2cecae
+  Modifications: Sanitized SVG / rasterized complex illustrations to 256px WebP
+
+* Illlustrations.co [illlustrations]
+  Archive: illust.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Vijay Verma (realvjy)
+  Source: https://github.com/realvjy/illlustrations
+  Pinned Revision: b6d6f3286995e6efbbf397eff21b572245c336fd
+  Modifications: Selected classroom-safe scenes rasterized to 256px WebP or sanitized SVG
+
+* Flowbite Illustrations [flowbite-illustrations]
+  Archive: illust.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Themesberg
+  Source: https://github.com/themesberg/flowbite-illustrations
+  Pinned Revision: 8e5c17ff01b9f1a31bc3ad1c18d0d8a439eb4b81
+  Modifications: SVG sanitized for WebView rendering or rasterized to 256px WebP
+
+* Open Peeps Characters (via DiceBear generator) [dicebear-open-peeps]
+  Archive: illust.pak | License: CC0-1.0 | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Pablo Stanley (Open Peeps) / Florian Körner (DiceBear MIT generator)
+  Source: https://github.com/dicebear/dicebear
+  Pinned Revision: f31ee167e29da038bad45fe4004621c8e5f8d197
+  Modifications: Pre-generated deterministic SVG character presets at build time; runtime generator SDK omitted
+
+* DiceBear Character Presets (Lorelei, Notionists, Pixel Art, Thumbs) [dicebear-permissive]
+  Archive: illust.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) DiceBear Contributors & Style Authors (MIT)
+  Source: https://github.com/dicebear/dicebear
+  Pinned Revision: f31ee167e29da038bad45fe4004621c8e5f8d197
+  Modifications: Pre-generated deterministic SVG character presets at build time; avataaars/bottts excluded
+
+* DiceBear CC-BY Character Presets (Adventurer, Micah, Dylan, Croodles, Fun Emoji, Big Ears, Personas, Miniavs) [dicebear-ccby]
+  Archive: illust.pak | License: CC-BY-4.0 | User Output Attribution Required: Yes
+  Copyright / Rights Holder: Copyright (c) DiceBear Style Designers (Lisa Wischofsky, Micah Lanier, Natalya, vijay verma, Webpixels, etc.)
+  Source: https://github.com/dicebear/dicebear
+  Pinned Revision: f31ee167e29da038bad45fe4004621c8e5f8d197
+  Modifications: Pre-generated deterministic SVG character presets; SVGO sanitized and deflate-packed
+
+* Doodle Icons [doodle-icons]
+  Archive: illust.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Nicole Tang (oreo-design)
+  Source: https://github.com/oreo-design/doodle-icons
+  Pinned Revision: b92a9e65717a57a313444d5081e96c1773a2ed92
+  Modifications: Sanitized SVG to static vector paths
+
+* Naive Icons [naive-icons]
+  Archive: illust.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Naive Icons Contributors
+  Source: https://github.com/guokaigdg/naive-icons
+  Pinned Revision: c32b1653c58dfcdd80e6d5125e88b2fc1e2dd230
+  Modifications: Sanitized SVG and deflate-packed
+
+* Kenney 2D UI & Game Icons [kenney-cc0]
+  Archive: illust.pak | License: CC0-1.0 | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Kenney (kenney.nl)
+  Source: https://kenney.nl/assets
+  Pinned Revision: 3694c6879e487c108f55677be7dd2ca75b07cc3b
+  Modifications: Selected UI panels, banners, cursors, and board game icons under CC0 1.0
+
+* Hand-Drawn Community Diagram Libraries (Non-trademark subset) [excalidraw-diagrams]
+  Archive: illust.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Open Community Diagram Contributors
+  Source: https://github.com/excalidraw/excalidraw-libraries
+  Pinned Revision: 297a349eaff859e678f78d4dbc8e68df5fce42e5
+  Modifications: Converted pure diagrams, arrows, math/education shapes to SVG; all cloud/vendor logo packs excluded
+
+* Bioicons (CC0 subtree) [bioicons-cc0]
+  Archive: illust.pak | License: CC0-1.0 | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Bioicons Contributors (per-item author from icons.json)
+  Source: https://github.com/duerrsimon/bioicons
+  Pinned Revision: 30f1dd71314bf99d22668318769e5f91834660ee
+  Modifications: Only cc-0 folder included; cc-by-sa folders strictly excluded; sanitized for WebView
+
+* Bioicons (MIT subtree) [bioicons-mit]
+  Archive: illust.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Bioicons Contributors (per-item author from icons.json)
+  Source: https://github.com/duerrsimon/bioicons
+  Pinned Revision: 30f1dd71314bf99d22668318769e5f91834660ee
+  Modifications: Only mit folder included; cc-by-sa folders strictly excluded; sanitized for WebView
+
+* Bioicons (BSD-3-Clause subtree) [bioicons-bsd]
+  Archive: illust.pak | License: BSD-3-Clause | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Bioicons Contributors (per-item author from icons.json)
+  Source: https://github.com/duerrsimon/bioicons
+  Pinned Revision: 30f1dd71314bf99d22668318769e5f91834660ee
+  Modifications: Only bsd folder included; cc-by-sa folders strictly excluded; sanitized for WebView
+
+* Bioicons (CC-BY subtree) [bioicons-ccby]
+  Archive: illust.pak | License: CC-BY-4.0 | User Output Attribution Required: Yes
+  Copyright / Rights Holder: Copyright (c) Bioicons Contributors (per-item author from authors.json)
+  Source: https://github.com/duerrsimon/bioicons
+  Pinned Revision: 30f1dd71314bf99d22668318769e5f91834660ee
+  Modifications: Only cc-by-3.0 and cc-by-4.0 folders included with per-item author; cc-by-sa excluded; SVGO sanitized
+
+* Health Icons [healthicons]
+  Archive: illust.pak | License: CC0-1.0 | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Resolve to Save Lives & Health Icons Contributors
+  Source: https://github.com/resolvetosavelives/healthicons
+  Pinned Revision: df98bb14d121d5584aa8ea325785fe5fd3f213d9
+  Modifications: Public domain CC0 1.0 icon assets sanitized and recolorable-converted
+
+* Game Icons (Classroom-safe fantasy/education subset) [game-icons]
+  Archive: illust.pak | License: CC-BY-3.0 | User Output Attribution Required: Yes
+  Copyright / Rights Holder: Copyright (c) Lorc, Delapouite, John Colburn, et al. (per-item folder author)
+  Source: https://github.com/game-icons/icons
+  Pinned Revision: 82d948812bfe3f269ef8f731dcdb07b08160edc4
+  Modifications: Filtered to non-violent classroom-safe icons; converted to recolorable transparent SVG
+
+* Mapbox Maki Icons [maki]
+  Archive: illust.pak | License: CC0-1.0 | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Mapbox
+  Source: https://github.com/mapbox/maki
+  Pinned Revision: 28e2a3602e4bde033a1dd388e86e9c117b425e34
+  Modifications: Sanitized and normalized for currentColor recoloring
+
+* Temaki Map Icons [temaki]
+  Archive: illust.pak | License: CC0-1.0 | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) OpenStreetMap / RapidEditor Contributors
+  Source: https://github.com/rapideditor/temaki
+  Pinned Revision: f2bb5387ae32d54aefc370959caf5e3ba783930c
+  Modifications: Sanitized and normalized for currentColor recoloring
+
+* Font-GIS Map & Cartography Icons [font-gis]
+  Archive: illust.pak | License: CC-BY-4.0 | User Output Attribution Required: Yes
+  Copyright / Rights Holder: Copyright (c) Jean-Marc Viglino
+  Source: https://github.com/Viglino/font-gis
+  Pinned Revision: c3b99d144cf2feefa65fc2e0167c167d7bc27bac
+  Modifications: Sanitized and normalized for currentColor recoloring
+
+* MingCute Icons [mingcute]
+  Archive: icons.pak | License: Apache-2.0 | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) MingCute Design (Richard9394)
+  Source: https://github.com/Richard9394/MingCute
+  Pinned Revision: 9dc7d3ad074fb16477096a6a8109a6467d0e2fe3
+  Modifications: Trademark filtered, sanitized, and raw-deflate packed
+
+* Phosphor Icons [phosphor]
+  Archive: icons.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Phosphor Icons (Helena Zhang, Tobias Fried)
+  Source: https://github.com/phosphor-icons/core
+  Pinned Revision: 2b75f3ad12b420c9504ef05df8d2564a28f8500e
+  Modifications: Selected regular/fill/duotone weights, trademark filtered, sanitized, and deflate-packed
+
+* Tabler Icons [tabler]
+  Archive: icons.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Paweł Kuna (Tabler Contributors)
+  Source: https://github.com/tabler/tabler-icons
+  Pinned Revision: bad6a483b1a7293061f2c9990fb4d5feb95025f2
+  Modifications: Brand logos stripped, sanitized, and deflate-packed
+
+* Lucide Icons [lucide]
+  Archive: icons.pak | License: ISC | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Lucide Contributors & Cole Bemis (Feather)
+  Source: https://github.com/lucide-icons/lucide
+  Pinned Revision: e284334dbe0a2d4ec1d6656f829b9c86355b9d8a
+  Modifications: Sanitized and deflate-packed
+
+* Lucide Lab [lucide-lab]
+  Archive: icons.pak | License: ISC | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Lucide Contributors
+  Source: https://github.com/lucide-icons/lucide-lab
+  Pinned Revision: 34b6526d0a67bbe67b8a54b9b101018b1377ef28
+  Modifications: Sanitized and deflate-packed
+
+* Solar Icons (Bold Duotone / Broken / Linear) [solar]
+  Archive: icons.pak | License: CC-BY-4.0 | User Output Attribution Required: Yes
+  Copyright / Rights Holder: Copyright (c) 480 Design
+  Source: https://www.figma.com/community/file/1166831539721848736
+  Pinned Revision: npm:@iconify-json/solar@1.2.18
+  Modifications: Selected Bold Duotone / Linear subset sanitized and normalized for currentColor recoloring
+
+* PhyloPic Biological Silhouettes (CC0/CC-BY curated subset) [phylopic-curated]
+  Archive: illust.pak | License: CC0-1.0 | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) PhyloPic Contributors (filtered strictly to PublicDomain/CC0 items via api.phylopic.org)
+  Source: https://www.phylopic.org
+  Pinned Revision: phylopic-build-564
+  Modifications: Only Public Domain / CC0 1.0 biological silhouettes included; CC-BY-NC/SA strictly excluded
+
+================================================================================
+4. CORE RUNTIME ICON & UI LIBRARIES
+================================================================================
+
+- Lucide Icons (ISC License) - Copyright (c) Lucide Contributors / Cole Bemis
+  https://github.com/lucide-icons/lucide
+- Svelte 5, bits-ui, pdf-lib, Tauri Framework (MIT / Apache-2.0)
+
+JavaScript Workspace Packages:
+  - @fontsource/ibm-plex-mono: ^5.2.6
+  - @pdf-lib/fontkit: ^1.1.1
+  - @playwright/test: 1.64.1
+  - @sveltejs/vite-plugin-svelte: ^7.0.0
+  - @tauri-apps/api: ^2.10.1
+  - @tauri-apps/cli: ^2.10.1
+  - @testing-library/svelte: ^5.4.2
+  - @testing-library/user-event: ^14.6.13
+  - bits-ui: 2.19.2
+  - happy-dom: ^21.0.4
+  - pdf-lib: ^1.17.1
+  - roughjs: 4.6.6
+  - svelte: ^5.53.12
+  - svelte-check: ^4.7.6
+  - vite: ^8.0.1
+  - vitest: ^5.1.2
+
+================================================================================
+5. RUST CRATE DEPENDENCIES (Cargo.lock)
+================================================================================
+
+  - adler2 2.0.1
+  - aho-corasick 1.1.5
+  - alloc-no-stdlib 3.0.0
+  - alloc-stdlib 0.3.0
+  - android_log-sys 0.3.2
+  - android_logger 0.15.1
+  - android_system_properties 0.1.6
+  - anyhow 1.0.105
+  - async-broadcast 0.7.2
+  - async-channel 2.5.0
+  - async-executor 1.14.1
+  - async-io 2.6.0
+  - async-lock 3.5.0
+  - async-process 2.5.0
+  - async-recursion 1.2.0
+  - async-signal 0.2.14
+  - async-task 4.7.1
+  - async-trait 0.1.92
+  - atk 0.18.2
+  - atk-sys 0.18.2
+  - atomic-waker 1.1.2
+  - auto-launch 0.6.0
+  - autocfg 1.5.1
+  - base64 0.21.7
+  - base64 0.23.1
+  - bit-set 0.11.1
+  - bit-set 0.8.0
+  - bit-vec 0.10.2
+  - bit-vec 0.8.0
+  - bitflags 1.3.2
+  - bitflags 2.13.2
+  - block-buffer 0.10.4
+  - block-buffer 0.12.1
+  - block2 0.6.2
+  - blocking 1.7.0
+  - brotli 9.1.3
+  - brotli-decompressor 6.4.0
+  - bs58 0.5.1
+  - bumpalo 3.20.4
+  - bytemuck 1.25.2
+  - byteorder 1.5.0
+  - bytes 1.12.2
+  - cairo-rs 0.18.5
+  - cairo-sys-rs 0.18.2
+  - camino 1.2.6
+  - cargo_metadata 0.19.2
+  - cargo_toml 1.0.1
+  - cargo-platform 0.1.9
+  - cc 1.11.3
+  - cesu8 1.1.0
+  - cfb 0.14.0
+  - cfg_aliases 0.2.2
+  - cfg-expr 0.15.8
+  - cfg-if 1.0.5
+  - chrono 0.4.45
+  - combine 4.6.9
+  - concurrent-queue 2.5.0
+  - const-oid 0.10.3
+  - cookie 0.18.3
+  - core-foundation 0.10.1
+  - core-foundation 0.9.4
+  - core-foundation-sys 0.8.7
+  - core-graphics 0.25.0
+  - core-graphics-types 0.2.0
+  - cpufeatures 0.2.17
+  - cpufeatures 0.3.1
+  - crc32fast 1.5.6
+  - crossbeam-channel 0.5.17
+  - crossbeam-utils 0.8.23
+  - crypto-common 0.1.7
+  - crypto-common 0.2.2
+  - cssparser 0.37.0
+  - cssparser 0.38.0
+  - cssparser-macros 0.7.1
+  - ctor 1.0.14
+  - darling 0.24.1
+  - darling_core 0.24.1
+  - darling_macro 0.24.1
+  - dbus 0.9.12
+  - deranged 0.5.9
+  - derive_more 2.1.1
+  - derive_more-impl 2.1.1
+  - digest 0.10.7
+  - digest 0.11.3
+  - dirs 6.0.0
+  - dirs 7.0.0
+  - dirs-sys 0.5.0
+  - dispatch2 0.3.1
+  - displaydoc 0.2.7
+  - dlopen2 0.8.2
+  - dlopen2_derive 0.4.3
+  - dom_query 0.28.0
+  - dom_query 0.30.0
+  - dpi 0.1.2
+  - dtoa 1.0.11
+  - dtoa-short 0.3.5
+  - dunce 1.0.5
+  - dyn-clone 1.0.20
+  - embed_plist 1.2.2
+  - embed-resource 3.0.12
+  - endi 1.1.1
+  - enumflags2 0.7.12
+  - enumflags2_derive 0.7.12
+  - env_filter 0.1.4
+  - equivalent 1.0.3
+  - erased-serde 0.4.11
+  - errno 0.3.15
+  - event-listener 5.4.2
+  - event-listener-strategy 0.5.4
+  - fastrand 2.5.0
+  - fdeflate 0.3.7
+  - fern 0.7.1
+  - field-offset 0.3.6
+  - find-msvc-tools 0.1.15
+  - flate2 1.1.11
+  - fnv 1.0.7
+  - foldhash 0.2.0
+  - foreign-types 0.3.2
+  - foreign-types 0.5.0
+  - foreign-types-macros 0.2.4
+  - foreign-types-shared 0.1.1
+  - foreign-types-shared 0.3.1
+  - form_urlencoded 1.2.3
+  - futures-channel 0.3.34
+  - futures-core 0.3.34
+  - futures-executor 0.3.34
+  - futures-io 0.3.34
+  - futures-lite 2.6.1
+  - futures-macro 0.3.34
+  - futures-sink 0.3.34
+  - futures-task 0.3.34
+  - futures-util 0.3.34
+  - gdk 0.18.2
+  - gdk-pixbuf 0.18.5
+  - gdk-pixbuf-sys 0.18.0
+  - gdk-sys 0.18.2
+  - gdkwayland-sys 0.18.2
+  - gdkx11 0.18.2
+  - gdkx11-sys 0.18.2
+  - generic-array 0.14.7
+  - gethostname 1.1.0
+  - getrandom 0.3.4
+  - getrandom 0.4.3
+  - gio 0.18.4
+  - gio-sys 0.18.1
+  - glib 0.18.5
+  - glib-macros 0.18.5
+  - glib-sys 0.18.1
+  - glob 0.3.4
+  - global-hotkey 0.8.0
+  - gobject-sys 0.18.0
+  - gtk 0.18.2
+  - gtk-sys 0.18.2
+  - gtk3-macros 0.18.2
+  - hashbrown 0.12.3
+  - hashbrown 0.17.2
+  - heck 0.4.1
+  - heck 0.5.0
+  - hermit-abi 0.5.3
+  - hex 0.4.3
+  - html5ever 0.39.0
+  - html5ever 0.40.1
+  - http 1.5.0
+  - http-body 1.1.0
+  - http-body-util 0.1.5
+  - httparse 1.10.1
+  - hybrid-array 0.4.15
+  - hyper 1.13.0
+  - hyper-tls 0.6.0
+  - hyper-util 0.1.21
+  - iana-time-zone 0.1.65
+  - iana-time-zone-haiku 0.1.2
+  - ico 0.6.0
+  - icu_collections 2.4.0
+  - icu_locale_core 2.4.0
+  - icu_normalizer 2.4.0
+  - icu_normalizer_data 2.4.0
+  - icu_properties 2.4.0
+  - icu_properties_data 2.4.0
+  - icu_provider 2.4.0
+  - ident_case 1.0.1
+  - idna 1.1.0
+  - idna_adapter 1.2.2
+  - indexmap 1.9.3
+  - indexmap 2.14.2
+  - infer 0.22.0
+  - ipnet 2.12.2
+  - itoa 1.0.19
+  - javascriptcore-rs 1.1.2
+  - javascriptcore-rs-sys 1.1.1
+  - jiff 0.2.46
+  - jiff 1.0.3
+  - jiff-core 0.1.8
+  - jiff-core 1.0.2
+  - jiff-static 0.2.46
+  - jiff-static 1.0.3
+  - jiff-tzdb 0.1.10
+  - jiff-tzdb 1.0.0
+  - jiff-tzdb-platform 0.1.3
+  - jiff-tzdb-platform 1.0.0
+  - jni 0.21.1
+  - jni-sys 0.3.1
+  - jni-sys 0.4.1
+  - jni-sys-macros 0.4.1
+  - jobserver 0.1.35
+  - jpeg-encoder 0.6.1
+  - js-sys 0.3.107
+  - json-patch 4.2.0
+  - jsonptr 0.7.1
+  - keyboard-types 0.7.0
+  - keyboard-types 0.8.3
+  - libappindicator 0.9.0
+  - libappindicator-sys 0.9.0
+  - libc 0.2.191
+  - libdbus-sys 0.2.7
+  - libloading 0.7.4
+  - libredox 0.1.25
+  - libwebp-sys 0.9.6
+  - link-section 0.19.4
+  - linux-raw-sys 0.12.1
+  - litemap 0.8.3
+  - lock_api 0.4.14
+  - log 0.4.35
+  - markup5ever 0.39.0
+  - markup5ever 0.40.0
+  - memchr 2.8.3
+  - memoffset 0.9.1
+  - mime 0.3.18
+  - minisign-verify 0.2.5
+  - miniz_oxide 0.8.9
+  - miniz_oxide 0.9.1
+  - mio 1.2.5
+  - muda 0.20.0
+  - native-tls 0.2.18
+  - ndk 0.9.0
+  - ndk-context 0.1.1
+  - ndk-sys 0.6.0+11769913
+  - new_debug_unreachable 1.0.6
+  - nix 0.31.4
+  - num_enum 0.7.6
+  - num_enum_derive 0.7.6
+  - num_threads 0.1.8
+  - num-conv 0.2.2
+  - num-traits 0.2.19
+  - objc2 0.6.5
+  - objc2-app-kit 0.3.2
+  - objc2-av-foundation 0.3.2
+  - objc2-cloud-kit 0.3.2
+  - objc2-core-audio 0.3.2
+  - objc2-core-audio-types 0.3.2
+  - objc2-core-data 0.3.2
+  - objc2-core-foundation 0.3.2
+  - objc2-core-graphics 0.3.2
+  - objc2-core-image 0.3.2
+  - objc2-core-location 0.3.2
+  - objc2-core-media 0.3.2
+  - objc2-core-text 0.3.2
+  - objc2-core-video 0.3.2
+  - objc2-encode 4.1.0
+  - objc2-exception-helper 0.1.1
+  - objc2-foundation 0.3.2
+  - objc2-io-surface 0.3.2
+  - objc2-quartz-core 0.3.2
+  - objc2-screen-capture-kit 0.3.2
+  - objc2-security 0.3.2
+  - objc2-service-management 0.3.2
+  - objc2-ui-kit 0.3.2
+  - objc2-user-notifications 0.3.2
+  - objc2-web-kit 0.3.2
+  - once_cell 1.21.4
+  - openssl 0.10.82
+  - openssl-macros 0.1.1
+  - openssl-probe 0.2.2
+  - openssl-sys 0.9.118
+  - option-ext 0.2.0
+  - ordered-stream 0.2.0
+  - os_info 3.15.0
+  - pango 0.18.3
+  - pango-sys 0.18.0
+  - parking 2.2.1
+  - parking_lot 0.12.5
+  - parking_lot_core 0.9.12
+  - percent-encoding 2.3.2
+  - phf 0.13.1
+  - phf 0.14.0
+  - phf_codegen 0.13.1
+  - phf_codegen 0.14.0
+  - phf_generator 0.13.1
+  - phf_generator 0.14.0
+  - phf_macros 0.13.1
+  - phf_macros 0.14.0
+  - phf_shared 0.13.1
+  - phf_shared 0.14.0
+  - pin-project-lite 0.2.18
+  - piper 0.2.5
+  - pkg-config 0.3.34
+  - plist 1.10.4
+  - png 0.18.1
+  - polling 3.11.0
+  - portable-atomic 1.15.0
+  - portable-atomic-util 0.2.8
+  - potential_utf 0.1.6
+  - powerfmt 0.2.1
+  - precomputed-hash 0.1.1
+  - proc-macro-crate 1.3.1
+  - proc-macro-crate 2.0.2
+  - proc-macro-crate 3.5.0
+  - proc-macro-error 1.0.4
+  - proc-macro-error-attr 1.0.4
+  - proc-macro2 1.0.107
+  - quick-xml 0.42.0
+  - quote 1.0.47
+  - r-efi 5.3.0
+  - r-efi 6.0.0
+  - raw-window-handle 0.6.2
+  - redox_syscall 0.5.18
+  - redox_users 0.5.3
+  - ref-cast 1.0.27
+  - ref-cast-impl 1.0.27
+  - regex 1.13.2
+  - regex-automata 0.4.19
+  - regex-syntax 0.8.12
+  - reqwest 0.13.5
+  - rfd 0.17.2
+  - rustc_version 0.4.1
+  - rustc-hash 2.1.3
+  - rustix 1.1.6
+  - rustls-pki-types 1.16.0
+  - rustversion 1.0.23
+  - same-file 1.0.6
+  - schannel 0.1.30
+  - schemars 0.8.22
+  - schemars 0.9.0
+  - schemars 1.2.3
+  - schemars_derive 0.8.22
+  - scopeguard 1.2.0
+  - security-framework 3.7.0
+  - security-framework-sys 2.17.0
+  - selectors 0.38.0
+  - selectors 0.41.0
+  - semver 1.0.28
+  - serde 1.0.229
+  - serde_core 1.0.229
+  - serde_derive 1.0.229
+  - serde_derive_internals 0.29.1
+  - serde_json 1.0.154
+  - serde_repr 0.1.21
+  - serde_spanned 0.6.9
+  - serde_spanned 1.1.3
+  - serde_with 3.25.0
+  - serde_with_macros 3.25.0
+  - serde-untagged 0.1.9
+  - serialize-to-javascript 0.1.2
+  - serialize-to-javascript-impl 0.1.2
+  - servo_arc 0.4.3
+  - servo_arc 0.5.0
+  - sha2 0.10.9
+  - sha2 0.11.1
+  - shlex 2.0.1
+  - signal-hook-registry 1.4.8
+  - simd-adler32 0.3.10
+  - siphasher 1.0.4
+  - slab 0.4.12
+  - smallvec 1.16.6
+  - smappservice-rs 0.1.3
+  - socket2 0.6.5
+  - softbuffer 0.4.8
+  - soup3 0.5.0
+  - soup3-sys 0.5.0
+  - stable_deref_trait 1.2.1
+  - static_vcruntime 3.0.0
+  - string_cache 0.11.0
+  - string_cache 0.9.0
+  - string_cache_codegen 0.11.2
+  - string_cache_codegen 0.6.1
+  - strsim 0.11.1
+  - swift-rs 1.0.9
+  - syn 1.0.109
+  - syn 2.0.119
+  - syn 3.0.10
+  - sync_wrapper 1.0.2
+  - synstructure 0.14.0
+  - system-configuration 0.7.0
+  - system-configuration-sys 0.6.0
+  - system-deps 6.2.2
+  - tao-macros 0.1.4
+  - target-lexicon 0.12.16
+  - tauri 2.12.7
+  - tauri-build 2.7.6
+  - tauri-codegen 2.7.6
+  - tauri-macros 2.7.6
+  - tauri-plugin 2.7.4
+  - tauri-plugin-autostart 2.7.0
+  - tauri-plugin-dialog 2.8.4
+  - tauri-plugin-fs 2.7.1
+  - tauri-plugin-global-shortcut 2.4.1
+  - tauri-plugin-log 2.10.2
+  - tauri-plugin-single-instance 2.5.5
+  - tauri-runtime 2.12.4
+  - tauri-runtime-wry 2.12.5
+  - tauri-utils 2.10.4
+  - tauri-winres 0.3.7
+  - tempfile 3.27.0
+  - tendril 0.5.1
+  - thiserror 1.0.69
+  - thiserror 2.0.21
+  - thiserror-impl 1.0.69
+  - thiserror-impl 2.0.21
+  - time 0.3.55
+  - time-core 0.1.9
+  - time-macros 0.2.32
+  - tinystr 0.8.5
+  - tinyvec 1.13.3
+  - tokio 1.54.1
+  - tokio-native-tls 0.3.1
+  - tokio-util 0.7.20
+  - toml 0.8.2
+  - toml 1.2.3+spec-1.1.0
+  - toml_datetime 0.6.3
+  - toml_datetime 1.1.3+spec-1.1.0
+  - toml_edit 0.19.15
+  - toml_edit 0.20.2
+  - toml_edit 0.25.21+spec-1.1.0
+  - toml_parser 1.1.7+spec-1.1.0
+  - toml_writer 1.2.0+spec-1.1.0
+  - tower 0.5.3
+  - tower-http 0.6.11
+  - tower-layer 0.3.3
+  - tower-service 0.3.3
+  - tracing 0.1.44
+  - tracing-attributes 0.1.31
+  - tracing-core 0.1.36
+  - tray-icon 0.25.1
+  - try-lock 0.2.5
+  - typeid 1.0.3
+  - typenum 1.20.1
+  - uds_windows 1.2.1
+  - uiautomation 0.25.3
+  - uiautomation_derive 0.7.11
+  - unicode-ident 1.0.27
+  - unicode-segmentation 1.13.3
+  - url 2.5.9
+  - urlpattern 0.6.0
+  - utf_types 1.0.0
+  - utf8_iter 1.1.0
+  - uuid 1.29.3
+  - vcpkg 0.2.15
+  - version_check 0.9.5
+  - version-compare 0.2.1
+  - vswhom 0.1.0
+  - vswhom-sys 0.1.3
+  - walkdir 2.5.1
+  - want 0.3.2
+  - wasi 0.11.1+wasi-snapshot-preview1
+  - wasip2 1.0.4+wasi-0.2.12
+  - wasm-bindgen 0.2.130
+  - wasm-bindgen-futures 0.4.80
+  - wasm-bindgen-macro 0.2.130
+  - wasm-bindgen-macro-support 0.2.130
+  - wasm-bindgen-shared 0.2.130
+  - wasm-streams 0.5.0
+  - web_atoms 0.2.6
+  - web_atoms 0.3.0
+  - web-sys 0.3.107
+  - web-time 1.1.0
+  - webkit2gtk 2.0.2
+  - webkit2gtk-sys 2.0.2
+  - webp 0.3.1
+  - webview2-com 0.39.1
+  - webview2-com-macros 0.8.1
+  - webview2-com-sys 0.39.1
+  - winapi 0.3.9
+  - winapi-i686-pc-windows-gnu 0.4.0
+  - winapi-util 0.1.11
+  - winapi-x86_64-pc-windows-gnu 0.4.0
+  - window-vibrancy 0.8.1
+  - windows 0.62.2
+  - windows_aarch64_gnullvm 0.42.2
+  - windows_aarch64_gnullvm 0.52.6
+  - windows_aarch64_msvc 0.42.2
+  - windows_aarch64_msvc 0.52.6
+  - windows_i686_gnu 0.42.2
+  - windows_i686_gnu 0.52.6
+  - windows_i686_gnullvm 0.52.6
+  - windows_i686_msvc 0.42.2
+  - windows_i686_msvc 0.52.6
+  - windows_x86_64_gnu 0.42.2
+  - windows_x86_64_gnu 0.52.6
+  - windows_x86_64_gnullvm 0.42.2
+  - windows_x86_64_gnullvm 0.52.6
+  - windows_x86_64_msvc 0.42.2
+  - windows_x86_64_msvc 0.52.6
+  - windows-collections 0.3.2
+  - windows-core 0.62.2
+  - windows-future 0.3.2
+  - windows-implement 0.60.2
+  - windows-interface 0.59.3
+  - windows-link 0.2.1
+  - windows-numerics 0.3.1
+  - windows-registry 0.6.1
+  - windows-result 0.4.1
+  - windows-strings 0.5.1
+  - windows-sys 0.45.0
+  - windows-sys 0.59.0
+  - windows-sys 0.61.2
+  - windows-targets 0.42.2
+  - windows-targets 0.52.6
+  - windows-threading 0.2.1
+  - windows-version 0.1.7
+  - winnow 0.5.40
+  - winnow 1.0.5
+  - winreg 0.56.0
+  - wit-bindgen 0.57.1
+  - writeable 0.6.4
+  - wry 0.57.4
+  - x11 2.21.0
+  - x11-dl 2.21.0
+  - x11rb 0.13.2
+  - x11rb-protocol 0.13.2
+  - xkeysym 0.2.1
+  - yoke 0.8.4
+  - yoke-derive 0.8.4
+  - zbus 5.19.0
+  - zbus_macros 5.19.0
+  - zbus_names 4.3.5
+  - zcheapstr 1.4.0
+  - zerofrom 0.1.8
+  - zerofrom-derive 0.1.8
+  - zeroize 1.9.2
+  - zerotrie 0.2.5
+  - zerovec 0.11.9
+  - zerovec-derive 0.11.7
+  - zlib-rs 0.6.9
+  - zmij 1.0.23
+  - zvariant 5.15.1
+  - zvariant_derive 5.15.1
+  - zvariant_utils 4.2.0
+
+================================================================================
+6. FULL OPEN-SOURCE LICENSE TEXTS & UPSTREAM NOTICES
+================================================================================
+
+--- MIT LICENSE ---
+Applies to ShookShok (screen-ink) and the following bundled libraries/asset packs:
+Copyright (c) ShookShok Contributors — ShookShok Original Signature Pack (https://github.com/djqanrudgns12/screen-ink)
+Copyright (c) Microsoft Corporation — Microsoft Fluent UI Emoji (3D) (https://github.com/microsoft/fluentui-emoji)
+Copyright (c) Microsoft Corporation — Microsoft Fluent UI Emoji (Color SVG) (https://github.com/microsoft/fluentui-emoji)
+Copyright (c) Microsoft Corporation — Microsoft Fluent UI Emoji (Flat SVG) (https://github.com/microsoft/fluentui-emoji)
+Copyright (c) Microsoft Corporation — Fluent UI System Color Icons (https://github.com/microsoft/fluentui-system-icons)
+Copyright (c) Icons8 — Flat Color Icons (MIT option) (https://github.com/icons8/flat-Color-icons)
+Copyright (c) Bas Milius — Meteocons Weather Icons (https://github.com/basmilius/weather-icons)
+Copyright (c) HatScripts — Circle Flags (Classroom & Store-safe subset) (https://github.com/HatScripts/circle-flags)
+Copyright (c) Vijay Verma (realvjy) — Coolshapes Abstract Gradients (https://github.com/realvjy/coolshapes-react)
+Copyright (c) Pastelki (pastelki.club) — Pastelki Illustrations (https://github.com/tobob/pastelki-assets)
+Copyright (c) Vijay Verma (realvjy) — Illlustrations.co (https://github.com/realvjy/illlustrations)
+Copyright (c) Themesberg — Flowbite Illustrations (https://github.com/themesberg/flowbite-illustrations)
+Copyright (c) DiceBear Contributors & Style Authors (MIT) — DiceBear Character Presets (Lorelei, Notionists, Pixel Art, Thumbs) (https://github.com/dicebear/dicebear)
+Copyright (c) Nicole Tang (oreo-design) — Doodle Icons (https://github.com/oreo-design/doodle-icons)
+Copyright (c) Naive Icons Contributors — Naive Icons (https://github.com/guokaigdg/naive-icons)
+Copyright (c) Open Community Diagram Contributors — Hand-Drawn Community Diagram Libraries (Non-trademark subset) (https://github.com/excalidraw/excalidraw-libraries)
+Copyright (c) Bioicons Contributors (per-item author from icons.json) — Bioicons (MIT subtree) (https://github.com/duerrsimon/bioicons)
+Copyright (c) Phosphor Icons (Helena Zhang, Tobias Fried) — Phosphor Icons (https://github.com/phosphor-icons/core)
+Copyright (c) Paweł Kuna (Tabler Contributors) — Tabler Icons (https://github.com/tabler/tabler-icons)
+Copyright (c) Miles Johnson & Unicode, Inc. — Emojibase Unicode CLDR Korean & English Emoji Annotations (https://github.com/milesj/emojibase)
+Copyright (c) Preet Shihn — Rough.js Sketchy Vector Engine (https://github.com/rough-stuff/rough)
+Copyright (c) Svelte Contributors, bits-ui contributors, pdf-lib authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--- ISC LICENSE ---
+Copyright (c) Lucide Contributors & Cole Bemis (Feather) — Lucide Icons (https://github.com/lucide-icons/lucide)
+Copyright (c) Lucide Contributors — Lucide Lab (https://github.com/lucide-icons/lucide-lab)
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+--- BSD-3-CLAUSE LICENSE ---
+Copyright (c) Bioicons Contributors (per-item author from icons.json) — Bioicons (BSD-3-Clause subtree) (https://github.com/duerrsimon/bioicons)
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--- APACHE LICENSE, VERSION 2.0 ---
+Applies to Apache-2.0 dependencies (Tauri Framework, Apache-2.0 Rust crates) and asset packs:
+Copyright (c) Google LLC — Google Noto Emoji SVG (https://github.com/googlefonts/noto-emoji)
+Copyright (c) ByteDance — ByteDance IconPark (https://github.com/bytedance/IconPark)
+Copyright (c) MingCute Design (Richard9394) — MingCute Icons (https://github.com/Richard9394/MingCute)
+Apache-2.0 NOTICE: Modifications and attribution notices documented per pack in Section 3 are preserved.
+
+Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "{}"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright {yyyy} {name of copyright owner}
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+
+--- PASTELKI ASSETS ADDITIONAL NOTICE ---
+# Additional permission
+
+This is part of the licence of the Pastelki pictures, in addition to the [MIT License](LICENSE). It is the same text
+as on [pastelki.club/en/license](https://pastelki.club/en/license?utm_source=github&utm_medium=notice&utm_campaign=pastelki-assets) and in `LICENSE.txt` inside the site's ZIP.
+
+```
+"Software" includes every illustration (SVG/PNG) in this package.
+
+Additional permission: when an illustration is used inside a work (a book, print, poster, app,
+game, website, video, classroom material, …) you do NOT need to show this notice or credit us in
+that work. The notice above is required only when you redistribute the illustration files
+themselves, e.g. as a downloadable asset pack.
+```

@@ -759,9 +759,53 @@ mod windows_webview {
 /// `ink://` 프로토콜 비동기 처리기(`spawn_blocking` 워커에서 호출해 UI 메인 스레드를 막지 않는다).
 pub fn serve_async<R: Runtime>(app: &AppHandle<R>, req: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     let not_found = || Response::builder().status(404).body(Vec::new()).unwrap();
+    let host = req.uri().host();
     let path = req.uri().path().trim_start_matches('/');
     let mut parts = path.split('/');
     let first = parts.next();
+    if first == Some("el") || host == Some("el") {
+        let raw_id = if host == Some("el") {
+            path.to_string()
+        } else {
+            parts.collect::<Vec<_>>().join("/")
+        };
+        let id = crate::commands::draw::percent_decode_utf8(&raw_id);
+        let Some(svc) = app.try_state::<std::sync::Arc<crate::elements::ElementService>>() else {
+            return not_found();
+        };
+        let Ok((content_type, body)) = svc.load_asset(&id) else {
+            return not_found();
+        };
+        return Response::builder()
+            .header("Content-Type", content_type)
+            .header("Cache-Control", "public, max-age=31536000, immutable")
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'")
+            .header("Access-Control-Allow-Origin", "*")
+            .body(body)
+            .unwrap_or_else(|_| not_found());
+    }
+    if first == Some("blob") || host == Some("blob") {
+        let raw_hash = if host == Some("blob") {
+            path.to_string()
+        } else {
+            parts.next().unwrap_or_default().to_string()
+        };
+        let Some(store) = app.try_state::<std::sync::Arc<crate::elements::ElementBlobStore>>() else {
+            return not_found();
+        };
+        let Some((content_type, body)) = store.get(&raw_hash) else {
+            return not_found();
+        };
+        return Response::builder()
+            .header("Content-Type", content_type)
+            .header("Cache-Control", "private, max-age=3600")
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'")
+            .header("Access-Control-Allow-Origin", "*")
+            .body(body)
+            .unwrap_or_else(|_| not_found());
+    }
     if matches!(first, Some("thumb" | "recent")) {
         let Some(id) = parts.next().and_then(|s| s.parse::<u64>().ok()) else { return not_found() };
         let bmp = if first == Some("recent") {

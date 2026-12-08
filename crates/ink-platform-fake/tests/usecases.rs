@@ -445,7 +445,7 @@ fn 모두_처음으로는_기본값과_등록을_되살린다() {
 }
 
 #[test]
-fn 맥은_73칸이고_창_항상_위가_없다() {
+fn 맥은_74칸이고_창_항상_위가_없다() {
     let w = FakeWorld::new();
     let mut s = InkService::new(w.ports(), Platform::Mac, "0.1.0-test");
     s.start();

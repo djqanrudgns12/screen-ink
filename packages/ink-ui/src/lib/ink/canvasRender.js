@@ -11,6 +11,8 @@ import { resolveBoardInkColor, selectionColorForBoard } from './boardContrast.js
 import { drawBoardSurface } from './boardSurface.js';
 import { measureTextItemInkX, paintTextItem } from './textStyle.js';
 import { formatCanvasFont, normalizeFontWeight } from '../models/fontPicker.js';
+import { drawParametricElement } from './elementParametric.js';
+import { defaultElementAssetCache } from './elementAssetCache.js';
 
 /**
  * @typedef {import('./inkEngine.js').Item} Item
@@ -18,6 +20,7 @@ import { formatCanvasFont, normalizeFontWeight } from '../models/fontPicker.js';
  * @typedef {import('./inkEngine.js').ShapeItem} ShapeItem
  * @typedef {import('./inkEngine.js').TextItem} TextItem
  * @typedef {import('./inkEngine.js').MosaicItem} MosaicItem
+ * @typedef {import('./inkEngine.js').ElementItem} ElementItem
  * @typedef {import('./inkEngine.js').InkBackground} InkBackground
  * @typedef {import('./inkEngine.js').InkDocument} InkDocument
  * @typedef {import('./coords.js').ViewTransform} ViewTransform
@@ -66,6 +69,13 @@ import { formatCanvasFont, normalizeFontWeight } from '../models/fontPicker.js';
  * @property {(w: number, h: number) => any} [createCanvas]  모자이크/RawBgra 지연 변환 버퍼
  * @property {boolean} [minimalSafeOnly]  자동 고대비 보정 끔(흑/백 최소 안전 치환만)
  * @property {boolean} [cachePath]  확정 획 Path2D 캐시 사용 여부
+ * @property {ViewTransform} [view]
+ * @property {number} [dpr]
+ * @property {number} [dprX]
+ * @property {number} [dprY]
+ * @property {boolean} [interacting]  조작 중 저해상도/빠른 경로 허용
+ * @property {boolean} [exporting]    내보내기 렌더링(디코딩 실패 점선 자리 표시자 생략)
+ * @property {ReturnType<typeof import('./elementAssetCache.js').createElementAssetCache>} [assetCache]
  */
 
 /** 칠판 바탕 대표 색(하위 호환 white/black 별칭 포함). */
@@ -515,6 +525,46 @@ export function drawMosaic(ctx, item, o) {
 }
 
 /**
+ * 요소(ElementItem) 그리기: 파라미터 벡터 또는 비오염 디코딩 캐시 이미지.
+ * @param {Ctx2D} ctx
+ * @param {ElementItem} item
+ * @param {DrawOptions & { view?: ViewTransform, dpr?: number, dprX?: number, dprY?: number, interacting?: boolean, assetCache?: ReturnType<typeof import('./elementAssetCache.js').createElementAssetCache> }} o
+ */
+export function drawElement(ctx, item, o) {
+  if (!(item.w > 0) || !(item.h > 0)) return;
+  const alpha = Number.isFinite(item.opacity) ? Math.min(1, Math.max(0, item.opacity)) : 1;
+  ctx.globalAlpha = alpha;
+  const mainHex = resolveInkColor(item.color ?? 'R', o.background, { minimalSafeOnly: o.minimalSafeOnly });
+  if (item.assetKind === 'parametric') {
+    drawParametricElement(ctx, item, mainHex, isDarkBoard(o.background));
+    return;
+  }
+  const viewS = o.view?.s ?? o.imageScale ?? 1;
+  const dprX = Number.isFinite(o.dprX) && o.dprX > 0 ? o.dprX : o.dpr ?? 1;
+  const dprY = Number.isFinite(o.dprY) && o.dprY > 0 ? o.dprY : dprX;
+  const cache = o.assetCache ?? defaultElementAssetCache;
+  const res = cache.getOrSchedule({
+    elementId: item.elementId,
+    assetKind: item.assetKind,
+    assetRef: item.assetRef,
+    recolorHex: item.recolorable ? mainHex : null,
+    targetW: item.w * viewS * dprX,
+    targetH: item.h * viewS * dprY,
+    interacting: Boolean(o.interacting),
+  });
+  if (res.source) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(res.source, item.x, item.y, item.w, item.h);
+    return;
+  }
+  if (o.exporting) return;
+  ctx.strokeStyle = res.failed ? 'rgba(217, 56, 62, 0.7)' : 'rgba(128, 128, 128, 0.45)';
+  ctx.lineWidth = Math.max(1, 1.5 / Math.max(0.25, viewS));
+  ctx.setLineDash([4, 3]);
+  ctx.strokeRect(item.x, item.y, item.w, item.h);
+}
+
+/**
  * 항목 하나(상태 저장·복원으로 감쌈).
  * @param {Ctx2D} ctx
  * @param {Item} item
@@ -526,6 +576,7 @@ export function drawItem(ctx, item, o) {
   else if (item.kind === 'shape') drawShape(ctx, item, o);
   else if (item.kind === 'text') drawText(ctx, item, o);
   else if (item.kind === 'mosaic') drawMosaic(ctx, item, o);
+  else if (item.kind === 'element') drawElement(ctx, item, o);
   ctx.restore();
 }
 
@@ -692,7 +743,7 @@ export function drawHoverBox(ctx, box, view, dprX, dprY = dprX, background = 'fr
  * @param {boolean} handles
  * @param {number} [dprY]
  */
-export function drawSelection(ctx, box, view, dprX, handles, dprY = dprX, background = 'frame') {
+export function drawSelection(ctx, box, view, dprX, handles, dprY = dprX, background = 'frame', opts = {}) {
   const effY = Number.isFinite(dprY) && dprY > 0 ? dprY : dprX;
   const r = docRectToView(box, view);
   const selColor = selectionColorForBoard(background);
@@ -714,6 +765,31 @@ export function drawSelection(ctx, box, view, dprX, handles, dprY = dprX, backgr
     ]) {
       ctx.fillRect(cx - hs / 2, cy - hs / 2, hs, hs);
       ctx.strokeRect(cx - hs / 2, cy - hs / 2, hs, hs);
+    }
+    if (opts?.eightWay) {
+      const minSpan = hs * 3;
+      if (r.w >= minSpan) {
+        const ew = 12;
+        const eh = 6;
+        for (const [cx, cy] of [
+          [r.x + r.w / 2, r.y],
+          [r.x + r.w / 2, r.y + r.h],
+        ]) {
+          ctx.fillRect(cx - ew / 2, cy - eh / 2, ew, eh);
+          ctx.strokeRect(cx - ew / 2, cy - eh / 2, ew, eh);
+        }
+      }
+      if (r.h >= minSpan) {
+        const ew = 6;
+        const eh = 12;
+        for (const [cx, cy] of [
+          [r.x, r.y + r.h / 2],
+          [r.x + r.w, r.y + r.h / 2],
+        ]) {
+          ctx.fillRect(cx - ew / 2, cy - eh / 2, ew, eh);
+          ctx.strokeRect(cx - ew / 2, cy - eh / 2, ew, eh);
+        }
+      }
     }
   }
   ctx.restore();
@@ -746,7 +822,7 @@ export function drawMarquee(ctx, rect, view, dprX, dprY = dprX, background = 'fr
 /**
  * 2층 다시 그리기: 이전 dirty rect만 지우고 지금 획·미리보기·고르기·호버를 그린 뒤 새 dirty rect(백버퍼 px)를 돌려준다.
  * @param {Ctx2D} ctx
- * @param {{ items: ReadonlyArray<Item>, movedItems?: ReadonlyArray<Item>, moveOffset?: { dx: number, dy: number } | null, marquee?: Rect | null, selectionBox?: Rect | null, hoverBox?: Rect | null, handles?: boolean }} layer
+ * @param {{ items: ReadonlyArray<Item>, movedItems?: ReadonlyArray<Item>, moveOffset?: { dx: number, dy: number } | null, marquee?: Rect | null, selectionBox?: Rect | null, hoverBox?: Rect | null, handles?: boolean, eightWay?: boolean }} layer
  * @param {DrawOptions & { view: ViewTransform, dpr: number, dprX?: number, dprY?: number, canvasW: number, canvasH: number }} o
  * @param {Rect | null} prevDirty
  * @returns {Rect | null}
@@ -777,7 +853,7 @@ export function renderActive(ctx, layer, o, prevDirty) {
   }
   if (layer.marquee) drawMarquee(ctx, layer.marquee, o.view, effX, effY, o.background);
   if (layer.hoverBox) drawHoverBox(ctx, layer.hoverBox, o.view, effX, effY, o.background);
-  if (layer.selectionBox) drawSelection(ctx, layer.selectionBox, o.view, effX, layer.handles ?? false, effY, o.background);
+  if (layer.selectionBox) drawSelection(ctx, layer.selectionBox, o.view, effX, layer.handles ?? false, effY, o.background, { eightWay: Boolean(layer.eightWay) });
   return dirty;
 }
 
@@ -838,7 +914,7 @@ function tailBackbufferRect(a, b, docHalfW, view, effX, effY, canvasW, canvasH) 
  * 2층 증분 그리기(A-03): 불투명·비점선·비스냅 펜 획만 `tracePath`의 확정된 중점까지 커밋하고
  * 미확정 꼬리는 백업/복원으로 매 프레임 덧그린다. 그 외(형광펜·점선·스냅·선택·뷰변경)는 `renderActive`로 폴백한다.
  * @param {Ctx2D} ctx
- * @param {{ items: ReadonlyArray<Item>, movedItems?: ReadonlyArray<Item>, moveOffset?: { dx: number, dy: number } | null, marquee?: Rect | null, selectionBox?: Rect | null, hoverBox?: Rect | null, handles?: boolean }} layer
+ * @param {{ items: ReadonlyArray<Item>, movedItems?: ReadonlyArray<Item>, moveOffset?: { dx: number, dy: number } | null, marquee?: Rect | null, selectionBox?: Rect | null, hoverBox?: Rect | null, handles?: boolean, eightWay?: boolean }} layer
  * @param {DrawOptions & { view: ViewTransform, dpr: number, dprX?: number, dprY?: number, canvasW: number, canvasH: number, activeCanvas?: any, createTailCanvas?: (w: number, h: number) => any }} o
  * @param {Rect | null} prevDirty
  * @param {ActiveIncState | null} incState
@@ -1140,7 +1216,7 @@ function isIdentityView(v) {
  * 생략되면 1× 전체 모니터를 그린다(하위 호환).
  * @param {Ctx2D} ctx
  * @param {InkDocument} doc
- * @param {{ image?: CanvasImageSource | null, pageIndex?: number, createCanvas?: (w: number, h: number) => any, minimalSafeOnly?: boolean, view?: ViewTransform | null }} [o]
+ * @param {{ image?: CanvasImageSource | null, pageIndex?: number, createCanvas?: (w: number, h: number) => any, minimalSafeOnly?: boolean, view?: ViewTransform | null, assetCache?: ReturnType<typeof import('./elementAssetCache.js').createElementAssetCache> }} [o]
  */
 export function renderDocument(ctx, doc, o = {}) {
   const page = doc.pages[o.pageIndex ?? doc.activePage];
@@ -1191,6 +1267,11 @@ export function renderDocument(ctx, doc, o = {}) {
     imageScale: kx,
     imageScaleX,
     imageScaleY,
+    view,
+    dprX: kx,
+    dprY: ky,
+    assetCache: o.assetCache,
+    exporting: true,
     createCanvas: o.createCanvas,
     minimalSafeOnly: o.minimalSafeOnly,
   };
@@ -1202,7 +1283,7 @@ export function renderDocument(ctx, doc, o = {}) {
  * `background === 'frame'` + `raw-bgra` 원시 프레임이 동일 해상도이고 항등 보기일 때 배경은 `writeRgba`로 즉시 채우고,
  * 항목이 비었으면 0 캔버스, 일부 영역에만 있으면 dirty bbox 소형 캔버스만 렌더링한다.
  * @param {InkDocument} doc
- * @param {{ image?: any, pageIndex?: number, createCanvas?: (w: number, h: number) => any, minimalSafeOnly?: boolean, view?: ViewTransform | null }} [o]
+ * @param {{ image?: any, pageIndex?: number, createCanvas?: (w: number, h: number) => any, minimalSafeOnly?: boolean, view?: ViewTransform | null, assetCache?: ReturnType<typeof import('./elementAssetCache.js').createElementAssetCache> }} [o]
  * @returns {Uint8ClampedArray | null}
  */
 export function exportDrawDocumentRgba(doc, o = {}) {
@@ -1277,8 +1358,8 @@ export function exportDrawDocumentRgba(doc, o = {}) {
       const docPad =
         it.kind === 'text'
           ? Math.max(12, (anyIt.fontSize ?? 20) * 0.6)
-          : it.kind === 'mosaic'
-            ? 2
+          : it.kind === 'mosaic' || it.kind === 'element'
+            ? 4
             : Math.max(8, (anyIt.width ?? 4) * (anyIt.shape === 'arrow' ? 4 : 1.5));
       const x0 = (left - docPad) * kx;
       const y0 = (bb.y - docPad) * ky;
@@ -1337,6 +1418,11 @@ export function exportDrawDocumentRgba(doc, o = {}) {
           imageScale: kx,
           imageScaleX: kx,
           imageScaleY: ky,
+          view: { s: 1, tx: 0, ty: 0 },
+          dprX: kx,
+          dprY: ky,
+          assetCache: o.assetCache,
+          exporting: true,
           createCanvas: factory,
           minimalSafeOnly: o.minimalSafeOnly,
         };
@@ -1360,6 +1446,31 @@ export function exportDrawDocumentRgba(doc, o = {}) {
   canvas.width = 0;
   canvas.height = 0;
   return data;
+}
+
+/**
+ * 요소 이미지 디코딩 완료를 기다린 뒤 물리 RGBA 바이트 생성(taint-free · 내보내기 전용).
+ * @param {InkDocument} doc
+ * @param {{ image?: any, pageIndex?: number, createCanvas?: (w: number, h: number) => any, minimalSafeOnly?: boolean, view?: ViewTransform | null, assetCache?: ReturnType<typeof import('./elementAssetCache.js').createElementAssetCache>, timeoutMs?: number }} [o]
+ */
+export async function exportDrawDocumentRgbaAsync(doc, o = {}) {
+  const page = doc.pages[o.pageIndex ?? doc.activePage];
+  const cache = o.assetCache ?? defaultElementAssetCache;
+  const w = Math.max(0, Math.round(doc.physSize?.w ?? 0));
+  const kx = doc.docSize?.w > 0 ? w / doc.docSize.w : 1;
+  let elementDecodeFallback = false;
+  if (page?.items?.some((it) => it.kind === 'element' && it.assetKind !== 'parametric')) {
+    const viewS = o.view?.s ?? 1;
+    const res = await cache.ensureElementsDecoded(page.items, {
+      timeoutMs: o.timeoutMs ?? 2500,
+      scale: kx * viewS,
+      dpr: 1,
+      resolveColor: (it) => resolveInkColor(it.color ?? 'R', page.background ?? 'frame', { minimalSafeOnly: o.minimalSafeOnly }),
+    });
+    if (!res.ok) elementDecodeFallback = true;
+  }
+  const rgba = exportDrawDocumentRgba(doc, o);
+  return { rgba, elementDecodeFallback };
 }
 
 /**

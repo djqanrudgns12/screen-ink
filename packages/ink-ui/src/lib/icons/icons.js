@@ -96,9 +96,11 @@ export const ICON_NAMES = [
   'file-text',
   'bar-chart',
   'clipboard',
+  'select',
+  'element',
 ];
 
-/** "지금 고른 도구"용 채움 변형 9종 */
+/** "지금 고른 도구"용 채움 변형 11종 */
 export const FILL_ICON_NAMES = [
   'rect-fill',
   'ellipse-fill',
@@ -109,6 +111,8 @@ export const FILL_ICON_NAMES = [
   'mosaic-fill',
   'text-fill',
   'eraser-fill',
+  'select-fill',
+  'element-fill',
 ];
 
 /** @type {Record<string, IconDef>} */
@@ -915,6 +919,40 @@ export const ICONS = {
       { tag: 'path', attrs: { d: 'M8.5 5H6.8A2.3 2.3 0 0 0 4.5 7.3v11.4A2.3 2.3 0 0 0 6.8 21h10.4a2.3 2.3 0 0 0 2.3-2.3V7.3A2.3 2.3 0 0 0 17.2 5h-1.7' } },
       { tag: 'path', attrs: { d: 'M8.25 11.25h7.5M8.25 15h4.25' } },
       { tag: 'circle', role: 'accent', attrs: { cx: 16.2, cy: 15.6, r: 1.65 } },
+    ],
+  },
+  select: {
+    label: '선택',
+    labelKey: 'icon.select',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M5 4l13 6-5.5 2L10 18z' } },
+      { tag: 'path', attrs: { d: 'M12.5 12l4.5 4.5' } },
+    ],
+  },
+  'select-fill': {
+    label: '선택',
+    labelKey: 'icon.select',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M5 4l13 6-5.5 2L10 18z' }, role: 'fill' },
+      { tag: 'path', attrs: { d: 'M12.5 12l4.5 4.5' } },
+    ],
+  },
+  element: {
+    label: '요소·스티커',
+    labelKey: 'icon.element',
+    shapes: [
+      { tag: 'rect', attrs: { x: 4, y: 11.5, width: 8, height: 8, rx: 2 } },
+      { tag: 'circle', attrs: { cx: 15.5, cy: 15.5, r: 4 } },
+      { tag: 'path', attrs: { d: 'M9 4.5l1.6 3.1 3.4.5-2.5 2.4.6 3.4L9 12.3l-3.1 1.6.6-3.4L4 8.1l3.4-.5z' } },
+    ],
+  },
+  'element-fill': {
+    label: '요소·스티커',
+    labelKey: 'icon.element',
+    shapes: [
+      { tag: 'rect', attrs: { x: 4, y: 11.5, width: 8, height: 8, rx: 2 }, role: 'fill' },
+      { tag: 'circle', attrs: { cx: 15.5, cy: 15.5, r: 4 }, role: 'fill' },
+      { tag: 'path', attrs: { d: 'M9 4.5l1.6 3.1 3.4.5-2.5 2.4.6 3.4L9 12.3l-3.1 1.6.6-3.4L4 8.1l3.4-.5z' }, role: 'fill' },
     ],
   },
 };

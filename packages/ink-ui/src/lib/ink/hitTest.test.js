@@ -173,3 +173,36 @@ test('A-06: 타원 폴리라인 캐시와 공간 격자(>=64)가 선형 스캔�
   }
   assert.equal(grid.topTextItemAt(items, 550, 520, 6), items.length - 1);
 });
+
+test('element_8방향_핸들_작은_요소_보호_및_적중_판정', () => {
+  const el = withBBox({
+    id: 'el-1',
+    kind: 'element',
+    elementId: 'fluent-emoji-3d:1f680',
+    assetKind: 'webp',
+    x: 100,
+    y: 100,
+    w: 200,
+    h: 100,
+    aspectRatio: 2,
+    recolorable: false,
+    opacity: 1,
+  });
+  assert.deepEqual(itemBBox(el), { x: 100, y: 100, w: 200, h: 100 });
+  assert.equal(hitItemAtPoint(el, 200, 150, 0), true);
+  assert.equal(hitItemAtPoint(el, 90, 90, 0), false);
+
+  const box = { x: 100, y: 100, w: 200, h: 100 };
+  // includeEdges: true일 때 4변 중앙 핸들 판정
+  assert.equal(hitHandle(box, 200, 100, 8, { includeEdges: true, viewScale: 1 }), 'n');
+  assert.equal(hitHandle(box, 200, 200, 8, { includeEdges: true, viewScale: 1 }), 's');
+  assert.equal(hitHandle(box, 100, 150, 8, { includeEdges: true, viewScale: 1 }), 'w');
+  assert.equal(hitHandle(box, 300, 150, 8, { includeEdges: true, viewScale: 1 }), 'e');
+  // includeEdges 생략(기존 호환) 시 변 핸들 미판정
+  assert.equal(hitHandle(box, 200, 100, 8), null);
+
+  // 작은 요소 보호: 화면상 너비 < 24px이면 상하(n/s) 변 핸들 숨김
+  const narrow = { x: 100, y: 100, w: 18, h: 60 };
+  assert.equal(hitHandle(narrow, 109, 100, 8, { includeEdges: true, viewScale: 1 }), null);
+  assert.equal(hitHandle(narrow, 100, 130, 8, { includeEdges: true, viewScale: 1 }), 'w');
+});

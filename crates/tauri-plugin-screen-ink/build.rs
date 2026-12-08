@@ -86,6 +86,12 @@ const COMMANDS: &[&str] = &[
     "vault_open_settings",
     "vault_close",
     "vault_set_blur_guard",
+    "elements_status",
+    "elements_search",
+    "elements_meta",
+    "elements_blob_put",
+    "elements_notices",
+    "elements_touch_idle",
 ];
 
 fn validate_telemetry_build_config() {

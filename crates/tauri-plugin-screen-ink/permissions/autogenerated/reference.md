@@ -92,6 +92,12 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 - `allow-vault-open-settings`
 - `allow-vault-close`
 - `allow-vault-set-blur-guard`
+- `allow-elements-status`
+- `allow-elements-search`
+- `allow-elements-meta`
+- `allow-elements-blob-put`
+- `allow-elements-notices`
+- `allow-elements-touch-idle`
 
 ## Permission Table
 
@@ -592,6 +598,162 @@ Enables the draw_restore command without any pre-configured scope.
 <td>
 
 Denies the draw_restore command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-elements-blob-put`
+
+</td>
+<td>
+
+Enables the elements_blob_put command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-elements-blob-put`
+
+</td>
+<td>
+
+Denies the elements_blob_put command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-elements-meta`
+
+</td>
+<td>
+
+Enables the elements_meta command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-elements-meta`
+
+</td>
+<td>
+
+Denies the elements_meta command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-elements-notices`
+
+</td>
+<td>
+
+Enables the elements_notices command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-elements-notices`
+
+</td>
+<td>
+
+Denies the elements_notices command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-elements-search`
+
+</td>
+<td>
+
+Enables the elements_search command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-elements-search`
+
+</td>
+<td>
+
+Denies the elements_search command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-elements-status`
+
+</td>
+<td>
+
+Enables the elements_status command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-elements-status`
+
+</td>
+<td>
+
+Denies the elements_status command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-elements-touch-idle`
+
+</td>
+<td>
+
+Enables the elements_touch_idle command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-elements-touch-idle`
+
+</td>
+<td>
+
+Denies the elements_touch_idle command without any pre-configured scope.
 
 </td>
 </tr>

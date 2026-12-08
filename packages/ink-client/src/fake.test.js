@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { createFakeClient } from './fake.js';
 import { keycaps } from './index.js';
 
-test('확정본 75칸이 행으로 나오고 Snipaste 겹침 3개를 요약한다', async () => {
+test('확정본 76칸이 행으로 나오고 Snipaste 겹침 3개를 요약한다', async () => {
   const c = createFakeClient();
   const s = await c.getState();
-  assert.equal(s.shortcuts.length, 75);
+  assert.equal(s.shortcuts.length, 76);
   assert.ok(s.shortcuts.some((r) => r.id === 'clipboardVault'));
+  assert.ok(s.shortcuts.some((r) => r.id === 'd-element'));
   assert.equal(s.conflicts.count, 3);
   assert.equal(s.conflicts.app, '다른 캡처 앱');
   assert.equal(s.settings['board.defaultTemplate'], 'white-dot');
@@ -16,7 +17,7 @@ test('확정본 75칸이 행으로 나오고 Snipaste 겹침 3개를 요약한�
 
 test('맥에서는 창 항상 위 칸이 빠진다', async () => {
   const s = await createFakeClient({ platform: 'macos' }).getState();
-  assert.equal(s.shortcuts.length, 74);
+  assert.equal(s.shortcuts.length, 75);
   assert.ok(!s.shortcuts.some((r) => r.id === 'topmost'));
 });
 

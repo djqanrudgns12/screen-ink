@@ -34,6 +34,7 @@ All screen capture, annotation, drawing, magnification, and recording features r
 | **Microphone audio (optional, off by default)** | Microphone input only when explicitly enabled by the user (`record.mic`) during screen recording | Muxed locally into your MP4 recording file | None |
 | **Excluded apps list** | Executable or app names you choose to exclude (`capture.excluded`) | Local `settings.json` | None |
 | **Clipboard Vault snapshots (`clipboard-vault/`)** | Text, link, color, and image snapshots you copy (window titles, file lists, and folders are never stored). Default retention clears non-pinned items on app exit while preserving items across app updates. Excluded app names are stored only in local `settings.json` (`clipboard.excludedApps`) and are never included in telemetry, settings exports, or diagnostic ZIP bundles | `clipboard-vault/` inside the app settings folder | None |
+| **Element & sticker preferences** | Recently used and favorite element IDs only (search queries are never saved or sent) | Local WebView storage (`localStorage`, on-device only) | None |
 
 - **Screen Recording and Accessibility permissions (macOS)** and **Windows capture APIs (Windows.Graphics.Capture / Magnification API)** are used strictly to capture the screen, detect UI element bounds, magnify the screen, and record video on your device.
 
@@ -60,7 +61,7 @@ All core features work offline. The only outbound HTTPS requests ShookShok can p
      - macOS: `https://github.com/djqanrudgns12/screen-ink/releases/latest/download/latest-mac.json` (`/usr/bin/curl` + codesign DR verification)
      - No user ID, device ID, or usage data is sent with update checks. With automatic checks off and no manual `Check now` click, background updater traffic stays at zero.
 2. **Anonymous feature usage statistics (all editions, opt-out anytime)**
-   - **What is sent**: Strictly non-identifying usage events (event name, tool category, bucketed counts/durations, app version, OS/arch, and distribution channel `win-store` / `win-nsis` / `win-portable` / `mac-app`).
+   - **What is sent**: Strictly non-identifying usage events (event name, tool or element pack category `pack_kind`, mode, bucketed counts/durations, app version, OS/arch, and distribution channel `win-store` / `win-nsis` / `win-portable` / `mac-app`). Element search queries and individual element IDs are never sent.
    - **Daily ephemeral ID (no cross-day tracking)**: Uses a random ID rotated daily at midnight KST so devices or users cannot be linked across days. Screenshots, text content, window titles, file names, and IP addresses are never sent or stored.
    - **First-party IP-stripping proxy**: Events are posted to `https://telemetry.ssamuniverse.com/v1/batch` (Cloudflare Worker), which overwrites client IP (`$ip: '0.0.0.0'`), sets `$geoip_disable: true` and `$process_person_profile: false`, and strips any non-whitelisted properties before forwarding strictly anonymous counts to PostHog.
    - **How to disable & inspect**: Turning off **Settings > About > Privacy & network > Manage** (`telemetry.enabled`) immediately purges any queued local events and reduces telemetry network requests to zero. You can inspect the exact last 20 transmitted payloads anytime in the same sheet.

@@ -6,6 +6,7 @@
 // 결과(B §2.1 "합성 결과 전달 계약"): 펜·도형·글자 = 투명 RGBA 층(물리 px, 범위 크기), 모자이크 = 사각형 목록 → Rust가 원본에 합성.
 
 import { drawItem, resolveInkColor } from '../ink/canvasRender.js';
+import { defaultElementAssetCache } from '../ink/elementAssetCache.js';
 import { TEXT_LINE_HEIGHT } from '../ink/inkEngine.js';
 import { measureTextItemInkX, paintTextItem } from '../ink/textStyle.js';
 import { itemBBox, withBBox } from '../ink/hitTest.js';
@@ -34,8 +35,8 @@ export const MOSAIC_BLOCK_DEFAULT = 10;
 export const MOSAIC_BLOCK_MIN = 4;
 export const MOSAIC_BLOCK_MAX = 48;
 
-/** F1 캡처 주석에서 쓰는 9종 도구 id(통합 `d-*` 슬롯 · 안 1-B). */
-export const ANNOT_TOOL_IDS = Object.freeze(['line', 'rect', 'ellipse', 'arrow', 'pen', 'marker', 'mosaic', 'text', 'eraser']);
+/** F1 캡처 주석에서 쓰는 도구 id(통합 `d-*` 슬롯 · 안 1-B · 요소/선택 포함). */
+export const ANNOT_TOOL_IDS = Object.freeze(['line', 'rect', 'ellipse', 'arrow', 'pen', 'marker', 'mosaic', 'text', 'select', 'element', 'eraser']);
 
 /** 확정 상태(Confirmed)에서 범위 이동용으로 쓰는 `c-*` 슬롯(주석 도구/패널이 열리지 않았을 때만 캡처로 양보). */
 export const CAPTURE_RANGE_ONLY_IDS = Object.freeze(['c-last', 'c-prev', 'c-next']);
@@ -132,7 +133,7 @@ export const ANNOT_WHEEL_STEP = 40;
  * 도구 → 엔진에 줄 것. 도형은 엔진 손그림(`pen`) + 고정 도형(`shapeTool`: `line`·`rect`·`ellipse`·`arrow`),
  * 모자이크는 엔진 입력을 쓰지 않고 이 층이 mosaic 항목을 더한다.
  * @param {string | null} toolId
- * @returns {{ engineTool: 'pen' | 'marker' | 'text' | 'eraser' | null, shape: 'line' | 'rect' | 'ellipse' | 'arrow' | null, mosaic: boolean }}
+ * @returns {{ engineTool: 'pen' | 'marker' | 'text' | 'select' | 'eraser' | null, shape: 'line' | 'rect' | 'ellipse' | 'arrow' | null, mosaic: boolean, elementPanel?: boolean }}
  */
 export function annotTarget(toolId) {
   switch (toolId) {
@@ -144,8 +145,11 @@ export function annotTarget(toolId) {
     case 'pen':
     case 'marker':
     case 'text':
+    case 'select':
     case 'eraser':
       return { engineTool: toolId, shape: null, mosaic: false };
+    case 'element':
+      return { engineTool: 'select', shape: null, mosaic: false, elementPanel: true };
     case 'mosaic':
       return { engineTool: null, shape: null, mosaic: true };
     default:
@@ -441,7 +445,7 @@ function clipMosaicRect(m, clip) {
  * 화면 미리보기(canvasRender)와 같은 source-over·같은 알파(밝은 바탕 multiply 없음).
  * @param {import('../ink/canvasRender.js').Ctx2D} ctx
  * @param {ReadonlyArray<import('../ink/inkEngine.js').Item>} items
- * @param {{ anchor: Point, rect: PhysRect, scale: number, clipRect?: PhysRect | null, defaultFontFamily?: string }} o
+ * @param {{ anchor: Point, rect: PhysRect, scale: number, clipRect?: PhysRect | null, defaultFontFamily?: string, assetCache?: ReturnType<typeof import('../ink/elementAssetCache.js').createElementAssetCache> }} o
  * @returns {{ mosaics: MosaicRect[], painted: number }}
  */
 export function renderAnnotationLayer(ctx, items, o) {
@@ -471,7 +475,7 @@ export function renderAnnotationLayer(ctx, items, o) {
     if (it.kind === 'text') {
       drawBakedTextItem(ctx, it, fallback);
     } else {
-      drawItem(ctx, it, { background: 'frame', cachePath: true });
+      drawItem(ctx, it, { background: 'frame', cachePath: true, imageScale: o.scale ?? 1, dpr: 1, assetCache: o.assetCache, exporting: true });
     }
     painted++;
   }
@@ -489,7 +493,7 @@ export function renderAnnotationLayer(ctx, items, o) {
  * 결과로 보낼 주석: 모자이크 목록 + (획·도형·글자가 있으면) 투명 RGBA 층.
  * 대형 캡처에서 주석이 일부 영역에만 있으면 dirty bbox 소형 캔버스만 렌더링해 4K 동기 `getImageData`를 피한다.
  * @param {ReadonlyArray<import('../ink/inkEngine.js').Item>} items
- * @param {{ anchor: Point, rect: PhysRect, scale: number, clipRect?: PhysRect | null, defaultFontFamily?: string, createCanvas: (w: number, h: number) => any }} o
+ * @param {{ anchor: Point, rect: PhysRect, scale: number, clipRect?: PhysRect | null, defaultFontFamily?: string, createCanvas: (w: number, h: number) => any, assetCache?: ReturnType<typeof import('../ink/elementAssetCache.js').createElementAssetCache> }} o
  * @returns {{ w: number, h: number, rgba: Uint8ClampedArray | null, mosaics: MosaicRect[] }}
  */
 export function exportAnnotation(items, o) {
@@ -554,7 +558,9 @@ export function exportAnnotation(items, o) {
       const docPad =
         it.kind === 'text'
           ? Math.max(12, (anyIt.fontSize ?? 20) * 0.6)
-          : Math.max(8, (anyIt.width ?? 4) * (anyIt.shape === 'arrow' ? 4 : 1.5));
+          : it.kind === 'element'
+            ? 4
+            : Math.max(8, (anyIt.width ?? 4) * (anyIt.shape === 'arrow' ? 4 : 1.5));
       const x0 = dx + (left - docPad) * s;
       const y0 = dy + (bb.y - docPad) * s;
       const x1 = dx + (right + docPad) * s;
@@ -594,7 +600,7 @@ export function exportAnnotation(items, o) {
             continue;
           }
           if (it.kind === 'text') drawBakedTextItem(sctx, it, fallback);
-          else drawItem(sctx, it, { background: 'frame', cachePath: true });
+          else drawItem(sctx, it, { background: 'frame', cachePath: true, imageScale: o.scale ?? 1, dpr: 1, assetCache: o.assetCache, exporting: true });
         }
         const patch = sctx.getImageData(0, 0, bw, bh).data;
         small.width = 0;
@@ -632,19 +638,33 @@ export function exportAnnotation(items, o) {
  *   createCanvas: (w: number, h: number) => any,
  *   fonts?: { load?: (font: string, text?: string) => Promise<unknown>, ready?: Promise<unknown> } | null,
  *   timeoutMs?: number,
+ *   assetCache?: ReturnType<typeof import('../ink/elementAssetCache.js').createElementAssetCache>,
+ *   elementTimeoutMs?: number,
  * }} o
  */
 export async function exportAnnotationAsync(items, o) {
-  const res = await ensureAnnotationFontsLoaded(items, {
-    fonts: o.fonts,
-    timeoutMs: o.timeoutMs,
-    fallbackFamily: o.defaultFontFamily || DEFAULT_FONT_FAMILY,
-  });
+  const [res, elemRes] = await Promise.all([
+    ensureAnnotationFontsLoaded(items, {
+      fonts: o.fonts,
+      timeoutMs: o.timeoutMs,
+      fallbackFamily: o.defaultFontFamily || DEFAULT_FONT_FAMILY,
+    }),
+    items?.some((it) => it?.kind === 'element' && it.assetKind !== 'parametric')
+      ? (o.assetCache ?? defaultElementAssetCache).ensureElementsDecoded(items, {
+          timeoutMs: o.elementTimeoutMs ?? 2500,
+          scale: o.scale ?? 1,
+          dpr: 1,
+          resolveColor: (it) => resolveInkColor(it.color ?? 'R', 'frame'),
+        })
+      : Promise.resolve({ ok: true, failedIds: [] }),
+  ]);
   const out = exportAnnotation(res.items, o);
   return {
     ...out,
     fontFallback: !res.ok,
     failedFonts: res.failed,
+    elementFallback: !elemRes.ok,
+    failedElements: elemRes.failedIds,
   };
 }
 
@@ -666,15 +686,15 @@ export function mosaicSourcePlan(anchor, monitor) {
 const ARROWS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
 
 /**
- * 주석이 있는 동안 키를 어디로: 글자 입력 중 = 입력 상자 · 도구를 고른 동안 Esc = 도구만 해제(주석 유지, 메인 결정) ·
+ * 주석이 있는 동안 키를 어디로: 글자/검색 입력 중 = 입력 상자 · 도구를 고른 동안 Esc = 도구만 해제(주석 유지, 메인 결정) ·
  * 실행 취소/다시 실행(d-undo·d-redo 설정 키) = 엔진 · 도구를 고른 동안 방향키 = 삼킴(범위 조정은 도구를 해제한 뒤) ·
  * 나머지 = 캡처(Rust가 Esc 취소·Enter·Ctrl+S 판정 — 도구가 없을 때 Esc는 캡처 취소).
  * @param {import('../ink/drawKeys.js').KeyEventLike} event
- * @param {{ editing: boolean, toolActive: boolean, keymap: Map<string, string> | null, platform?: 'windows' | 'macos' }} o
+ * @param {{ editing: boolean, panelInputFocused?: boolean, toolActive: boolean, keymap: Map<string, string> | null, platform?: 'windows' | 'macos' }} o
  * @returns {'text' | 'release' | 'undo' | 'redo' | 'swallow' | 'capture'}
  */
 export function annotKeyRoute(event, o) {
-  if (o.editing) return 'text';
+  if (o.editing || o.panelInputFocused) return 'text';
   const esc = event.code === 'Escape' || event.key === 'Escape';
   if (o.toolActive && esc && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !event.isComposing) return 'release';
   const id = o.keymap ? matchDrawKey(event, o.keymap, o.platform ?? 'windows') : null;
@@ -691,6 +711,7 @@ export function annotKeyRoute(event, o) {
  * @param {import('../ink/drawKeys.js').KeyEventLike} event
  * @param {{
  *   editing?: boolean,
+ *   panelInputFocused?: boolean,
  *   eyedropper?: boolean,
  *   confirmed?: boolean,
  *   toolActive?: boolean,
@@ -702,6 +723,7 @@ export function annotKeyRoute(event, o) {
  * @returns {
  *   | { type: 'text' | 'commitText' | 'cancelEyedropper' | 'closePanel' | 'style' | 'clear' }
  *   | { type: 'tool', id: string }
+ *   | { type: 'stamp', mode: 'number' | 'check' }
  *   | { type: 'color', code: string }
  *   | { type: 'size', dir: -1 | 1, large: boolean }
  *   | null
@@ -714,6 +736,10 @@ export function matchCaptureAnnotKey(event, o) {
   const esc = event.code === 'Escape' || event.key === 'Escape';
   if (o.editing) {
     if (esc && !hasPrimaryMod && !event.shiftKey) return { type: 'commitText' };
+    return { type: 'text' };
+  }
+  if (o.panelInputFocused) {
+    if (esc && !hasPrimaryMod && !event.shiftKey) return { type: 'closePanel' };
     return { type: 'text' };
   }
   if (o.eyedropper && esc && !event.shiftKey && !hasPrimaryMod) return { type: 'cancelEyedropper' };
@@ -748,6 +774,9 @@ export function matchCaptureAnnotKey(event, o) {
 
   const drawId = matchDrawKey(event, drawKeymap, platform);
   if (!drawId) return null;
+
+  if (drawId === 'd-number') return { type: 'stamp', mode: 'number' };
+  if (drawId === 'd-check') return { type: 'stamp', mode: 'check' };
 
   const sharedTool = /** @type {Record<string, string>} */ (CAPTURE_SHARED_TOOL_KEYS)[drawId];
   if (sharedTool) return { type: 'tool', id: sharedTool };
