@@ -1,6 +1,6 @@
 {
   "name": "@screen-ink/app",
-  "version": "1.9.9",
+  "version": "1.10.0",
   "private": true,
   "type": "module",
   "scripts": {
