@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ALLOWED_EVENTS, MAX_BODY_BYTES, PROXY_USER_AGENT, handleRequest } from '../src/index.mjs';
+import { ALLOWED_EVENTS, MAX_BODY_BYTES, PROXY_USER_AGENT, SITE_EVENTS, handleRequest } from '../src/index.mjs';
 
 const VALID_ID = 'eph-2026-12-01-abcdef123456';
 const BASE_URL = 'https://telemetry.ssamuniverse.com/v1/batch';
@@ -517,4 +517,137 @@ test('업스트림 타임아웃(opts.upstreamTimeoutMs) 및 TELEMETRY_ALLOW_LOCA
     assert.equal(fallbackRes.status, 202);
     assert.equal(seenUrlFallback, 'https://us.i.posthog.com/batch/');
   }
+});
+
+const SITE_ORIGIN = 'https://shookshok.link';
+const SITE_ID = 'site-Ab3dE5gH7jK9mN1pQ3sT';
+
+function makeSiteReq(bodyObj, { origin = SITE_ORIGIN, contentType = 'text/plain;charset=UTF-8', headers = {} } = {}) {
+  return new Request(BASE_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': contentType, ...(origin ? { Origin: origin } : {}), ...headers },
+    body: JSON.stringify(bodyObj),
+  });
+}
+
+test('사이트 경로: 공식 Origin의 text/plain(sendBeacon)만 열고 site_* 이벤트·허용 속성만 고정 환경으로 전달한다', async () => {
+  let forwarded = null;
+  const res = await handleRequest(
+    makeSiteReq(
+      {
+        batch: [
+          {
+            event: 'site_pageview',
+            distinct_id: SITE_ID,
+            timestamp: '2020-01-01T00:00:00Z',
+            properties: {
+              path: '/guides/screen-capture/',
+              referrer_host: 'search.naver.com',
+              utm_source: 'band',
+              utm_campaign: '겨울연수',
+              device: 'desktop',
+              environment: 'test',
+              app_version: '9.9.9',
+              $ip: '203.0.113.10',
+              email: 'teacher@example.com',
+            },
+          },
+        ],
+      },
+      { headers: { 'CF-Connecting-IP': '198.51.100.9', 'User-Agent': 'Mozilla/5.0', Referer: 'https://shookshok.link/guides/' } },
+    ),
+    VALID_ENV,
+    async req => {
+      forwarded = { body: await req.json(), headers: Object.fromEntries(req.headers) };
+      return new Response('{}', { status: 200 });
+    },
+  );
+  assert.equal(res.status, 202);
+  const ev = forwarded.body.batch[0];
+  assert.equal(ev.event, 'site_pageview');
+  assert.equal(ev.distinct_id, SITE_ID);
+  assert.equal(ev.timestamp, undefined, '브라우저 시계 대신 수신 시각을 쓴다');
+  assert.deepEqual(
+    { ...ev.properties },
+    {
+      path: '/guides/screen-capture/',
+      referrer_host: 'search.naver.com',
+      utm_source: 'band',
+      utm_campaign: '겨울연수',
+      device: 'desktop',
+      environment: 'production',
+      $ip: '0.0.0.0',
+      $geoip_disable: true,
+      $process_person_profile: false,
+      schema_version: 1,
+    },
+  );
+  assert.equal(forwarded.headers['user-agent'], PROXY_USER_AGENT);
+  assert.equal(forwarded.headers.origin, undefined);
+  assert.equal(forwarded.headers.referer, undefined);
+  assert.equal(forwarded.headers['cf-connecting-ip'], undefined);
+  assert.equal(SITE_EVENTS.has('site_download_click'), true);
+  assert.equal(ALLOWED_EVENTS.has('site_pageview'), false, '앱 화이트리스트(38종)와 분리');
+});
+
+test('사이트 경로: 다른 Origin·Origin 없음의 text/plain은 415, 앱 이벤트·불량 값은 버리고 JSON 앱 경로는 site_*를 받지 않는다', async () => {
+  let called = 0;
+  const mockFetch = async () => {
+    called += 1;
+    return new Response('{}', { status: 200 });
+  };
+  const pageview = { event: 'site_pageview', distinct_id: SITE_ID, properties: { path: '/' } };
+
+  for (const origin of [null, 'https://evil.example', 'http://shookshok.link', 'tauri://localhost']) {
+    const res = await handleRequest(makeSiteReq({ batch: [pageview] }, { origin }), VALID_ENV, mockFetch);
+    assert.equal(res.status, 415, `Origin ${origin}`);
+  }
+
+  const appOnSite = await handleRequest(
+    makeSiteReq({ batch: [{ event: 'active_minute', distinct_id: VALID_ID, properties: { environment: 'production' } }] }),
+    VALID_ENV,
+    mockFetch,
+  );
+  assert.equal(appOnSite.status, 400);
+  assert.equal((await appOnSite.json()).error, 'no_valid_events');
+
+  const siteOnApp = await handleRequest(makeJsonReq({ batch: [pageview] }, { headers: { Origin: SITE_ORIGIN } }), VALID_ENV, mockFetch);
+  assert.equal(siteOnApp.status, 400);
+
+  let forwarded = null;
+  const dirty = await handleRequest(
+    makeSiteReq({
+      batch: [
+        {
+          event: 'site_download_click',
+          distinct_id: SITE_ID,
+          properties: {
+            target: 'win-store',
+            placement: 'hero section',
+            path: '/?q=a@b.c',
+            device: 'x'.repeat(65),
+            referrer_host: 'search.naver.com',
+          },
+        },
+        { event: 'site_pageview', distinct_id: '198.51.100.9', properties: { path: '/' } },
+      ],
+    }),
+    VALID_ENV,
+    async req => {
+      forwarded = await req.json();
+      return new Response('{}', { status: 200 });
+    },
+  );
+  assert.equal(dirty.status, 202);
+  assert.equal(forwarded.batch.length, 1, 'IP 형태 distinct_id는 버린다');
+  const props = forwarded.batch[0].properties;
+  assert.equal(props.target, 'win-store');
+  assert.equal(props.placement, undefined, '공백 포함 값은 버린다');
+  assert.equal(props.path, undefined, '쿼리·@ 포함 값은 버린다');
+  assert.equal(props.device, undefined, '64자 초과 값은 버린다');
+  assert.equal(props.referrer_host, undefined, '이벤트별 허용 속성만 받는다');
+  assert.equal(called, 0);
+
+  const killed = await handleRequest(makeSiteReq({ batch: [pageview] }), { ...VALID_ENV, TELEMETRY_KILL_SWITCH: '1' }, mockFetch);
+  assert.equal(killed.status, 503, '사이트 경로도 Kill Switch를 따른다');
 });

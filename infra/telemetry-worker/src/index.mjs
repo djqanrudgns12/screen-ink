@@ -120,6 +120,22 @@ export const ALLOWED_EVENT_PROPS = Object.freeze({
 
 export const ALLOWED_EVENTS = new Set(Object.keys(ALLOWED_EVENT_PROPS));
 
+// 공식 안내 사이트(shookshok.link) 방문 통계 — 앱과 분리된 사이트 전용 경로.
+// 브라우저 sendBeacon은 text/plain 단순 요청이라 CORS 사전 요청(OPTIONS, WAF 차단 대상)이 없다.
+// 이 경로는 Origin이 공식 사이트이고 text/plain일 때만 열리며, site_* 이벤트와 아래 속성만 통과시킨다.
+// 앱 경로(application/json)는 site_* 이벤트를 받지 않는다.
+export const SITE_ORIGINS = new Set(['https://shookshok.link', 'https://www.shookshok.link']);
+
+export const SITE_EVENT_PROPS = Object.freeze({
+  site_pageview: new Set(['path', 'referrer_host', 'utm_source', 'utm_medium', 'utm_campaign', 'device']),
+  site_download_click: new Set(['path', 'target', 'placement', 'device']),
+});
+
+export const SITE_EVENTS = new Set(Object.keys(SITE_EVENT_PROPS));
+
+// 사이트 속성 값은 문자·숫자·/_.:+- 만(공백·@·?·&·= 불가) 받아 이메일·쿼리 문자열 같은 자유 입력이 들어오지 않게 한다.
+const SITE_VALUE_RE = /^[\p{L}\p{N}/_.:+-]{1,64}$/u;
+
 function jsonResponse(body, status, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
     status,
@@ -209,6 +225,37 @@ function sanitizeEventItem(raw) {
     entry.timestamp = raw.timestamp;
   }
   return entry;
+}
+
+function sanitizeSiteEventItem(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  if (typeof raw.event !== 'string' || !SITE_EVENTS.has(raw.event)) {
+    return null;
+  }
+  const distinctId = typeof raw.distinct_id === 'string' ? raw.distinct_id : '';
+  if (!DISTINCT_ID_RE.test(distinctId)) {
+    return null;
+  }
+  const allowedKeys = SITE_EVENT_PROPS[raw.event];
+  const properties = Object.create(null);
+  const rawProps = raw.properties;
+  if (rawProps && typeof rawProps === 'object' && !Array.isArray(rawProps)) {
+    for (const [key, val] of Object.entries(rawProps)) {
+      if (allowedKeys.has(key) && typeof val === 'string' && SITE_VALUE_RE.test(val)) {
+        properties[key] = val;
+      }
+    }
+  }
+  // 사이트 이벤트는 공식 사이트에서만 오므로 환경을 고정하고, 앱과 같은 프라이버시 경계를 덮어쓴다.
+  properties.environment = 'production';
+  properties.$ip = '0.0.0.0';
+  properties.$geoip_disable = true;
+  properties.$process_person_profile = false;
+  properties.schema_version = 1;
+  // 브라우저 시계는 믿지 않고 수신 시각을 쓰도록 timestamp는 전달하지 않는다.
+  return { event: raw.event, distinct_id: distinctId, properties };
 }
 
 async function readBodyWithLimit(request, maxBytes) {
@@ -341,7 +388,9 @@ export async function handleRequest(request, env = {}, fetchFn = fetch, opts = {
 
   const contentType = request.headers.get('content-type') ?? '';
   const mediaType = contentType.split(';', 1)[0].trim().toLowerCase();
-  if (mediaType !== 'application/json') {
+  // 사이트 경로: 공식 사이트 Origin + text/plain(sendBeacon)일 때만. 그 밖의 비-JSON은 앱 v2 규칙대로 415.
+  const siteMode = mediaType === 'text/plain' && SITE_ORIGINS.has(request.headers.get('origin') ?? '');
+  if (mediaType !== 'application/json' && !siteMode) {
     cancelBodyQuietly(request);
     return jsonResponse({ ok: false, error: 'unsupported_media_type' }, 415);
   }
@@ -370,8 +419,9 @@ export async function handleRequest(request, env = {}, fetchFn = fetch, opts = {
   }
 
   const sanitizedBatch = [];
+  const sanitize = siteMode ? sanitizeSiteEventItem : sanitizeEventItem;
   for (const item of parsed.batch) {
-    const clean = sanitizeEventItem(item);
+    const clean = sanitize(item);
     if (clean) {
       sanitizedBatch.push(clean);
     }
