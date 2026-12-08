@@ -35,6 +35,7 @@ mod perf;
 mod qa;
 mod adapters;
 mod chrome;
+mod clipboard_vault;
 mod island_hit;
 mod overlay;
 mod pin_drag;
@@ -425,7 +426,17 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             admin_stats::admin_stats_status,
             admin_stats::admin_stats_query,
             admin_stats::admin_stats_save_report,
-            admin_stats::admin_stats_open_link
+            admin_stats::admin_stats_open_link,
+            commands::vault::vault_list,
+            commands::vault::vault_copy,
+            commands::vault::vault_toggle_pin,
+            commands::vault::vault_delete,
+            commands::vault::vault_clear,
+            commands::vault::vault_pause,
+            commands::vault::vault_action,
+            commands::vault::vault_open_settings,
+            commands::vault::vault_close,
+            commands::vault::vault_set_blur_guard
         ])
         .register_asynchronous_uri_scheme_protocol(overlay::SCHEME, |ctx, req, responder| {
             let app = ctx.app_handle().clone();
@@ -1118,6 +1129,24 @@ mod tests {
         assert!(!serialized.contains("workXPhys"));
         assert!(!serialized.contains("777"));
         assert!(!serialized.contains("1024"));
+
+        // clipboard.excludedApps 역시 진단 ZIP에서 가려져야 한다.
+        let mut s_excl = Settings::defaults(Platform::Win);
+        s_excl
+            .set(
+                "clipboard.excludedApps",
+                &serde_json::json!(["1Password", "keepass.exe"]),
+            )
+            .unwrap();
+        let exported_excl = settings::export_file(&s_excl);
+        let san_excl = diag::sanitize_settings_for_diag(&exported_excl, true);
+        let ser_excl = serde_json::to_string(&san_excl).unwrap();
+        assert!(!ser_excl.contains("1Password"));
+        assert!(!ser_excl.contains("keepass.exe"));
+        assert_eq!(
+            san_excl["settings"]["values"]["clipboard.excludedAppsCount"],
+            serde_json::json!(2)
+        );
     }
 
     #[test]

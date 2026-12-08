@@ -11,6 +11,7 @@
   import DrawBoardPage from './DrawBoardPage.svelte';
   import ZoomPage from './ZoomPage.svelte';
   import PinPage from './PinPage.svelte';
+  import ClipboardPage from './ClipboardPage.svelte';
   import TimerPage from './TimerPage.svelte';
   import StoragePage from './StoragePage.svelte';
   import GeneralPage from './GeneralPage.svelte';
@@ -31,7 +32,7 @@
    * 설정 창 안 Undo / Find 단축키 지원.
    * @type {{
    *   client: import('@screen-ink/client').InkClient,
-   *   initialTab?: 'capture' | 'recording' | 'draw' | 'zoom' | 'pin' | 'timer' | 'storage' | 'shortcuts' | 'general' | 'help' | 'info' | 'guide' | 'about' | 'stats',
+   *   initialTab?: 'capture' | 'recording' | 'draw' | 'zoom' | 'pin' | 'clipboard' | 'timer' | 'storage' | 'shortcuts' | 'general' | 'help' | 'info' | 'guide' | 'about' | 'stats',
    *   firstRun?: boolean,
    *   firstRunNonce?: number,
    *   initialHelpGuide?: string | null,
@@ -65,6 +66,7 @@
     { id: 'draw', key: 'settings.tab.draw', icon: 'draw' },
     { id: 'zoom', key: 'settings.tab.zoom', icon: 'zoom' },
     { id: 'pin', key: 'settings.tab.pin', icon: 'pin' },
+    { id: 'clipboard', key: 'settings.tab.clipboard', icon: 'clipboard' },
     { id: 'timer', key: 'settings.tab.timer', icon: 'timer' },
   ];
 
@@ -282,6 +284,8 @@
       if (e.type === 'state') {
         state = e.state;
         syncLang(e.state);
+      } else if (e.type === 'settingsTab' && e.tab) {
+        switchTab(e.tab);
       }
     });
     return () => {
@@ -832,6 +836,8 @@
       <ZoomPage {client} onShortcutRecordingChange={(v) => (isRecordingShortcut = v)} />
     {:else if activeTab === 'pin'}
       <PinPage {client} onShortcutRecordingChange={(v) => (isRecordingShortcut = v)} />
+    {:else if activeTab === 'clipboard'}
+      <ClipboardPage {client} onShortcutRecordingChange={(v) => (isRecordingShortcut = v)} />
     {:else if activeTab === 'timer'}
       <TimerPage {client} onShortcutRecordingChange={(v) => (isRecordingShortcut = v)} />
     {:else if activeTab === 'storage'}

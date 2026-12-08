@@ -232,6 +232,15 @@
       "windowsOnly": false
     },
     {
+      "id": "clipboardVault",
+      "scope": "global",
+      "group": "quick",
+      "label": "클립보드 보관함",
+      "required": false,
+      "later": false,
+      "windowsOnly": false
+    },
+    {
       "id": "c-detect",
       "scope": "capture",
       "group": "capture-mode",

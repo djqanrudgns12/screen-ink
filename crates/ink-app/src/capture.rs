@@ -2685,6 +2685,33 @@ impl InkService {
         }
 
         let live_zoom = matches!(self.mode, Mode::LiveZoom { .. });
+        self.create_pin_from_read(
+            ticket.cursor,
+            Some(ticket.target_monitor_id),
+            result,
+            live_zoom,
+            "clipboard",
+        )
+    }
+
+    /// 클립보드 보관함 우클릭 [화면에 고정]에서 선택한 항목으로 즉시 핀 창을 만든다.
+    pub fn pin_from_vault(&mut self, result: ClipboardPinRead) -> bool {
+        if matches!(self.mode, Mode::Capture { .. } | Mode::Draw { .. }) {
+            return false;
+        }
+        let cursor = self.ports.monitors.cursor();
+        let live_zoom = matches!(self.mode, Mode::LiveZoom { .. });
+        self.create_pin_from_read(cursor, None, result, live_zoom, "clipboard_vault")
+    }
+
+    fn create_pin_from_read(
+        &mut self,
+        cursor: PhysPoint,
+        target_monitor_id: Option<u32>,
+        result: ClipboardPinRead,
+        live_zoom: bool,
+        telemetry_source: &str,
+    ) -> bool {
         let notify_info = |svc: &Self, key: &str| {
             if !live_zoom {
                 svc.island(IslandEvent::new(IslandKind::Info, svc.t(key)).variant("pin"));
@@ -2748,12 +2775,9 @@ impl InkService {
         }
 
         let layout = self.ports.monitors.layout();
-        let Some(monitor) = layout
-            .monitors
-            .iter()
-            .find(|m| m.id == ticket.target_monitor_id)
-            .cloned()
-            .or_else(|| self.pin_monitor_for(&layout, ticket.cursor))
+        let Some(monitor) = target_monitor_id
+            .and_then(|id| layout.monitors.iter().find(|m| m.id == id).cloned())
+            .or_else(|| self.pin_monitor_for(&layout, cursor))
         else {
             notify_problem(self, "island.capture.pinError");
             return false;
@@ -2767,7 +2791,7 @@ impl InkService {
         };
         let work_origin = monitor.to_local_logical(PhysPoint { x: monitor.work.x, y: monitor.work.y });
         let work_local = LogicalRect { x: work_origin.x, y: work_origin.y, w: work_logical.w, h: work_logical.h };
-        let cursor_local = monitor.to_local_logical(ticket.cursor);
+        let cursor_local = monitor.to_local_logical(cursor);
         let existing_origins = self.visible_pin_logical_origins(&monitor);
 
         let content_kind = match &result {
@@ -2851,7 +2875,7 @@ impl InkService {
             show_immediately,
             target_monitor_id: monitor.id,
             target_scale: monitor.scale,
-            anchor_cursor: ticket.cursor,
+            anchor_cursor: cursor,
             theme_id: theme_id.clone(),
             image_frame: image_frame.clone(),
             layout_rev,
@@ -2860,13 +2884,13 @@ impl InkService {
         match self.ports.pins.open(id, spec) {
             Ok(()) => {
                 log::info!(
-                    "pin open #{id} kind={kind_tag} theme={theme_id} logical={:.0}x{:.0} zoom={zoom} immediate={show_immediately}",
+                    "pin open #{id} source={telemetry_source} kind={kind_tag} theme={theme_id} logical={:.0}x{:.0} zoom={zoom} immediate={show_immediately}",
                     base_logical.0,
                     base_logical.1
                 );
                 self.track(
                     crate::ports::TelemetryEvent::activity("pin_created", Some("pin"))
-                        .prop("source", "clipboard")
+                        .prop("source", telemetry_source)
                         .prop("kind", kind_tag)
                         .prop("theme", theme_id.clone())
                         .prop("frame", image_frame.clone()),
@@ -2879,7 +2903,7 @@ impl InkService {
                         deferred_show: live_zoom,
                         natural_logical: base_logical,
                         base_logical,
-                        anchor_cursor: ticket.cursor,
+                        anchor_cursor: cursor,
                         target_monitor_id: monitor.id,
                         fit_stage,
                         theme_id,

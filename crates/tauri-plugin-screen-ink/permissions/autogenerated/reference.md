@@ -74,6 +74,16 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 - `allow-admin-stats-query`
 - `allow-admin-stats-save-report`
 - `allow-admin-stats-open-link`
+- `allow-vault-list`
+- `allow-vault-copy`
+- `allow-vault-toggle-pin`
+- `allow-vault-delete`
+- `allow-vault-clear`
+- `allow-vault-pause`
+- `allow-vault-action`
+- `allow-vault-open-settings`
+- `allow-vault-close`
+- `allow-vault-set-blur-guard`
 
 ## Permission Table
 
@@ -1848,6 +1858,266 @@ Enables the update_setting command without any pre-configured scope.
 <td>
 
 Denies the update_setting command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-vault-action`
+
+</td>
+<td>
+
+Enables the vault_action command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-vault-action`
+
+</td>
+<td>
+
+Denies the vault_action command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-vault-clear`
+
+</td>
+<td>
+
+Enables the vault_clear command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-vault-clear`
+
+</td>
+<td>
+
+Denies the vault_clear command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-vault-close`
+
+</td>
+<td>
+
+Enables the vault_close command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-vault-close`
+
+</td>
+<td>
+
+Denies the vault_close command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-vault-copy`
+
+</td>
+<td>
+
+Enables the vault_copy command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-vault-copy`
+
+</td>
+<td>
+
+Denies the vault_copy command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-vault-delete`
+
+</td>
+<td>
+
+Enables the vault_delete command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-vault-delete`
+
+</td>
+<td>
+
+Denies the vault_delete command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-vault-list`
+
+</td>
+<td>
+
+Enables the vault_list command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-vault-list`
+
+</td>
+<td>
+
+Denies the vault_list command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-vault-open-settings`
+
+</td>
+<td>
+
+Enables the vault_open_settings command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-vault-open-settings`
+
+</td>
+<td>
+
+Denies the vault_open_settings command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-vault-pause`
+
+</td>
+<td>
+
+Enables the vault_pause command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-vault-pause`
+
+</td>
+<td>
+
+Denies the vault_pause command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-vault-set-blur-guard`
+
+</td>
+<td>
+
+Enables the vault_set_blur_guard command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-vault-set-blur-guard`
+
+</td>
+<td>
+
+Denies the vault_set_blur_guard command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-vault-toggle-pin`
+
+</td>
+<td>
+
+Enables the vault_toggle_pin command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-vault-toggle-pin`
+
+</td>
+<td>
+
+Denies the vault_toggle_pin command without any pre-configured scope.
 
 </td>
 </tr>

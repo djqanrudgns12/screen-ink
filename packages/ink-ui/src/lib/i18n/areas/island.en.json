@@ -252,5 +252,12 @@
   "island.onboarding.autostartDeferredDetail": "Open the first-run guide anytime",
   "island.desktopShortcut.created": "Added a ShookShok shortcut to your desktop",
   "island.desktopShortcut.detail": "Turn it off in Settings › General",
-  "island.desktopShortcut.remove": "Remove"
+  "island.desktopShortcut.remove": "Remove",
+  "island.vault.accessDenied": "Clipboard access denied",
+  "island.vault.autoPasteNeedAx": "Auto-paste needs Accessibility permission (copied to clipboard)",
+  "island.vault.capacitySkipped": "Skipped saving: vault limit ({limit}) exceeded",
+  "island.vault.copied": "Copied",
+  "island.vault.pinLimitReached": "Up to {max} items can be pinned",
+  "island.vault.preservedAfterUpdate": "Preserved {n} vault items after update",
+  "island.vault.savedFile": "Saved clipboard image"
 }

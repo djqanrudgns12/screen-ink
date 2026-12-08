@@ -373,7 +373,13 @@ fn request_shutdown<R: Runtime>(app: &AppHandle<R>, restart: bool) {
         crate::setup::drain_autostart(&handle);
         SHUTDOWN_DONE.store(true, Ordering::Release);
         SHUTDOWN_IN_PROGRESS.store(false, Ordering::Release);
-        if restart { handle.request_restart(); } else { handle.exit(0); }
+        if restart {
+            crate::clipboard_vault::mark_relaunch_handoff(&handle);
+            handle.request_restart();
+        } else {
+            crate::clipboard_vault::on_explicit_user_quit(&handle);
+            handle.exit(0);
+        }
     });
 }
 
@@ -441,6 +447,7 @@ pub(crate) fn on_hotkey<R: Runtime>(app: &AppHandle<R>, slot: &str, pressed: Ins
     match outcome {
         HotkeyOutcome::Start(slot) => not_ready(app, &slot),
         HotkeyOutcome::Timer => timer::open_or_focus(app),
+        HotkeyOutcome::ClipboardVault => crate::clipboard_vault::toggle_window(app),
         HotkeyOutcome::PinFromClipboard(ticket) => app.state::<adapters::ClipboardWorker>().enqueue(ticket),
         HotkeyOutcome::Captured | HotkeyOutcome::Zoom | HotkeyOutcome::Topmost | HotkeyOutcome::Pin | HotkeyOutcome::Toggled(_) | HotkeyOutcome::Ignored | HotkeyOutcome::Draw => {}
     }

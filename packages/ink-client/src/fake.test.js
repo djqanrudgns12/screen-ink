@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import { createFakeClient } from './fake.js';
 import { keycaps } from './index.js';
 
-test('확정본 74칸이 행으로 나오고 Snipaste 겹침 3개를 요약한다', async () => {
+test('확정본 75칸이 행으로 나오고 Snipaste 겹침 3개를 요약한다', async () => {
   const c = createFakeClient();
   const s = await c.getState();
-  assert.equal(s.shortcuts.length, 74);
+  assert.equal(s.shortcuts.length, 75);
+  assert.ok(s.shortcuts.some((r) => r.id === 'clipboardVault'));
   assert.equal(s.conflicts.count, 3);
   assert.equal(s.conflicts.app, '다른 캡처 앱');
   assert.equal(s.settings['board.defaultTemplate'], 'white-dot');
@@ -15,7 +16,7 @@ test('확정본 74칸이 행으로 나오고 Snipaste 겹침 3개를 요약한�
 
 test('맥에서는 창 항상 위 칸이 빠진다', async () => {
   const s = await createFakeClient({ platform: 'macos' }).getState();
-  assert.equal(s.shortcuts.length, 73);
+  assert.equal(s.shortcuts.length, 74);
   assert.ok(!s.shortcuts.some((r) => r.id === 'topmost'));
 });
 
@@ -854,4 +855,37 @@ test('지연 캡처 카운트다운 섬 진행(3→2→1→region)과 재호출 
   await c.run('capture.delay');
   assert.equal(events.at(-1).island.kind, 'info');
   assert.equal(events.at(-1).island.text, '지연 캡처를 취소했어요');
+});
+
+test('클립보드 보관함 가짜 클라이언트 명령(list·copy·pin·delete·pause·clear·openSettings)이 동작한다', async () => {
+  const c = createFakeClient();
+  const events = [];
+  c.subscribe((e) => events.push(e));
+
+  const init = await c.vaultList();
+  assert.equal(init.entries.length, 14);
+  const target = init.entries.find((e) => !e.pinned);
+  assert.ok(target);
+
+  await c.vaultCopy(target.id, true);
+  const pinned = await c.vaultTogglePin(target.id);
+  assert.equal(pinned.entries.find((e) => e.id === target.id)?.pinned, true);
+
+  const paused = await c.vaultPause('15m');
+  assert.equal(paused.paused, true);
+  const resumed = await c.vaultPause('resume');
+  assert.equal(resumed.paused, false);
+
+  const deleted = await c.vaultDelete(target.id);
+  assert.equal(deleted.entries.some((e) => e.id === target.id), false);
+
+  const clearedUnpinned = await c.vaultClear(false);
+  assert.ok(clearedUnpinned.entries.length >= 1);
+  assert.ok(clearedUnpinned.entries.every((e) => e.pinned));
+
+  const clearedAll = await c.vaultClear(true);
+  assert.equal(clearedAll.entries.length, 0);
+
+  await c.vaultOpenSettings();
+  assert.ok(events.some((e) => e.type === 'settingsTab' && e.tab === 'clipboard'));
 });

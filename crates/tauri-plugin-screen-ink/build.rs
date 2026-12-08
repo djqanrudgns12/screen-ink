@@ -68,6 +68,16 @@ const COMMANDS: &[&str] = &[
     "admin_stats_query",
     "admin_stats_save_report",
     "admin_stats_open_link",
+    "vault_list",
+    "vault_copy",
+    "vault_toggle_pin",
+    "vault_delete",
+    "vault_clear",
+    "vault_pause",
+    "vault_action",
+    "vault_open_settings",
+    "vault_close",
+    "vault_set_blur_guard",
 ];
 
 fn validate_telemetry_build_config() {

@@ -7,6 +7,7 @@
     CaptureOverlay,
     CaptureToastHost,
     CheatSheet,
+    ClipboardVaultWindow,
     FirstRunSheet,
     Group,
     ICON_NAMES,
@@ -393,6 +394,7 @@
         {#each [
           { id: 'tray', label: t('meta.preview.tray') },
           { id: 'settings', label: t('meta.preview.settings') },
+          { id: 'clipboard', label: t('settings.tab.clipboard') },
           { id: 'update', label: t('meta.preview.update') },
           { id: 'first', label: t('meta.preview.first') },
           { id: 'overlay', label: t('meta.preview.overlay') },
@@ -419,6 +421,7 @@
             { id: 'draw', label: t('settings.tab.draw') },
             { id: 'zoom', label: t('settings.tab.zoom') },
             { id: 'pin', label: t('settings.tab.pin') },
+            { id: 'clipboard', label: t('settings.tab.clipboard') },
             { id: 'timer', label: t('settings.tab.timer') },
             { id: 'storage', label: t('settings.tab.storage') },
             { id: 'shortcuts', label: t('settings.tab.shortcuts') },
@@ -870,6 +873,10 @@
   {:else if screen === 'update'}
     <div class="pv-update-stage" data-theme={theme}>
       <UpdateFloatingWindow {client} platform={initialPlatform} />
+    </div>
+  {:else if screen === 'clipboard'}
+    <div class="pv-stage" data-theme={theme}>
+      <ClipboardVaultWindow {client} />
     </div>
   {:else}
     <div class="pv-board-split">

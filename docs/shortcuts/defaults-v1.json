@@ -109,6 +109,11 @@
       "win": "Alt+4",
       "mac": "Option+4"
     },
+    "clipboardVault": {
+      "scope": "global",
+      "win": "Alt+V",
+      "mac": "Option+V"
+    },
     "c-detect": {
       "scope": "capture",
       "win": "Tab",

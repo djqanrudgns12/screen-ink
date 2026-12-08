@@ -19,7 +19,7 @@ fn row<'a>(st: &'a ink_app::InkState, id: &str) -> &'a ink_app::ShortcutRow {
 fn 첫_실행은_전역_15개를_등록하고_seen_전에는_디스크에_쓰지_않는다() {
     let w = FakeWorld::new();
     let mut s = service(&w);
-    assert_eq!(w.registered_count(), 15);
+    assert_eq!(w.registered_count(), 16);
     assert!(w.is_registered("F1") && w.is_registered("Alt+Backquote") && w.is_registered("Alt+Shift+KeyD"));
     assert!(w.saved().is_none(), "seen ACK/시도 기록 전 조기 저장 금지");
     assert!(s.is_first_run());
@@ -29,7 +29,7 @@ fn 첫_실행은_전역_15개를_등록하고_seen_전에는_디스크에_쓰지
     assert_eq!(file["sections"]["settings"]["data"]["values"]["onboarding.state"], "pending");
     assert_eq!(file["sections"]["settings"]["data"]["values"]["onboarding.attempts"], 1);
     let st = s.state();
-    assert_eq!(st.shortcuts.len(), 74);
+    assert_eq!(st.shortcuts.len(), 75);
     assert_eq!(st.conflicts.count, 0);
 }
 
@@ -255,7 +255,7 @@ fn 잠시_끄면_alt_백틱만_남고_다시_누르면_켜진다() {
     assert_eq!(w.last_island().unwrap().kind, IslandKind::Off);
     assert_eq!(s.on_hotkey("region"), HotkeyOutcome::Ignored);
     assert_eq!(s.on_hotkey("pause"), HotkeyOutcome::Toggled(true));
-    assert_eq!(w.registered_count(), 15);
+    assert_eq!(w.registered_count(), 16);
     assert_eq!(s.on_hotkey("region"), HotkeyOutcome::Captured);
     assert_eq!(s.on_hotkey("draw"), HotkeyOutcome::Draw, "캡처 중 Alt+1 = 캡처를 끝내고 판서로");
 }
@@ -430,7 +430,7 @@ fn 모두_처음으로는_기본값과_등록을_되살린다() {
     let st = s.reset_all();
     assert_eq!(st.settings["zoom.minimap"], json!(true));
     assert!(w.is_registered("Alt+F1"));
-    assert_eq!(w.registered_count(), 15);
+    assert_eq!(w.registered_count(), 16);
     assert!(!s.can_undo());
     assert!(!s.is_first_run(), "첫 실행 안내는 다시 띄우지 않는다");
 }
@@ -442,9 +442,9 @@ fn 맥은_73칸이고_창_항상_위가_없다() {
     s.start();
     let st = s.state();
     assert_eq!(st.platform, "macos");
-    assert_eq!(st.shortcuts.len(), 73);
+    assert_eq!(st.shortcuts.len(), 74);
     assert!(st.shortcuts.iter().all(|r| r.id != "topmost"));
-    assert_eq!(w.registered_count(), 14);
+    assert_eq!(w.registered_count(), 15);
 }
 
 #[test]

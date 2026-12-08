@@ -584,6 +584,34 @@ pub fn open_settings<R: Runtime>(app: &AppHandle<R>) {
     open_settings_with(app, false);
 }
 
+static PENDING_SETTINGS_TAB: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// 지정한 탭을 연 상태로 설정 창을 연다(이미 열려 있으면 해당 탭으로 전환).
+pub(crate) fn open_settings_tab<R: Runtime>(app: &AppHandle<R>, tab: &str) {
+    let clean: String = tab
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    if !clean.is_empty() {
+        *PENDING_SETTINGS_TAB
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(clean.clone());
+    }
+    let app_main = app.clone();
+    if let Err(e) = app.run_on_main_thread(move || {
+        open_settings_on_main(&app_main, false);
+        if !clean.is_empty() && app_main.get_webview_window(SETTINGS).is_some() {
+            let _ = PENDING_SETTINGS_TAB
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            let _ = app_main.emit_to(SETTINGS, crate::clipboard_vault::EVT_SETTINGS_TAB, &clean);
+        }
+    }) {
+        log::error!("open_settings_tab main-thread dispatch failed: {e}");
+    }
+}
+
 /// 단일 인스턴스 중복 실행 콜백: 실행 중인 채널(Store vs 일반)과 다른 채널이 켜지려 하면 공존 안내 후 설정 창을 연다.
 pub fn handle_second_instance<R: Runtime>(app: &AppHandle<R>, argv: &[String]) {
     #[cfg(windows)]
@@ -1125,7 +1153,16 @@ fn build_settings_webview<R: Runtime>(
     placement: &window_layout::ResolvedPlacement,
     first_run: bool,
 ) -> tauri::Result<tauri::WebviewWindow<R>> {
-    let url = if first_run { "index.html?view=settings&first=1" } else { "index.html?view=settings" };
+    let pending_tab = PENDING_SETTINGS_TAB
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    let url = match (first_run, pending_tab.as_deref()) {
+        (true, Some(tab)) => format!("index.html?view=settings&first=1&tab={tab}"),
+        (false, Some(tab)) => format!("index.html?view=settings&tab={tab}"),
+        (true, None) => "index.html?view=settings&first=1".to_string(),
+        (false, None) => "index.html?view=settings".to_string(),
+    };
     let mut builder = app_window(app, SETTINGS, WebviewUrl::App(url.into()))
         .title(title)
         .inner_size(placement.inner_w_logical, placement.inner_h_logical)

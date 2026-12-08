@@ -8,6 +8,7 @@ const TR_KO = {
   'settings.tab.draw': '그리기·칠판',
   'settings.tab.zoom': '화면 확대',
   'settings.tab.pin': '클립보드 붙이기',
+  'settings.tab.clipboard': '클립보드 보관함',
   'settings.tab.timer': '타이머',
   'settings.tab.storage': '파일·저장',
   'settings.tab.shortcuts': '단축키',
@@ -22,6 +23,7 @@ const TR_EN = {
   'settings.tab.draw': 'Draw & Board',
   'settings.tab.zoom': 'Zoom',
   'settings.tab.pin': 'Clipboard Pin',
+  'settings.tab.clipboard': 'Clipboard Vault',
   'settings.tab.timer': 'Timer',
   'settings.tab.storage': 'Files & Storage',
   'settings.tab.shortcuts': 'Shortcuts',
@@ -30,10 +32,10 @@ const TR_EN = {
   'settings.tab.info': 'About',
 };
 
-test('v5 검색 사전이 34개 이상이며 11개 탭을 모두 포괄한다', () => {
-  assert.ok(SETTINGS_SEARCH_ITEMS.length >= 34);
+test('v5 검색 사전이 34개 이상이며 12개 탭을 모두 포괄한다', () => {
+  assert.ok(SETTINGS_SEARCH_ITEMS.length >= 42);
   const tabs = new Set(SETTINGS_SEARCH_ITEMS.map((item) => item.tab));
-  for (const tab of ['capture', 'recording', 'draw', 'zoom', 'pin', 'timer', 'storage', 'general', 'help', 'info']) {
+  for (const tab of ['capture', 'recording', 'draw', 'zoom', 'pin', 'clipboard', 'timer', 'storage', 'general', 'help', 'info']) {
     assert.ok(tabs.has(tab), `missing tab ${tab}`);
   }
 });
@@ -161,4 +163,10 @@ test('저장 해상도(1920·50%·Original size)와 고정 영역 검색을 지�
   const hitEn = rShortcutEnFallback.find((r) => r.id === 'shortcut:capture.region');
   assert.ok(hitEn);
   assert.equal(hitEn.tabLabel, 'Shortcuts');
+
+  const vaultKo = searchSettings('보관함', { lang: 'ko', translate: (k) => TR_KO[k] });
+  assert.ok(vaultKo.some((r) => r.tab === 'clipboard' && r.id === 'clipboard.enabled'));
+
+  const secretKo = searchSettings('비밀번호', { lang: 'ko', translate: (k) => TR_KO[k] });
+  assert.ok(secretKo.some((r) => r.tab === 'clipboard' && r.id === 'clipboard.ignoreConcealed'));
 });

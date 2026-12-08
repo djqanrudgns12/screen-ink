@@ -589,6 +589,7 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     let channel = pkg_runtime.channel();
     let (dir, portable) = ink_store::resolve_dir(&exe_dir, &user_dir, channel);
     let telemetry_dir = dir.clone();
+    let vault_dir = dir.clone();
     app.manage(crate::admin_stats::AdminStatsState::new(&dir));
     let probe_arc = presentation_probe();
     let presentation_blocked = probe_arc.probe() == PresentationState::Blocked;
@@ -792,6 +793,7 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     app.manage(overlay::CaptureChannels::default());
     app.manage(overlay::LastOutsideCursor::default());
     app.manage(Ink(Mutex::new(service)));
+    crate::clipboard_vault::init_on_setup(app, &vault_dir);
     // 시작 때 건너뛴 마이크 권한을 채운다(반영은 이벤트 루프가 돌기 시작한 뒤).
     env_probe.request(ink_app::EnvRefresh::Full);
     // MSIX판 바탕화면 바로가기: 첫 실행이면 만들고, 있는지 상태에 싣는다(작업 스레드).

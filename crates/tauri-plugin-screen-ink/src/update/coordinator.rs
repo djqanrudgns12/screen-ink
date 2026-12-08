@@ -1558,6 +1558,7 @@ fn run_apply_worker<R: Runtime>(
                         } else if let Some(bundle) = updater::current_bundle() {
                             match updater::install(&staged, &bundle) {
                                 Ok(()) => {
+                                    crate::clipboard_vault::mark_update_handoff(&h);
                                     h.exit(0);
                                     ApplyOutcome::LaunchedExit
                                 }

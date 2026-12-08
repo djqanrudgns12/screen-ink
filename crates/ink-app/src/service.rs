@@ -172,6 +172,8 @@ pub enum HotkeyOutcome {
     Draw,
     /// 수업·발표 타이머 창 열기 또는 포커스(Alt+4 / Option+4)
     Timer,
+    /// 클립보드 보관함 빠른 위젯 열기·닫기(Alt+V / Option+V)
+    ClipboardVault,
 }
 
 fn ms(d: std::time::Duration) -> f64 {
@@ -2695,6 +2697,9 @@ impl InkService {
         }
         if slot == "timer" {
             return HotkeyOutcome::Timer;
+        }
+        if slot == "clipboardVault" {
+            return HotkeyOutcome::ClipboardVault;
         }
         if slot == "window"
             && self.settings.str("capture.quickMode") != "pick"

@@ -89,6 +89,7 @@
   "shortcuts.slot.topmost": "Keep window on top",
   "shortcuts.slot.pin": "Paste clipboard",
   "shortcuts.slot.pinToggle": "Show/hide pasted items",
+  "shortcuts.slot.clipboardVault": "Clipboard Vault",
   "shortcuts.slot.timer": "Timer",
   "shortcuts.slot.cDetect": "Switch window / element",
   "shortcuts.slot.cCopy": "Copy and finish",

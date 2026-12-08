@@ -60,6 +60,13 @@ pub(crate) mod diag {
                         values.insert("capture.excludedCount".into(), json!(count));
                     }
                 }
+                if let Some(vault_excluded) = values.get_mut("clipboard.excludedApps") {
+                    if let Some(arr) = vault_excluded.as_array() {
+                        let count = arr.len();
+                        *vault_excluded = Value::Array(Vec::new());
+                        values.insert("clipboard.excludedAppsCount".into(), json!(count));
+                    }
+                }
             }
         }
         if let Some(obj) = root.as_object_mut() {

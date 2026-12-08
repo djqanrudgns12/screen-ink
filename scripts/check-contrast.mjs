@@ -212,6 +212,16 @@ export const CONTRAST_PAIRS = Object.freeze([
   { fg: '--ink-upd-btn-primary-fg', bg: '--ink-upd-btn-primary-bg', min: 4.5, kind: 'text' },
   { fg: '--ink-upd-btn-on-status', bg: '--ink-upd-ok-btn', min: 4.5, kind: 'text' },
   { fg: '--ink-upd-btn-on-status', bg: '--ink-upd-err-btn', min: 4.5, kind: 'text' },
+
+  // 클립보드 보관함(Studio Craft · 글자 4.5:1 · UI 3.0:1)
+  { fg: '--ink-text', bg: '--ink-vault-glass-solid', min: 4.5, kind: 'text' },
+  { fg: '--ink-sub', bg: '--ink-vault-glass-solid', min: 4.5, kind: 'text' },
+  { fg: '--ink-accent-text', bg: '--ink-vault-glass-solid', min: 4.5, kind: 'text' },
+  { fg: '--ink-accent-icon', bg: '--ink-vault-glass-solid', min: 3.0, kind: 'ui' },
+  { fg: '--ink-text', bg: '--ink-vault-cell-hover', min: 4.5, kind: 'text' },
+  { fg: '--ink-text', bg: '--ink-vault-drawer-bg', min: 4.5, kind: 'text' },
+  { fg: '--ink-text-2', bg: '--ink-vault-drawer-bg', min: 4.5, kind: 'text' },
+  { fg: '--ink-accent-text', bg: '--ink-vault-mark-bg', under: '--ink-vault-glass-solid', min: 4.5, kind: 'text' },
 ]);
 
 /**

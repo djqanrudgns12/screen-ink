@@ -56,7 +56,208 @@ function defaultSettingsFor(platform, lang = 'ko') {
     'timer.endSound': 'winning-chimes',
     'timer.swissStepMode': false,
     'timer.excludeFromCapture': false,
+    'clipboard.enabled': true,
+    'clipboard.maxItems': 20,
+    'clipboard.maxBytes': 262_144_000,
+    'clipboard.retention': 'session',
+    'clipboard.autoPaste': false,
+    'clipboard.ignoreConcealed': false,
+    'clipboard.excludedApps': [],
+    'clipboard.clearOsOnPurge': false,
   };
+}
+
+function makeFakeThumbSvg(bgA, bgB, title, subtitle) {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bgA}"/><stop offset="100%" stop-color="${bgB}"/></linearGradient></defs><rect width="320" height="200" rx="14" fill="url(#g)"/><rect x="20" y="22" width="280" height="156" rx="10" fill="rgba(255,255,255,0.16)" stroke="rgba(255,255,255,0.28)"/><rect x="36" y="42" width="84" height="10" rx="5" fill="rgba(255,255,255,0.85)"/><rect x="36" y="64" width="210" height="8" rx="4" fill="rgba(255,255,255,0.52)"/><rect x="36" y="80" width="160" height="8" rx="4" fill="rgba(255,255,255,0.42)"/><text x="36" y="132" fill="#FFFFFF" font-family="system-ui, sans-serif" font-size="16" font-weight="600">${title}</text><text x="36" y="156" fill="rgba(255,255,255,0.82)" font-family="monospace" font-size="11">${subtitle}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+function makeFakeVaultEntries(nowMs) {
+  const m = (mins) => nowMs - mins * 60_000;
+  const img1 = makeFakeThumbSvg('#1E293B', '#334155', 'Studio Deck Overview', '1920 x 1080 · WebP');
+  const img2 = makeFakeThumbSvg('#7C2D12', '#EA580C', 'Annotation Architecture', '1280 x 800 · PNG');
+  const img3 = makeFakeThumbSvg('#0F766E', '#14B8A6', 'Layout Grid Guidelines', '1440 x 900 · WebP');
+  return [
+    {
+      id: 'v_demo_1',
+      kind: 'text',
+      createdAt: m(3),
+      updatedAt: m(2),
+      pinned: true,
+      bytes: 112,
+      preview: '2교시 과학 실험: 물체의 상태 변화 관찰 보고서 핵심 요약 3줄 정리',
+      text: '2교시 과학 실험: 물체의 상태 변화 관찰 보고서 핵심 요약 3줄 정리\n1. 가열 전후 질량 변화 없음\n2. 온도가 일정하게 유지되는 구간 확인\n3. 결과 표는 4모둠과 교차 비교',
+      truncated: false,
+      color: null,
+      image: null,
+    },
+    {
+      id: 'v_demo_2',
+      kind: 'image',
+      createdAt: m(7),
+      updatedAt: m(5),
+      pinned: true,
+      bytes: 1_840_000,
+      preview: '1920×1080',
+      truncated: false,
+      color: null,
+      image: { width: 1920, height: 1080, format: 'webp', hasAlpha: false, thumbUrl: img1, blobUrl: img1 },
+    },
+    {
+      id: 'v_demo_3',
+      kind: 'url',
+      createdAt: m(12),
+      updatedAt: m(9),
+      pinned: false,
+      bytes: 46,
+      preview: 'https://shookshok.kr/docs/shortcuts-guide',
+      text: 'https://shookshok.kr/docs/shortcuts-guide',
+      truncated: false,
+      color: null,
+      image: null,
+    },
+    {
+      id: 'v_demo_4',
+      kind: 'color',
+      createdAt: m(18),
+      updatedAt: m(14),
+      pinned: false,
+      bytes: 7,
+      preview: '#FF6B2B',
+      text: '#FF6B2B',
+      truncated: false,
+      color: { hex: '#FF6B2B', rgb: 'rgb(255, 107, 43)', r: 255, g: 107, b: 43, a: 255 },
+      image: null,
+    },
+    {
+      id: 'v_demo_5',
+      kind: 'text',
+      createdAt: m(24),
+      updatedAt: m(20),
+      pinned: false,
+      bytes: 164,
+      preview: '수업 자료 업로드 체크리스트: PDF 내보내기 → 화질 Balanced 확인 → 공유 폴더 백업',
+      text: '수업 자료 업로드 체크리스트: PDF 내보내기 → 화질 Balanced 확인 → 공유 폴더 백업\n발표 시작 5분 전 타이머 어퍼처 모드 실행',
+      truncated: false,
+      color: null,
+      image: null,
+    },
+    {
+      id: 'v_demo_6',
+      kind: 'image',
+      createdAt: m(31),
+      updatedAt: m(26),
+      pinned: false,
+      bytes: 940_000,
+      preview: '1280×800',
+      truncated: false,
+      color: null,
+      image: { width: 1280, height: 800, format: 'png', hasAlpha: true, thumbUrl: img2, blobUrl: img2 },
+    },
+    {
+      id: 'v_demo_7',
+      kind: 'color',
+      createdAt: m(39),
+      updatedAt: m(33),
+      pinned: false,
+      bytes: 7,
+      preview: '#1F6FEB',
+      text: '#1F6FEB',
+      truncated: false,
+      color: { hex: '#1F6FEB', rgb: 'rgb(31, 111, 235)', r: 31, g: 111, b: 235, a: 255 },
+      image: null,
+    },
+    {
+      id: 'v_demo_8',
+      kind: 'text',
+      createdAt: m(47),
+      updatedAt: m(42),
+      pinned: false,
+      bytes: 78,
+      preview: 'npm run shortcuts:check && node scripts/check-contrast.mjs',
+      text: 'npm run shortcuts:check && node scripts/check-contrast.mjs',
+      truncated: false,
+      color: null,
+      image: null,
+    },
+    {
+      id: 'v_demo_9',
+      kind: 'url',
+      createdAt: m(58),
+      updatedAt: m(50),
+      pinned: false,
+      bytes: 34,
+      preview: 'https://developer.mozilla.org/',
+      text: 'https://developer.mozilla.org/',
+      truncated: false,
+      color: null,
+      image: null,
+    },
+    {
+      id: 'v_demo_10',
+      kind: 'image',
+      createdAt: m(72),
+      updatedAt: m(64),
+      pinned: false,
+      bytes: 1_220_000,
+      preview: '1440×900',
+      truncated: false,
+      color: null,
+      image: { width: 1440, height: 900, format: 'webp', hasAlpha: false, thumbUrl: img3, blobUrl: img3 },
+    },
+    {
+      id: 'v_demo_11',
+      kind: 'color',
+      createdAt: m(85),
+      updatedAt: m(78),
+      pinned: false,
+      bytes: 7,
+      preview: '#188038',
+      text: '#188038',
+      truncated: false,
+      color: { hex: '#188038', rgb: 'rgb(24, 128, 56)', r: 24, g: 128, b: 56, a: 255 },
+      image: null,
+    },
+    {
+      id: 'v_demo_12',
+      kind: 'text',
+      createdAt: m(98),
+      updatedAt: m(91),
+      pinned: false,
+      bytes: 94,
+      preview: '다음 주 학급 회의 안건: 모둠 배치 개편, 도서 반납함 위치 이동, 교실 타이머 알림음 통일',
+      text: '다음 주 학급 회의 안건: 모둠 배치 개편, 도서 반납함 위치 이동, 교실 타이머 알림음 통일',
+      truncated: false,
+      color: null,
+      image: null,
+    },
+    {
+      id: 'v_demo_13',
+      kind: 'text',
+      createdAt: m(120),
+      updatedAt: m(110),
+      pinned: false,
+      bytes: 66,
+      preview: 'tabular-nums font-variant-numeric monospace alignment sample 2026-12',
+      text: 'tabular-nums font-variant-numeric monospace alignment sample 2026-12',
+      truncated: false,
+      color: null,
+      image: null,
+    },
+    {
+      id: 'v_demo_14',
+      kind: 'color',
+      createdAt: m(145),
+      updatedAt: m(130),
+      pinned: false,
+      bytes: 7,
+      preview: '#B45309',
+      text: '#B45309',
+      truncated: false,
+      color: { hex: '#B45309', rgb: 'rgb(180, 83, 9)', r: 180, g: 83, b: 9, a: 255 },
+      image: null,
+    },
+  ];
 }
 
 const CAPTURE_ISLAND = {
@@ -131,6 +332,67 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   let lastEndSoundAt = 0;
   /** @type {import('./index.js').TelemetryPreviewItem[]} */
   const telemetryItems = [];
+  let vaultEntries = makeFakeVaultEntries(Date.now());
+  let vaultPausedUntil = /** @type {number | null} */ (null);
+  let vaultPauseIndefinite = false;
+  let vaultAccessDenied = false;
+  /** @type {Array<{ id: string, action: string }>} */
+  const vaultActionsLog = [];
+
+  function sortVaultEntries() {
+    vaultEntries.sort((a, b) => {
+      if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+      if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
+      return b.createdAt - a.createdAt;
+    });
+  }
+
+  function vaultSnapshot() {
+    const now = Date.now();
+    if (vaultPausedUntil !== null && now >= vaultPausedUntil) {
+      vaultPausedUntil = null;
+    }
+    const maxItems = Number(settings['clipboard.maxItems'] ?? 20);
+    const maxBytes = Number(settings['clipboard.maxBytes'] ?? 262_144_000);
+    const totalBytes = vaultEntries.reduce((acc, e) => acc + Number(e.bytes || 0), 0);
+    const pinnedCount = vaultEntries.filter((e) => e.pinned).length;
+    return {
+      enabled: Boolean(settings['clipboard.enabled'] ?? true),
+      paused: Boolean(vaultPauseIndefinite || (vaultPausedUntil !== null && now < vaultPausedUntil)),
+      pausedUntil: vaultPausedUntil,
+      pauseIndefinite: vaultPauseIndefinite,
+      accessDenied: vaultAccessDenied,
+      totalBytes,
+      maxBytes,
+      maxItems,
+      pinnedCount,
+      autoPaste: Boolean(settings['clipboard.autoPaste']),
+      retention: /** @type {'session'|'24h'|'7d'|'manual'} */ (settings['clipboard.retention'] ?? 'session'),
+      entries: structuredClone(vaultEntries),
+    };
+  }
+
+  function emitVault() {
+    emit({ type: 'vault', vault: vaultSnapshot() });
+  }
+
+  function syncVaultFromSettings() {
+    const maxItems = Math.max(5, Number(settings['clipboard.maxItems'] ?? 20));
+    const maxBytes = Math.max(104_857_600, Number(settings['clipboard.maxBytes'] ?? 262_144_000));
+    const dropUnpinnedOldest = () => {
+      const idx = [...vaultEntries]
+        .map((e, i) => ({ e, i }))
+        .filter((x) => !x.e.pinned)
+        .sort((a, b) => a.e.updatedAt - b.e.updatedAt)[0]?.i;
+      if (idx === undefined) return false;
+      vaultEntries.splice(idx, 1);
+      return true;
+    };
+    while (vaultEntries.length > maxItems && dropUnpinnedOldest()) {}
+    while (vaultEntries.reduce((acc, e) => acc + Number(e.bytes || 0), 0) > maxBytes && dropUnpinnedOldest()) {}
+    sortVaultEntries();
+    emitVault();
+  }
   /** 관리자 통계: 기본은 키 파일 없음(탭이 보이지 않음) */
   /** @type {{ status: import('./index.js').AdminStatsStatus, query: null | ((sql: string, force: boolean) => Promise<any>), saveReport?: null | ((fileName: string, data: Uint8Array | ArrayBuffer | string) => Promise<import('./index.js').AdminStatsSavedReport>) }} */
   let adminStatsFake = adminStatsDemo
@@ -1002,6 +1264,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       }
       changed();
       if (path.startsWith('pin.')) syncPinStyles();
+      if (path.startsWith('clipboard.')) syncVaultFromSettings();
       if (mode.mode === 'liveZoom' && (path === 'zoom.cursorStyle' || path === 'zoom.minimap')) {
         emit({ type: 'zoom', zoom: zoomView() });
       }
@@ -1036,6 +1299,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       settingsRevision += 1;
       changed();
       syncPinStyles();
+      syncVaultFromSettings();
       if (mode.mode === 'liveZoom') emit({ type: 'zoom', zoom: zoomView() });
       return { ok: true, state: state() };
     },
@@ -1073,6 +1337,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       settingsRevision += 1;
       changed();
       syncPinStyles();
+      syncVaultFromSettings();
       if (mode.mode === 'liveZoom') emit({ type: 'zoom', zoom: zoomView() });
       island({ kind: 'result', text: '처음 상태로 되돌렸어요' });
       return state();
@@ -2701,6 +2966,100 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       emitUpdate();
       return structuredClone(updateState);
     },
+    /** 클립보드 보관함: 전체 스냅샷 조회 */
+    async vaultList() {
+      return vaultSnapshot();
+    },
+    /** 클립보드 보관함: 항목 복사 */
+    async vaultCopy(id, fromWidget = false) {
+      const found = vaultEntries.find((e) => e.id === id);
+      if (!found) throw new Error('vault entry not found');
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText && found.kind !== 'image') {
+        void navigator.clipboard.writeText(found.text ?? found.preview ?? '').catch(() => {});
+      }
+      const autoPasted = Boolean(fromWidget && settings['clipboard.autoPaste']);
+      if (fromWidget) {
+        island({ kind: 'info', text: '복사했어요' });
+      }
+      return { ok: true, autoPasted };
+    },
+    /** 클립보드 보관함: 상단 고정(잠금) 토글 (최대 10개) */
+    async vaultTogglePin(id) {
+      const target = vaultEntries.find((e) => e.id === id);
+      if (!target) return vaultSnapshot();
+      if (!target.pinned) {
+        const pinnedCount = vaultEntries.filter((e) => e.pinned).length;
+        if (pinnedCount >= 10) {
+          island({ kind: 'info', text: '고정 항목은 최대 10개까지 설정돼요' });
+          return vaultSnapshot();
+        }
+      }
+      target.pinned = !target.pinned;
+      target.updatedAt = Date.now();
+      sortVaultEntries();
+      emitVault();
+      return vaultSnapshot();
+    },
+    /** 클립보드 보관함: 항목 삭제 */
+    async vaultDelete(id) {
+      vaultEntries = vaultEntries.filter((e) => e.id !== id);
+      emitVault();
+      return vaultSnapshot();
+    },
+    /** 클립보드 보관함: 비우기 */
+    async vaultClear(includePinned = false) {
+      vaultEntries = includePinned ? [] : vaultEntries.filter((e) => e.pinned);
+      emitVault();
+      return vaultSnapshot();
+    },
+    /** 클립보드 보관함: 시크릿 일시정지 전환 */
+    async vaultPause(modeArg) {
+      if (modeArg === '15m') {
+        vaultPauseIndefinite = false;
+        vaultPausedUntil = Date.now() + 15 * 60_000;
+      } else if (modeArg === 'indefinite') {
+        vaultPauseIndefinite = true;
+        vaultPausedUntil = null;
+      } else {
+        vaultPauseIndefinite = false;
+        vaultPausedUntil = null;
+        vaultAccessDenied = false;
+      }
+      emitVault();
+      return vaultSnapshot();
+    },
+    /** 클립보드 보관함: 우클릭 슉쇽 연동 */
+    async vaultAction(id, action) {
+      vaultActionsLog.push({ id: String(id), action: String(action) });
+      if (action === 'saveFile') {
+        island({ kind: 'result', text: '클립보드 이미지를 저장했어요' });
+      }
+    },
+    /** 클립보드 보관함: 설정창 보관함 탭 열기 */
+    async vaultOpenSettings() {
+      emit({ type: 'settingsTab', tab: 'clipboard' });
+    },
+    /** 클립보드 보관함: 빠른 위젯 닫기 */
+    async vaultClose() {
+      vaultActionsLog.push({ id: '', action: 'close' });
+    },
+    /** 클립보드 보관함: 우클릭 메뉴 블러 가드 */
+    async vaultSetBlurGuard(active) {
+      vaultActionsLog.push({ id: '', action: `blurGuard:${Boolean(active)}` });
+    },
+    /** 시험·미리보기용: 보관함 상태 주입 */
+    setVaultState(patch) {
+      if (Array.isArray(patch?.entries)) {
+        vaultEntries = structuredClone(patch.entries);
+        sortVaultEntries();
+      }
+      if ('accessDenied' in (patch ?? {})) vaultAccessDenied = Boolean(patch.accessDenied);
+      if ('pausedUntil' in (patch ?? {})) vaultPausedUntil = patch.pausedUntil;
+      if ('pauseIndefinite' in (patch ?? {})) vaultPauseIndefinite = Boolean(patch.pauseIndefinite);
+      emitVault();
+      return vaultSnapshot();
+    },
+    get vaultActionsLog() { return [...vaultActionsLog]; },
     subscribe(handler) { subs.add(handler); return () => subs.delete(handler); },
   };
 }
