@@ -4,7 +4,7 @@
 
 <h1>슉쇽 ShookShok</h1>
 
-<p><strong>슉, 잡고. 쇽, 그린다.</strong> — 단축키 하나로 화면 판서·스마트 캡처·8배 확대·녹화</p>
+<p><strong>슉, 그리고. 쇽, 찍는다.</strong> — 단축키 하나로 화면 판서·스마트 캡처·8배 확대·녹화</p>
 
 <p>
   <a href="https://apps.microsoft.com/detail/9p6txtxncl95"><img src="https://img.shields.io/badge/Microsoft%20Store-Install-ff6a1a?style=flat-square&logo=windows&logoColor=white" alt="Microsoft Store" /></a>
