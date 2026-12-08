@@ -73,6 +73,7 @@
    *   onDragStart?: (opts?: { unmaximizeRatioX?: number | null, unmaximizeRatioY?: number | null }) => void,
    *   onDragEnd?: () => void,
    *   onResizeStart: (dir: string) => void,
+   *   onResizeEnd?: () => void,
    *   onDoubleTapRestore: () => void,
    *   onConfirmCloseAll?: (yes: boolean) => void,
    *   rootEl?: HTMLElement | null,
@@ -129,6 +130,7 @@
     onDragStart = undefined,
     onDragEnd = undefined,
     onResizeStart,
+    onResizeEnd = undefined,
     onDoubleTapRestore,
     onConfirmCloseAll = undefined,
     rootEl = $bindable(null),
@@ -302,6 +304,7 @@
     disabled={isExpanded}
     {resizingDir}
     {onResizeStart}
+    {onResizeEnd}
     {onDoubleTapRestore}
     onCornerDoubleClick={onToggleFullscreen}
   />

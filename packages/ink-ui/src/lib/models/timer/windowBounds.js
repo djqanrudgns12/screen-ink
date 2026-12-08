@@ -18,13 +18,27 @@ export const WIDGET_FORM_PRESETS = Object.freeze({
 export function ensureRectOnScreen(rect, workArea) {
   const minW = MIN_TIMER_SIZE.width;
   const minH = MIN_TIMER_SIZE.height;
-  const waX = Number(workArea?.x ?? 0);
-  const waY = Number(workArea?.y ?? 0);
-  const waW = Math.max(minW, Number(workArea?.width ?? 1440));
-  const waH = Math.max(minH, Number(workArea?.height ?? 900));
+  const width0 = Math.max(minW, Math.round(rect.width));
+  const height0 = Math.max(minH, Math.round(rect.height));
+  if (
+    !workArea ||
+    !Number.isFinite(Number(workArea.width)) ||
+    !Number.isFinite(Number(workArea.height))
+  ) {
+    return {
+      x: Math.round(rect.x),
+      y: Math.round(rect.y),
+      width: width0,
+      height: height0,
+    };
+  }
+  const waX = Number(workArea.x ?? 0);
+  const waY = Number(workArea.y ?? 0);
+  const waW = Math.max(minW, Number(workArea.width));
+  const waH = Math.max(minH, Number(workArea.height));
 
-  const width = Math.max(minW, Math.min(waW, Math.round(rect.width)));
-  const height = Math.max(minH, Math.min(waH, Math.round(rect.height)));
+  const width = Math.min(waW, width0);
+  const height = Math.min(waH, height0);
   const maxX = waX + waW - width;
   const maxY = waY + waH - height;
   const x = Math.max(waX, Math.min(maxX, Math.round(rect.x)));
@@ -36,11 +50,18 @@ export function ensureRectOnScreen(rect, workArea) {
  * 다른 타이머 창이나 화면 가장자리에 가까운 경우 부드럽게 자석 스냅한다(12px 임계값).
  */
 export function snapWindowPosition(rect, workArea, otherRects = [], threshold = 12) {
+  if (
+    !workArea ||
+    !Number.isFinite(Number(workArea.width)) ||
+    !Number.isFinite(Number(workArea.height))
+  ) {
+    return ensureRectOnScreen(rect, null);
+  }
   let { x, y, width, height } = rect;
-  const waX = Number(workArea?.x ?? 0);
-  const waY = Number(workArea?.y ?? 0);
-  const waR = waX + Number(workArea?.width ?? 1440);
-  const waB = waY + Number(workArea?.height ?? 900);
+  const waX = Number(workArea.x ?? 0);
+  const waY = Number(workArea.y ?? 0);
+  const waR = waX + Number(workArea.width);
+  const waB = waY + Number(workArea.height);
 
   if (Math.abs(x - waX) <= threshold) x = waX;
   else if (Math.abs(x + width - waR) <= threshold) x = waR - width;

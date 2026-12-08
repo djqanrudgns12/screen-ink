@@ -11,6 +11,7 @@
    *   disabled?: boolean,
    *   resizingDir?: string | null,
    *   onResizeStart: (dir: string) => void,
+   *   onResizeEnd?: () => void,
    *   onDoubleTapRestore?: () => void,
    *   onCornerDoubleClick?: () => void,
    * }}
@@ -19,6 +20,7 @@
     disabled = false,
     resizingDir = null,
     onResizeStart,
+    onResizeEnd = undefined,
     onDoubleTapRestore = undefined,
     onCornerDoubleClick = undefined,
   } = $props();
@@ -46,6 +48,65 @@
 
   /** @type {{ dir: string, corner: boolean, x: number, y: number, pointerId: number, el: HTMLElement } | null} */
   let pendingDrag = null;
+  /** @type {{ pointerId: number, el: HTMLElement | null } | null} */
+  let activeResize = null;
+  let winListenersAttached = false;
+
+  function releaseActiveCapture() {
+    const active = activeResize;
+    activeResize = null;
+    if (!active?.el) return;
+    try {
+      if (active.el.hasPointerCapture?.(active.pointerId) !== false) {
+        active.el.releasePointerCapture?.(active.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  /** @param {PointerEvent} e */
+  function handleWinMove(e) {
+    if (!activeResize && resizingDir === null) return;
+    if (e.pointerType !== 'touch' && e.buttons === 0) {
+      finishActiveResize(true);
+    }
+  }
+
+  /** @param {PointerEvent} e */
+  function handleWinUp(e) {
+    if (!activeResize && resizingDir === null) return;
+    if (e.type === 'pointerup' && e.button !== 0) return;
+    if (e.type === 'pointercancel' || !activeResize || e.pointerId === activeResize.pointerId) {
+      finishActiveResize(true);
+    }
+  }
+
+  function attachResizeWindowListeners() {
+    if (typeof window === 'undefined' || winListenersAttached) return;
+    winListenersAttached = true;
+    window.addEventListener('pointermove', handleWinMove, true);
+    window.addEventListener('pointerup', handleWinUp, true);
+    window.addEventListener('pointercancel', handleWinUp, true);
+  }
+
+  function detachResizeWindowListeners() {
+    if (typeof window === 'undefined' || !winListenersAttached) return;
+    winListenersAttached = false;
+    window.removeEventListener('pointermove', handleWinMove, true);
+    window.removeEventListener('pointerup', handleWinUp, true);
+    window.removeEventListener('pointercancel', handleWinUp, true);
+  }
+
+  function finishActiveResize(notify = true) {
+    const wasActive = activeResize !== null || resizingDir !== null;
+    releaseActiveCapture();
+    detachResizeWindowListeners();
+    hoverDir = null;
+    if (notify && wasActive) {
+      onResizeEnd?.();
+    }
+  }
 
   function clearHoverAndPending() {
     hoverDir = null;
@@ -91,8 +152,14 @@
   }
 
   function handlePointerMove(e) {
+    if (activeResize) {
+      if (e.pointerType !== 'touch' && e.buttons === 0) {
+        finishActiveResize(true);
+      }
+      return;
+    }
     if (!pendingDrag || pendingDrag.pointerId !== e.pointerId) return;
-    if (e.pointerType === 'mouse' && e.buttons === 0) {
+    if (e.pointerType !== 'touch' && e.buttons === 0) {
       handlePointerUp(e);
       return;
     }
@@ -102,16 +169,18 @@
       const drag = pendingDrag;
       pendingDrag = null;
       hoverDir = null;
-      try {
-        drag.el.releasePointerCapture?.(drag.pointerId);
-      } catch {
-        // ignore
-      }
+      activeResize = { pointerId: drag.pointerId, el: drag.el };
+      attachResizeWindowListeners();
       onResizeStart(drag.dir);
     }
   }
 
   function handlePointerUp(e) {
+    if (activeResize && (e.type === 'pointercancel' || e.pointerId === activeResize.pointerId)) {
+      if (e.type === 'pointerup' && e.button !== 0) return;
+      finishActiveResize(true);
+      return;
+    }
     if (!pendingDrag || pendingDrag.pointerId !== e.pointerId) return;
     if (e.type === 'pointerup' && e.button !== 0) return;
     const drag = pendingDrag;
@@ -127,6 +196,10 @@
   }
 
   function handleLostPointerCapture(e) {
+    if (activeResize && activeResize.pointerId === e.pointerId) {
+      activeResize = { pointerId: activeResize.pointerId, el: null };
+      return;
+    }
     if (!pendingDrag || pendingDrag.pointerId !== e.pointerId) return;
     pendingDrag = null;
     hoverDir = null;
@@ -140,7 +213,19 @@
   }
 
   $effect(() => {
+    if (resizingDir === null && activeResize !== null) {
+      releaseActiveCapture();
+      detachResizeWindowListeners();
+    } else if (resizingDir !== null && !disabled) {
+      attachResizeWindowListeners();
+    }
+  });
+
+  $effect(() => {
     if (disabled) {
+      if (activeResize || resizingDir !== null) {
+        finishActiveResize(true);
+      }
       clearHoverAndPending();
     }
   });
@@ -157,6 +242,11 @@
   });
 
   onDestroy(() => {
+    if (activeResize || resizingDir !== null) {
+      finishActiveResize(true);
+    } else {
+      detachResizeWindowListeners();
+    }
     clearHoverAndPending();
   });
 </script>
