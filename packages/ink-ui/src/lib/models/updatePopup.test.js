@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  RETRY_COOLDOWN_MS,
+  canOfferManualDownload,
   formatBytes,
   formatEta,
   formatReleaseDate,
@@ -14,6 +16,8 @@ import {
   resolveUpdateErrorText,
   shouldAcceptSnapshot,
   shouldAutoSwitchToStatus,
+  shouldEmphasizeManualDownload,
+  trackDownloadFailureCount,
 } from './updatePopup.js';
 
 test('normalizeReleaseNotes: 구조체와 레거시 배열 노트를 최대 5건 01~05 번호로 정리한다', () => {
@@ -171,4 +175,52 @@ test('resolveUpdateErrorText: 번역 키는 현재 언어로 변환하고 빈 �
   assert.equal(resolveUpdateErrorText(null, trEn), enDict['updateUi.popup.subErrorFallback']);
   assert.equal(resolveUpdateErrorText({ message: '' }, trEn), enDict['updateUi.popup.subErrorFallback']);
   assert.equal(resolveUpdateErrorText({ message: 'Custom error' }, trEn), 'Custom error');
+});
+
+test('trackDownloadFailureCount와 브라우저 직접 받기 강조 조건을 정확히 판정한다', () => {
+  assert.equal(RETRY_COOLDOWN_MS, 1500);
+  const err1 = normalizeUpdateState({
+    revision: 2,
+    offerId: 'win:35:1.9.9:nsis',
+    status: 'error',
+    error: { step: 'download', message: 'net' },
+    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.9.9',
+  });
+  let state = trackDownloadFailureCount(null, err1);
+  assert.deepEqual(state, { offerId: 'win:35:1.9.9:nsis', lastRevision: 2, count: 1 });
+  assert.equal(shouldEmphasizeManualDownload(err1, state.count), false);
+  assert.equal(canOfferManualDownload(err1, true), true);
+
+  // 동일 리비전 재수신은 횟수를 늘리지 않는다
+  state = trackDownloadFailureCount(state, err1);
+  assert.equal(state.count, 1);
+
+  // 재시도 중 downloading을 거쳐 새 리비전으로 다운로드 오류가 다시 나면 2회가 된다
+  const dl = normalizeUpdateState({ revision: 3, offerId: 'win:35:1.9.9:nsis', status: 'downloading' });
+  state = trackDownloadFailureCount(state, dl);
+  assert.equal(state.count, 1);
+
+  const err2 = normalizeUpdateState({
+    revision: 4,
+    offerId: 'win:35:1.9.9:nsis',
+    status: 'error',
+    error: { step: 'download', message: 'net' },
+  });
+  state = trackDownloadFailureCount(state, err2);
+  assert.equal(state.count, 2);
+  assert.equal(shouldEmphasizeManualDownload(err2, state.count), true);
+
+  // apply 오류나 새 offerId는 다운로드 연속 실패 강조 대상이 아니다
+  const applyErr = normalizeUpdateState({
+    revision: 5,
+    offerId: 'win:35:1.9.9:nsis',
+    status: 'error',
+    steps: { feed: 'done', download: 'done', verify: 'done', apply: 'error' },
+    error: { step: 'apply', message: 'locked' },
+  });
+  assert.equal(shouldEmphasizeManualDownload(applyErr, state.count), false);
+
+  const ready = normalizeUpdateState({ revision: 6, offerId: 'win:35:1.9.9:nsis', status: 'ready' });
+  state = trackDownloadFailureCount(state, ready);
+  assert.equal(state.count, 0);
 });

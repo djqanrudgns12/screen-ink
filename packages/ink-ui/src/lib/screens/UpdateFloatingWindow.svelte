@@ -4,6 +4,8 @@
   import Icon from '../icons/Icon.svelte';
   import { locale, syncLang, t } from '../i18n/index.svelte.js';
   import {
+    RETRY_COOLDOWN_MS,
+    canOfferManualDownload,
     formatBytes,
     formatEta,
     formatSpeed,
@@ -12,6 +14,8 @@
     resolveIncomingUpdate,
     resolveUpdateErrorText,
     shouldAutoSwitchToStatus,
+    shouldEmphasizeManualDownload,
+    trackDownloadFailureCount,
   } from '../models/updatePopup.js';
   import { attachSelfLayoutReporter } from '../models/selfLayoutReporter.js';
 
@@ -43,8 +47,29 @@
   /** @type {string | null} */
   let lastStatus = null;
   let lastRevision = 0;
+  let downloadFailTracker = $state({ offerId: '', lastRevision: 0, count: 0 });
+  let retryCoolingDown = $state(false);
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let retryCooldownTimer = null;
   /** @type {HTMLElement | null} */
   let panelEl = $state(null);
+
+  function clearRetryCooldown() {
+    if (retryCooldownTimer !== null) {
+      clearTimeout(retryCooldownTimer);
+      retryCooldownTimer = null;
+    }
+    retryCoolingDown = false;
+  }
+
+  function startRetryCooldown() {
+    clearRetryCooldown();
+    retryCoolingDown = true;
+    retryCooldownTimer = setTimeout(() => {
+      retryCooldownTimer = null;
+      retryCoolingDown = false;
+    }, RETRY_COOLDOWN_MS);
+  }
 
   $effect(() => attachSelfLayoutReporter(panelEl, client, 'ink-update'));
 
@@ -83,11 +108,13 @@
       }
       return () => {
         alive = false;
+        clearRetryCooldown();
         off?.();
       };
     }
     return () => {
       alive = false;
+      clearRetryCooldown();
     };
   });
 
@@ -95,6 +122,7 @@
    * @param {any} nextRaw
    */
   function applyIncomingUpdate(nextRaw) {
+    const prevRevision = lastRevision;
     const decision = resolveIncomingUpdate(lastRevision, nextRaw);
     if (!decision.accept) {
       return;
@@ -104,10 +132,20 @@
     if (!snap) {
       rawState = null;
       lastStatus = null;
+      downloadFailTracker = { offerId: '', lastRevision: 0, count: 0 };
+      clearRetryCooldown();
       return;
     }
     rawState = snap;
     const nextNorm = normalizeUpdateState(snap);
+    downloadFailTracker = trackDownloadFailureCount(downloadFailTracker, nextNorm);
+    if (nextNorm.status === 'error') {
+      if (lastStatus !== 'error' || decision.revision > prevRevision) {
+        startRetryCooldown();
+      }
+    } else {
+      clearRetryCooldown();
+    }
     if (shouldAutoSwitchToStatus(lastStatus, nextNorm.status)) {
       activeTab = 'status';
     } else if (lastStatus && lastStatus !== 'available' && nextNorm.status === 'available') {
@@ -305,6 +343,9 @@
   });
 
   let hasLiveOffer = $derived(Boolean(update ?? rawState));
+  let emphasizeManualDownload = $derived(shouldEmphasizeManualDownload(ui, downloadFailTracker.count));
+  let showManualDownload = $derived(ui.status === 'error' && canOfferManualDownload(ui, hasLiveOffer));
+  let retryDisabled = $derived(!hasLiveOffer || retryCoolingDown);
 
   /**
    * @param {import('@screen-ink/client').InkAction} action
@@ -334,7 +375,8 @@
   }
 
   function handleRetry() {
-    if (!hasLiveOffer) return;
+    if (retryDisabled) return;
+    startRetryCooldown();
     activeTab = 'status';
     dispatch('update.retry', ui.offerId ? { offerId: ui.offerId } : undefined);
   }
@@ -601,6 +643,9 @@
               <span class="is-muted">{telemetry.neutralText}</span>
             {/if}
           </div>
+          {#if emphasizeManualDownload}
+            <p class="ink-upd-download-hint">{t('updateUi.popup.downloadBlockedHint')}</p>
+          {/if}
         </div>
 
         <div class="ink-upd-pipeline" role="list">
@@ -685,13 +730,34 @@
         </button>
       </div>
     {:else}
-      <div class="ink-upd-action-row">
-        <button type="button" class="ink-upd-btn-ghost ink-focus" onclick={handleClose}>
-          {t('updateUi.popup.close')}
-        </button>
-        <button type="button" class="ink-upd-btn-err ink-focus" disabled={!hasLiveOffer} onclick={handleRetry}>
-          {t('updateUi.popup.retry')}
-        </button>
+      <div class="ink-upd-ready-stack">
+        {#if emphasizeManualDownload}
+          <div class="ink-upd-action-row ink-upd-action-row-full">
+            <button type="button" class="ink-upd-btn-ghost ink-focus" disabled={retryDisabled} onclick={handleRetry}>
+              {t('updateUi.popup.retry')}
+            </button>
+            <button type="button" class="ink-upd-btn-primary ink-focus" disabled={!hasLiveOffer} onclick={handleOpenReleaseNotes}>
+              {t('updateUi.popup.manualDownloadBtn')}
+            </button>
+          </div>
+          <button type="button" class="ink-upd-btn-quiet ink-focus" onclick={handleClose}>
+            {t('updateUi.popup.close')}
+          </button>
+        {:else}
+          <div class="ink-upd-action-row ink-upd-action-row-full">
+            <button type="button" class="ink-upd-btn-ghost ink-focus" onclick={handleClose}>
+              {t('updateUi.popup.close')}
+            </button>
+            <button type="button" class="ink-upd-btn-err ink-focus" disabled={retryDisabled} onclick={handleRetry}>
+              {t('updateUi.popup.retry')}
+            </button>
+          </div>
+          {#if showManualDownload}
+            <button type="button" class="ink-upd-btn-quiet ink-focus" onclick={handleOpenReleaseNotes}>
+              {t('updateUi.popup.manualDownloadBtn')}
+            </button>
+          {/if}
+        {/if}
       </div>
     {/if}
   </footer>
@@ -1272,6 +1338,17 @@
     gap: 12px;
   }
 
+  .ink-upd-action-row-full {
+    width: 100%;
+  }
+
+  .ink-upd-download-hint {
+    margin: 6px 0 0;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--ink-upd-sub);
+  }
+
   .ink-upd-busy-row {
     height: 38px;
     display: flex;
@@ -1410,6 +1487,12 @@
     color: var(--ink-upd-btn-on-status);
     font-size: 13px;
     font-weight: 600;
+  }
+
+  .ink-upd-btn-err:disabled,
+  .ink-upd-btn-ghost:disabled {
+    opacity: 0.56;
+    cursor: default;
   }
 
   .ink-upd-btn-quiet {

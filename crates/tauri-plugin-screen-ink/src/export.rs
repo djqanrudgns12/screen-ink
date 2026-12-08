@@ -140,6 +140,8 @@ pub(crate) fn run_export_blocking_with_xmp(
     }
 }
 
+pub(crate) const PREPARED_COPY_RETRY_DELAYS_MS: &[u64] = &[20, 40, 60, 80, 100, 150, 200];
+
 pub(crate) enum CopyAttempt<P> {
     Done(ink_app::DrawExported),
     Retry { prepared: P, thumb: (u32, u32, Vec<u8>) },
@@ -158,7 +160,7 @@ pub(crate) fn run_copy_attempt_on_main<P>(
     }
     match try_put(&mut prepared) {
         Ok(()) => CopyAttempt::Done(complete(thumb, Ok(()))),
-        Err(adapters::ClipboardPutError::Busy) if attempt < 3 => CopyAttempt::Retry { prepared, thumb },
+        Err(adapters::ClipboardPutError::Busy) if attempt < PREPARED_COPY_RETRY_DELAYS_MS.len() => CopyAttempt::Retry { prepared, thumb },
         Err(adapters::ClipboardPutError::Busy) => CopyAttempt::Done(complete(thumb, Err("clipboard busy".into()))),
         Err(adapters::ClipboardPutError::Failed(msg)) => CopyAttempt::Done(complete(thumb, Err(msg))),
     }
@@ -173,16 +175,23 @@ pub(crate) async fn drive_prepared_copy<P, M, MFut, S, SFut>(
 where
     M: FnMut(usize, P, (u32, u32, Vec<u8>)) -> MFut,
     MFut: std::future::Future<Output = Result<CopyAttempt<P>, String>>,
-    S: FnMut() -> SFut,
+    S: FnMut(Duration) -> SFut,
     SFut: std::future::Future<Output = ()>,
 {
-    for attempt in 0..4 {
+    for (attempt, delay_ms) in PREPARED_COPY_RETRY_DELAYS_MS
+        .iter()
+        .copied()
+        .map(Some)
+        .chain(std::iter::once(None))
+        .enumerate()
+    {
         match on_main(attempt, prepared, thumb).await? {
             CopyAttempt::Done(exported) => return Ok(exported),
             CopyAttempt::Retry { prepared: p, thumb: t } => {
                 prepared = p;
                 thumb = t;
-                sleep().await;
+                let Some(ms) = delay_ms else { unreachable!() };
+                sleep(Duration::from_millis(ms)).await;
             }
         }
     }
@@ -190,7 +199,7 @@ where
 }
 
 /// 준비된 클립보드 이미지를 메인 스레드에서 등록한다.
-/// 성공 또는 비-`Busy` 실패 시 같은 메인 스레드 호출·서비스 잠금 안에서 상태와 섬 알림까지 완료하고, `Busy`일 때만 밖에서 50 ms 대기 후 최대 3회 재시도한다.
+/// 성공 또는 비-`Busy` 실패 시 같은 메인 스레드 호출·서비스 잠금 안에서 상태와 섬 알림까지 완료하고, `Busy`일 때만 밖에서 점진 대기 후 최대 7회(총 650 ms) 재시도한다.
 pub(crate) async fn finish_prepared_copy<R: Runtime>(
     app: &AppHandle<R>,
     ticket: ink_app::DrawExportTicket,
@@ -215,8 +224,8 @@ pub(crate) async fn finish_prepared_copy<R: Runtime>(
                 )
             })
         },
-        || async {
-            let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(Duration::from_millis(50))).await;
+        |wait| async move {
+            let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(wait)).await;
         },
     )
     .await

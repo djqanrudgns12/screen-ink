@@ -2076,8 +2076,9 @@ impl InkService {
                 DrawExported { ok: true, name: None, error: None }
             }
             Err(e) => {
-                log::warn!("clipboard: {e}");
-                self.track_error("draw", "copy_failed");
+                let code = crate::capture::copy_error_code(&e);
+                log::warn!("clipboard({code}): {e}");
+                self.track_error("draw", code);
                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
                 DrawExported::fail("clipboard")
             }

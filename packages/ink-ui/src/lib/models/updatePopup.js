@@ -387,3 +387,57 @@ export function resolveUpdateErrorText(error, tr) {
   }
   return msg;
 }
+
+/** 오류 직후 재시도 연타를 막는 최소 대기 시간(ms). */
+export const RETRY_COOLDOWN_MS = 1500;
+
+/**
+ * 같은 제안(`offerId`)에서 연속으로 발생한 다운로드 오류 횟수를 추적한다.
+ * 동일 리비전 재수신은 중복 집계하지 않고, 다른 제안이나 대기·준비 완료로 넘어가면 초기화한다.
+ * @param {{ offerId: string, lastRevision: number, count: number } | null | undefined} prev
+ * @param {{ offerId?: string, revision?: number, status?: string, error?: { step?: string } | null, steps?: { download?: string } | null } | null | undefined} nextNorm
+ * @returns {{ offerId: string, lastRevision: number, count: number }}
+ */
+export function trackDownloadFailureCount(prev, nextNorm) {
+  const offerId = typeof nextNorm?.offerId === 'string' ? nextNorm.offerId : '';
+  const revRaw = Number(nextNorm?.revision ?? 0);
+  const rev = Number.isFinite(revRaw) && revRaw > 0 ? Math.floor(revRaw) : 0;
+  if (!nextNorm || nextNorm.status === 'available' || nextNorm.status === 'ready') {
+    return { offerId, lastRevision: rev, count: 0 };
+  }
+  const sameOffer = Boolean(prev && prev.offerId === offerId);
+  const prevCount = sameOffer ? Math.max(0, Number(prev?.count ?? 0) || 0) : 0;
+  const prevRev = sameOffer ? Math.max(0, Number(prev?.lastRevision ?? 0) || 0) : 0;
+  const isDownloadError =
+    nextNorm.status === 'error' &&
+    (nextNorm.error?.step === 'download' || nextNorm.steps?.download === 'error');
+  if (!isDownloadError) {
+    return { offerId, lastRevision: Math.max(prevRev, rev), count: prevCount };
+  }
+  if (sameOffer && rev > 0 && rev <= prevRev) {
+    return { offerId, lastRevision: prevRev, count: prevCount };
+  }
+  return { offerId, lastRevision: Math.max(prevRev, rev), count: prevCount + 1 };
+}
+
+/**
+ * 다운로드 단계 오류가 2회 이상 연속 발생했는지 판정한다(브라우저 직접 내려받기 강조 조건).
+ * @param {{ status?: string, error?: { step?: string } | null, steps?: { download?: string } | null } | null | undefined} norm
+ * @param {number} downloadFailCount
+ * @returns {boolean}
+ */
+export function shouldEmphasizeManualDownload(norm, downloadFailCount) {
+  if (!norm || norm.status !== 'error') return false;
+  const isDownloadError = norm.error?.step === 'download' || norm.steps?.download === 'error';
+  return isDownloadError && Number(downloadFailCount) >= 2;
+}
+
+/**
+ * 오류 화면에서 브라우저 직접 내려받기(릴리스 페이지 열기) 버튼을 노출할 수 있는지 판정한다.
+ * @param {{ releaseUrl?: string } | null | undefined} norm
+ * @param {boolean} hasLiveOffer
+ * @returns {boolean}
+ */
+export function canOfferManualDownload(norm, hasLiveOffer) {
+  return Boolean(hasLiveOffer || (typeof norm?.releaseUrl === 'string' && norm.releaseUrl.trim().length > 0));
+}
