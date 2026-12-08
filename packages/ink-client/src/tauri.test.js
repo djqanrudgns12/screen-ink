@@ -129,6 +129,33 @@ test('savePdf는 JSON 숫자 배열 대신 Raw Uint8Array 본문과 인코딩된
   assert.equal(calls[0].options?.headers?.['x-ink-name'], encodeURIComponent('단축키 안내.pdf'));
 });
 
+test('관리자 통계 보고서는 원본 바이트+이름 머리글로, base64는 JSON으로, 링크는 주소 인자로 보낸다', async () => {
+  /** @type {Array<{ cmd: string, args: any, options: any }>} */
+  const calls = [];
+  const client = createTauriClient({
+    _invoke: async (cmd, args, options) => {
+      calls.push({ cmd, args, options });
+      return { saved: true, path: 'x' };
+    },
+    _listen: async () => () => {},
+    _emitTo: async () => {},
+  });
+
+  const backing = new Uint8Array([9, 0x50, 0x4b, 3, 4, 9]);
+  assert.deepEqual(await client.adminStatsSaveReport('리포트.xlsx', backing.subarray(1, 5)), { saved: true, path: 'x' });
+  assert.equal(calls[0].cmd, 'plugin:screen-ink|admin_stats_save_report');
+  assert.ok(calls[0].args instanceof Uint8Array);
+  assert.deepEqual([...calls[0].args], [0x50, 0x4b, 3, 4]);
+  assert.equal(calls[0].options?.headers?.['x-ink-name'], encodeURIComponent('리포트.xlsx'));
+
+  await client.adminStatsSaveReport('a.csv', 'TWFu');
+  assert.deepEqual(calls[1].args, { fileName: 'a.csv', base64: 'TWFu' });
+
+  await client.adminStatsOpenLink('https://shookshok.link/');
+  assert.equal(calls[2].cmd, 'plugin:screen-ink|admin_stats_open_link');
+  assert.deepEqual(calls[2].args, { url: 'https://shookshok.link/' });
+});
+
 test('pinResizeStart는_direct_요청_플래그를_명령_인자로_전달한다', async () => {
   /** @type {Array<{ cmd: string, args: any }>} */
   const calls = [];

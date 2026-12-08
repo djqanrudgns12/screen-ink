@@ -8,6 +8,8 @@ import {
   EVENT_SPECS,
   FRESH_MS,
   OPTIONAL_SECTIONS,
+  SITE_EVENTS,
+  SITE_LIMIT,
   TOOL_IDS,
   UX_RELEASE_LIMIT,
   assembleAdminStats,
@@ -24,6 +26,7 @@ import {
   parseAdminStatsInput,
   periodBounds,
   splitBreakdown,
+  splitSite,
   splitToolDetails,
 } from './adminStats.js';
 
@@ -40,7 +43,9 @@ const META = Object.freeze({
 const sum = (xs) => xs.reduce((a, b) => /** @type {number} */ (a) + (b ?? 0), 0);
 
 test('상수: 섹션·기간·신선도', () => {
-  assert.deepEqual([...OPTIONAL_SECTIONS], ['hourly', 'workflowDetails', 'uxAndRelease']);
+  assert.deepEqual([...OPTIONAL_SECTIONS], ['hourly', 'workflowDetails', 'uxAndRelease', 'site']);
+  assert.deepEqual([...SITE_EVENTS], ['site_pageview', 'site_download_click']);
+  assert.equal(SITE_LIMIT, 400);
   assert.deepEqual([...CORE_SECTIONS], ['summary', 'daily', 'breakdown']);
   assert.equal(FRESH_MS, 5 * 60 * 1000);
   assert.equal(BREAKDOWN_LIMIT, 500);
@@ -142,7 +147,7 @@ test('36종 이벤트와 12대 도구 목록이 누락 없이 정의되어 있�
   for (const id of TOOL_IDS) assert.ok(used.has(id), id);
 });
 
-test('buildAdminStatsQueries는 6개 타입 안전 HogQL 쿼리를 만들고 raw boolean 비교를 쓰지 않는다', () => {
+test('buildAdminStatsQueries는 7개 타입 안전 HogQL 쿼리를 만들고 raw boolean 비교를 쓰지 않는다', () => {
   const input = parseAdminStatsInput({
     days: 30,
     version: '1.8.4',
@@ -153,9 +158,12 @@ test('buildAdminStatsQueries는 6개 타입 안전 HogQL 쿼리를 만들고 raw
   });
   const { bounds, queries } = buildAdminStatsQueries(input, new Date('2026-12-01T05:00:00Z'));
   assert.deepEqual(bounds, periodBounds(30, new Date('2026-12-01T05:00:00Z')));
-  assert.deepEqual(Object.keys(queries), ['summary', 'daily', 'breakdown', 'hourly', 'workflowDetails', 'uxAndRelease']);
+  assert.deepEqual(Object.keys(queries), ['summary', 'daily', 'breakdown', 'hourly', 'workflowDetails', 'uxAndRelease', 'site']);
+  const { site, ...appQueries } = queries;
 
-  for (const sql of Object.values(queries)) {
+  for (const sql of Object.values(appQueries)) {
+    // 안내 사이트 방문은 앱 지표에서 뺀다
+    assert.match(sql, /event NOT IN \('site_pageview', 'site_download_click'\)/);
     assert.match(sql, /toString\(properties\.environment\).*production/);
     assert.match(sql, /toDateTime\(now\(\)\)/);
     assert.match(sql, /Asia\/Seoul/);
@@ -187,6 +195,51 @@ test('buildAdminStatsQueries는 6개 타입 안전 HogQL 쿼리를 만들고 raw
   assert.match(queries.uxAndRelease, /countIf\(event = 'board_session_finished'\) > 0/);
   assert.match(queries.uxAndRelease, /onboarding_step/);
   assert.match(queries.uxAndRelease, /settings_action/);
+
+  // 사이트: 앱 필터(버전·채널·OS·Arch)는 적용하지 않고 환경·기간만 맞춘다
+  assert.match(site, /event IN \('site_pageview', 'site_download_click'\)/);
+  assert.match(site, /'unknown'\) = 'production'/);
+  assert.doesNotMatch(site, /app_version/);
+  assert.doesNotMatch(site, /'win-nsis', 'win-exe'/);
+  assert.doesNotMatch(site, /!= 'win_exe'/);
+  assert.match(site, /INTERVAL 30 DAY/);
+  assert.match(site, new RegExp(`LIMIT ${SITE_LIMIT}$`));
+  for (const kind of ['sum', 'day', 'page', 'ref', 'utm', 'dev', 'dl', 'dlp']) assert.match(site, new RegExp(`'${kind}' AS kind`));
+});
+
+test('splitSite: 종합·일별·항목 행을 조립하고, 실패·종합 누락은 null', () => {
+  const from = '2026-11-30T15:00:00.000Z';
+  const rows = [
+    ['sum', '', 8, 8, '1,1,3,2'],
+    ['day', '2026-12-02', 8, 8, '1,1'],
+    ['page', '/', 5, 5, ''],
+    ['page', '/en/', 1, 1, ''],
+    ['ref', 'direct', 8, 8, ''],
+    ['utm', 'band', 2, 2, 'social|winter'],
+    ['dev', 'desktop', 7, 7, ''],
+    ['dl', 'win-store', 1, 1, ''],
+    ['dlp', 'nav', 1, 1, ''],
+  ];
+  const site = splitSite(from, 3, rows);
+  assert.ok(site);
+  assert.equal(site.pageviews, 8);
+  assert.equal(site.visits, 8);
+  assert.equal(site.downloadClicks, 1);
+  assert.equal(site.downloadVisits, 1);
+  assert.equal(site.prevPageviews, 3);
+  assert.equal(site.prevVisits, 2);
+  assert.deepEqual(site.daily.map((d) => d.date), ['2026-12-01', '2026-12-02', '2026-12-03']);
+  assert.equal(site.daily[0].pageviews, null);
+  assert.equal(site.daily[1].pageviews, 8);
+  assert.equal(site.daily[1].downloadClicks, 1);
+  assert.equal(site.observedDays, 1);
+  assert.equal(site.firstObservedDay, '2026-12-02');
+  assert.deepEqual(site.pages.map((p) => p.key), ['/', '/en/']);
+  assert.deepEqual(site.campaigns, [{ source: 'band', medium: 'social', campaign: 'winter', count: 2, visits: 2 }]);
+  assert.equal(site.truncated, false);
+  assert.equal(splitSite(from, 3, null), null);
+  assert.equal(splitSite(from, 3, [['page', '/', 1, 1, '']]), null);
+  assert.throws(() => splitSite(from, 3, [['sum', '', 1]]));
 });
 
 test('필터 없음·test 환경·단일 채널 쿼리', () => {
@@ -264,6 +317,7 @@ function fixtureResults() {
       ['draw', 'draw:strokes=6-20:suggest_ok', 12, 7],
       ['update', 'popup_shown:win-nsis', 5, 4],
     ],
+    site: [['sum', '', 4, 3, '1,1,0,0'], ['day', '2026-11-30', 4, 3, '1,1'], ['page', '/', 4, 3, '']],
     uxAndRelease: [
       ['ev_cov', 'active_minute', 80, 16, '2026-12-01T04:55:00Z'],
       ['ev_cov', 'capture_completed', 19, 9, '2026-12-01T04:50:00Z'],
@@ -338,7 +392,8 @@ test('assembleAdminStats: 불변식·12대 도구·예전 태그 정규화·36�
 
   assert.equal(data.hourly.length, 24);
   assert.equal(data.hourly[9].minutes, 25);
-  assert.deepEqual(data.sections, { hourly: 'ok', workflowDetails: 'ok', uxAndRelease: 'ok' });
+  assert.deepEqual(data.sections, { hourly: 'ok', workflowDetails: 'ok', uxAndRelease: 'ok', site: 'ok' });
+  assert.equal(data.site?.pageviews, 4);
   assert.equal(data.truncated, undefined);
   assert.equal('truncated' in data, false);
 
@@ -357,10 +412,11 @@ test('선택 섹션이 null이면 그 섹션만 error, 관련 목록은 비운�
   const data = assembleAdminStats(
     input,
     bounds,
-    { ...fixtureResults(), hourly: null, workflowDetails: null, uxAndRelease: null },
+    { ...fixtureResults(), hourly: null, workflowDetails: null, uxAndRelease: null, site: null },
     META,
   );
-  assert.deepEqual(data.sections, { hourly: 'error', workflowDetails: 'error', uxAndRelease: 'error' });
+  assert.deepEqual(data.sections, { hourly: 'error', workflowDetails: 'error', uxAndRelease: 'error', site: 'error' });
+  assert.equal(data.site, null);
   assert.equal(data.hourly.length, 24);
   assert.equal(sum(data.hourly.map((h) => h.minutes)), 0);
   assert.deepEqual(data.toolDetails, []);
@@ -389,7 +445,7 @@ test('섹션 오류 메타: 예전 결과를 보여 주면 stale, 아니면 데�
       workflowDetails: { code: 'POSTHOG_QUERY_INVALID', message: 'x', retryable: false },
     },
   });
-  assert.deepEqual(data.sections, { hourly: 'stale', workflowDetails: 'error', uxAndRelease: 'ok' });
+  assert.deepEqual(data.sections, { hourly: 'stale', workflowDetails: 'error', uxAndRelease: 'ok', site: 'ok' });
   assert.equal(data.degraded, true);
   assert.equal(data.sectionErrors?.workflowDetails?.code, 'POSTHOG_QUERY_INVALID');
 });

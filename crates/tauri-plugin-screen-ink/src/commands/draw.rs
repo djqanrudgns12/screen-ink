@@ -26,7 +26,7 @@ fn hex_nibble(b: u8) -> Option<u8> {
 }
 
 /// `encodeURIComponent` 등으로 인코딩된 헤더 문자열을 UTF-8로 복원한다.
-fn percent_decode_utf8(input: &str) -> String {
+pub(crate) fn percent_decode_utf8(input: &str) -> String {
     let raw = input.as_bytes();
     let mut out = Vec::with_capacity(raw.len());
     let mut i = 0usize;

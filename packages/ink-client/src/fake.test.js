@@ -687,6 +687,25 @@ test('관리자 통계: 기본은 키 파일 없음, 조회는 NOT_CONFIGURED로
   assert.deepEqual(calls, [['SELECT 1', true]]);
 });
 
+test('관리자 통계 내보내기·링크: 저장했다고 치고 이름·크기와 주소만 기록한다', async () => {
+  const c = createFakeClient();
+  const res = await c.adminStatsSaveReport('리포트.xlsx', new Uint8Array([1, 2, 3]));
+  assert.equal(res.saved, true);
+  assert.match(String(res.path), /리포트\.xlsx$/);
+  await c.adminStatsSaveReport('a.csv', 'TWFu');
+  assert.deepEqual(c.adminStatsReports, [
+    { fileName: '리포트.xlsx', bytes: 3 },
+    { fileName: 'a.csv', bytes: 3 },
+  ]);
+
+  c.setAdminStats({ saveReport: async () => ({ saved: false }) });
+  assert.deepEqual(await c.adminStatsSaveReport('b.json', new Uint8Array([1])), { saved: false });
+  assert.equal(c.adminStatsReports.length, 2);
+
+  await c.adminStatsOpenLink('https://shookshok.link/');
+  assert.deepEqual(c.adminStatsLinks, ['https://shookshok.link/']);
+});
+
 test('저장 폴더 통계(getStorageStats)와 영역 기록 개수(historyCount)를 반환·갱신한다', async () => {
   const c = createFakeClient();
   const s0 = await c.getState();

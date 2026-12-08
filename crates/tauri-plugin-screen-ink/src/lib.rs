@@ -423,7 +423,9 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             telemetry::analytics_track,
             telemetry::get_telemetry_preview,
             admin_stats::admin_stats_status,
-            admin_stats::admin_stats_query
+            admin_stats::admin_stats_query,
+            admin_stats::admin_stats_save_report,
+            admin_stats::admin_stats_open_link
         ])
         .register_asynchronous_uri_scheme_protocol(overlay::SCHEME, |ctx, req, responder| {
             let app = ctx.app_handle().clone();

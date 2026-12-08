@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildAdminStatsQueries, parseAdminStatsInput } from './adminStats.js';
-import { errorMessageKey, fetchAdminStats, normalizeFailure, runLimited } from './adminStatsFetch.js';
+import { errorMessageKey, fetchAdminStats, normalizeFailure, retryAdminStatsSections, runLimited } from './adminStatsFetch.js';
 
 const NOW = new Date('2026-12-08T03:00:00Z'); // 한국 시간 12:00
 const input = parseAdminStatsInput({ days: 7 });
@@ -25,10 +25,16 @@ const ROWS = {
   hourly: [[9, 3, 40, 5]],
   workflowDetails: [],
   uxAndRelease: [['ev_cov', 'active_minute', 120, 10, '2026-12-08 02:00:00']],
+  site: [
+    ['sum', '', 8, 8, '1,1,0,0'],
+    ['day', '2026-12-08', 8, 8, '1,1'],
+    ['page', '/', 8, 8, ''],
+  ],
 };
 
 /**
  * @param {{ fail?: Record<string, unknown>, incomplete?: string[], cached?: boolean }} [opts]
+ * opts.fail은 시험 중에 바꿔도 다음 호출부터 반영된다.
  */
 function fakeClient(opts = {}) {
   let running = 0;
@@ -49,10 +55,10 @@ function fakeClient(opts = {}) {
   };
 }
 
-test('6개 조회를 3개씩 보내고 결과를 조립한다', async () => {
+test('7개 조회를 3개씩 보내고 결과를 조립한다', async () => {
   const c = fakeClient();
   const data = await fetchAdminStats(c, input, { now: () => NOW });
-  assert.equal(c.state.calls.length, 6);
+  assert.equal(c.state.calls.length, 7);
   assert.ok(c.state.maxRunning <= 3, `동시 실행 ${c.state.maxRunning}`);
   assert.deepEqual(c.state.calls.slice(0, 3).map((x) => x.section), ['summary', 'daily', 'breakdown']);
   assert.equal(data.summary.minutes, 120);
@@ -62,6 +68,36 @@ test('6개 조회를 3개씩 보내고 결과를 조립한다', async () => {
   assert.equal(data.degraded, undefined);
   assert.equal(data.calculatedAt, '2026-12-08T02:55:00.000Z');
   assert.equal(data.cached, false);
+  assert.equal(data.sections.site, 'ok');
+  assert.equal(data.site?.pageviews, 8);
+  // 조회별 걸린 시간을 남긴다
+  assert.deepEqual(Object.keys(data.queryTimings ?? {}).sort(), ['breakdown', 'daily', 'hourly', 'site', 'summary', 'uxAndRelease', 'workflowDetails']);
+  assert.ok(Object.values(data.queryTimings ?? {}).every((ms) => Number.isFinite(ms) && ms >= 0));
+});
+
+test('실패한 보조 항목만 같은 조건으로 다시 불러와 합친다', async () => {
+  /** @type {{ fail: Record<string, unknown> }} */
+  const opts = { fail: { site: { code: 'TIMEOUT', retryable: true }, hourly: { code: 'TIMEOUT', retryable: true } } };
+  const c = fakeClient(opts);
+  const first = await fetchAdminStats(c, input, { now: () => NOW });
+  assert.equal(first.sections.site, 'error');
+  assert.equal(first.site, null);
+  assert.equal(first.degraded, true);
+
+  opts.fail = {};
+  c.state.calls.length = 0;
+  const later = new Date(NOW.getTime() + 3 * 86400_000);
+  const next = await retryAdminStatsSections(c, first, ['site', 'hourly', 'summary'], { now: () => later });
+  // 핵심 항목은 다시 보내지 않고, 보조 항목은 force로 보낸다
+  assert.deepEqual(c.state.calls.map((x) => x.section).sort(), ['hourly', 'site']);
+  assert.ok(c.state.calls.every((x) => x.force === true));
+  assert.equal(next.sections.site, 'ok');
+  assert.equal(next.sections.hourly, 'ok');
+  assert.equal(next.site?.pageviews, 8);
+  assert.equal(next.degraded, undefined);
+  // 기간은 처음 조회와 같다
+  assert.equal(next.through, first.through);
+  assert.equal(next.summary.minutes, first.summary.minutes);
 });
 
 test('force가 모든 조회에 전달되고, 모두 캐시면 cached=true', async () => {

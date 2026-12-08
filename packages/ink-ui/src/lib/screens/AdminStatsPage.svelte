@@ -3,20 +3,18 @@
   import Banner from '../components/Banner.svelte';
   import PageHeader from '../components/PageHeader.svelte';
   import Segmented from '../components/Segmented.svelte';
-  import StatsChart from '../components/adminStats/StatsChart.svelte';
+  import OverviewTab from '../components/adminStats/OverviewTab.svelte';
+  import ToolsTab from '../components/adminStats/ToolsTab.svelte';
+  import UxTab from '../components/adminStats/UxTab.svelte';
+  import ReleaseTab from '../components/adminStats/ReleaseTab.svelte';
+  import SiteTab from '../components/adminStats/SiteTab.svelte';
+  import QualityTab from '../components/adminStats/QualityTab.svelte';
+  import { archLabel, channelLabel, day, kstDate, num, time } from '../components/adminStats/format.js';
   import Icon from '../icons/Icon.svelte';
-  import { t, locale } from '../i18n/index.svelte.js';
-  import {
-    ARCH_FILTERS,
-    CHANNELS,
-    ENV_FILTERS,
-    OS_FILTERS,
-    PERIODS,
-    TOOL_IDS,
-    isValidVersion,
-    parseAdminStatsInput,
-  } from '../models/adminStats.js';
-  import { errorMessageKey, fetchAdminStats, normalizeFailure } from '../models/adminStatsFetch.js';
+  import { t } from '../i18n/index.svelte.js';
+  import { ARCH_FILTERS, CHANNELS, ENV_FILTERS, OS_FILTERS, PERIODS, isValidVersion, parseAdminStatsInput } from '../models/adminStats.js';
+  import { errorMessageKey, fetchAdminStats, normalizeFailure, retryAdminStatsSections } from '../models/adminStatsFetch.js';
+import { exportAdminStats } from '../models/adminStatsExport.js';
 
   /**
    * 설정 › 사용 통계(관리자 전용). 이 PC에 관리자 키 파일이 있을 때만 설정창에 나타난다.
@@ -29,21 +27,7 @@
   let { client, status } = $props();
 
   const AUTO_MS = 5 * 60_000;
-  const TOOL_ICONS = /** @type {Record<string, string>} */ ({
-    capture_region: 'region',
-    capture_quick: 'window',
-    capture_annotate: 'pen',
-    capture_toast: 'image',
-    draw: 'draw',
-    board: 'board',
-    live_zoom: 'zoom',
-    pin: 'pin',
-    topmost: 'window-top',
-    timer: 'timer',
-    record: 'record',
-    system_ui: 'settings',
-  });
-  const VERSION_COLORS = ['var(--ink-accent)', 'var(--ink-accent-icon)', 'var(--ink-ok)', 'var(--ink-guide)', 'var(--ink-sub)', 'var(--ink-line-2)'];
+  /** @typedef {'overview' | 'tools' | 'ux' | 'release' | 'site' | 'quality'} TabId */
 
   // 조회 조건
   let days = $state(7);
@@ -58,98 +42,168 @@
   /** @type {import('../models/adminStatsFetch.js').AdminStatsFailure | null} */
   let failure = $state.raw(null);
   let loading = $state(false);
+  /** 지금 조회가 왜 시작됐나: 처음·조건 바뀜·자동·직접 새로고침·실패 항목 다시 */
+  let loadingKind = $state(/** @type {'first' | 'filter' | 'auto' | 'manual' | 'retry'} */ ('first'));
+  let refreshState = $state(/** @type {'idle' | 'running' | 'done' | 'unchanged' | 'failed'} */ ('idle'));
+  let updatedAt = $state(0);
+  let loadStartedAt = $state(0);
   let scrolled = $state(false);
   let autoOn = $state(true);
   let nextAt = $state(Date.now() + AUTO_MS);
   let nowMs = $state(Date.now());
+  let online = $state(typeof navigator === 'undefined' ? true : navigator.onLine !== false);
+  let visible = $state(typeof document === 'undefined' ? true : document.visibilityState !== 'hidden');
 
-  let chartView = $state(/** @type {'daily' | 'hourly'} */ ('daily'));
-  let chartMetric = $state(/** @type {'dau' | 'minutes' | 'sessions'} */ ('dau'));
-  let hourlyMetric = $state(/** @type {'minutes' | 'sessions' | 'installDays'} */ ('minutes'));
+  let tab = $state(/** @type {TabId} */ ('overview'));
+  let selectedTool = $state('capture_region');
+  /** @type {Record<string, boolean>} */
+  let helpOpen = $state({});
+  let busyExport = $state(false);
+  let notice = $state('');
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let noticeTimer;
 
   let ready = $derived(status?.ready === true);
   let seq = 0;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let refreshResetTimer;
 
-  /** @param {boolean} force */
-  async function load(force) {
+  /** 같은 숫자인지 볼 때 쓰는 요약(집계 시각 등 메타는 뺀다) */
+  const signature = (/** @type {any} */ d) =>
+    d ? JSON.stringify([d.summary, d.daily, d.hourly, d.tools, d.versions, d.channels, d.errors, d.toolDetails, d.sections, d.degraded, d.site]) : '';
+
+  /** @param {'first' | 'filter' | 'auto' | 'manual'} kind */
+  async function load(kind) {
     if (!ready) return;
     const my = ++seq;
+    const before = signature(data);
     loading = true;
+    loadingKind = data ? kind : 'first';
+    loadStartedAt = Date.now();
+    if (kind === 'manual') setRefresh('running');
     try {
       const input = parseAdminStatsInput({ days, version, channel, os, arch, environment });
-      const next = await fetchAdminStats(client, input, { force });
+      const next = await fetchAdminStats(client, input, { force: kind === 'manual' });
       if (my !== seq) return;
       data = next;
       failure = null;
+      updatedAt = Date.now();
+      if (kind === 'manual') setRefresh(signature(next) === before ? 'unchanged' : 'done');
     } catch (err) {
       if (my !== seq) return;
       failure = err && typeof err === 'object' && 'fatal' in err ? /** @type {any} */ (err) : normalizeFailure(err);
+      if (kind === 'manual') setRefresh('failed');
     } finally {
       if (my === seq) {
         loading = false;
-        const wait = failure?.retryAfterMs ?? 0;
-        nextAt = Date.now() + Math.max(AUTO_MS, wait);
+        nextAt = Date.now() + Math.max(AUTO_MS, failure?.retryAfterMs ?? 0);
       }
     }
   }
 
+  /** 실패한 보조 항목만 다시 불러온다(같은 기간·조건). @param {string[]} sections */
+  async function retrySections(sections) {
+    if (!data || loading) return;
+    const my = ++seq;
+    const base = data;
+    loading = true;
+    loadingKind = 'retry';
+    loadStartedAt = Date.now();
+    try {
+      const next = await retryAdminStatsSections(client, base, sections);
+      if (my !== seq) return;
+      data = next;
+      updatedAt = Date.now();
+    } catch (err) {
+      if (my !== seq) return;
+      failure = normalizeFailure(err);
+    } finally {
+      if (my === seq) loading = false;
+    }
+  }
+
+  /** @param {'idle' | 'running' | 'done' | 'unchanged' | 'failed'} next */
+  function setRefresh(next) {
+    refreshState = next;
+    clearTimeout(refreshResetTimer);
+    if (next !== 'idle' && next !== 'running') refreshResetTimer = setTimeout(() => (refreshState = 'idle'), 2400);
+  }
+
+  function resetFilters() {
+    version = 'all';
+    channel = 'all';
+    os = 'all';
+    arch = 'all';
+    environment = 'production';
+  }
+
+  /** 지금 보는 통계를 파일로 저장(저장 위치는 사용자가 고른다) @param {'xlsx' | 'csv' | 'json'} format */
+  async function exportAs(format) {
+    if (!data || busyExport) return;
+    busyExport = true;
+    try {
+      const res = await exportAdminStats(client, data, format);
+      if (res.saved) showNotice(t('adminStats.export.saved', { path: res.path ?? '' }));
+    } catch {
+      showNotice(t('adminStats.export.failed'));
+    } finally {
+      busyExport = false;
+    }
+  }
+
+  /** @param {string} text */
+  function showNotice(text) {
+    notice = text;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => (notice = ''), 5000);
+  }
+
+  /** 바깥 주소 열기(관리자 통계에서 허용한 주소만 Rust가 연다) @param {string} url */
+  function openLink(url) {
+    const open = /** @type {any} */ (client).adminStatsOpenLink;
+    if (typeof open === 'function') open(url).catch(() => {});
+  }
+
   // 조건이 바뀌면 다시 조회한다.
+  let firstLoad = true;
   $effect(() => {
     void [days, version, channel, os, arch, environment, ready];
-    untrack(() => load(false));
+    untrack(() => {
+      load(firstLoad ? 'first' : 'filter');
+      firstLoad = false;
+    });
   });
 
-  // 5분마다 자동 갱신(창이 보이고, 설정 오류가 아닐 때만).
+  // 5분마다 자동 갱신(창이 보이고, 연결돼 있고, 설정 오류가 아닐 때만).
   $effect(() => {
     const id = setInterval(() => {
       nowMs = Date.now();
-      if (!autoOn || loading || !ready || failure?.fatal) return;
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-      if (nowMs >= nextAt) load(false);
+      if (!autoOn || loading || !ready || failure?.fatal || !online || !visible) return;
+      if (nowMs >= nextAt) load('auto');
     }, 1000);
     return () => clearInterval(id);
   });
 
-  // ── 표시 도우미 ──
-  let nf = $derived(new Intl.NumberFormat(locale.lang === 'en' ? 'en-US' : 'ko-KR'));
-  /** @param {number | null | undefined} v */
-  const num = (v) => (v === null || v === undefined || !Number.isFinite(v) ? '—' : nf.format(v));
-  /** @param {string} s */
-  const camel = (s) => s.replace(/[-_]+([a-zA-Z0-9])/g, (_, c) => c.toUpperCase());
-  /** YYYY-MM-DD(한국 날짜) → 12월 8일 / Dec 8 */
-  function day(/** @type {string} */ ymd) {
-    const d = new Date(`${ymd.slice(0, 10)}T00:00:00Z`);
-    if (Number.isNaN(d.getTime())) return ymd;
-    return new Intl.DateTimeFormat(locale.lang === 'en' ? 'en-US' : 'ko-KR', { timeZone: 'UTC', month: 'short', day: 'numeric' }).format(d);
-  }
-  /** ISO 시각 → 한국 날짜 YYYY-MM-DD */
-  function kstDate(/** @type {string} */ iso) {
-    const ms = Date.parse(iso);
-    return Number.isFinite(ms) ? new Date(ms + 9 * 3600_000).toISOString().slice(0, 10) : iso.slice(0, 10);
-  }
-  function shortDay(/** @type {string} */ ymd) {
-    return `${Number(ymd.slice(5, 7))}/${Number(ymd.slice(8, 10))}`;
-  }
-  function time(/** @type {string | null | undefined} */ iso) {
-    const d = new Date(String(iso ?? '').replace(' ', 'T'));
-    if (!iso || Number.isNaN(d.getTime())) return t('adminStats.health.none');
-    return new Intl.DateTimeFormat(locale.lang === 'en' ? 'en-US' : 'ko-KR', {
-      timeZone: 'Asia/Seoul',
-      month: 'short',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
-    }).format(d);
-  }
-  function toolName(/** @type {string} */ id) {
-    return TOOL_IDS.includes(id) ? t(`adminStats.tool.${camel(id)}`) : id;
-  }
-  function channelLabel(/** @type {string} */ c) {
-    return t(`adminStats.channel.${camel(c)}`);
-  }
-  function archLabel(/** @type {string} */ a) {
-    return a === 'x86_64' ? t('adminStats.arch.x64') : t('adminStats.arch.arm64');
-  }
+  $effect(() => {
+    if (typeof window === 'undefined') return;
+    const onOnline = () => (online = true);
+    const onOffline = () => (online = false);
+    const onVis = () => {
+      visible = document.visibilityState !== 'hidden';
+      // 돌아왔을 때 집계가 5분을 넘겼으면 바로 받는다
+      if (visible && autoOn && !loading && ready && !failure?.fatal && Date.now() >= nextAt) load('auto');
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      document.removeEventListener('visibilitychange', onVis);
+      clearTimeout(refreshResetTimer);
+      clearTimeout(noticeTimer);
+    };
+  });
 
   // ── 파생 값 ──
   let s = $derived(data?.summary ?? null);
@@ -161,86 +215,147 @@
   let activeConvPct = $derived(s && s.appStarted > 0 ? Math.min(100, Math.round((s.appActiveDays / s.appStarted) * 100)) : null);
   let observedEvents = $derived(data ? data.eventCoverage.filter((e) => e.observed).length : 0);
   let failedSections = $derived(
-    data ? /** @type {const} */ (['hourly', 'workflowDetails', 'uxAndRelease']).filter((k) => data?.sections[k] === 'error') : [],
+    data ? /** @type {const} */ (['hourly', 'workflowDetails', 'uxAndRelease', 'site']).filter((k) => data?.sections[k] === 'error') : [],
   );
   let versionOptions = $derived([
     ...new Set([...(data?.versions.map((v) => v.key).filter(isValidVersion) ?? []), ...(version !== 'all' ? [version] : [])]),
   ]);
-  let isHourly = $derived(days === 1 || chartView === 'hourly');
+  let activeFilterCount = $derived(
+    (version !== 'all' ? 1 : 0) + (channel !== 'all' ? 1 : 0) + (os !== 'all' ? 1 : 0) + (arch !== 'all' ? 1 : 0) + (environment !== 'production' ? 1 : 0),
+  );
+  let placeholder = $derived(loading && !!data && loadingKind === 'filter');
 
-  let dailyItems = $derived(
-    (data?.daily ?? []).map((d) => ({
-      key: d.date,
-      axisLabel: shortDay(d.date),
-      tipLabel: day(d.date),
-      value: d[chartMetric],
-    })),
-  );
-  let hourlyItems = $derived(
-    (data?.hourly ?? []).map((h) => ({
-      key: String(h.hour),
-      axisLabel: String(h.hour),
-      tipLabel: t('adminStats.chart.hour', { h: h.hour }),
-      value: h[hourlyMetric],
-    })),
-  );
-  let peakHour = $derived(
-    (data?.hourly ?? []).reduce((best, h) => (h[hourlyMetric] > (best?.[hourlyMetric] ?? -1) ? h : best), /** @type {any} */ (null)),
-  );
-  let metricUnit = $derived(
-    chartMetric === 'dau' ? t('adminStats.unit.devices') : chartMetric === 'minutes' ? t('adminStats.unit.minutes') : t('adminStats.unit.times'),
-  );
-  let hourlyUnit = $derived(
-    hourlyMetric === 'minutes' ? t('adminStats.unit.minutes') : hourlyMetric === 'sessions' ? t('adminStats.unit.times') : t('adminStats.unit.installDays'),
-  );
-
-  let tools = $derived((data?.tools ?? []).filter((x) => TOOL_IDS.includes(x.key)));
-  let maxToolMinutes = $derived(Math.max(1, ...tools.map((x) => x.minutes)));
-
-  let versionShares = $derived.by(() => {
-    const list = data?.versions ?? [];
-    const total = list.reduce((sum, v) => sum + v.minutes, 0);
-    if (!total) return [];
-    const head = list.slice(0, 5);
-    const rest = list.slice(5).reduce((sum, v) => sum + v.minutes, 0);
-    const rows = head.map((v) => ({ key: v.key, label: isValidVersion(v.key) ? v.key : t('adminStats.versions.unknown'), minutes: v.minutes }));
-    if (rest > 0) rows.push({ key: '__other', label: t('adminStats.versions.other'), minutes: rest });
-    return rows.map((r, i) => ({ ...r, pct: Math.round((r.minutes / total) * 100), color: VERSION_COLORS[i % VERSION_COLORS.length] }));
-  });
-
-  let autoLeft = $derived.by(() => {
-    const sec = Math.max(0, Math.ceil((nextAt - nowMs) / 1000));
+  /** @param {number} ms */
+  const clock = (ms) => {
+    const sec = Math.max(0, Math.ceil(ms / 1000));
     return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+  };
+
+  /** 자동 갱신 표시(점 색·문구) */
+  let auto = $derived.by(() => {
+    if (!online) return { dot: 'paused', label: t('adminStats.auto.offline') };
+    if (failure?.fatal) return { dot: 'error', label: t('adminStats.auto.fatal') };
+    if (loading) {
+      const label =
+        loadingKind === 'manual'
+          ? t('adminStats.auto.manual')
+          : !data
+            ? t('adminStats.auto.first')
+            : loadingKind === 'filter'
+              ? t('adminStats.auto.newFilter')
+              : loadingKind === 'auto'
+                ? t('adminStats.meta.syncing')
+                : t('adminStats.auto.running');
+      return { dot: 'busy', label };
+    }
+    if (updatedAt > 0 && nowMs - updatedAt < 3_000) return { dot: 'done', label: t('adminStats.auto.justNow') };
+    if (!autoOn) return { dot: 'paused', label: t('adminStats.auto.off') };
+    if (failure) return { dot: 'error', label: t('adminStats.auto.retryIn', { left: clock(nextAt - nowMs) }) };
+    if (!visible) return { dot: 'paused', label: t('adminStats.auto.hidden') };
+    return nextAt - nowMs > 1_000
+      ? { dot: 'live', label: t('adminStats.auto.on', { left: clock(nextAt - nowMs) }) }
+      : { dot: 'live', label: t('adminStats.auto.soon') };
   });
+
+  /** 처음 불러오는 동안의 단계 문구 */
+  let loadingStage = $derived.by(() => {
+    if (!online) return t('adminStats.loadingStage.offline');
+    const elapsed = (nowMs - loadStartedAt) / 1000;
+    return elapsed < 3 ? t('adminStats.loadingStage.cache') : elapsed < 15 ? t('adminStats.loadingStage.query') : t('adminStats.loadingStage.slow');
+  });
+
+  let refreshLabel = $derived(
+    refreshState === 'running'
+      ? t('adminStats.refreshing')
+      : refreshState === 'done'
+        ? t('adminStats.refreshDone')
+        : refreshState === 'unchanged'
+          ? t('adminStats.refreshUnchanged')
+          : refreshState === 'failed'
+            ? t('adminStats.refreshFailed')
+            : t('adminStats.refresh'),
+  );
 
   let periodOptions = $derived(PERIODS.map((p) => ({ value: p, label: t(`adminStats.period.${p}`) })));
-  let viewOptions = $derived([
-    { value: 'daily', label: t('adminStats.chart.view.daily') },
-    { value: 'hourly', label: t('adminStats.chart.view.hourly') },
-  ]);
-  let dailyMetricOptions = $derived([
-    { value: 'dau', label: t('adminStats.metric.dau') },
-    { value: 'minutes', label: t('adminStats.metric.minutes') },
-    { value: 'sessions', label: t('adminStats.metric.sessions') },
-  ]);
-  let hourlyMetricOptions = $derived([
-    { value: 'minutes', label: t('adminStats.metric.minutes') },
-    { value: 'sessions', label: t('adminStats.metric.sessions') },
-    { value: 'installDays', label: t('adminStats.metric.installDays') },
-  ]);
+
+  let tabs = $derived.by(() => {
+    if (!data || !s) return [];
+    const siteError = data.sections.site === 'error';
+    const qualityWarn = s.errors > 0 || failedSections.length > 0;
+    return /** @type {Array<{ id: TabId, label: string, badge?: string, warn?: boolean }>} */ ([
+      { id: 'overview', label: t('adminStats.tab.overview') },
+      { id: 'tools', label: t('adminStats.tab.tools'), badge: `${data.observedToolsCount}/12` },
+      { id: 'ux', label: t('adminStats.tab.ux') },
+      { id: 'release', label: t('adminStats.tab.release') },
+      {
+        id: 'site',
+        label: t('adminStats.tab.site'),
+        badge: data.site ? t('adminStats.tab.badgeTimes', { n: num(data.site.pageviews) }) : siteError ? t('adminStats.tab.badgeError') : undefined,
+        warn: siteError,
+      },
+      {
+        id: 'quality',
+        label: t('adminStats.tab.quality'),
+        badge: qualityWarn ? t('adminStats.tab.badgeCount', { n: num(s.errors) }) : undefined,
+        warn: qualityWarn,
+      },
+    ]);
+  });
 </script>
+
+{#snippet kpi(/** @type {string} */ id, /** @type {string} */ label, /** @type {string} */ icon, /** @type {number | null} */ value, /** @type {string} */ unit, /** @type {string} */ help, /** @type {import('svelte').Snippet} */ footer, /** @type {boolean} */ accent)}
+  <article class="ink-stats-card" class:is-accent={accent}>
+    <div class="ink-stats-card-label">
+      <span class="ink-stats-card-icon" class:is-accent={accent}><Icon name={icon} size={15} /></span>
+      <h3>{label}</h3>
+      <button
+        type="button"
+        class="ink-stats-help ink-focus"
+        aria-label={t('adminStats.kpi.helpAria', { label })}
+        aria-expanded={helpOpen[id] === true}
+        onclick={() => (helpOpen = { ...helpOpen, [id]: !helpOpen[id] })}
+      >
+        <Icon name="info" size={14} />
+      </button>
+    </div>
+    <p class="ink-stats-value">
+      <strong>{value === null ? '—' : num(value)}</strong>
+      {#if value !== null && unit}<small>{unit}</small>{/if}
+    </p>
+    <p class="ink-stats-foot">{@render footer()}</p>
+    {#if helpOpen[id]}<p class="ink-stats-help-text">{help}</p>{/if}
+  </article>
+{/snippet}
 
 <div class="ink-page">
   <PageHeader class="ink-stats-head" icon="bar-chart" title={t('adminStats.title')} subtitle={t('adminStats.subtitle')} {scrolled}>
     {#snippet actions()}
       <button
         type="button"
-        class="ink-btn is-sm is-primary ink-focus"
-        disabled={!ready || loading}
-        onclick={() => load(true)}
+        class="ink-btn is-sm ink-focus"
+        disabled={!data || busyExport}
+        title={t('adminStats.export.excelTitle')}
+        onclick={() => exportAs('xlsx')}
       >
-        <Icon name="refresh-cw" size={14} />
-        {loading ? t('adminStats.refreshing') : t('adminStats.refresh')}
+        <Icon name="save" size={14} />
+        {busyExport ? t('adminStats.export.busy') : t('adminStats.export.excel')}
+      </button>
+      <button type="button" class="ink-btn is-sm ink-focus" disabled={!data || busyExport} onclick={() => exportAs('csv')}>
+        {t('adminStats.export.csv')}
+      </button>
+      <button type="button" class="ink-btn is-sm ink-focus" disabled={!data || busyExport} onclick={() => exportAs('json')}>
+        {t('adminStats.export.json')}
+      </button>
+      <button
+        type="button"
+        class="ink-btn is-sm is-primary ink-focus ink-stats-refresh"
+        data-state={refreshState}
+        disabled={!ready || !online || refreshState === 'running'}
+        title={online ? t('adminStats.refreshTitle') : t('adminStats.refreshOffline')}
+        onclick={() => load('manual')}
+      >
+        <Icon name={refreshState === 'done' || refreshState === 'unchanged' ? 'check' : refreshState === 'failed' ? 'warning' : 'refresh-cw'} size={14} />
+        {refreshLabel}
       </button>
     {/snippet}
   </PageHeader>
@@ -253,66 +368,57 @@
         <Banner kind="problem" message={t(errorMessageKey(status.problem ?? 'UNKNOWN'))} />
       {/if}
 
-      <div class="ink-stats-filters">
-        <Segmented options={periodOptions} value={days} label={t('adminStats.aria.period')} compact onChange={(v) => (days = Number(v))} />
-        <div class="ink-select-wrap">
-          <select class="ink-select ink-focus" aria-label={t('adminStats.aria.version')} bind:value={version}>
-            <option value="all">{t('adminStats.filter.versionAll')}</option>
-            {#each versionOptions as v (v)}
-              <option value={v}>{v}</option>
-            {/each}
-          </select>
-          <span class="ink-select-chevron"><Icon name="chevron-down" size={12} /></span>
-        </div>
-        <div class="ink-select-wrap">
-          <select class="ink-select ink-focus" aria-label={t('adminStats.aria.channel')} bind:value={channel}>
-            {#each CHANNELS as c (c)}
-              <option value={c}>{c === 'all' ? t('adminStats.filter.channelAll') : channelLabel(c)}</option>
-            {/each}
-          </select>
-          <span class="ink-select-chevron"><Icon name="chevron-down" size={12} /></span>
-        </div>
-        <div class="ink-select-wrap">
-          <select class="ink-select ink-focus" aria-label={t('adminStats.aria.os')} bind:value={os}>
-            {#each OS_FILTERS as o (o)}
-              <option value={o}>{o === 'all' ? t('adminStats.filter.osAll') : t(`adminStats.os.${o}`)}</option>
-            {/each}
-          </select>
-          <span class="ink-select-chevron"><Icon name="chevron-down" size={12} /></span>
-        </div>
-        <div class="ink-select-wrap">
-          <select class="ink-select ink-focus" aria-label={t('adminStats.aria.arch')} bind:value={arch}>
-            {#each ARCH_FILTERS as a (a)}
-              <option value={a}>{a === 'all' ? t('adminStats.filter.archAll') : archLabel(a)}</option>
-            {/each}
-          </select>
-          <span class="ink-select-chevron"><Icon name="chevron-down" size={12} /></span>
-        </div>
-        <div class="ink-select-wrap">
-          <select class="ink-select ink-focus" aria-label={t('adminStats.aria.env')} bind:value={environment}>
-            {#each ENV_FILTERS as e (e)}
-              <option value={e}>{t(`adminStats.env.${e}`)}</option>
-            {/each}
-          </select>
-          <span class="ink-select-chevron"><Icon name="chevron-down" size={12} /></span>
-        </div>
-      </div>
-
-      <div class="ink-stats-meta" aria-live="polite">
-        <span>
-          {#if data}
-            {data.days === 1
-              ? t('adminStats.meta.day', { day: day(data.through) })
-              : t('adminStats.meta.range', { from: day(kstDate(data.from)), through: day(data.through) })}
-          {:else}
-            {t('adminStats.meta.recent', { n: days })}
+      <div class="ink-stats-toolbar">
+        <div class="ink-stats-filters">
+          <Segmented options={periodOptions} value={days} label={t('adminStats.aria.period')} compact onChange={(v) => (days = Number(v))} />
+          <div class="ink-select-wrap">
+            <select class="ink-select ink-focus" aria-label={t('adminStats.aria.version')} bind:value={version}>
+              <option value="all">{t('adminStats.filter.versionAll')}</option>
+              {#each versionOptions as v (v)}
+                <option value={v}>{v}</option>
+              {/each}
+            </select>
+            <span class="ink-select-chevron"><Icon name="chevron-down" size={12} /></span>
+          </div>
+          <div class="ink-select-wrap">
+            <select class="ink-select ink-focus" aria-label={t('adminStats.aria.channel')} bind:value={channel}>
+              {#each CHANNELS as c (c)}
+                <option value={c}>{c === 'all' ? t('adminStats.filter.channelAll') : channelLabel(c)}</option>
+              {/each}
+            </select>
+            <span class="ink-select-chevron"><Icon name="chevron-down" size={12} /></span>
+          </div>
+          <div class="ink-select-wrap">
+            <select class="ink-select ink-focus" aria-label={t('adminStats.aria.os')} bind:value={os}>
+              {#each OS_FILTERS as o (o)}
+                <option value={o}>{o === 'all' ? t('adminStats.filter.osAll') : t(`adminStats.os.${o}`)}</option>
+              {/each}
+            </select>
+            <span class="ink-select-chevron"><Icon name="chevron-down" size={12} /></span>
+          </div>
+          <div class="ink-select-wrap">
+            <select class="ink-select ink-focus" aria-label={t('adminStats.aria.arch')} bind:value={arch}>
+              {#each ARCH_FILTERS as a (a)}
+                <option value={a}>{a === 'all' ? t('adminStats.filter.archAll') : archLabel(a)}</option>
+              {/each}
+            </select>
+            <span class="ink-select-chevron"><Icon name="chevron-down" size={12} /></span>
+          </div>
+          <div class="ink-select-wrap">
+            <select class="ink-select ink-focus" aria-label={t('adminStats.aria.env')} bind:value={environment}>
+              {#each ENV_FILTERS as e (e)}
+                <option value={e}>{t(`adminStats.env.${e}`)}</option>
+              {/each}
+            </select>
+            <span class="ink-select-chevron"><Icon name="chevron-down" size={12} /></span>
+          </div>
+          {#if activeFilterCount > 0}
+            <button type="button" class="ink-btn is-sm ink-focus ink-stats-reset" onclick={resetFilters}>
+              <Icon name="undo" size={13} />
+              {t('adminStats.filter.reset', { n: activeFilterCount })}
+            </button>
           {/if}
-        </span>
-        {#if data}
-          <span>
-            {t('adminStats.meta.calculated', { time: time(data.calculatedAt) })}{#if data.cached} · {t('adminStats.meta.cached')}{/if}
-          </span>
-        {/if}
+        </div>
         <button
           type="button"
           class="ink-stats-auto ink-focus"
@@ -323,109 +429,118 @@
             nextAt = Date.now() + AUTO_MS;
           }}
         >
-          <span class="ink-stats-auto-dot" data-on={autoOn} aria-hidden="true"></span>
-          {autoOn ? t('adminStats.auto.on', { left: autoLeft }) : t('adminStats.auto.off')}
+          <span class="ink-stats-dot" data-state={auto.dot} aria-hidden="true"></span>
+          {auto.label}
         </button>
       </div>
 
       {#if environment === 'test'}
-        <Banner
-          kind="info"
-          message={t('adminStats.testBanner')}
-          primaryLabel={t('adminStats.backToProd')}
-          onPrimary={() => (environment = 'production')}
-        />
+        <Banner kind="info" message={t('adminStats.testBanner')} primaryLabel={t('adminStats.backToProd')} onPrimary={() => (environment = 'production')} />
+      {/if}
+
+      <div class="ink-stats-meta" aria-live="polite">
+        <span>
+          <Icon name="history" size={14} />
+          {#if data}
+            <b>{data.days === 1 ? t('adminStats.meta.day', { day: day(data.through) }) : t('adminStats.meta.range', { from: day(kstDate(data.from)), through: day(data.through) })}</b>{t('adminStats.meta.kst')}
+          {:else}
+            {t('adminStats.meta.recent', { n: days })}
+          {/if}
+        </span>
+        <span>
+          <Icon name="clock" size={14} />
+          {#if data}
+            {t('adminStats.meta.calculated', { time: time(data.calculatedAt) })}{#if data.cached} · {t('adminStats.meta.cached')}{/if}
+          {:else}
+            {t('adminStats.meta.checking')}
+          {/if}
+          {#if loading && data}
+            <span class="ink-stats-sync"><span class="ink-stats-dot" data-state="busy" aria-hidden="true"></span>{placeholder ? t('adminStats.auto.newFilter') : t('adminStats.meta.syncing')}</span>
+          {/if}
+        </span>
+      </div>
+
+      {#if notice}
+        <p class="ink-stats-notice" role="status">{notice}</p>
       {/if}
 
       {#if failure}
-        <div class="ink-stats-alert" role="alert">
+        <div class="ink-stats-alert" class:is-fatal={failure.fatal} role="alert">
           <Icon name="warning" size={16} />
           <div class="ink-stats-alert-body">
-            <strong>{data ? t('adminStats.error.staleTitle') : t('adminStats.error.title')}</strong>
+            <strong>{data ? t('adminStats.error.staleTitle') : failure.fatal ? t('adminStats.error.fatalTitle') : t('adminStats.error.title')}</strong>
             <span>{t(errorMessageKey(failure.code))}</span>
-            {#if failure.hint || failure.status}
-              <details>
-                <summary>{t('adminStats.error.detail', { code: failure.code })}</summary>
-                <code>{failure.section ?? ''} {failure.status ?? ''} {failure.hint ?? ''}</code>
-              </details>
-            {/if}
+            <details>
+              <summary>{t('adminStats.error.detail', { code: failure.code })}</summary>
+              <pre>{JSON.stringify(failure, null, 2)}</pre>
+            </details>
           </div>
-          <button type="button" class="ink-btn is-sm ink-focus" disabled={loading || !ready} onclick={() => load(true)}>
+          <button type="button" class="ink-btn is-sm ink-focus" disabled={loading || !ready} onclick={() => load('manual')}>
+            <Icon name="refresh-cw" size={14} />
             {t('adminStats.error.retry')}
           </button>
         </div>
       {/if}
 
-      {#if data && failedSections.length > 0}
+      {#if data?.degraded && failedSections.length > 0}
         <div class="ink-stats-alert" role="status">
           <Icon name="info" size={16} />
           <div class="ink-stats-alert-body">
-            <strong>{t('adminStats.partial.title')}</strong>
+            <strong>{t('adminStats.partial.title', { list: failedSections.join(', ') })}</strong>
             <span>{t('adminStats.partial.desc')}</span>
           </div>
-          <button type="button" class="ink-btn is-sm ink-focus" disabled={loading} onclick={() => load(false)}>
+          <button type="button" class="ink-btn is-sm ink-focus" disabled={loading} onclick={() => retrySections([...failedSections])}>
+            <Icon name="refresh-cw" size={14} />
             {t('adminStats.partial.retry')}
           </button>
         </div>
       {/if}
 
-      {#if !data && loading}
-        <p class="ink-stats-loading">{t('adminStats.loading')}</p>
+      {#if !data && loading && !failure?.fatal}
+        <div class="ink-stats-loading" role="status">
+          <span class="ink-stats-dot" data-state={online ? 'busy' : 'paused'} aria-hidden="true"></span>
+          <strong>{loadingStage}</strong>
+          <span>{t('adminStats.loadingStage.elapsed', { n: Math.max(0, Math.floor((nowMs - loadStartedAt) / 1000)) })}</span>
+        </div>
       {/if}
 
       {#if data && s}
-        <div class="ink-stats-content" data-dimmed={loading}>
+        <div class="ink-stats-content" data-dimmed={placeholder}>
           <div class="ink-stats-kpis">
-            <section class="ink-stats-card is-accent" title={t('adminStats.kpi.dauHelp')}>
-              <h3>{days === 1 ? t('adminStats.kpi.todayDau') : t('adminStats.kpi.avgDau')}</h3>
-              <p class="ink-stats-value">
-                <strong>{observed ? num(days === 1 ? s.todayDau : s.avgDau) : '—'}</strong>
-                <small>{t('adminStats.unit.devices')}</small>
-              </p>
-              <p class="ink-stats-foot">
-                {#if days === 1}
-                  {t('adminStats.kpi.todayFoot', { n: num(today?.dau ?? 0) })}
-                {:else if change === null}
-                  {t('adminStats.kpi.dauFoot', { peak: num(s.peakDau), today: num(s.todayDau) })}
-                {:else}
-                  <span class="ink-stats-delta" data-dir={change > 0 ? 'up' : change < 0 ? 'down' : 'flat'}>
-                    {t('adminStats.kpi.dauChange', { pct: `${change > 0 ? '+' : ''}${change}%`, peak: num(s.peakDau) })}
-                  </span>
-                {/if}
-              </p>
-            </section>
-            <section class="ink-stats-card" title={t('adminStats.kpi.installDaysHelp')}>
-              <h3>{t('adminStats.kpi.installDays')}</h3>
-              <p class="ink-stats-value">
-                <strong>{observed ? num(s.activeInstallDays) : '—'}</strong>
-                <small>{t('adminStats.unit.installDays')}</small>
-              </p>
-              <p class="ink-stats-foot">{t('adminStats.kpi.installDaysFoot', { v: num(s.versionSeen), e: num(s.events) })}</p>
-            </section>
-            <section class="ink-stats-card" title={t('adminStats.kpi.minutesHelp')}>
-              <h3>{t('adminStats.kpi.minutes')}</h3>
-              <p class="ink-stats-value">
-                <strong>{observed ? num(s.minutes) : '—'}</strong>
-                <small>{t('adminStats.unit.minutes')}</small>
-              </p>
-              <p class="ink-stats-foot">
-                {s.activeInstallDays
-                  ? t('adminStats.kpi.minutesFoot', { n: num(Math.round(s.minutes / s.activeInstallDays)) })
-                  : t('adminStats.kpi.minutesFootEmpty')}
-              </p>
-            </section>
-            <section class="ink-stats-card" title={t('adminStats.kpi.sessionsHelp')}>
-              <h3>{t('adminStats.kpi.sessions')}</h3>
-              <p class="ink-stats-value">
-                <strong>{observed ? num(s.sessions) : '—'}</strong>
-                <small>{t('adminStats.unit.times')}</small>
-              </p>
-              <p class="ink-stats-foot">
-                {s.sessions > 0
-                  ? t('adminStats.kpi.sessionsFoot', { n: num(Math.max(1, Math.round(s.minutes / s.sessions))) })
-                  : t('adminStats.kpi.sessionsFootEmpty')}
-              </p>
-            </section>
+            {#snippet dauFoot()}
+              {#if days === 1}
+                {t('adminStats.kpi.todayFoot', { n: num(today?.dau ?? null) })}
+              {:else if change === null}
+                {t('adminStats.kpi.dauFoot', { peak: num(s?.peakDau), today: num(s?.todayDau) })}
+              {:else}
+                <span class="ink-stats-delta" data-dir={change > 0 ? 'up' : change < 0 ? 'down' : 'flat'}>
+                  {change > 0 ? '▲ +' : change < 0 ? '▼ ' : ''}{change}%
+                </span>
+                {t('adminStats.kpi.dauChange', { peak: num(s?.peakDau) })}
+              {/if}
+            {/snippet}
+            {#snippet installFoot()}{t('adminStats.kpi.installDaysFoot', { v: num(s?.versionSeen), e: num(s?.events) })}{/snippet}
+            {#snippet minutesFoot()}
+              {s?.activeInstallDays ? t('adminStats.kpi.minutesFoot', { n: num(Math.round((s?.minutes ?? 0) / s.activeInstallDays)) }) : t('adminStats.kpi.minutesFootEmpty')}
+            {/snippet}
+            {#snippet sessionsFoot()}
+              {(s?.sessions ?? 0) > 0
+                ? t('adminStats.kpi.sessionsFoot', { n: num(Math.max(1, Math.round((s?.minutes ?? 0) / (s?.sessions ?? 1)))) })
+                : t('adminStats.kpi.sessionsFootEmpty')}
+            {/snippet}
+            {@render kpi(
+              'dau',
+              days === 1 ? t('adminStats.kpi.todayDau') : t('adminStats.kpi.avgDau'),
+              'monitor',
+              observed ? (days === 1 ? s.todayDau : s.avgDau) : null,
+              t('adminStats.unit.devices'),
+              t('adminStats.kpi.dauHelp'),
+              dauFoot,
+              true,
+            )}
+            {@render kpi('installDays', t('adminStats.kpi.installDays'), 'zap', observed ? s.activeInstallDays : null, t('adminStats.unit.installDays'), t('adminStats.kpi.installDaysHelp'), installFoot, false)}
+            {@render kpi('minutes', t('adminStats.kpi.minutes'), 'clock', observed ? s.minutes : null, t('adminStats.unit.minutes'), t('adminStats.kpi.minutesHelp'), minutesFoot, false)}
+            {@render kpi('sessions', t('adminStats.kpi.sessions'), 'mouse-pointer-2', observed ? s.sessions : null, t('adminStats.unit.times'), t('adminStats.kpi.sessionsHelp'), sessionsFoot, false)}
           </div>
 
           <div class="ink-stats-strip">
@@ -434,185 +549,75 @@
             <span>{t('adminStats.strip.activeConv')} <strong>{activeConvPct === null ? '—' : `${activeConvPct}%`}</strong></span>
             <span>{t('adminStats.strip.tools')} <strong>{t('adminStats.strip.ofValue', { n: data.observedToolsCount, total: 12 })}</strong></span>
             <span>{t('adminStats.strip.events')} <strong>{t('adminStats.strip.ofValue', { n: observedEvents, total: data.eventCoverage.length })}</strong></span>
+            <span>{t('adminStats.strip.site')} <strong>{data.site ? t('adminStats.strip.timesValue', { n: num(data.site.pageviews) }) : '—'}</strong></span>
           </div>
 
           {#if !observed}
             <Banner kind="info" lead={t('adminStats.empty.title')} message={` ${t('adminStats.empty.desc')}`} />
           {/if}
 
-          <div class="ink-stats-grid">
-            <section class="ink-stats-panel">
-              <header class="ink-stats-panel-head">
-                <div>
-                  <h2>{isHourly ? t('adminStats.chart.hourlyTitle') : t('adminStats.chart.dailyTitle')}</h2>
-                  <p>{isHourly ? t('adminStats.chart.sub.hourly') : t(`adminStats.chart.sub.${chartMetric}`)}</p>
-                </div>
-                <div class="ink-stats-panel-tools">
-                  {#if days !== 1}
-                    <Segmented options={viewOptions} value={chartView} label={t('adminStats.chart.viewAria')} compact onChange={(v) => (chartView = v)} />
-                  {/if}
-                  {#if isHourly}
-                    <Segmented options={hourlyMetricOptions} value={hourlyMetric} label={t('adminStats.chart.metricAria')} compact onChange={(v) => (hourlyMetric = v)} />
-                  {:else}
-                    <Segmented options={dailyMetricOptions} value={chartMetric} label={t('adminStats.chart.metricAria')} compact onChange={(v) => (chartMetric = v)} />
-                  {/if}
-                </div>
-              </header>
-
-              {#if isHourly && data.sections.hourly === 'error'}
-                <p class="ink-stats-empty">{t('adminStats.section.error')}</p>
-              {:else if isHourly}
-                <div class="ink-stats-chart-summary">
-                  <strong>{num(peakHour?.[hourlyMetric] ?? 0)}<small>{hourlyUnit}</small></strong>
-                  {#if peakHour}<span class="ink-stats-chip">{t('adminStats.chart.peakHour', { h: peakHour.hour })}</span>{/if}
-                </div>
-                <StatsChart
-                  kind="bar"
-                  items={hourlyItems}
-                  labelEvery={3}
-                  ariaLabel={t('adminStats.chart.hourlyAria', { metric: hourlyUnit })}
-                  formatValue={(v) => num(v)}
-                />
-                <p class="ink-stats-chart-foot">
-                  {days === 1 ? t('adminStats.chart.footHourlyToday') : t('adminStats.chart.footHourlyRange', { n: days })}
-                </p>
-              {:else}
-                <div class="ink-stats-chart-summary">
-                  <strong>{num(today?.[chartMetric] ?? null)}<small>{metricUnit}</small></strong>
-                  <span class="ink-stats-chip">{t('adminStats.chart.todayChip')}</span>
-                </div>
-                <StatsChart
-                  kind="line"
-                  items={dailyItems}
-                  ariaLabel={t('adminStats.chart.dailyAria', { metric: metricUnit })}
-                  formatValue={(v) => num(v)}
-                />
-                <p class="ink-stats-chart-foot">
-                  {t('adminStats.chart.footDaily')}
-                  {#if missingDays > 0}<span class="ink-stats-muted"> · {t('adminStats.chart.missingDays', { n: missingDays })}</span>{/if}
-                </p>
-              {/if}
-            </section>
-
-            <section class="ink-stats-panel">
-              <header class="ink-stats-panel-head">
-                <div>
-                  <h2>{t('adminStats.tools.title')}</h2>
-                  <p>{t('adminStats.tools.sub')}</p>
-                </div>
-              </header>
-              <p class="ink-stats-coverage">
-                <Icon name="layout-grid" size={14} />
-                {t('adminStats.tools.coverage', { n: data.observedToolsCount })}
-              </p>
-              <ol class="ink-stats-rank">
-                {#each tools as tool, i (tool.key)}
-                  <li>
-                    <span class="ink-stats-rank-index">{i + 1}</span>
-                    <span class="ink-stats-rank-icon"><Icon name={TOOL_ICONS[tool.key] ?? 'settings'} size={15} /></span>
-                    <div class="ink-stats-rank-main">
-                      <span class="ink-stats-rank-name">{toolName(tool.key)}</span>
-                      <span class="ink-stats-track">
-                        <span class="ink-stats-fill" style:width={`${tool.minutes > 0 ? Math.max(3, (tool.minutes / maxToolMinutes) * 100) : 0}%`}></span>
-                      </span>
-                    </div>
-                    <span class="ink-stats-rank-value">
-                      <strong>{t('adminStats.tools.minutesValue', { n: num(tool.minutes) })}</strong>
-                      <small>{tool.minutes > 0 ? t('adminStats.tools.installDaysValue', { n: num(tool.installDays) }) : t('adminStats.tools.unobserved')}</small>
-                    </span>
-                  </li>
-                {/each}
-              </ol>
-            </section>
+          <div class="ink-stats-tabs" role="tablist" aria-label={t('adminStats.aria.tabs')}>
+            {#each tabs as item (item.id)}
+              <button
+                type="button"
+                role="tab"
+                class="ink-focus"
+                aria-selected={tab === item.id}
+                onclick={() => (tab = item.id)}
+              >
+                <span>{item.label}</span>
+                {#if item.badge}<span class="ink-stats-tab-badge" class:is-warn={item.warn}>{item.badge}</span>{/if}
+              </button>
+            {/each}
           </div>
 
-          <div class="ink-stats-grid is-bottom">
-            <section class="ink-stats-panel">
-              <header class="ink-stats-panel-head">
-                <div>
-                  <h2>{t('adminStats.versions.title')}</h2>
-                  <p>{t('adminStats.versions.sub')}</p>
-                </div>
-              </header>
-              {#if versionShares.length === 0}
-                <p class="ink-stats-empty">{t('adminStats.versions.empty')}</p>
-              {:else}
-                <div class="ink-stats-vstrip" role="img" aria-label={t('adminStats.versions.aria')}>
-                  {#each versionShares as v (v.key)}
-                    <span
-                      style:width={`${Math.max(1, v.pct)}%`}
-                      style:background={v.color}
-                      title={t('adminStats.versions.share', { version: v.label, pct: v.pct, minutes: num(v.minutes) })}
-                    ></span>
-                  {/each}
-                </div>
-                <ul class="ink-stats-vlegend">
-                  {#each versionShares as v (v.key)}
-                    <li><i style:background={v.color}></i>{v.label} <strong>{v.pct}%</strong></li>
-                  {/each}
-                </ul>
+          <div class="ink-stats-tabpanel" role="tabpanel">
+            {#key tab}
+              {#if tab === 'overview'}
+                <OverviewTab
+                  {data}
+                  {missingDays}
+                  retrying={loading}
+                  onRetrySection={(sec) => retrySections([sec])}
+                  onNavigateTab={(id) => (tab = id)}
+                  onSelectTool={(id) => (selectedTool = id)}
+                />
+              {:else if tab === 'tools'}
+                <ToolsTab {data} {selectedTool} onSelectTool={(id) => (selectedTool = id)} retrying={loading} onRetrySection={(sec) => retrySections([sec])} />
+              {:else if tab === 'ux'}
+                <UxTab {data} retrying={loading} onRetrySection={(sec) => retrySections([sec])} />
+              {:else if tab === 'release'}
+                <ReleaseTab
+                  {data}
+                  onSelectVersion={(v) => {
+                    version = v;
+                    tab = 'overview';
+                  }}
+                  retrying={loading}
+                  onRetrySection={(sec) => retrySections([sec])}
+                />
+              {:else if tab === 'site'}
+                <SiteTab {data} retrying={loading} onRetrySection={(sec) => retrySections([sec])} onOpenLink={openLink} />
+              {:else if tab === 'quality'}
+                <QualityTab
+                  {data}
+                  {missingDays}
+                  projectId={status?.projectId ?? null}
+                  onOpenLink={openLink}
+                  retrying={loading}
+                  onRetrySection={(sec) => retrySections([sec])}
+                />
               {/if}
-            </section>
-
-            <section class="ink-stats-panel">
-              <header class="ink-stats-panel-head">
-                <div>
-                  <h2>{t('adminStats.health.title')}</h2>
-                  <p>{t('adminStats.health.sub', { n: data.eventCoverage.length })}</p>
-                </div>
-              </header>
-              <div class="ink-stats-health">
-                <div class="ink-stats-health-item">
-                  <span class="ink-stats-health-icon" data-warn={observed && s.errors > 0}>
-                    <Icon name={observed && s.errors > 0 ? 'warning-triangle' : 'shield-check'} size={16} />
-                  </span>
-                  <div>
-                    <strong>{observed ? t('adminStats.health.errors', { n: num(s.errors) }) : t('adminStats.health.errorsUnknown')}</strong>
-                    <small>{t('adminStats.health.coverage', { n: observedEvents, total: data.eventCoverage.length })}</small>
-                  </div>
-                </div>
-                <div class="ink-stats-health-item">
-                  <span class="ink-stats-health-icon"><Icon name="clock" size={16} /></span>
-                  <div>
-                    <strong>{time(s.lastEvent)}</strong>
-                    <small>{t('adminStats.health.lastEvent')}</small>
-                  </div>
-                </div>
-              </div>
-            </section>
+            {/key}
           </div>
-
-          <details class="ink-stats-table">
-            <summary>{t('adminStats.table.toggle')}</summary>
-            <div class="ink-stats-table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>{t('adminStats.table.date')}</th>
-                    <th>{t('adminStats.table.dau')}</th>
-                    <th>{t('adminStats.table.minutes')}</th>
-                    <th>{t('adminStats.table.sessions')}</th>
-                    <th>{t('adminStats.table.appStarted')}</th>
-                    <th>{t('adminStats.table.errors')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {#each data.daily as d (d.date)}
-                    <tr>
-                      <td>{day(d.date)}</td>
-                      <td>{num(d.dau)}</td>
-                      <td>{#if d.events}{num(d.minutes)}{:else}<span class="ink-stats-muted">{t('adminStats.table.noRecord')}</span>{/if}</td>
-                      <td>{num(d.sessions)}</td>
-                      <td>{num(d.appStarted)}</td>
-                      <td>{num(d.errors)}</td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
-            </div>
-          </details>
         </div>
       {/if}
+
+      <details class="ink-stats-defs">
+        <summary><Icon name="info" size={14} />{t('adminStats.defs.title')}</summary>
+        <p>{t('adminStats.defs.p1')}</p>
+        <p>{t('adminStats.defs.p2')}</p>
+      </details>
 
       {#if status?.keyPath}
         <p class="ink-stats-keyfile">{t('adminStats.keyFile', { path: status.keyPath, id: status.projectId ?? '—' })}</p>
@@ -657,22 +662,50 @@
   @media (prefers-reduced-motion: reduce) {
     .ink-stats-progress[data-active='true'] { animation: none; transform: scaleX(1); }
   }
+  .ink-stats-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+  }
   .ink-stats-filters {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
   }
+  .ink-stats-reset {
+    gap: 4px;
+  }
   .ink-stats-meta {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px 16px;
+    gap: 6px 18px;
     font-size: var(--ink-fs-xs);
     color: var(--ink-sub);
   }
+  .ink-stats-meta > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .ink-stats-meta b {
+    color: var(--ink-text);
+    font-weight: 600;
+  }
+  .ink-stats-sync {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-left: 6px;
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: var(--ink-accent-soft);
+    color: var(--ink-accent-text);
+  }
   .ink-stats-auto {
-    margin-left: auto;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -683,57 +716,61 @@
     background: var(--ink-btn-sec-bg);
     color: var(--ink-text-2);
     font: inherit;
+    font-size: var(--ink-fs-xs);
     font-variant-numeric: tabular-nums;
     cursor: pointer;
   }
-  .ink-stats-auto-dot {
+  .ink-stats-dot {
+    flex: none;
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: var(--ink-line-2);
-  }
-  .ink-stats-auto-dot[data-on='true'] {
     background: var(--ink-ok);
   }
-  .ink-stats-alert {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    padding: 12px 14px;
+  .ink-stats-dot[data-state='busy'] {
+    background: var(--ink-accent);
+    animation: ink-stats-pulse 1.2s ease-in-out infinite;
+  }
+  .ink-stats-dot[data-state='done'] {
+    background: var(--ink-ok);
+  }
+  .ink-stats-dot[data-state='error'] {
+    background: var(--ink-danger-text);
+  }
+  .ink-stats-dot[data-state='paused'] {
+    background: var(--ink-line-2);
+  }
+  @keyframes ink-stats-pulse {
+    50% { opacity: 0.35; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ink-stats-dot[data-state='busy'] { animation: none; }
+  }
+  .ink-stats-notice {
+    margin: 0;
+    padding: 8px 12px;
     border-radius: var(--ink-r-card);
-    border: 1px solid var(--ink-banner-problem-border);
-    background: var(--ink-group-bg);
+    background: var(--ink-ok-soft);
     color: var(--ink-text);
-    font-size: var(--ink-fs-sm);
-  }
-  .ink-stats-alert-body {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .ink-stats-alert-body span {
-    color: var(--ink-sub);
-  }
-  .ink-stats-alert details {
-    margin-top: 4px;
-    color: var(--ink-sub);
     font-size: var(--ink-fs-xs);
-  }
-  .ink-stats-alert code {
-    display: block;
-    margin-top: 4px;
-    white-space: pre-wrap;
     word-break: break-all;
   }
-  .ink-stats-loading,
-  .ink-stats-empty {
-    margin: 0;
-    padding: 18px 0;
-    color: var(--ink-sub);
+  .ink-stats-loading {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 22px 0;
     font-size: var(--ink-fs-sm);
-    text-align: center;
+    color: var(--ink-sub);
+  }
+  .ink-stats-loading strong {
+    color: var(--ink-text);
+    font-weight: 600;
+  }
+  .ink-stats-loading span:last-child {
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-muted);
   }
   .ink-stats-content {
     display: flex;
@@ -754,22 +791,61 @@
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
-  .ink-stats-card,
-  .ink-stats-panel {
+  .ink-stats-card {
     min-width: 0;
+    padding: 14px 16px;
     border-radius: var(--ink-r-card);
     border: 1px solid var(--ink-card-border);
     background: var(--ink-group-bg);
     box-shadow: var(--ink-card-shadow);
   }
-  .ink-stats-card {
-    padding: 14px 16px;
+  .ink-stats-card-label {
+    display: flex;
+    align-items: center;
+    gap: 7px;
   }
-  .ink-stats-card h3 {
+  .ink-stats-card-label h3 {
+    flex: 1;
+    min-width: 0;
     margin: 0;
     font-size: var(--ink-fs-xs);
     font-weight: 600;
     color: var(--ink-sub);
+  }
+  .ink-stats-card-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    background: var(--ink-tile-solid);
+    border: 1px solid var(--ink-tile-border);
+    color: var(--ink-text-2);
+    flex: none;
+  }
+  .ink-stats-card-icon.is-accent {
+    background: var(--ink-accent-soft);
+    border-color: transparent;
+    color: var(--ink-accent-text);
+  }
+  .ink-stats-help {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink-muted);
+    cursor: pointer;
+  }
+  .ink-stats-help[aria-expanded='true'],
+  .ink-stats-help:hover {
+    color: var(--ink-text);
+    background: var(--ink-hover);
   }
   .ink-stats-value {
     margin: 8px 0 6px;
@@ -796,6 +872,21 @@
     font-size: var(--ink-fs-xs);
     color: var(--ink-muted);
   }
+  .ink-stats-help-text {
+    margin: 8px 0 0;
+    padding-top: 8px;
+    border-top: 1px solid var(--ink-row-divider);
+    font-size: var(--ink-fs-xs);
+    line-height: 1.5;
+    color: var(--ink-sub);
+  }
+  .ink-stats-delta {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-right: 4px;
+    font-weight: 600;
+  }
   .ink-stats-delta[data-dir='up'] {
     color: var(--ink-ok);
   }
@@ -818,277 +909,505 @@
     color: var(--ink-text);
     font-variant-numeric: tabular-nums;
   }
-  .ink-stats-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
-    gap: 10px;
-  }
-  .ink-stats-grid.is-bottom {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  }
-  @container (max-width: 760px) {
-    .ink-stats-grid,
-    .ink-stats-grid.is-bottom {
-      grid-template-columns: minmax(0, 1fr);
-    }
-  }
-  .ink-stats-panel {
-    padding: 14px 16px;
+  .ink-stats-tabs {
     display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  .ink-stats-panel-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 8px;
-  }
-  .ink-stats-panel-head h2 {
-    margin: 0;
-    font-size: var(--ink-fs-md);
-    font-weight: 650;
-    color: var(--ink-text);
-  }
-  .ink-stats-panel-head p {
-    margin: 2px 0 0;
-    font-size: var(--ink-fs-xs);
-    color: var(--ink-sub);
-  }
-  .ink-stats-panel-tools {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-  .ink-stats-chart-summary {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .ink-stats-chart-summary strong {
-    font-size: 22px;
-    font-weight: 700;
-    color: var(--ink-text);
-    font-variant-numeric: tabular-nums;
-  }
-  .ink-stats-chart-summary small {
-    margin-left: 2px;
-    font-size: var(--ink-fs-xs);
-    font-weight: 500;
-    color: var(--ink-sub);
-  }
-  .ink-stats-chip {
-    padding: 2px 8px;
-    border-radius: 999px;
-    background: var(--ink-accent-soft);
-    color: var(--ink-accent-text);
-    font-size: var(--ink-fs-xs);
-    font-weight: 600;
-  }
-  .ink-stats-chart-foot {
-    margin: 0;
-    font-size: var(--ink-fs-xs);
-    color: var(--ink-muted);
-  }
-  .ink-stats-muted {
-    color: var(--ink-muted);
-  }
-  .ink-stats-coverage {
-    margin: 0;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: var(--ink-fs-xs);
-    color: var(--ink-sub);
-  }
-  .ink-stats-rank {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
     gap: 2px;
-  }
-  .ink-stats-rank li {
-    display: grid;
-    grid-template-columns: 18px 26px minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 2px;
+    overflow-x: auto;
     border-bottom: 1px solid var(--ink-row-divider);
+    scrollbar-width: none;
   }
-  .ink-stats-rank li:last-child {
-    border-bottom: none;
-  }
-  .ink-stats-rank-index {
-    font-size: var(--ink-fs-xs);
-    color: var(--ink-muted);
-    text-align: center;
-    font-variant-numeric: tabular-nums;
-  }
-  .ink-stats-rank-icon {
+  .ink-stats-tabs button {
+    flex: none;
     display: inline-flex;
     align-items: center;
-    justify-content: center;
-    width: 26px;
-    height: 26px;
-    border-radius: 8px;
-    background: var(--ink-tile-solid);
-    border: 1px solid var(--ink-tile-border);
-    color: var(--ink-text-2);
-  }
-  .ink-stats-rank-main {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-  }
-  .ink-stats-rank-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    gap: 6px;
+    padding: 9px 12px;
+    margin-bottom: -1px;
+    border: none;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--ink-sub);
+    font: inherit;
     font-size: var(--ink-fs-sm);
     font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .ink-stats-tabs button:hover {
     color: var(--ink-text);
   }
-  .ink-stats-track {
-    display: block;
-    height: 5px;
-    border-radius: 3px;
+  .ink-stats-tabs button[aria-selected='true'] {
+    color: var(--ink-accent-text);
+    border-bottom-color: var(--ink-accent);
+  }
+  .ink-stats-tab-badge {
+    padding: 0 7px;
+    border-radius: 999px;
     background: var(--ink-hair);
-    overflow: hidden;
-  }
-  .ink-stats-fill {
-    display: block;
-    height: 100%;
-    border-radius: 3px;
-    background: var(--ink-accent);
-  }
-  .ink-stats-rank-value {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
+    color: var(--ink-sub);
+    font-size: var(--ink-fs-xs);
     font-variant-numeric: tabular-nums;
   }
-  .ink-stats-rank-value strong {
-    font-size: var(--ink-fs-sm);
-    color: var(--ink-text);
-  }
-  .ink-stats-rank-value small {
-    font-size: var(--ink-fs-xs);
-    color: var(--ink-muted);
-  }
-  .ink-stats-vstrip {
-    display: flex;
-    height: 12px;
-    border-radius: 6px;
-    overflow: hidden;
-    gap: 2px;
-  }
-  .ink-stats-vstrip span {
-    display: block;
-    height: 100%;
-  }
-  .ink-stats-vlegend {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 14px;
-    font-size: var(--ink-fs-xs);
-    color: var(--ink-sub);
-  }
-  .ink-stats-vlegend li {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-  }
-  .ink-stats-vlegend i {
-    width: 9px;
-    height: 9px;
-    border-radius: 3px;
-  }
-  .ink-stats-vlegend strong {
-    color: var(--ink-text);
-  }
-  .ink-stats-health {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-  .ink-stats-health-item {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-  .ink-stats-health-item div {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-    min-width: 0;
-  }
-  .ink-stats-health-item strong {
-    font-size: var(--ink-fs-sm);
-    color: var(--ink-text);
-  }
-  .ink-stats-health-item small {
-    font-size: var(--ink-fs-xs);
-    color: var(--ink-muted);
-  }
-  .ink-stats-health-icon {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 32px;
-    height: 32px;
-    border-radius: 10px;
-    background: var(--ink-ok-soft);
-    color: var(--ink-ok);
-    flex: none;
-  }
-  .ink-stats-health-icon[data-warn='true'] {
+  .ink-stats-tab-badge.is-warn {
     background: var(--ink-accent-soft);
     color: var(--ink-attn);
   }
-  .ink-stats-table summary {
+  .ink-stats-tabpanel {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .ink-stats-defs {
+    font-size: var(--ink-fs-xs);
+    color: var(--ink-sub);
+  }
+  .ink-stats-defs summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     cursor: pointer;
-    font-size: var(--ink-fs-sm);
     color: var(--ink-text-2);
   }
-  .ink-stats-table-wrap {
-    margin-top: 8px;
-    overflow-x: auto;
-    border-radius: var(--ink-r-card);
-    border: 1px solid var(--ink-card-border);
-    background: var(--ink-group-bg);
-  }
-  .ink-stats-table table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: var(--ink-fs-xs);
-    font-variant-numeric: tabular-nums;
-  }
-  .ink-stats-table th,
-  .ink-stats-table td {
-    padding: 7px 12px;
-    text-align: right;
-    border-bottom: 1px solid var(--ink-row-divider);
-    white-space: nowrap;
-  }
-  .ink-stats-table th:first-child,
-  .ink-stats-table td:first-child {
-    text-align: left;
-  }
-  .ink-stats-table th {
-    color: var(--ink-sub);
-    font-weight: 600;
+  .ink-stats-defs p {
+    margin: 8px 0 0;
+    line-height: 1.6;
   }
   .ink-stats-keyfile {
-    margin: 4px 0 0;
+    margin: 0;
     font-size: var(--ink-fs-xs);
     color: var(--ink-muted);
     word-break: break-all;
+  }
+
+  /* ── 탭 화면들이 함께 쓰는 모양(전역: 하위 컴포넌트에서도 쓴다) ── */
+  .ink-stats :global {
+    .ink-stats-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+      gap: 10px;
+    }
+    .ink-stats-grid.is-even {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+    .ink-stats-grid.is-3 {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .ink-stats-panel {
+      min-width: 0;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      border-radius: var(--ink-r-card);
+      border: 1px solid var(--ink-card-border);
+      background: var(--ink-group-bg);
+      box-shadow: var(--ink-card-shadow);
+    }
+    .ink-stats-panel-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ink-stats-panel-head h2 {
+      margin: 0;
+      font-size: var(--ink-fs-md);
+      font-weight: 650;
+      color: var(--ink-text);
+    }
+    .ink-stats-panel-head p {
+      margin: 2px 0 0;
+      font-size: var(--ink-fs-xs);
+      color: var(--ink-sub);
+    }
+    .ink-stats-panel-tools {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .ink-stats-subhead {
+      margin: 4px 0 0;
+      font-size: var(--ink-fs-sm);
+      font-weight: 650;
+      color: var(--ink-text);
+    }
+    .ink-stats-link,
+    .ink-stats-panel-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 4px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--ink-accent-text);
+      font: inherit;
+      font-size: var(--ink-fs-xs);
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .ink-stats-panel-link {
+      align-self: flex-start;
+      margin-top: 2px;
+      font-size: var(--ink-fs-sm);
+    }
+    .ink-stats-link:hover,
+    .ink-stats-panel-link:hover {
+      background: var(--ink-accent-soft);
+    }
+    .ink-stats-alert {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 12px 14px;
+      border-radius: var(--ink-r-card);
+      border: 1px solid var(--ink-banner-problem-border);
+      background: var(--ink-group-bg);
+      color: var(--ink-text);
+      font-size: var(--ink-fs-sm);
+    }
+    .ink-stats-alert.is-fatal {
+      border-color: var(--ink-danger-text);
+    }
+    .ink-stats-alert > .ink-btn {
+      flex: none;
+      gap: 4px;
+    }
+    .ink-stats-alert-body {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .ink-stats-alert-body span {
+      color: var(--ink-sub);
+    }
+    .ink-stats-alert details {
+      margin-top: 4px;
+      color: var(--ink-sub);
+      font-size: var(--ink-fs-xs);
+    }
+    .ink-stats-alert pre {
+      margin: 4px 0 0;
+      white-space: pre-wrap;
+      word-break: break-all;
+      font-size: var(--ink-fs-xs);
+    }
+    .ink-stats-empty {
+      margin: 0;
+      padding: 18px 0;
+      color: var(--ink-sub);
+      font-size: var(--ink-fs-sm);
+      text-align: center;
+    }
+    .ink-stats-muted {
+      color: var(--ink-muted);
+    }
+    .ink-stats-chip {
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--ink-accent-soft);
+      color: var(--ink-accent-text);
+      font-size: var(--ink-fs-xs);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .ink-stats-chart-summary {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .ink-stats-chart-summary strong {
+      font-size: 22px;
+      font-weight: 700;
+      color: var(--ink-text);
+      font-variant-numeric: tabular-nums;
+    }
+    .ink-stats-chart-summary small {
+      margin-left: 3px;
+      font-size: var(--ink-fs-xs);
+      font-weight: 500;
+      color: var(--ink-sub);
+    }
+    .ink-stats-chart-foot {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin: 0;
+      font-size: var(--ink-fs-xs);
+      color: var(--ink-muted);
+    }
+    .ink-stats-coverage {
+      margin: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: var(--ink-fs-xs);
+      color: var(--ink-sub);
+    }
+    .ink-stats-coverage strong {
+      color: var(--ink-text);
+    }
+    .ink-stats-rank {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .ink-stats-rank > li {
+      display: grid;
+      grid-template-columns: 18px 26px minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 2px;
+      border-bottom: 1px solid var(--ink-row-divider);
+    }
+    /* 줄 전체가 단추인 목록(전체 요약·도구 심층): li는 껍데기만 */
+    .ink-stats-rank > li:has(> button) {
+      display: block;
+      padding: 0;
+    }
+    .ink-stats-rank > li:last-child {
+      border-bottom: none;
+    }
+    .ink-stats-rank-btn {
+      width: 100%;
+      display: grid;
+      grid-template-columns: 18px 26px minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 2px;
+      border: none;
+      border-radius: 8px;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+    }
+    .ink-stats-rank-btn:hover,
+    .ink-stats-rank-btn[aria-pressed='true'] {
+      background: var(--ink-hover);
+    }
+    .ink-stats-rank-index {
+      font-size: var(--ink-fs-xs);
+      color: var(--ink-muted);
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+    .ink-stats-rank-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      background: var(--ink-tile-solid);
+      border: 1px solid var(--ink-tile-border);
+      color: var(--ink-text-2);
+    }
+    .ink-stats-rank-main {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .ink-stats-rank-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: var(--ink-fs-sm);
+      font-weight: 600;
+      color: var(--ink-text);
+    }
+    .ink-stats-track {
+      display: block;
+      height: 5px;
+      border-radius: 3px;
+      background: var(--ink-hair);
+      overflow: hidden;
+    }
+    .ink-stats-fill {
+      display: block;
+      height: 100%;
+      border-radius: 3px;
+      background: var(--ink-accent);
+    }
+    .ink-stats-rank-value {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      font-variant-numeric: tabular-nums;
+    }
+    .ink-stats-rank-value strong {
+      font-size: var(--ink-fs-sm);
+      color: var(--ink-text);
+    }
+    .ink-stats-rank-value small {
+      font-size: var(--ink-fs-xs);
+      color: var(--ink-muted);
+    }
+    .ink-stats-vstrip {
+      display: flex;
+      height: 12px;
+      border-radius: 6px;
+      overflow: hidden;
+      gap: 2px;
+    }
+    .ink-stats-vstrip span {
+      display: block;
+      height: 100%;
+      min-width: 2px;
+    }
+    .ink-stats-vlegend {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 14px;
+      font-size: var(--ink-fs-xs);
+      color: var(--ink-sub);
+    }
+    .ink-stats-vlegend li {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .ink-stats-vlegend i {
+      width: 9px;
+      height: 9px;
+      border-radius: 3px;
+    }
+    .ink-stats-vlegend strong {
+      color: var(--ink-text);
+    }
+    .ink-stats-health {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .ink-stats-health-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .ink-stats-health-item > div {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      min-width: 0;
+    }
+    .ink-stats-health-item strong {
+      font-size: var(--ink-fs-sm);
+      color: var(--ink-text);
+    }
+    .ink-stats-health-item small {
+      font-size: var(--ink-fs-xs);
+      color: var(--ink-muted);
+    }
+    .ink-stats-health-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 32px;
+      height: 32px;
+      border-radius: 10px;
+      background: var(--ink-ok-soft);
+      color: var(--ink-ok);
+      flex: none;
+    }
+    .ink-stats-health-icon[data-warn='true'] {
+      background: var(--ink-accent-soft);
+      color: var(--ink-attn);
+    }
+    .ink-stats-table summary {
+      cursor: pointer;
+      font-size: var(--ink-fs-sm);
+      color: var(--ink-text-2);
+    }
+    .ink-stats-table .ink-stats-tbl-wrap {
+      margin-top: 8px;
+    }
+    .ink-stats-tbl-wrap {
+      overflow-x: auto;
+      border-radius: var(--ink-r-card);
+      border: 1px solid var(--ink-card-border);
+      background: var(--ink-group-bg);
+    }
+    .ink-stats-panel .ink-stats-tbl-wrap {
+      border-radius: 8px;
+      box-shadow: none;
+    }
+    table.ink-stats-tbl {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: var(--ink-fs-xs);
+      font-variant-numeric: tabular-nums;
+    }
+    .ink-stats-tbl th,
+    .ink-stats-tbl td {
+      padding: 7px 12px;
+      text-align: right;
+      border-bottom: 1px solid var(--ink-row-divider);
+      white-space: nowrap;
+      color: var(--ink-text);
+    }
+    .ink-stats-tbl tbody tr:last-child td {
+      border-bottom: none;
+    }
+    .ink-stats-tbl th {
+      color: var(--ink-sub);
+      font-weight: 600;
+      background: var(--ink-raised);
+    }
+    .ink-stats-tbl .is-text {
+      text-align: left;
+      white-space: normal;
+    }
+    .ink-stats-states {
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .ink-stats-state-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 7px 0;
+      border-bottom: 1px solid var(--ink-row-divider);
+      font-size: var(--ink-fs-sm);
+    }
+    .ink-stats-state-row:last-child {
+      border-bottom: none;
+    }
+    .ink-stats-state-row dt {
+      color: var(--ink-sub);
+    }
+    .ink-stats-state-row dd {
+      margin: 0;
+      color: var(--ink-text);
+      font-weight: 600;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+  }
+  @container (max-width: 760px) {
+    .ink-stats :global {
+      .ink-stats-grid,
+      .ink-stats-grid.is-even,
+      .ink-stats-grid.is-3 {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
   }
 </style>

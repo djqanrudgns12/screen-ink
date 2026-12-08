@@ -1,6 +1,7 @@
-// 관리자 통계 조회 순서: 조회문 6개를 만들고, Rust 명령(adminStatsQuery)으로 3개씩 보내 결과를 조립한다.
+// 관리자 통계 조회 순서: 조회문 7개를 만들고, Rust 명령(adminStatsQuery)으로 3개씩 보내 결과를 조립한다.
 // - 핵심 3개(summary·daily·breakdown) 중 하나라도 실패하면 전체 실패로 본다.
-// - 보조 3개(hourly·workflowDetails·uxAndRelease)는 실패해도 나머지를 보여 주고, 실패 항목만 표시한다.
+// - 보조 4개(hourly·workflowDetails·uxAndRelease·site)는 실패해도 나머지를 보여 주고, 실패 항목만 표시한다.
+//   실패한 보조 항목만 다시 불러올 수 있다(retryAdminStatsSections).
 // 통신은 하지 않는다(client가 한다). 키는 화면에 오지 않는다.
 import {
   CORE_SECTIONS,
@@ -89,6 +90,15 @@ export async function runLimited(tasks, limit) {
 }
 
 /**
+ * 조립에 쓴 원래 행·조건(보조 항목만 다시 불러올 때 씀). 화면·내보내기 자료에는 넣지 않는다.
+ * @type {WeakMap<object, { input: import('./adminStats.js').AdminStatsInput, startedAt: Date, results: Record<string, any>, meta: Record<string, any> }>}
+ */
+const RAW = new WeakMap();
+
+/** @returns {number} */
+const clock = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+
+/**
  * 조회 1건: 결과가 완전한지까지 확인한다.
  * @param {{ adminStatsQuery: (sql: string, force?: boolean) => Promise<any> }} client
  * @param {string} sql
@@ -111,19 +121,15 @@ export async function fetchAdminStats(client, input, opts = {}) {
   const force = opts.force === true;
   const now = opts.now ?? (() => new Date());
   const startedAt = now();
-  const { bounds, queries } = buildAdminStatsQueries(input, startedAt);
-  const order = /** @type {Array<keyof typeof queries>} */ ([...CORE_SECTIONS, ...OPTIONAL_SECTIONS]);
-  const settled = await runLimited(
-    order.map((key) => () => runOne(client, queries[key], force)),
-    MAX_PARALLEL_QUERIES,
-  );
+  const order = [...CORE_SECTIONS, ...OPTIONAL_SECTIONS];
+  const { bounds, settled, timings } = await runSections(client, input, startedAt, order, force);
 
   /** @type {Record<string, any>} */
   const results = {};
   /** @type {Record<string, { code: string, message: string, retryable: boolean }>} */
   const sectionErrors = {};
-  let cached = true;
-  let oldestRefresh = Number.POSITIVE_INFINITY;
+  /** @type {Record<string, { cached: boolean, refreshed: number }>} */
+  const freshness = {};
   for (let i = 0; i < order.length; i++) {
     const key = order[i];
     const s = settled[i];
@@ -135,12 +141,90 @@ export async function fetchAdminStats(client, input, opts = {}) {
       continue;
     }
     results[key] = s.value.results;
-    if (s.value.is_cached !== true) cached = false;
-    const refreshed = Date.parse(s.value.last_refresh ?? '');
-    if (Number.isFinite(refreshed)) oldestRefresh = Math.min(oldestRefresh, refreshed);
+    freshness[key] = { cached: s.value.is_cached === true, refreshed: Date.parse(s.value.last_refresh ?? '') };
   }
+  return finish(input, bounds, startedAt, results, sectionErrors, freshness, timings, now());
+}
 
-  const finishedAt = now();
+/**
+ * 앞서 받은 통계에서 실패한 보조 항목만 다시 불러와 합친다(같은 기간·조건). 핵심 항목은 다루지 않는다.
+ * 원래 자료를 모르면(다른 곳에서 만든 객체) 전체를 다시 불러온다.
+ * @param {{ adminStatsQuery: (sql: string, force?: boolean) => Promise<any> }} client
+ * @param {import('./adminStats.js').AdminStatsData} data
+ * @param {string[]} sections
+ * @param {{ now?: () => Date }} [opts]
+ * @returns {Promise<import('./adminStats.js').AdminStatsData>}
+ */
+export async function retryAdminStatsSections(client, data, sections, opts = {}) {
+  const raw = RAW.get(data);
+  const keys = sections.filter((k) => OPTIONAL_SECTIONS.includes(/** @type {any} */ (k)));
+  if (!raw) {
+    const { days, version, channel, os, arch, environment } = data;
+    return fetchAdminStats(client, { days, version, channel, os, arch, environment }, opts);
+  }
+  if (keys.length === 0) return data;
+  const now = opts.now ?? (() => new Date());
+  const { bounds, settled, timings } = await runSections(client, raw.input, raw.startedAt, keys, true);
+  const results = { ...raw.results };
+  const sectionErrors = { ...raw.meta.sectionErrors };
+  const freshness = { ...raw.meta.freshness };
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    const s = settled[i];
+    if (!s.ok) {
+      const failure = normalizeFailure(s.error, key);
+      results[key] = null;
+      sectionErrors[key] = { code: failure.code, message: failure.code, retryable: failure.retryable };
+      continue;
+    }
+    results[key] = s.value.results;
+    delete sectionErrors[key];
+    freshness[key] = { cached: s.value.is_cached === true, refreshed: Date.parse(s.value.last_refresh ?? '') };
+  }
+  return finish(raw.input, bounds, raw.startedAt, results, sectionErrors, freshness, { ...raw.meta.timings, ...timings }, now());
+}
+
+/**
+ * 고른 항목만 조회문을 만들어 3개씩 보낸다(걸린 시간도 잰다).
+ * @param {{ adminStatsQuery: (sql: string, force?: boolean) => Promise<any> }} client
+ * @param {import('./adminStats.js').AdminStatsInput} input
+ * @param {Date} startedAt 기간 계산 기준 시각
+ * @param {string[]} keys
+ * @param {boolean} force
+ */
+async function runSections(client, input, startedAt, keys, force) {
+  const { bounds, queries } = buildAdminStatsQueries(input, startedAt);
+  /** @type {Record<string, number>} */
+  const timings = {};
+  const settled = await runLimited(
+    keys.map((key) => async () => {
+      const t0 = clock();
+      try {
+        return await runOne(client, /** @type {Record<string, string>} */ (queries)[key], force);
+      } finally {
+        timings[key] = Math.round(clock() - t0);
+      }
+    }),
+    MAX_PARALLEL_QUERIES,
+  );
+  return { bounds, settled, timings };
+}
+
+/**
+ * 메타(집계 시각·캐시 여부·실패 항목·조회 시간)를 붙여 조립하고, 다시 불러오기용 원래 행을 기억한다.
+ * @param {import('./adminStats.js').AdminStatsInput} input
+ * @param {import('./adminStats.js').PeriodBounds} bounds
+ * @param {Date} startedAt
+ * @param {Record<string, any>} results
+ * @param {Record<string, { code: string, message: string, retryable: boolean }>} sectionErrors
+ * @param {Record<string, { cached: boolean, refreshed: number }>} freshness
+ * @param {Record<string, number>} timings
+ * @param {Date} finishedAt
+ */
+function finish(input, bounds, startedAt, results, sectionErrors, freshness, timings, finishedAt) {
+  const fresh = Object.values(freshness);
+  const cached = fresh.length > 0 && fresh.every((f) => f.cached);
+  const oldestRefresh = fresh.reduce((min, f) => (Number.isFinite(f.refreshed) ? Math.min(min, f.refreshed) : min), Number.POSITIVE_INFINITY);
   const calculatedMs = Number.isFinite(oldestRefresh) ? Math.min(oldestRefresh, finishedAt.getTime()) : finishedAt.getTime();
   const degraded = Object.keys(sectionErrors).length > 0;
   const meta = {
@@ -150,7 +234,10 @@ export async function fetchAdminStats(client, input, opts = {}) {
     cached,
     stale: false,
     revalidating: false,
+    queryTimings: { ...timings },
     ...(degraded ? { degraded: true, sectionErrors } : {}),
   };
-  return assembleAdminStats(input, bounds, /** @type {any} */ (results), meta);
+  const data = assembleAdminStats(input, bounds, /** @type {any} */ (results), meta);
+  RAW.set(data, { input, startedAt, results, meta: { sectionErrors, freshness, timings } });
+  return data;
 }

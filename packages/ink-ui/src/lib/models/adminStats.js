@@ -13,13 +13,17 @@ export const ARCH_FILTERS = Object.freeze(['all', 'x86_64', 'aarch64']);
 export const ENV_FILTERS = Object.freeze(['production', 'test']);
 
 /** 실패해도 화면 전체를 막지 않는 선택 섹션 */
-export const OPTIONAL_SECTIONS = Object.freeze(['hourly', 'workflowDetails', 'uxAndRelease']);
+export const OPTIONAL_SECTIONS = Object.freeze(['hourly', 'workflowDetails', 'uxAndRelease', 'site']);
 /** 실패하면 통계 전체를 보여 줄 수 없는 핵심 섹션 */
 export const CORE_SECTIONS = Object.freeze(['summary', 'daily', 'breakdown']);
 
 export const BREAKDOWN_LIMIT = 500;
 export const DETAIL_LIMIT = 600;
 export const UX_RELEASE_LIMIT = 800;
+export const SITE_LIMIT = 400;
+
+/** 안내 사이트(shookshok.link) 방문 이벤트. 앱 지표에서는 빼고 site 섹션에서만 센다. */
+export const SITE_EVENTS = Object.freeze(['site_pageview', 'site_download_click']);
 
 /** 이 시간 안의 집계는 새로 받지 않고 그대로 쓴다(5분). */
 export const FRESH_MS = 5 * 60_000;
@@ -147,6 +151,7 @@ export const EVENT_NAMES = Object.freeze(EVENT_SPECS.map((spec) => spec.name));
  * @property {string} hourly
  * @property {string} workflowDetails
  * @property {string} uxAndRelease
+ * @property {string} site
  */
 
 /**
@@ -179,6 +184,7 @@ export const EVENT_NAMES = Object.freeze(EVENT_SPECS.map((spec) => spec.name));
  * @property {unknown[][] | null} hourly
  * @property {unknown[][] | null} workflowDetails
  * @property {unknown[][] | null} uxAndRelease
+ * @property {unknown[][] | null} [site]
  */
 
 /** @typedef {{ date: string, dau: number | null, minutes: number | null, sessions: number | null, appStarted: number, errors: number, events: number }} DailyRow */
@@ -213,6 +219,29 @@ export const EVENT_NAMES = Object.freeze(EVENT_SPECS.map((spec) => spec.name));
  */
 /** @typedef {{ event: string, category: EventCategory, toolId: string | null, count: number, installDays: number, lastSeenAt: string | null, observed: boolean }} EventCoverageRow */
 /** @typedef {'ok' | 'stale' | 'error'} SectionStatus */
+/** 그날 사이트 이벤트가 하나도 없으면 값이 null(미관측). @typedef {{ date: string, pageviews: number | null, visits: number | null, downloadClicks: number | null, downloadVisits: number | null }} SiteDailyRow */
+/** @typedef {{ key: string, count: number, visits: number }} SiteRow */
+/** @typedef {{ source: string, medium: string, campaign: string, count: number, visits: number }} SiteCampaignRow */
+/**
+ * 안내 사이트 방문 지표. 앱 필터(버전·채널·OS·Arch)는 적용하지 않는다.
+ * @typedef {object} SiteStats
+ * @property {number} pageviews 페이지 조회 수
+ * @property {number} visits 방문 수(브라우저 탭마다 새로 만드는 임시 ID의 고유 수)
+ * @property {number} downloadClicks 내려받기 단추 클릭 수
+ * @property {number} downloadVisits 내려받기 단추를 한 번 이상 누른 방문 수
+ * @property {number} prevPageviews 이전 같은 길이 기간(같은 경과 시점까지)의 조회 수
+ * @property {number} prevVisits
+ * @property {number} observedDays
+ * @property {string | null} firstObservedDay
+ * @property {SiteDailyRow[]} daily
+ * @property {SiteRow[]} pages
+ * @property {SiteRow[]} referrers
+ * @property {SiteCampaignRow[]} campaigns
+ * @property {SiteRow[]} devices
+ * @property {SiteRow[]} downloadTargets
+ * @property {SiteRow[]} downloadPlacements
+ * @property {boolean} truncated
+ */
 
 /**
  * @typedef {object} AdminStatsSummary
@@ -242,8 +271,8 @@ export const EVENT_NAMES = Object.freeze(EVENT_SPECS.map((spec) => spec.name));
  * @property {AdminStatsInput['environment']} environment
  * @property {string} from
  * @property {string} through
- * @property {{ breakdown?: boolean, workflowDetails?: boolean, uxAndRelease?: boolean }} [truncated]
- * @property {{ hourly: SectionStatus, workflowDetails: SectionStatus, uxAndRelease: SectionStatus }} sections
+ * @property {{ breakdown?: boolean, workflowDetails?: boolean, uxAndRelease?: boolean, site?: boolean }} [truncated]
+ * @property {{ hourly: SectionStatus, workflowDetails: SectionStatus, uxAndRelease: SectionStatus, site: SectionStatus }} sections
  * @property {AdminStatsSummary} summary
  * @property {DailyRow[]} daily
  * @property {HourlyRow[]} hourly
@@ -262,6 +291,7 @@ export const EVENT_NAMES = Object.freeze(EVENT_SPECS.map((spec) => spec.name));
  * @property {UpgradeRow[]} versionUpgrades
  * @property {FeatureAdoptions | null} featureAdoptions
  * @property {EventCoverageRow[]} eventCoverage
+ * @property {SiteStats | null} site 섹션 조회에 실패하면 null(0으로 바꾸지 않는다)
  */
 
 /** @typedef {SnapshotMeta & AdminStatsCore} AdminStatsData */
@@ -432,7 +462,7 @@ const WORKFLOW_EVENTS = Object.freeze([
 ]);
 
 /**
- * 6개 섹션 HogQL 쿼리 문장을 만든다. input은 parseAdminStatsInput을 거친 값이어야 한다.
+ * 7개 섹션 HogQL 쿼리 문장을 만든다. input은 parseAdminStatsInput을 거친 값이어야 한다.
  * @param {AdminStatsInput} input
  * @param {Date} [now]
  * @returns {{ bounds: PeriodBounds, queries: AdminStatsQueries }}
@@ -444,7 +474,11 @@ export function buildAdminStatsQueries(input, now = new Date()) {
   const queryNow = 'toDateTime(now())';
   const prodNoiseGuard =
     input.environment === 'production' ? ` AND ${hogqlStr('channel', 'unknown')} != 'win_exe'` : '';
-  const base = `${hogqlStr('environment', 'unknown')} = '${input.environment}'${prodNoiseGuard} AND timestamp < ${date(bounds.until)} AND timestamp <= ${queryNow}`;
+  const timeBound = `timestamp < ${date(bounds.until)} AND timestamp <= ${queryNow}`;
+  const envClause = `${hogqlStr('environment', 'unknown')} = '${input.environment}'`;
+  const siteEventList = SITE_EVENTS.map((e) => `'${e}'`).join(', ');
+  // 앱 지표: 안내 사이트 방문 이벤트는 전체 이벤트 수·최근 이벤트·커버리지에 섞이지 않도록 뺀다.
+  const base = `${envClause}${prodNoiseGuard} AND event NOT IN (${siteEventList}) AND ${timeBound}`;
 
   const versionClause = input.version === 'all' ? '' : ` AND ${hogqlStr('app_version', '')} = '${input.version}'`;
   const channelClause =
@@ -784,6 +818,69 @@ export function buildAdminStatsQueries(input, now = new Date()) {
     )
   ) LIMIT ${UX_RELEASE_LIMIT}`;
 
+  // 안내 사이트 방문 — 앱 필터(버전·채널·OS·Arch)는 의미가 없어 적용하지 않고 환경·기간·KST만 맞춘다.
+  // 방문(visits)은 브라우저 탭마다 새로 만드는 임시 ID(distinct_id)의 고유 수다.
+  const siteBase = `event IN (${siteEventList}) AND ${envClause} AND ${timeBound}`;
+  const siteWhere = `${siteBase} AND ${current}`;
+  const isView = `event = 'site_pageview'`;
+  const isClick = `event = 'site_download_click'`;
+  /** @param {string} kind @param {string} keyExpr @param {string} filter @param {number} limit @param {string} [extraExpr] */
+  const siteRows = (kind, keyExpr, filter, limit, extraExpr = `''`) => `
+    SELECT kind, item_key, cnt, visits, extra FROM (
+      SELECT '${kind}' AS kind,
+        ${keyExpr} AS item_key,
+        count() AS cnt,
+        uniqExact(distinct_id) AS visits,
+        ${extraExpr} AS extra
+        FROM events
+        WHERE ${siteWhere} AND ${filter}
+        GROUP BY 2, 5
+        ORDER BY cnt DESC
+        LIMIT ${limit}
+    )`;
+
+  const site = `SELECT kind, item_key, cnt, visits, extra FROM (
+    SELECT kind, item_key, cnt, visits, extra FROM (
+      SELECT 'sum' AS kind,
+        '' AS item_key,
+        countIf(${isView} AND ${current}) AS cnt,
+        uniqExactIf(distinct_id, ${isView} AND ${current}) AS visits,
+        concat(
+          toString(countIf(${isClick} AND ${current})), ',',
+          toString(uniqExactIf(distinct_id, ${isClick} AND ${current})), ',',
+          toString(countIf(${isView} AND ${previous})), ',',
+          toString(uniqExactIf(distinct_id, ${isView} AND ${previous}))
+        ) AS extra
+        FROM events
+        WHERE ${siteBase} AND timestamp >= ${date(bounds.previousFrom)}
+    )
+    UNION ALL
+    SELECT kind, item_key, cnt, visits, extra FROM (
+      SELECT 'day' AS kind,
+        ${kstDay} AS item_key,
+        countIf(${isView}) AS cnt,
+        uniqExactIf(distinct_id, ${isView}) AS visits,
+        concat(toString(countIf(${isClick})), ',', toString(uniqExactIf(distinct_id, ${isClick}))) AS extra
+        FROM events
+        WHERE ${siteWhere}
+        GROUP BY 2
+        ORDER BY 2
+        LIMIT 90
+    )
+    UNION ALL${siteRows('page', hogqlStr('path', '/'), isView, 60)}
+    UNION ALL${siteRows('ref', hogqlStr('referrer_host', 'direct'), isView, 40)}
+    UNION ALL${siteRows(
+      'utm',
+      hogqlStr('utm_source', ''),
+      `${isView} AND ${hogqlStr('utm_source', '')} != ''`,
+      40,
+      `concat(${hogqlStr('utm_medium', '')}, '|', ${hogqlStr('utm_campaign', '')})`,
+    )}
+    UNION ALL${siteRows('dev', hogqlStr('device', 'unknown'), isView, 10)}
+    UNION ALL${siteRows('dl', hogqlStr('target', 'unknown'), isClick, 20)}
+    UNION ALL${siteRows('dlp', hogqlStr('placement', 'other'), isClick, 20)}
+  ) LIMIT ${SITE_LIMIT}`;
+
   return {
     bounds,
     queries: {
@@ -793,6 +890,7 @@ export function buildAdminStatsQueries(input, now = new Date()) {
       hourly,
       workflowDetails,
       uxAndRelease,
+      site,
     },
   };
 }
@@ -1134,7 +1232,100 @@ export function splitUxAndRelease(rows) {
 }
 
 /**
- * 6개 섹션 응답 행을 화면 데이터로 조립한다.
+ * `site` 섹션 행(kind, item_key, cnt, visits, extra)을 조립한다.
+ * 섹션 조회 실패(null)나 종합 행 누락은 null로 돌려 섹션 오류로 표시한다(0으로 채우지 않는다).
+ * @param {string} from 기간 시작(ISO, KST 자정)
+ * @param {number} days
+ * @param {unknown[][] | null | undefined} rows
+ * @returns {SiteStats | null}
+ */
+export function splitSite(from, days, rows) {
+  if (!rows) return null;
+  /** @type {{ pageviews: number, visits: number, extra: string } | null} */
+  let sum = null;
+  /** @type {Map<string, { pageviews: number, visits: number, clicks: number, clickVisits: number }>} */
+  const dayMap = new Map();
+  /** @type {SiteRow[]} */ const pages = [];
+  /** @type {SiteRow[]} */ const referrers = [];
+  /** @type {SiteCampaignRow[]} */ const campaigns = [];
+  /** @type {SiteRow[]} */ const devices = [];
+  /** @type {SiteRow[]} */ const downloadTargets = [];
+  /** @type {SiteRow[]} */ const downloadPlacements = [];
+
+  for (const row of rows) {
+    if (!Array.isArray(row) || row.length < 5) {
+      throw new Error('사이트 집계 행 형식이 올바르지 않습니다.');
+    }
+    const kind = String(row[0]);
+    const key = String(row[1]);
+    const count = numeric(row[2]);
+    const visits = numeric(row[3]);
+    const extra = String(row[4] ?? '');
+    if (kind === 'sum') {
+      sum = { pageviews: count, visits, extra };
+    } else if (kind === 'day') {
+      const [clicks = 0, clickVisits = 0] = extra.split(',').map((v) => numeric(v));
+      dayMap.set(key, { pageviews: count, visits, clicks, clickVisits });
+    } else if (kind === 'page') {
+      pages.push({ key, count, visits });
+    } else if (kind === 'ref') {
+      referrers.push({ key, count, visits });
+    } else if (kind === 'utm') {
+      // 프록시가 utm 값을 [문자·숫자·/_.:+-]로만 받으므로 '|'는 값 안에 나오지 않는다.
+      const [medium = '', campaign = ''] = extra.split('|');
+      campaigns.push({ source: key, medium, campaign, count, visits });
+    } else if (kind === 'dev') {
+      devices.push({ key, count, visits });
+    } else if (kind === 'dl') {
+      downloadTargets.push({ key, count, visits });
+    } else if (kind === 'dlp') {
+      downloadPlacements.push({ key, count, visits });
+    }
+  }
+
+  if (!sum) return null;
+  const [downloadClicks = 0, downloadVisits = 0, prevPageviews = 0, prevVisits = 0] = sum.extra
+    .split(',')
+    .map((v) => numeric(v));
+
+  /** @type {SiteDailyRow[]} */
+  const daily = Array.from({ length: days }, (_, i) => {
+    const date = new Date(new Date(from).getTime() + i * 86400_000 + 9 * 3600_000).toISOString().slice(0, 10);
+    const d = dayMap.get(date);
+    return {
+      date,
+      pageviews: d ? d.pageviews : null,
+      visits: d ? d.visits : null,
+      downloadClicks: d ? d.clicks : null,
+      downloadVisits: d ? d.clickVisits : null,
+    };
+  });
+  const observed = daily.filter((d) => d.pageviews !== null);
+  /** @param {{ count: number, visits: number }} a @param {{ count: number, visits: number }} b */
+  const bySiteCount = (a, b) => b.count - a.count || b.visits - a.visits;
+
+  return {
+    pageviews: sum.pageviews,
+    visits: sum.visits,
+    downloadClicks,
+    downloadVisits,
+    prevPageviews,
+    prevVisits,
+    observedDays: observed.length,
+    firstObservedDay: observed[0]?.date ?? null,
+    daily,
+    pages: pages.sort(bySiteCount),
+    referrers: referrers.sort(bySiteCount),
+    campaigns: campaigns.sort(bySiteCount),
+    devices: devices.sort(bySiteCount),
+    downloadTargets: downloadTargets.sort(bySiteCount),
+    downloadPlacements: downloadPlacements.sort(bySiteCount),
+    truncated: rows.length >= SITE_LIMIT,
+  };
+}
+
+/**
+ * 7개 섹션 응답 행을 화면 데이터로 조립한다.
  * 선택 섹션 결과가 null이면 그 섹션은 'error', 관련 목록은 비운다.
  * @param {AdminStatsInput} input
  * @param {PeriodBounds} bounds
@@ -1171,10 +1362,18 @@ export function assembleAdminStats(input, bounds, results, meta) {
   const bd = splitBreakdown(results.breakdown);
   const wf = splitToolDetails(results.workflowDetails);
   const ux = splitUxAndRelease(results.uxAndRelease);
+  /** @type {SiteStats | null} */
+  let site = null;
+  try {
+    site = splitSite(bounds.from, input.days, results.site);
+  } catch {
+    // 보조 섹션의 응답 형식 오류는 핵심 지표를 막지 않고 사이트 섹션 오류로만 표시한다.
+    site = null;
+  }
 
   const errMap = meta.sectionErrors ?? {};
   /**
-   * @param {'hourly' | 'workflowDetails' | 'uxAndRelease'} name
+   * @param {'hourly' | 'workflowDetails' | 'uxAndRelease' | 'site'} name
    * @param {boolean} hasData
    * @returns {SectionStatus}
    */
@@ -1186,11 +1385,12 @@ export function assembleAdminStats(input, bounds, results, meta) {
   };
 
   const truncated =
-    bd.truncated || wf.truncated || ux.truncated
+    bd.truncated || wf.truncated || ux.truncated || site?.truncated
       ? {
           ...(bd.truncated ? { breakdown: true } : {}),
           ...(wf.truncated ? { workflowDetails: true } : {}),
           ...(ux.truncated ? { uxAndRelease: true } : {}),
+          ...(site?.truncated ? { site: true } : {}),
         }
       : undefined;
 
@@ -1209,6 +1409,7 @@ export function assembleAdminStats(input, bounds, results, meta) {
       hourly: sectionStatus('hourly', results.hourly !== null),
       workflowDetails: sectionStatus('workflowDetails', results.workflowDetails !== null),
       uxAndRelease: sectionStatus('uxAndRelease', results.uxAndRelease !== null),
+      site: sectionStatus('site', site !== null),
     },
     summary: {
       todayDau,
@@ -1243,5 +1444,6 @@ export function assembleAdminStats(input, bounds, results, meta) {
     versionUpgrades: ux.versionUpgrades,
     featureAdoptions: ux.featureAdoptions,
     eventCoverage: ux.eventCoverage,
+    site,
   };
 }

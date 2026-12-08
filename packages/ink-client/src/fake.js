@@ -132,10 +132,15 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   /** @type {import('./index.js').TelemetryPreviewItem[]} */
   const telemetryItems = [];
   /** 관리자 통계: 기본은 키 파일 없음(탭이 보이지 않음) */
-  /** @type {{ status: import('./index.js').AdminStatsStatus, query: null | ((sql: string, force: boolean) => Promise<any>) }} */
+  /** @type {{ status: import('./index.js').AdminStatsStatus, query: null | ((sql: string, force: boolean) => Promise<any>), saveReport?: null | ((fileName: string, data: Uint8Array | ArrayBuffer | string) => Promise<import('./index.js').AdminStatsSavedReport>) }} */
   let adminStatsFake = adminStatsDemo
     ? { status: { ...DEMO_ADMIN_STATUS }, query: demoAdminStatsQuery }
     : { status: { supported: true, present: false, ready: false, problem: 'NOT_CONFIGURED' }, query: null };
+  /** 관리자 통계 내보내기·링크 기록(저장은 하지 않고 이름·크기만 남긴다) */
+  /** @type {Array<{ fileName: string, bytes: number }>} */
+  const adminStatsReports = [];
+  /** @type {string[]} */
+  const adminStatsLinks = [];
   /** @type {import('./index.js').KeyboardState} */
   const defaultKb = isMac
     ? {
@@ -2667,7 +2672,25 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       if (!adminStatsFake.query) throw { code: 'NOT_CONFIGURED', retryable: false };
       return adminStatsFake.query(String(sql), Boolean(force));
     },
-    /** 시험·미리보기용: 관리자 통계 키 파일 상태와 조회 응답을 바꾼다(query: (sql, force) => 결과) */
+    /** 저장했다고 치고 기록만 남긴다(saveReport를 바꾸면 그 결과를 돌려준다) */
+    async adminStatsSaveReport(fileName, data) {
+      const name = String(fileName);
+      if (adminStatsFake.saveReport) return adminStatsFake.saveReport(name, data);
+      const bytes = typeof data === 'string'
+        ? Math.floor((data.replace(/=+$/, '').length * 3) / 4)
+        : Number(/** @type {ArrayBuffer | Uint8Array} */ (data)?.byteLength ?? 0);
+      adminStatsReports.push({ fileName: name, bytes });
+      return { saved: true, path: isMac ? `/Users/…/Downloads/${name}` : `C:\\Users\\…\\Downloads\\${name}` };
+    },
+    /** 브라우저를 열지 않고 기록만 남긴다 */
+    async adminStatsOpenLink(url) {
+      adminStatsLinks.push(String(url));
+    },
+    /** 시험용: 저장했다고 친 보고서(이름·바이트 수) */
+    get adminStatsReports() { return adminStatsReports.map((r) => ({ ...r })); },
+    /** 시험용: 열려고 한 바깥 주소 */
+    get adminStatsLinks() { return [...adminStatsLinks]; },
+    /** 시험·미리보기용: 관리자 통계 키 파일 상태와 조회 응답을 바꾼다(query: (sql, force) => 결과, saveReport: (이름, 바이트) => 결과) */
     setAdminStats(patch) {
       adminStatsFake = { ...adminStatsFake, ...patch };
     },

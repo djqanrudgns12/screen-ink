@@ -242,6 +242,12 @@ export function createTauriClient(opts = {}) {
     getTelemetryPreview: () => callCmd('get_telemetry_preview'),
     adminStatsStatus: () => callCmd('admin_stats_status'),
     adminStatsQuery: (sql, force = false) => callCmd('admin_stats_query', { sql, force: Boolean(force) }),
+    adminStatsSaveReport: (fileName, data) => {
+      if (typeof data === 'string') return callCmd('admin_stats_save_report', { fileName: String(fileName), base64: data });
+      const body = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      return callCmd('admin_stats_save_report', body, { headers: { 'x-ink-name': encodeURIComponent(String(fileName)) } });
+    },
+    adminStatsOpenLink: (url) => callCmd('admin_stats_open_link', { url: String(url) }),
     drawRestore: (session) => callCmd('draw_restore', { session }),
     drawExportReserve: (action, w, h, session) => callCmd('draw_export_reserve', { action, w, h, session }),
     drawExport: (action, bytes, meta) => {

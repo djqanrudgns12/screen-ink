@@ -504,6 +504,10 @@
  * @property {string} [projectId]
  * @property {string} [keyPath]
  *
+ * @typedef {Object} AdminStatsSavedReport  관리자 통계 보고서 저장 결과
+ * @property {boolean} saved  저장했으면 true, 저장 대화상자에서 취소하면 false
+ * @property {string} [path]  저장한 파일 경로
+ *
  * @typedef {Object} AdminStatsQueryResult
  * @property {any[][]} [results]
  * @property {boolean} [is_cached]
@@ -563,6 +567,8 @@
  * @property {() => Promise<TelemetryPreviewSnapshot>} [getTelemetryPreview]  최근 기록된 익명 통계 항목 미리보기 조회
  * @property {() => Promise<AdminStatsStatus>} [adminStatsStatus]  관리자 통계 키 파일 상태(통신 없음)
  * @property {(sql: string, force?: boolean) => Promise<AdminStatsQueryResult>} [adminStatsQuery]  관리자 통계 HogQL 조회 1건(실패 시 {code, retryable, status?, retryAfterMs?, hint?}로 거부)
+ * @property {(fileName: string, data: Uint8Array | ArrayBuffer | string) => Promise<AdminStatsSavedReport>} [adminStatsSaveReport]  관리자 통계 보고서(.xlsx·.csv·.json, 20MB 이하)를 저장 대화상자로 저장. data는 바이트 또는 base64 문자열. 실패 시 {code, retryable}로 거부(BAD_FILE_NAME·TOO_LARGE·BUSY·WRITE_FAILED 등)
+ * @property {(url: string) => Promise<void>} [adminStatsOpenLink]  허용한 바깥 주소(공식 사이트·키 파일 프로젝트의 분석 화면)만 기본 브라우저로 연다. 그 밖은 {code: 'BAD_LINK'}로 거부
  * @property {(session: number) => Promise<DrawRestoreResult>} drawRestore  Ctrl+Shift+R · restoreOnOpen · F1 복귀
  * @property {(action: 'copy'|'save'|'saveAs', w: number, h: number, session?: number) => Promise<{ok: boolean, ticket?: number, error?: string}>} [drawExportReserve]  입력 순간 비동기 내보내기 티켓 선예약
  * @property {(action: 'copy'|'save'|'saveAs', bytes: ArrayBuffer|ArrayBufferView, meta: DrawExportMeta) => Promise<{ok: boolean, name?: string, error?: string}>} drawExport

@@ -71,4 +71,6 @@ permissions = [
   "allow-get-telemetry-preview",
   "allow-admin-stats-status",
   "allow-admin-stats-query",
+  "allow-admin-stats-save-report",
+  "allow-admin-stats-open-link",
 ]

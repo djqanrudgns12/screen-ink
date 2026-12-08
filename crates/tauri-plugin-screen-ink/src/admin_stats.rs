@@ -8,7 +8,8 @@
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
-use tauri::State;
+use tauri::ipc::InvokeBody;
+use tauri::{AppHandle, Runtime, State};
 
 pub const KEY_FILE_NAME: &str = "admin-stats.json";
 #[cfg_attr(not(feature = "admin-stats"), allow(dead_code))]
@@ -401,6 +402,326 @@ pub async fn admin_stats_query(state: State<'_, AdminStatsState>, sql: String, f
     rx.recv().await.unwrap_or_else(|| Err(AdminStatsError::new("UNAVAILABLE").retryable()))
 }
 
+// ───────────────────────── 보고서 저장 · 바깥 링크 열기 ─────────────────────────
+
+/// 보고서 파일 크기 상한(화면이 만든 Excel·CSV·JSON)
+const MAX_REPORT_BYTES: usize = 20 * 1024 * 1024;
+const MAX_REPORT_NAME_CHARS: usize = 120;
+/// 원본 바이트로 보낼 때 파일 이름을 담는 머리글(퍼센트 인코딩)
+const REPORT_NAME_HEADER: &str = "x-ink-name";
+const REPORT_EXTS: [&str; 3] = ["xlsx", "csv", "json"];
+#[cfg_attr(not(feature = "admin-stats"), allow(dead_code))]
+const MAX_LINK_BYTES: usize = 2048;
+/// 공식 안내 사이트(이 호스트와 그 아래 경로만 연다)
+#[cfg_attr(not(feature = "admin-stats"), allow(dead_code))]
+const SITE_HOST: &str = "shookshok.link";
+
+/// 보고서 저장 결과. 취소면 `saved: false`.
+#[cfg_attr(not(feature = "admin-stats"), allow(dead_code))]
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedReport {
+    saved: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+}
+
+/// 표준 base64(끝 채움 `=` 0~2개) → 바이트. 다른 글자가 섞이면 `None`.
+fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    let body = text.trim_end_matches('=');
+    if text.len() - body.len() > 2 || body.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(body.len() / 4 * 3 + 2);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for b in body.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// 요청 본문 → (파일 이름, 바이트). 원본 바이트(+ 이름 머리글) 또는 JSON `{ fileName, base64 }`.
+fn report_from_body(body: &InvokeBody, name_header: Option<&str>) -> Result<(String, Vec<u8>), AdminStatsError> {
+    let (name, bytes) = match body {
+        InvokeBody::Raw(raw) => {
+            if raw.len() > MAX_REPORT_BYTES {
+                return Err(AdminStatsError::new("TOO_LARGE"));
+            }
+            let name = name_header.map(crate::commands::draw::percent_decode_utf8).unwrap_or_default();
+            (name, raw.clone())
+        }
+        InvokeBody::Json(val) => {
+            let encoded = val
+                .get("base64")
+                .and_then(Value::as_str)
+                .ok_or_else(|| AdminStatsError::new("BAD_REQUEST"))?;
+            if encoded.len() > MAX_REPORT_BYTES.div_ceil(3) * 4 {
+                return Err(AdminStatsError::new("TOO_LARGE"));
+            }
+            let bytes = decode_base64(encoded).ok_or_else(|| AdminStatsError::new("BAD_REQUEST"))?;
+            let name = val.get("fileName").and_then(Value::as_str).unwrap_or_default().to_string();
+            (name, bytes)
+        }
+    };
+    if bytes.is_empty() {
+        return Err(AdminStatsError::new("BAD_REQUEST"));
+    }
+    if bytes.len() > MAX_REPORT_BYTES {
+        return Err(AdminStatsError::new("TOO_LARGE"));
+    }
+    Ok((name, bytes))
+}
+
+/// 파일 이름에 둘 수 없는 글자: 경로 구분자·Windows 금지 문자·제어 문자·보이지 않는 방향 바꿈 문자
+fn is_forbidden_name_char(c: char) -> bool {
+    matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
+        || c.is_control()
+        || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// Windows 장치 이름(CON·NUL·COM1 등)인지
+fn is_reserved_device_name(stem: &str) -> bool {
+    let head = stem.split('.').next().unwrap_or(stem).trim_end().to_ascii_uppercase();
+    let numbered = (head.starts_with("COM") || head.starts_with("LPT"))
+        && head.len() == 4
+        && matches!(head.as_bytes()[3], b'1'..=b'9');
+    numbered || matches!(head.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+}
+
+/// 화면이 준 파일 이름을 정리한다. 확장자는 xlsx·csv·json만 받는다.
+/// 돌려주는 값: (정리한 이름, 소문자 확장자)
+fn sanitize_report_name(name: &str) -> Result<(String, &'static str), AdminStatsError> {
+    let bad = || AdminStatsError::new("BAD_FILE_NAME");
+    let cleaned: String = name.chars().filter(|c| !is_forbidden_name_char(*c)).collect();
+    let (stem, ext) = cleaned.trim().rsplit_once('.').ok_or_else(bad)?;
+    let ext = REPORT_EXTS
+        .into_iter()
+        .find(|e| e.eq_ignore_ascii_case(ext.trim()))
+        .ok_or_else(bad)?;
+    let edge = |c: char| c == '.' || c.is_whitespace();
+    let stem: String = stem.trim_matches(edge).chars().take(MAX_REPORT_NAME_CHARS).collect();
+    let stem = stem.trim_end_matches(edge);
+    if stem.is_empty() {
+        return Err(bad());
+    }
+    let prefix = if is_reserved_device_name(stem) { "_" } else { "" };
+    Ok((format!("{prefix}{stem}.{ext}"), ext))
+}
+
+/// 고른 경로의 확장자가 요청과 다르면 붙인다(허용한 확장자로만 쓴다).
+#[cfg_attr(not(feature = "admin-stats"), allow(dead_code))]
+fn with_report_ext(path: PathBuf, ext: &str) -> PathBuf {
+    let same = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext));
+    if same {
+        return path;
+    }
+    let mut s = path.into_os_string();
+    s.push(".");
+    s.push(ext);
+    PathBuf::from(s)
+}
+
+/// 바깥 링크 허용 검사: 공식 사이트(그 아래 경로 포함)와 키 파일 프로젝트의 분석 화면
+/// (`https://us.posthog.com/project/<번호>/…`)만. 그 밖은 `BAD_LINK`.
+/// 기능이 꺼진 빌드에는 들어가지 않는다(조회 주소 문자열을 바이너리에 남기지 않음).
+#[cfg_attr(not(feature = "admin-stats"), allow(dead_code))]
+fn validate_link(url: &str, project: &str) -> Result<(), AdminStatsError> {
+    let bad = || AdminStatsError::new("BAD_LINK");
+    if url.is_empty() || url.len() > MAX_LINK_BYTES {
+        return Err(bad());
+    }
+    // 보이는 ASCII만. 사용자 정보(@)·백슬래시·따옴표·꺾쇠 등은 받지 않는다.
+    let odd = |b: u8| !b.is_ascii_graphic() || matches!(b, b'\\' | b'@' | b'"' | b'<' | b'>' | b'`' | b'{' | b'}' | b'|' | b'^');
+    if url.bytes().any(odd) {
+        return Err(bad());
+    }
+    let rest = url.strip_prefix("https://").ok_or_else(bad)?;
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (host, tail) = rest.split_at(host_end);
+    let path = &tail[..tail.find(['?', '#']).unwrap_or(tail.len())];
+    if path.contains("..") || path.to_ascii_lowercase().contains("%2e") {
+        return Err(bad());
+    }
+    if host == SITE_HOST {
+        return Ok(());
+    }
+    let analytics_host = QUERY_HOST.strip_prefix("https://").unwrap_or(QUERY_HOST);
+    let id = path.strip_prefix("/project/").map(|p| p.split('/').next().unwrap_or_default());
+    if host == analytics_host && !project.is_empty() && id == Some(project) {
+        return Ok(());
+    }
+    Err(bad())
+}
+
+fn open_link_blocking(path: &Path, url: &str) -> Result<(), AdminStatsError> {
+    let cfg = read_config(path).map_err(|p| AdminStatsError::new(p.code()))?;
+    #[cfg(feature = "admin-stats")]
+    {
+        validate_link(url, &cfg.project)?;
+        report::open_in_browser(url)
+    }
+    #[cfg(not(feature = "admin-stats"))]
+    {
+        let _ = (cfg, url);
+        Err(AdminStatsError::new("UNSUPPORTED"))
+    }
+}
+
+#[cfg(feature = "admin-stats")]
+mod report {
+    use super::{with_report_ext, AdminStatsError, SavedReport};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tauri::{AppHandle, Runtime};
+
+    /// 저장 대화상자는 한 번에 하나만 띄운다.
+    static SAVING: AtomicBool = AtomicBool::new(false);
+
+    struct SavingGuard;
+
+    impl SavingGuard {
+        fn acquire() -> Option<Self> {
+            SAVING
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .ok()
+                .map(|_| SavingGuard)
+        }
+    }
+
+    impl Drop for SavingGuard {
+        fn drop(&mut self) {
+            SAVING.store(false, Ordering::Release);
+        }
+    }
+
+    fn filter_label(ext: &str) -> &'static str {
+        match ext {
+            "xlsx" => "Excel",
+            "csv" => "CSV",
+            _ => "JSON",
+        }
+    }
+
+    /// 저장 대화상자 → 고른 경로(취소 = `None`). 맥은 이미지 '다른 이름으로 저장'처럼 부모 창 없이 runModal로 띄운다.
+    async fn pick_path<R: Runtime>(app: &AppHandle<R>, file_name: String, ext: &'static str) -> Result<Option<PathBuf>, String> {
+        let label = filter_label(ext);
+        #[cfg(target_os = "macos")]
+        {
+            let _ = app;
+            tauri::async_runtime::spawn_blocking(move || {
+                rfd::FileDialog::new().set_file_name(&file_name).add_filter(label, &[ext]).save_file()
+            })
+            .await
+            .map_err(|e| e.to_string())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            use tauri_plugin_dialog::DialogExt;
+            let dialog = app.dialog().file().add_filter(label, &[ext]).set_file_name(&file_name);
+            let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
+                .await
+                .map_err(|e| e.to_string())?;
+            picked.map(|p| p.into_path().map_err(|e| e.to_string())).transpose()
+        }
+    }
+
+    pub(super) async fn save_with_dialog<R: Runtime>(
+        app: &AppHandle<R>,
+        file_name: String,
+        ext: &'static str,
+        bytes: Vec<u8>,
+    ) -> Result<SavedReport, AdminStatsError> {
+        let Some(_guard) = SavingGuard::acquire() else {
+            return Err(AdminStatsError::new("BUSY"));
+        };
+        let picked = pick_path(app, file_name, ext).await.map_err(|e| {
+            log::warn!("admin stats report dialog failed: {e}");
+            AdminStatsError::new("DIALOG_FAILED")
+        })?;
+        let Some(path) = picked else {
+            return Ok(SavedReport { saved: false, path: None });
+        };
+        let path = with_report_ext(path, ext);
+        let target = path.clone();
+        let written = tauri::async_runtime::spawn_blocking(move || ink_store::write_bytes_atomic(&target, &bytes)).await;
+        if !matches!(written, Ok(Ok(()))) {
+            log::warn!("admin stats report write failed");
+            return Err(AdminStatsError::new("WRITE_FAILED"));
+        }
+        Ok(SavedReport {
+            saved: true,
+            path: Some(path.display().to_string()),
+        })
+    }
+
+    /// 기본 브라우저로 연다(검사를 통과한 주소만 들어온다).
+    pub(super) fn open_in_browser(url: &str) -> Result<(), AdminStatsError> {
+        #[cfg(windows)]
+        let res = std::process::Command::new("explorer").arg(url).spawn();
+        #[cfg(target_os = "macos")]
+        let res = std::process::Command::new("/usr/bin/open").arg(url).spawn();
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        let res = std::process::Command::new("xdg-open").arg(url).spawn();
+        res.map(|_| ()).map_err(|e| {
+            log::warn!("admin stats link open failed: {e}");
+            AdminStatsError::new("OPEN_FAILED")
+        })
+    }
+}
+
+/// 화면이 만든 보고서(xlsx·csv·json)를 저장 대화상자에서 고른 곳에 쓴다. 키 파일이 올바른 PC에서만.
+/// 본문: 원본 바이트 + `x-ink-name`(퍼센트 인코딩한 파일 이름) 머리글, 또는 JSON `{ fileName, base64 }`.
+#[tauri::command]
+pub async fn admin_stats_save_report<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AdminStatsState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<SavedReport, AdminStatsError> {
+    let name_header = request.headers().get(REPORT_NAME_HEADER).and_then(|v| v.to_str().ok());
+    let (raw_name, bytes) = report_from_body(request.body(), name_header)?;
+    let (file_name, ext) = sanitize_report_name(&raw_name)?;
+    let path = state.key_path.clone();
+    tauri::async_runtime::spawn_blocking(move || read_config(&path).map(|_| ()))
+        .await
+        .map_err(|_| AdminStatsError::new("UNAVAILABLE").retryable())?
+        .map_err(|p| AdminStatsError::new(p.code()))?;
+    #[cfg(feature = "admin-stats")]
+    {
+        report::save_with_dialog(&app, file_name, ext, bytes).await
+    }
+    #[cfg(not(feature = "admin-stats"))]
+    {
+        let _ = (app, file_name, ext, bytes);
+        Err(AdminStatsError::new("UNSUPPORTED"))
+    }
+}
+
+/// 허용한 바깥 주소만 기본 브라우저로 연다(공식 사이트, 키 파일 프로젝트의 분석 화면).
+#[tauri::command]
+pub async fn admin_stats_open_link(state: State<'_, AdminStatsState>, url: String) -> Result<(), AdminStatsError> {
+    let path = state.key_path.clone();
+    tauri::async_runtime::spawn_blocking(move || open_link_blocking(&path, &url))
+        .await
+        .unwrap_or_else(|_| Err(AdminStatsError::new("UNAVAILABLE").retryable()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,8 +730,8 @@ mod tests {
 
     #[test]
     fn parses_string_or_number_project_and_trims_bom() {
-        let a = parse_config(&format!("\u{feff}{{\"projectId\":\"780610\",\"personalApiKey\":\" {KEY} \"}}")).ok().unwrap();
-        assert_eq!(a.project, "780610");
+        let a = parse_config(&format!("\u{feff}{{\"projectId\":\"424242\",\"personalApiKey\":\" {KEY} \"}}")).ok().unwrap();
+        assert_eq!(a.project, "424242");
         assert_eq!(a.key, KEY);
         let b = parse_config(&format!("{{\"projectId\":42,\"personalApiKey\":\"{KEY}\"}}")).ok().unwrap();
         assert_eq!(b.project, "42");
@@ -511,5 +832,154 @@ mod tests {
         assert_eq!(out.as_object().unwrap().len(), 3);
         assert!(out.get("columns").is_none());
         assert_eq!(trim_result(serde_json::json!([1])).unwrap_err().code, "INCOMPLETE");
+    }
+
+    fn name_ok(name: &str) -> (String, &'static str) {
+        sanitize_report_name(name).unwrap_or_else(|e| panic!("{name} → {}", e.code))
+    }
+
+    #[test]
+    fn report_name_keeps_allowed_extensions_and_strips_path_parts() {
+        let plain = "Shookshok-통계-2026-12-08-7일-production.csv";
+        assert_eq!(name_ok(plain), (plain.to_string(), "csv"));
+        assert_eq!(name_ok("..\\..\\evil/리포트.XLSX"), ("evil리포트.xlsx".to_string(), "xlsx"));
+        assert_eq!(name_ok("C:report.json").0, "Creport.json");
+        assert_eq!(name_ok("a\u{0007}b\u{202E}c\nd.json").0, "abcd.json");
+        assert_eq!(name_ok("  snap shot .json  ").0, "snap shot.json");
+        assert_eq!(name_ok("re<po>rt|?*\".csv").0, "report.csv");
+        assert_eq!(name_ok("CON.csv").0, "_CON.csv");
+        assert_eq!(name_ok("com1.json").0, "_com1.json");
+        assert_eq!(name_ok("COM0.csv").0, "COM0.csv");
+        let long = name_ok(&format!("{}.xlsx", "가".repeat(300))).0;
+        assert_eq!(long.chars().count(), MAX_REPORT_NAME_CHARS + ".xlsx".len());
+    }
+
+    #[test]
+    fn report_name_rejects_other_extensions_and_empty_stems() {
+        for name in ["report.exe", "report.csv.exe", "report.cmd", "report", "", ".csv", "...csv", "  .json", "report.xls", "a.cs v"] {
+            assert_eq!(sanitize_report_name(name).unwrap_err().code, "BAD_FILE_NAME", "{name}");
+        }
+    }
+
+    #[test]
+    fn decodes_standard_base64_only() {
+        assert_eq!(decode_base64("TWFu").unwrap(), b"Man");
+        assert_eq!(decode_base64("TWE=").unwrap(), b"Ma");
+        assert_eq!(decode_base64("TQ==").unwrap(), b"M");
+        assert_eq!(decode_base64("TQ").unwrap(), b"M");
+        assert_eq!(decode_base64("+/8=").unwrap(), [0xfb, 0xff]);
+        for bad in ["T", "TQ===", "TQ=x", "TW Fu", "TW-u", "TW_u"] {
+            assert!(decode_base64(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn report_body_accepts_raw_bytes_or_base64_json() {
+        let (name, bytes) =
+            report_from_body(&InvokeBody::Raw(b"a,b".to_vec()), Some("Shookshok-%ED%86%B5%EA%B3%84.csv")).unwrap();
+        assert_eq!((name.as_str(), bytes.as_slice()), ("Shookshok-통계.csv", &b"a,b"[..]));
+
+        let json = InvokeBody::Json(serde_json::json!({ "fileName": "x.json", "base64": "TWFu" }));
+        let (name, bytes) = report_from_body(&json, None).unwrap();
+        assert_eq!((name.as_str(), bytes.as_slice()), ("x.json", &b"Man"[..]));
+
+        let code = |body: InvokeBody| report_from_body(&body, Some("x.csv")).unwrap_err().code;
+        assert_eq!(code(InvokeBody::Raw(Vec::new())), "BAD_REQUEST");
+        assert_eq!(code(InvokeBody::Raw(vec![0; MAX_REPORT_BYTES + 1])), "TOO_LARGE");
+        assert_eq!(code(InvokeBody::Json(serde_json::json!({ "fileName": "x.csv" }))), "BAD_REQUEST");
+        assert_eq!(code(InvokeBody::Json(serde_json::json!({ "fileName": "x.csv", "base64": "%%%%" }))), "BAD_REQUEST");
+        let huge = "A".repeat(MAX_REPORT_BYTES / 3 * 4 + 8);
+        assert_eq!(code(InvokeBody::Json(serde_json::json!({ "fileName": "x.csv", "base64": huge }))), "TOO_LARGE");
+    }
+
+    #[test]
+    fn picked_path_always_ends_with_requested_extension() {
+        let p = |s: &str| PathBuf::from(s);
+        assert_eq!(with_report_ext(p("out/a.csv"), "csv"), p("out/a.csv"));
+        assert_eq!(with_report_ext(p("out/a.CSV"), "csv"), p("out/a.CSV"));
+        assert_eq!(with_report_ext(p("out/a"), "xlsx"), p("out/a.xlsx"));
+        assert_eq!(with_report_ext(p("out/a.bat"), "json"), p("out/a.bat.json"));
+    }
+
+    const PROJECT: &str = "424242";
+
+    #[test]
+    fn allows_site_and_own_project_links() {
+        for url in [
+            "https://shookshok.link",
+            "https://shookshok.link/",
+            "https://shookshok.link/privacy/",
+            "https://shookshok.link/guides/mac/?utm_source=app#top",
+            "https://shookshok.link?x=1",
+            "https://us.posthog.com/project/424242",
+            "https://us.posthog.com/project/424242/dashboard/2442582",
+            "https://us.posthog.com/project/424242?tab=x",
+        ] {
+            assert!(validate_link(url, PROJECT).is_ok(), "{url}");
+        }
+    }
+
+    #[test]
+    fn rejects_other_hosts_schemes_projects_and_tricks() {
+        let long = format!("https://shookshok.link/{}", "a".repeat(MAX_LINK_BYTES));
+        for url in [
+            "",
+            long.as_str(),
+            "http://shookshok.link/",
+            "HTTPS://shookshok.link/",
+            "javascript:alert(1)",
+            "ftp://shookshok.link/",
+            "data:text/html,x",
+            " https://shookshok.link/",
+            "https://shookshok.link/ x",
+            "https://shookshok.link/\u{AC00}",
+            "https://shookshok.link.evil.example/",
+            "https://www.shookshok.link/",
+            "https://evil.example/shookshok.link",
+            "https://shookshok.link:8443/",
+            "https://user@shookshok.link/",
+            "https://user:pw@shookshok.link/",
+            "https://shookshok.link@evil.example/",
+            "https://shookshok.link\\@evil.example/",
+            "https://shookshok.link\\evil.example",
+            "https://shookshok.link/../x",
+            "https://us.posthog.com/",
+            "https://us.posthog.com/settings",
+            "https://us.posthog.com/project/999/dashboard/1",
+            "https://us.posthog.com/project/4242420/",
+            "https://us.posthog.com/project/424242a/",
+            "https://us.posthog.com/project//424242/",
+            "https://us.posthog.com/project/424242/../999/",
+            "https://us.posthog.com/project/424242/%2E%2E/999",
+            "https://us.posthog.com/project/424242/%2e%2e/999",
+            "https://us.posthog.com:443/project/424242/",
+            "https://eu.posthog.com/project/424242/",
+            "https://us.posthog.com.evil.example/project/424242/",
+        ] {
+            assert_eq!(validate_link(url, PROJECT).unwrap_err().code, "BAD_LINK", "{url}");
+        }
+        // 키 파일 프로젝트 번호가 없으면 분석 화면 링크는 열지 않는다
+        assert!(validate_link("https://us.posthog.com/project/424242/", "").is_err());
+    }
+
+    #[test]
+    fn open_link_needs_key_file_and_checks_before_opening() {
+        let dir = std::env::temp_dir().join(format!("ink-admin-stats-{}-{}", std::process::id(), line!()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(KEY_FILE_NAME);
+        let missing = open_link_blocking(&path, "https://shookshok.link/").unwrap_err();
+        assert_eq!(missing.code, "NOT_CONFIGURED");
+
+        std::fs::write(&path, format!("{{\"projectId\":\"{PROJECT}\",\"personalApiKey\":\"{KEY}\"}}")).unwrap();
+        let other = open_link_blocking(&path, "https://us.posthog.com/project/1/").unwrap_err();
+        // 기능이 꺼진 빌드는 주소를 보지 않고 UNSUPPORTED
+        let expected = if cfg!(feature = "admin-stats") { "BAD_LINK" } else { "UNSUPPORTED" };
+        assert_eq!(other.code, expected);
+        let json = serde_json::to_string(&other).unwrap();
+        assert!(!json.contains(KEY), "오류에 키가 섞이면 안 된다: {json}");
+        #[cfg(not(feature = "admin-stats"))]
+        assert_eq!(open_link_blocking(&path, "https://shookshok.link/").unwrap_err().code, "UNSUPPORTED");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

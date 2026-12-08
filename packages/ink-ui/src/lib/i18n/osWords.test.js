@@ -42,6 +42,8 @@ const MAC_ONLY_TERMS = Object.freeze([
  */
 const BASE_KEY_ALLOWLIST = Object.freeze({
   'shortcut.rule.macOptionChar': '맥 전용 단축키 규칙(Rust shortcuts.rs의 Platform::Mac 분기에서만 tr()로 호출)',
+  'adminStats.channel.winNsis': '관리자 통계의 배포 채널 이름(Windows 설치 파일 채널 자체를 가리키므로 두 OS 모두 같은 글)',
+  'adminStats.siteTarget.winNsis': '관리자 통계의 사이트 내려받기 대상 이름(Windows 설치 파일 단추를 가리키므로 두 OS 모두 같은 글)',
 });
 
 /**
