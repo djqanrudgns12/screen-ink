@@ -1,6 +1,7 @@
 // PinView.svelte 런타임 시험(L2):
 // C2-07: 초기화 $effect의 historyTick += 1 자기 의존으로 서식 변경마다 styleHistory가 초기화되던 회귀 검증
 import { expect, test } from 'vitest';
+import userEvent from '@testing-library/user-event';
 import { createFakeClient } from '@screen-ink/client/fake';
 import PinView from '../lib/screens/PinView.svelte';
 import { createPointerEvent, dispatchLostPointerCapture, flushClientState, renderWithClient } from './helpers.js';
@@ -868,6 +869,104 @@ test('텍스트 핀 편집 모드 진입·단축키/IME 차단·Esc 저장·부�
   expect(/** @type {HTMLElement} */ (restoredBoldSeg)?.style.fontWeight).toBe('700');
   expect(h.textUpdates.at(-1)).toEqual([1, '안녕하세요 슉쇽노트입니다']);
   unmount();
+});
+
+test('변경 없이 편집을 완료해도 다음 편집에서 수정한 글을 저장한다', async () => {
+  const h = createEditableTextPinClient({ text: '초기 문구' });
+  const { container } = renderWithClient(PinView, { client: h.client, props: { pinId: 1 } });
+  await flushClientState();
+  const editButton = /** @type {HTMLButtonElement} */ (container.querySelector('.ink-pin-edit-btn'));
+
+  editButton.click();
+  await flushClientState();
+  expect(container.querySelector('.ink-pin-text-editor')).not.toBeNull();
+  editButton.click();
+  await flushClientState();
+  expect(container.querySelector('.ink-pin-text-editor')).toBeNull();
+  expect(h.textUpdates).toEqual([]);
+
+  editButton.click();
+  await flushClientState();
+  const editor = /** @type {HTMLTextAreaElement} */ (container.querySelector('.ink-pin-text-editor'));
+  editor.value = '수정한 문구';
+  editor.dispatchEvent(new Event('input', { bubbles: true }));
+  editButton.click();
+  await flushClientState();
+
+  expect(h.textUpdates).toEqual([[1, '수정한 문구']]);
+  expect(container.querySelector('.ink-pin-text-body')?.textContent).toBe('수정한 문구');
+});
+
+test('저장 응답을 기다리는 편집기는 글자 입력과 들여쓰기를 받지 않는다', async () => {
+  const gate = deferred();
+  const h = createEditableTextPinClient({
+    text: '초기 문구',
+    onUpdateText: async (_id, text) => {
+      await gate.promise;
+      return { text, truncatedLines: 0, truncatedChars: false, trimmedBytes: false };
+    },
+  });
+  const { container } = renderWithClient(PinView, { client: h.client, props: { pinId: 1 } });
+  await flushClientState();
+  const editButton = /** @type {HTMLButtonElement} */ (container.querySelector('.ink-pin-edit-btn'));
+  editButton.click();
+  await flushClientState();
+  const editor = /** @type {HTMLTextAreaElement} */ (container.querySelector('.ink-pin-text-editor'));
+  const user = userEvent.setup();
+  await user.keyboard('!');
+  editButton.click();
+  await flushClientState();
+  expect(h.textUpdates).toEqual([[1, '초기 문구!']]);
+
+  await user.keyboard('?');
+  editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+  await flushClientState();
+  const valueWhileSaving = editor.value;
+  gate.resolve();
+
+  expect(valueWhileSaving).toBe('초기 문구!');
+  await expect.poll(() => container.querySelector('.ink-pin-text-selectable')?.textContent).toBe('초기 문구!');
+});
+
+test('표시되지 않는 마지막 줄만 편집해도 실행 취소와 다시 실행 뒤 전체 복사에 반영된다', async () => {
+  const display = Array.from({ length: 200 }, (_, i) => `줄 ${i + 1}`).join('\n');
+  const original = `${display}\n편집 전`;
+  const edited = `${display}\n편집 후`;
+  let stored = original;
+  const copied = [];
+  const h = createEditableTextPinClient({
+    text: display,
+    fullText: original,
+    truncatedLines: 1,
+    onUpdateText: async (_id, text) => {
+      stored = text;
+      return { text: display, truncatedLines: 1, truncatedChars: false, trimmedBytes: false };
+    },
+  });
+  const pinAction = h.client.pinAction;
+  h.client.pinAction = async (id, action) => {
+    if (action === 'copy') copied.push(stored);
+    await pinAction(id, action);
+  };
+  const { container } = renderWithClient(PinView, { client: h.client, props: { pinId: 1, platform: 'windows' } });
+  await flushClientState();
+  const editButton = /** @type {HTMLButtonElement} */ (container.querySelector('.ink-pin-edit-btn'));
+  const copyButton = /** @type {HTMLButtonElement} */ (container.querySelector('.ink-pin-copy-btn'));
+  editButton.click();
+  await flushClientState();
+  const editor = /** @type {HTMLTextAreaElement} */ (container.querySelector('.ink-pin-text-editor'));
+  editor.value = edited;
+  editor.dispatchEvent(new Event('input', { bubbles: true }));
+  editButton.click();
+  await flushClientState();
+
+  window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyZ', ctrlKey: true }));
+  copyButton.click();
+  await expect.poll(() => copied.length).toBe(1);
+  window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyZ', ctrlKey: true, shiftKey: true }));
+  copyButton.click();
+  await expect.poll(() => copied.map((text) => text.split('\n').at(-1))).toEqual(['편집 전', '편집 후']);
+  expect(h.textUpdates.map(([, text]) => text.split('\n').at(-1))).toEqual(['편집 후', '편집 전', '편집 후']);
 });
 
 test('편집 중 [복사] 클릭은 pinUpdateText 완료를 기다린 뒤 copy를 호출한다', async () => {

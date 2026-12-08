@@ -97,6 +97,12 @@ test('AboutPage는 개인정보·연결 관리 시트에서 익명 통계 토글
   /** @type {Array<{ path: string, value: any }>} */
   const updates = [];
   let previewCalls = 0;
+  const sentEvent = {
+    event: 'capture_completed',
+    distinct_id: 'eph-2026-12-08-test',
+    timestamp: '2026-12-08T10:00:00Z',
+    properties: { kind: 'region' },
+  };
   const client = {
     ...base,
     async updateSetting(path, value) {
@@ -111,14 +117,7 @@ test('AboutPage는 개인정보·연결 관리 시트에서 익명 통계 토글
         channel: 'win-nsis',
         environment: 'production',
         endpoint: 'https://telemetry.ssamuniverse.com/v1/batch',
-        items: [
-          {
-            event: 'capture_completed',
-            toolId: 'capture_region',
-            timestamp: '2026-12-08T10:00:00Z',
-            properties: { kind: 'region' },
-          },
-        ],
+        items: [sentEvent],
       };
     },
   };
@@ -133,7 +132,7 @@ test('AboutPage는 개인정보·연결 관리 시트에서 익명 통계 토글
   await flushClientState();
 
   expect(previewCalls).toBeGreaterThanOrEqual(1);
-  expect(document.body.textContent).toContain('capture_completed');
+  expect(JSON.parse(document.querySelector('.ink-tel-json')?.textContent ?? 'null')).toEqual(sentEvent);
 
   const sw = getByRole('switch');
   expect(sw.getAttribute('aria-checked')).toBe('true');

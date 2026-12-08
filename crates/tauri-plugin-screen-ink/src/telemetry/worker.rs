@@ -1,5 +1,5 @@
 use super::schema::{
-    current_arch, current_os, sanitize_event_props, TelemetryPreviewItem, MAX_PREVIEW_ITEMS, TELEMETRY_MARKER_EVENT,
+    current_arch, current_os, sanitize_event_props, MAX_PREVIEW_ITEMS, TELEMETRY_MARKER_EVENT,
     TELEMETRY_SCHEMA_VERSION,
 };
 use super::store::{
@@ -87,12 +87,17 @@ pub struct TelemetryWorkerCore {
     backoff_until_unix: Option<u64>,
     backoff_streak: u32,
     dirty_since_unix: Option<u64>,
-    preview_ring: Arc<Mutex<VecDeque<TelemetryPreviewItem>>>,
+    preview_ring: Arc<Mutex<VecDeque<QueuedEvent>>>,
     preference: Arc<Mutex<TelemetryPreference>>,
 }
 
 impl TelemetryWorkerCore {
-    pub fn new(cfg: WorkerConfig, preview_ring: Arc<Mutex<VecDeque<TelemetryPreviewItem>>>, preference: Arc<Mutex<TelemetryPreference>>, now_unix: u64) -> Self {
+    pub fn new(
+        cfg: WorkerConfig,
+        preview_ring: Arc<Mutex<VecDeque<QueuedEvent>>>,
+        preference: Arc<Mutex<TelemetryPreference>>,
+        now_unix: u64,
+    ) -> Self {
         let state_path = cfg.data_dir.join(STATE_FILE_NAME);
         let kst_today = kst_date_from_unix(now_unix);
         let mut state = if cfg.initial_mode == TelemetryMode::Enabled && cfg.writable {
@@ -201,35 +206,22 @@ impl TelemetryWorkerCore {
         props
     }
 
-    fn push_event(&mut self, name: &str, tool_id: Option<&str>, event_props: Map<String, Value>, now_unix: u64) {
+    fn push_event(&mut self, name: &str, event_props: Map<String, Value>, now_unix: u64) {
         let mut props = self.base_props();
         for (k, v) in event_props {
             props.insert(k, v);
         }
-        let timestamp = utc_iso_from_unix(now_unix);
         let item = QueuedEvent {
             event: name.to_string(),
             distinct_id: self.state.ephemeral_id.clone(),
-            timestamp: timestamp.clone(),
-            properties: props.clone(),
+            timestamp: utc_iso_from_unix(now_unix),
+            properties: props,
         };
         if self.state.queue.len() >= MAX_QUEUE_LEN {
             self.state.queue.pop_front();
         }
         self.state.queue.push_back(item);
         self.dirty_since_unix.get_or_insert(now_unix);
-
-        if let Ok(mut ring) = self.preview_ring.lock() {
-            if ring.len() >= MAX_PREVIEW_ITEMS {
-                ring.pop_front();
-            }
-            ring.push_back(TelemetryPreviewItem {
-                event: name.to_string(),
-                tool_id: tool_id.map(str::to_string),
-                timestamp,
-                properties: props,
-            });
-        }
     }
 
     pub fn maybe_emit_app_version_seen(&mut self, now_unix: u64) {
@@ -245,7 +237,7 @@ impl TelemetryWorkerCore {
             extra.insert("prev_version".into(), Value::from(self.state.last_seen_version.clone()));
         }
         self.state.last_seen_version = self.app_version.clone();
-        self.push_event("app_version_seen", None, extra, now_unix);
+        self.push_event("app_version_seen", extra, now_unix);
     }
 
     pub fn handle_event(&mut self, ev: TelemetryEvent, now_unix: u64) {
@@ -264,7 +256,7 @@ impl TelemetryWorkerCore {
             };
             if need_new_session || self.session_id.is_none() {
                 self.session_id = Some(generate_session_id());
-                self.push_event("session_started", None, Map::new(), now_unix);
+                self.push_event("session_started", Map::new(), now_unix);
             }
             self.last_activity_unix = Some(now_unix);
 
@@ -280,7 +272,7 @@ impl TelemetryWorkerCore {
             let kst_today = self.state.ephemeral_date_kst.clone();
             if self.state.last_active_date_kst != kst_today {
                 self.state.last_active_date_kst = kst_today;
-                self.push_event("app_active", None, Map::new(), now_unix);
+                self.push_event("app_active", Map::new(), now_unix);
             }
 
             let minute_bucket = utc_minute_bucket(now_unix);
@@ -289,18 +281,18 @@ impl TelemetryWorkerCore {
                 if let Some(tid) = ev.tool_id {
                     mprops.insert("tool_id".into(), Value::from(tid));
                 }
-                self.push_event("active_minute", ev.tool_id, mprops, now_unix);
+                self.push_event("active_minute", mprops, now_unix);
             }
             if let Some(tid) = ev.tool_id {
                 if self.tool_minutes_sent.insert((tid.to_string(), minute_bucket)) {
                     let mut tprops = Map::new();
                     tprops.insert("tool_id".into(), Value::from(tid));
-                    self.push_event(TELEMETRY_MARKER_EVENT, Some(tid), tprops, now_unix);
+                    self.push_event(TELEMETRY_MARKER_EVENT, tprops, now_unix);
                 }
             }
         }
 
-        self.push_event(ev.name, ev.tool_id, clean_props, now_unix);
+        self.push_event(ev.name, clean_props, now_unix);
     }
 
     fn sync_preference(&mut self, now_unix: u64) {
@@ -381,18 +373,40 @@ impl TelemetryWorkerCore {
         out
     }
 
-    fn send_if_enabled(&self, transport: &mut dyn TelemetryTransport, batch: &[QueuedEvent]) -> Result<SendOutcome, ()> {
+    fn send_if_enabled(
+        &self,
+        transport: &mut dyn TelemetryTransport,
+        batch: &[QueuedEvent],
+    ) -> Result<SendOutcome, ()> {
         if !self.consent_current() {
             return Err(());
         }
         let outcome = transport.send_batch(&self.endpoint, batch);
-        self.consent_current().then_some(outcome).ok_or(())
+        if !self.consent_current() {
+            return Err(());
+        }
+        if let SendOutcome::Accepted { transmitted: true } = outcome {
+            if let Ok(mut ring) = self.preview_ring.lock() {
+                for item in batch {
+                    if ring.len() >= MAX_PREVIEW_ITEMS {
+                        ring.pop_front();
+                    }
+                    ring.push_back(item.clone());
+                }
+            }
+        }
+        Ok(outcome)
     }
 
-    fn send_with_halving_split(&mut self, transport: &mut dyn TelemetryTransport, chunk: Vec<QueuedEvent>, now_unix: u64) -> Result<usize, ()> {
+    fn send_with_halving_split(
+        &mut self,
+        transport: &mut dyn TelemetryTransport,
+        chunk: Vec<QueuedEvent>,
+        now_unix: u64,
+    ) -> Result<usize, ()> {
         let gen_at_start = self.generation;
         match self.send_if_enabled(transport, &chunk)? {
-            SendOutcome::Accepted => {
+            SendOutcome::Accepted { .. } => {
                 if self.generation != gen_at_start {
                     return Ok(0);
                 }
@@ -413,7 +427,7 @@ impl TelemetryWorkerCore {
                 let right = chunk[mid..].to_vec();
                 let mut popped = 0usize;
                 match self.send_if_enabled(transport, &left)? {
-                    SendOutcome::Accepted => {
+                    SendOutcome::Accepted { .. } => {
                         self.backoff_until_unix = None;
                         self.backoff_streak = 0;
                         popped += left.len();
@@ -429,7 +443,7 @@ impl TelemetryWorkerCore {
                     }
                 }
                 match self.send_if_enabled(transport, &right)? {
-                    SendOutcome::Accepted => {
+                    SendOutcome::Accepted { .. } => {
                         self.backoff_until_unix = None;
                         self.backoff_streak = 0;
                         popped += right.len();
@@ -560,7 +574,7 @@ fn finish_shutdown(done: super::ShutdownSignal, flush: impl FnOnce()) {
 pub fn run_worker_loop_with_shutdown(
     cfg: WorkerConfig,
     rx: std::sync::mpsc::Receiver<TelemetryCmd>,
-    preview_ring: Arc<Mutex<VecDeque<TelemetryPreviewItem>>>,
+    preview_ring: Arc<Mutex<VecDeque<QueuedEvent>>>,
     preference: Arc<Mutex<TelemetryPreference>>,
     shutdown_latch: super::ShutdownLatch,
     mut transport: Box<dyn TelemetryTransport>,
@@ -614,6 +628,9 @@ pub fn run_worker_loop_with_shutdown(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::telemetry::transport::encode_checked_batch;
+    #[cfg(not(feature = "telemetry"))]
+    use crate::telemetry::transport::NoopTransport;
     use std::path::Path;
     use std::sync::mpsc;
 
@@ -631,7 +648,7 @@ mod tests {
                 outcomes: outcomes.into_iter().collect(),
                 sent_batches: Vec::new(),
                 reset_count: 0,
-                default_outcome: SendOutcome::Accepted,
+                default_outcome: SendOutcome::Accepted { transmitted: true },
                 disable_after: None,
             }
         }
@@ -817,12 +834,16 @@ mod tests {
         let now = 1_796_100_000;
         let mut core = mk_core(&dir, true, true, now);
         core.handle_event(TelemetryEvent::activity("capture_restored", Some("capture_region")), now);
+        core.flush_once(&mut FakeTransport::new([]), now, true);
+        assert!(!core.preview_ring.lock().unwrap().is_empty());
+        core.handle_event(TelemetryEvent::passive("app_started", None), now + 1);
+        assert_eq!(core.queue_len(), 1);
         save_state_atomic(&dir.join(STATE_FILE_NAME), &core.state, true);
         assert!(dir.join(STATE_FILE_NAME).is_file());
         let old_gen = core.generation();
 
         core.preference.lock().unwrap().select(TelemetryMode::Disabled);
-        core.sync_preference(now + 1);
+        core.sync_preference(now + 2);
         assert!(!core.is_enabled());
         assert_eq!(core.generation(), old_gen + 1);
         assert_eq!(core.queue_len(), 0);
@@ -830,7 +851,10 @@ mod tests {
         assert_eq!(core.preview_ring.lock().unwrap().len(), 0);
         assert!(!dir.join(STATE_FILE_NAME).exists());
 
-        core.handle_event(TelemetryEvent::activity("capture_restored", Some("capture_region")), now + 2);
+        core.handle_event(
+            TelemetryEvent::activity("capture_restored", Some("capture_region")),
+            now + 3,
+        );
         assert_eq!(core.queue_len(), 0);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -891,12 +915,47 @@ mod tests {
         let mut tr = FakeTransport::new([
             SendOutcome::BadRequestOrTooLarge(400),
             SendOutcome::BadRequestOrTooLarge(400),
-            SendOutcome::Accepted,
+            SendOutcome::Accepted { transmitted: true },
         ]);
         core.flush_once(&mut tr, now + 10, true);
         assert_eq!(core.queue_len(), 0);
         assert_eq!(tr.sent_batches.len(), 3);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn 미리보기는_재시도와_분할_뒤_성공한_전송_본문만_보관한다() {
+        let dir = tmp_dir("sent-preview");
+        let now = 1_796_100_000;
+        let mut core = mk_core(&dir, true, false, now);
+        for i in 0..4 {
+            core.handle_event(
+                TelemetryEvent::passive("app_started", None).prop("autostart", i % 2 == 0),
+                now + i,
+            );
+        }
+        let preview_before_flush = core.preview_ring.lock().unwrap().len();
+        let mut transport = FakeTransport::new([
+            SendOutcome::Retryable {
+                status: Some(503),
+                retry_after_secs: Some(1),
+            },
+            SendOutcome::BadRequestOrTooLarge(413),
+            SendOutcome::BadRequestOrTooLarge(400),
+            SendOutcome::Accepted { transmitted: true },
+        ]);
+        core.flush_once(&mut transport, now + 4, true);
+        let preview_after_error = core.preview_ring.lock().unwrap().len();
+        core.flush_once(&mut transport, now + 5, true);
+        std::fs::remove_dir_all(dir).unwrap();
+
+        assert_eq!(preview_before_flush, 0);
+        assert_eq!(preview_after_error, 0);
+        assert_eq!(transport.sent_batches.len(), 4);
+        let wire = encode_checked_batch(&transport.sent_batches[3]).unwrap();
+        let body: Value = serde_json::from_slice(&wire).unwrap();
+        let preview = serde_json::to_value(&*core.preview_ring.lock().unwrap()).unwrap();
+        assert_eq!(preview, body["batch"]);
     }
 
     #[test]
@@ -932,7 +991,7 @@ mod tests {
                 status: Some(503),
                 retry_after_secs: None,
             },
-            SendOutcome::Accepted,
+            SendOutcome::Accepted { transmitted: true },
         ]);
         core.flush_once(&mut tr, now + 10, true);
         assert_eq!(tr.reset_count, 1);
@@ -1039,9 +1098,27 @@ mod tests {
         for i in 0..25u64 {
             core.handle_event(TelemetryEvent::passive("app_started", None).prop("autostart", false), now + i);
         }
+        core.flush_once(&mut FakeTransport::new([]), now + 25, true);
         let ring = core.preview_ring.lock().unwrap();
         assert_eq!(ring.len(), MAX_PREVIEW_ITEMS);
+        assert_eq!(ring.front().unwrap().timestamp, utc_iso_from_unix(now + 5));
+        assert_eq!(ring.back().unwrap().timestamp, utc_iso_from_unix(now + 24));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(not(feature = "telemetry"))]
+    #[test]
+    fn 전송하지_않는_빌드는_대기열을_비운_뒤에도_미리보기가_비어_있다() {
+        let dir = tmp_dir("no-transport-preview");
+        let now = 1_796_100_000;
+        let mut core = mk_core(&dir, true, false, now);
+        core.handle_event(TelemetryEvent::passive("app_started", None), now);
+        assert_eq!(core.queue_len(), 1);
+        core.flush_once(&mut NoopTransport::new(), now, true);
+        std::fs::remove_dir_all(dir).unwrap();
+
+        assert_eq!(core.queue_len(), 0);
+        assert!(core.preview_ring.lock().unwrap().is_empty());
     }
 
     #[test]

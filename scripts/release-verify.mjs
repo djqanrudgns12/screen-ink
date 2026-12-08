@@ -6,7 +6,8 @@
  *   --check-no-media-imports <exe|msix|zip>   Windows N 미디어 DLL 일반 가져오기 검사
  *   --check-store-pe <exe-or-msix>       Store PE/MSIX 내 외부 업데이터 문자열 0건 검사
  *   --local <dir> --tag vX.Y.Z           스테이징된 로컬 산출물 전체 검증
- *   --draft <tag>                        GitHub Draft 릴리스 다운로드 후 전체 검증
+ *   --draft <tag> --require-mac          현재 태그의 Windows·Mac Draft 자산 검증
+ *   --draft <tag> --windows-only         Windows Draft 자산과 재사용할 이전 Mac 피드 검증
  *   --live <tag>                         공개된 latest/download/ 피드 비인증 HTTP 검증
  */
 import { execFileSync } from 'node:child_process';
@@ -357,6 +358,7 @@ export function verifyLocalStage({
   storeExe = null,
   storeMsix = null,
   requireMac = false,
+  windowsOnly = false,
   expectSigned = false,
   expectUnsigned = false,
   rustKeysPath = null,
@@ -364,6 +366,9 @@ export function verifyLocalStage({
   allowLocalUrls = false,
   now = new Date(),
 }) {
+  if (requireMac && windowsOnly) {
+    throw new Error('--require-mac과 --windows-only를 함께 쓸 수 없습니다.');
+  }
   const version = String(tag ?? '').trim().replace(/^[vV]/, '');
   if (!/^\d+\.\d+\.\d+$/.test(version)) {
     throw new Error(`버전 태그 형식이 올바르지 않습니다(vX.Y.Z 필요): ${tag}`);
@@ -506,12 +511,12 @@ export function verifyLocalStage({
 
   // 3. Mac 피드 하위 호환(v0.4.0 파서 규격) 검사
   const macFeedPath = path.join(dir, 'latest-mac.json');
-  if (requireMac && !fs.existsSync(macFeedPath)) {
+  if ((requireMac || windowsOnly) && !fs.existsSync(macFeedPath)) {
     throw new Error('latest-mac.json이 누락되었습니다.');
   }
   if (fs.existsSync(macFeedPath)) {
     const mac = JSON.parse(fs.readFileSync(macFeedPath, 'utf8'));
-    if (!/^\d+\.\d+\.\d+$/.test(String(mac.version || ''))) {
+    if (typeof mac.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(mac.version)) {
       throw new Error(`latest-mac.json version 형식 오류: ${mac.version}`);
     }
     const macUrl = String(mac.url || '');
@@ -527,14 +532,30 @@ export function verifyLocalStage({
     if (!Array.isArray(mac.notes) || !mac.notes.every((n) => typeof n === 'string')) {
       throw new Error('latest-mac.json notes는 문자열 배열(Vec<String>)이어야 구버전 맥 앱과 호환됩니다.');
     }
-    if (requireMac && macUrl.startsWith(`${REPO_URL}/releases/download/v${version}/`)) {
-      const macZipName = path.posix.basename(new URL(macUrl).pathname);
+    if (requireMac && mac.version !== version) {
+      throw new Error(`latest-mac.json version(${mac.version})과 태그(${version})가 다릅니다.`);
+    }
+    if (windowsOnly && mac.version.localeCompare(version, 'en', { numeric: true }) >= 0) {
+      throw new Error(`Windows 전용 패치는 이전 latest-mac.json version이 필요합니다: ${mac.version}`);
+    }
+    const macZipName = `Shookshok_${mac.version}_aarch64.app.zip`;
+    if (requireMac || windowsOnly) {
+      const macZipUrlPath = `/v${mac.version}/${macZipName}`;
+      if (allowLocalUrls ? !macUrl.endsWith(macZipUrlPath) : macUrl !== `${REPO_URL}/releases/download${macZipUrlPath}`) {
+        throw new Error(`latest-mac.json ZIP URL 불일치: ${mac.url}`);
+      }
+    }
+    if (requireMac) {
+      const macDmgName = `Shookshok_${version}_aarch64.dmg`;
       const macZipPath = path.join(dir, macZipName);
       if (!fs.existsSync(macZipPath)) {
         throw new Error(`latest-mac.json이 가리키는 맥 번들 ZIP이 누락되었습니다: ${macZipName}`);
       }
       if (sha256Hex(fs.readFileSync(macZipPath)) !== String(mac.sha256).toLowerCase()) {
         throw new Error(`맥 번들 ZIP SHA-256 불일치: ${macZipName}`);
+      }
+      if (!fs.statSync(path.join(dir, macDmgName), { throwIfNoEntry: false })?.isFile()) {
+        throw new Error(`필수 맥 DMG가 누락되었습니다: ${macDmgName}`);
       }
     }
   }
@@ -627,7 +648,7 @@ async function runLiveCheck(tag, opts) {
 
 function parseCli(argv) {
   const flags = {};
-  const bools = new Set(['check-version', 'require-mac', 'expect-signed', 'expect-unsigned', 'allow-local-urls']);
+  const bools = new Set(['check-version', 'require-mac', 'windows-only', 'expect-signed', 'expect-unsigned', 'allow-local-urls']);
   for (let i = 0; i < argv.length; i += 1) {
     const k = argv[i];
     if (!k.startsWith('--')) continue;
@@ -650,6 +671,7 @@ if (isMain) {
     storeExe: flags['store-exe'] || null,
     storeMsix: flags['store-msix'] || null,
     requireMac: Boolean(flags['require-mac']),
+    windowsOnly: Boolean(flags['windows-only']),
     expectSigned: Boolean(flags['expect-signed']),
     expectUnsigned: Boolean(flags['expect-unsigned']),
     rustKeysPath: flags['pubkeys-from-rust'] || null,
@@ -703,7 +725,7 @@ if (isMain) {
       return;
     }
     console.error(
-      '사용법: --check-version [--tag vX.Y.Z] | --check-no-media-imports <exe|msix|zip> | --check-store-pe <path> | --check-release-binary <path> | --check-telemetry-binary <path> [--telemetry-endpoint <url>] | --local <dir> --tag vX.Y.Z | --draft vX.Y.Z | --live vX.Y.Z',
+      '사용법: --check-version [--tag vX.Y.Z] | --check-no-media-imports <exe|msix|zip> | --check-store-pe <path> | --check-release-binary <path> | --check-telemetry-binary <path> [--telemetry-endpoint <url>] | --local <dir> --tag vX.Y.Z | --draft vX.Y.Z [--require-mac | --windows-only] | --live vX.Y.Z',
     );
     process.exit(1);
   })().catch((err) => {

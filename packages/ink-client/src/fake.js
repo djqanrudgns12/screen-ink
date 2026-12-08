@@ -3009,7 +3009,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       if (telemetryItems.length >= 20) telemetryItems.shift();
       telemetryItems.push({
         event: String(event),
-        toolId: null,
+        distinct_id: 'preview-demo',
         timestamp: new Date().toISOString(),
         properties: payload && typeof payload === 'object' ? { ...payload } : {},
       });

@@ -358,7 +358,7 @@ test('release-verify: 텔레메트리 바이너리 검사는 프록시 엔드포
   }
 });
 
-test('release-verify: expires_at NaN·SHA256SUMS 누락·--require-mac 정합성을 검증한다', () => {
+test('release-verify: expires_at NaN·SHA256SUMS 누락·--require-mac 정합성을 검증한다', async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'shookshok-verify-strict-'));
   try {
     const nsis = path.join(tmp, 'Shookshok_1.0.1_x64-setup.exe');
@@ -380,27 +380,59 @@ test('release-verify: expires_at NaN·SHA256SUMS 누락·--require-mac 정합성
 
     // 1. requireMac 누락 차단
     assert.throws(() => verifyLocalStage({ dir: tmp, tag: 'v1.0.1', pubkeys, requireMac: true }), /latest-mac\.json/);
+    const verifyWindows = () => verifyLocalStage({ dir: tmp, tag: 'v1.0.1', pubkeys, windowsOnly: true });
+    assert.throws(verifyWindows, /latest-mac\.json/);
 
-    // 2. 정상 latest-mac.json + app.zip 검증 통과 및 해시 불일치 차단
+    // 2. 현재 판의 macOS 자산 이름과 ZIP 해시를 검증한다.
+    const macDmgName = 'Shookshok_1.0.1_aarch64.dmg';
     const macZipName = 'Shookshok_1.0.1_aarch64.app.zip';
     const macZipBuf = makeMinimalZip([['Shookshok.app/Contents/Info.plist', Buffer.from('<plist/>')]]);
     fs.writeFileSync(path.join(tmp, macZipName), macZipBuf);
     const macSha = createHash('sha256').update(macZipBuf).digest('hex');
     const macFeedPath = path.join(tmp, 'latest-mac.json');
-    fs.writeFileSync(
-      macFeedPath,
-      JSON.stringify({
-        version: '1.0.1',
-        url: `https://github.com/djqanrudgns12/screen-ink/releases/download/v1.0.1/${macZipName}`,
-        sha256: macSha,
-        notes: ['!테스트 노트'],
-      }),
-    );
+    const macFeed = {
+      version: '1.0.1',
+      url: `https://github.com/djqanrudgns12/screen-ink/releases/download/v1.0.1/${macZipName}`,
+      sha256: macSha,
+      notes: ['!테스트 노트'],
+    };
+    fs.writeFileSync(macFeedPath, JSON.stringify(macFeed));
+    const verifyMac = () => verifyLocalStage({ dir: tmp, tag: 'v1.0.1', pubkeys, requireMac: true });
+    await t.test('다른 이름의 DMG만 있으면 차단한다', () => {
+      fs.writeFileSync(path.join(tmp, 'Shookshok_1.0.0_aarch64.dmg'), 'old dmg');
+      assert.throws(verifyMac, /Shookshok_1\.0\.1_aarch64\.dmg/);
+    });
+    fs.writeFileSync(path.join(tmp, macDmgName), 'current dmg');
+    await t.test('이전 맥 피드는 Windows 전용 패치에만 허용한다', () => {
+      fs.unlinkSync(path.join(tmp, macDmgName));
+      fs.unlinkSync(path.join(tmp, macZipName));
+      fs.writeFileSync(macFeedPath, JSON.stringify({
+        ...macFeed,
+        version: '1.0.0',
+        url: macFeed.url.replaceAll('1.0.1', '1.0.0'),
+      }));
+      assert.throws(verifyMac, /latest-mac\.json.*version/);
+      assert.equal(verifyWindows().ok, true);
+    });
+    fs.writeFileSync(path.join(tmp, macDmgName), 'current dmg');
+    fs.writeFileSync(path.join(tmp, macZipName), macZipBuf);
+    await t.test('현재 버전으로 표기해도 이전 태그를 가리키는 URL은 차단한다', () => {
+      fs.writeFileSync(macFeedPath, JSON.stringify({ ...macFeed, url: macFeed.url.replace('/v1.0.1/', '/v1.0.0/') }));
+      assert.throws(verifyMac, /latest-mac\.json.*URL/);
+    });
+    await t.test('현재 태그에 있어도 다른 이름의 ZIP을 피드에 쓸 수 없다', () => {
+      fs.writeFileSync(path.join(tmp, 'mac.zip'), macZipBuf);
+      fs.writeFileSync(macFeedPath, JSON.stringify({ ...macFeed, url: macFeed.url.replace(macZipName, 'mac.zip') }));
+      assert.throws(verifyMac, /latest-mac\.json.*URL/);
+    });
+    fs.writeFileSync(macFeedPath, JSON.stringify(macFeed));
+    assert.throws(verifyWindows, /이전 latest-mac\.json version/);
     assert.equal(verifyLocalStage({ dir: tmp, tag: 'v1.0.1', pubkeys, requireMac: true }).ok, true);
 
     fs.writeFileSync(path.join(tmp, macZipName), Buffer.from('tampered-zip'));
     assert.throws(() => verifyLocalStage({ dir: tmp, tag: 'v1.0.1', pubkeys, requireMac: true }), /SHA-256 불일치/);
     fs.unlinkSync(path.join(tmp, macZipName));
+    assert.throws(verifyMac, /맥 번들 ZIP이 누락/);
     fs.unlinkSync(macFeedPath);
 
     // 3. SHA256SUMS.txt 누락 파일 기재 차단 및 필수 항목 누락 차단

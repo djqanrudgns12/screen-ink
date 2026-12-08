@@ -104,7 +104,9 @@ fn parse_http_date(raw: &str) -> Option<u64> {
 #[cfg_attr(not(any(test, feature = "telemetry")), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendOutcome {
-    Accepted,
+    Accepted {
+        transmitted: bool,
+    },
     BadRequestOrTooLarge(u16),
     Retryable {
         status: Option<u16>,
@@ -178,7 +180,7 @@ impl TelemetryTransport for HttpTransport {
         };
         let status = resp.status().as_u16();
         if (200..300).contains(&status) {
-            SendOutcome::Accepted
+            SendOutcome::Accepted { transmitted: true }
         } else if status == 400 || status == 413 {
             SendOutcome::BadRequestOrTooLarge(status)
         } else {
@@ -214,7 +216,7 @@ impl NoopTransport {
 #[cfg(not(feature = "telemetry"))]
 impl TelemetryTransport for NoopTransport {
     fn send_batch(&mut self, _endpoint: &str, _batch: &[QueuedEvent]) -> SendOutcome {
-        SendOutcome::Accepted
+        SendOutcome::Accepted { transmitted: false }
     }
 
     fn reset_client(&mut self) {}

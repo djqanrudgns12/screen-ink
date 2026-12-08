@@ -494,7 +494,7 @@
  *
  * @typedef {Object} TelemetryPreviewItem
  * @property {string} event
- * @property {string | null} [toolId]
+ * @property {string} distinct_id
  * @property {string} timestamp
  * @property {Record<string, any>} properties
  *

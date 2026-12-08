@@ -321,7 +321,7 @@
                 <span class="ink-tel-ev ink-mono">{item.event}</span>
                 <span class="ink-tel-ts ink-mono">{item.timestamp}</span>
               </div>
-              <pre class="ink-tel-json ink-mono">{JSON.stringify(item.properties)}</pre>
+              <pre class="ink-tel-json ink-mono">{JSON.stringify(item)}</pre>
             </div>
           {/each}
         </div>
