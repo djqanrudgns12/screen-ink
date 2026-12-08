@@ -43,9 +43,9 @@ jobs:
             echo "ok=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: 사이트 로직 시험(내려받기 링크·www 이동)
+      - name: 사이트 로직 시험(내려받기 링크·www 이동·방문 통계)
         if: steps.creds.outputs.ok == 'true'
-        run: node --test scripts/site-release-links.test.mjs scripts/site-worker.test.mjs
+        run: node --test scripts/site-release-links.test.mjs scripts/site-worker.test.mjs scripts/site-stats.test.mjs
 
       - name: 사이트맵·RSS 만들기
         if: steps.creds.outputs.ok == 'true'
@@ -62,7 +62,7 @@ jobs:
         if: steps.creds.outputs.ok == 'true'
         run: |
           sleep 10
-          for p in / /privacy/ /support/ /guides/ /sitemap.xml /feed.xml /assets/release-links.js; do
+          for p in / /privacy/ /support/ /guides/ /sitemap.xml /feed.xml /assets/release-links.js /assets/site-stats.js; do
             code=$(curl -s -o /dev/null -w '%{http_code}' "https://shookshok.link$p")
             echo "$p $code"
             [ "$code" = "200" ] || exit 1

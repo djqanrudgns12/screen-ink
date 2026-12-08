@@ -293,6 +293,24 @@ export async function runRemoteSmoke(targetUrl, { sendTestBatch = false } = {}) 
   );
   assert.equal(evilMediaBody.error, 'unsupported_media_type');
 
+  // 안내 사이트 경로 판별(PostHog 기록 없음): 공식 Origin의 text/plain(sendBeacon)은 415가 아니라 본문 검사(400)까지 가야 한다.
+  const siteProbeRes = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (verify-staging site probe)',
+      'Content-Type': 'text/plain;charset=UTF-8',
+      Origin: 'https://shookshok.link',
+    },
+    body: '{}',
+  });
+  const siteProbeBody = await siteProbeRes.json().catch(() => ({}));
+  assert.equal(
+    siteProbeRes.status,
+    400,
+    `사이트 경로 400 기대(415면 사이트 경로 미배포), 실제 HTTP ${siteProbeRes.status} (${siteProbeBody.error ?? ''})`,
+  );
+  assert.equal(siteProbeBody.error, 'invalid_batch');
+
   if (sendTestBatch) {
     const postRes = await fetch(url, {
       method: 'POST',
