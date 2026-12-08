@@ -34,5 +34,12 @@
   "settings.info.version": "Version",
   "settings.info.maker": "Maker",
   "settings.info.license": "License",
-  "settings.info.opensource": "Open-source notices"
+  "settings.info.opensource": "Open-source notices",
+  "banner.windowKeyNotice.lead": "Quick capture · ",
+  "banner.windowKeyNotice.message": "Default moved from F2 to {new} (avoids rename clash).",
+  "banner.windowKeyNotice.message~win": "Default moved from F2 to {new} (avoids Explorer clash).",
+  "banner.windowKeyNotice.conflictMessage": "New default {new} conflicts with another shortcut.",
+  "banner.windowKeyNotice.switchBtn": "Use {new}",
+  "banner.windowKeyNotice.keepBtn": "Keep F2",
+  "banner.windowKeyNotice.settingsBtn": "Shortcuts"
 }

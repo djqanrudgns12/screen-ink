@@ -1,5 +1,6 @@
 <script>
   import { withSlotLabels } from '../models/shortcutLabels.js';
+  import { formatComboReadable } from '../models/shortcutDisplay.js';
   import { tick, untrack } from 'svelte';
   import AppIcon from '../icons/AppIcon.svelte';
   import Icon from '../icons/Icon.svelte';
@@ -32,6 +33,7 @@
    * @type {{
    *   client: import('@screen-ink/client').InkClient,
    *   initialTab?: 'capture' | 'recording' | 'draw' | 'zoom' | 'pin' | 'timer' | 'storage' | 'shortcuts' | 'general' | 'help' | 'info' | 'guide' | 'about' | 'stats',
+   *   tabNonce?: number,
    *   firstRun?: boolean,
    *   firstRunNonce?: number,
    *   initialHelpGuide?: string | null,
@@ -47,6 +49,7 @@
   let {
     client,
     initialTab = 'capture',
+    tabNonce = 0,
     firstRun = false,
     firstRunNonce = 0,
     initialHelpGuide = null,
@@ -248,8 +251,18 @@
     if (flashTimer) clearTimeout(flashTimer);
   });
 
+  let lastTabNonce = untrack(() => tabNonce);
   $effect(() => {
-    activeTab = normalizeTabId(initialTab);
+    const target = initialTab;
+    const nonce = tabNonce;
+    untrack(() => {
+      if (nonce !== lastTabNonce) {
+        lastTabNonce = nonce;
+        switchTab(target);
+      } else {
+        activeTab = normalizeTabId(target);
+      }
+    });
   });
 
   $effect(() => {
@@ -315,6 +328,12 @@
   let noticeText = $derived(
     !noticesDismissed && Array.isArray(state?.notices) && state.notices.length > 0
       ? state.notices.join(' · ')
+      : '',
+  );
+  let windowKeyNotice = $derived(!state?.readonly ? (state?.windowKeyNotice ?? null) : null);
+  let windowKeyNoticeLabel = $derived(
+    windowKeyNotice
+      ? formatComboReadable(windowKeyNotice.recommendedCombo, state?.platform ?? 'windows') || windowKeyNotice.recommendedCombo
       : '',
   );
 
@@ -803,7 +822,7 @@
       </button>
     </div>
 
-    {#if state?.readonly || noticeText}
+    {#if state?.readonly || noticeText || windowKeyNotice}
       <div class="ink-top-banners">
         {#if state?.readonly}
           <Banner
@@ -817,6 +836,24 @@
             message={noticeText}
             secondaryLabel={t('settings.close')}
             onSecondary={() => (noticesDismissed = true)}
+          />
+        {/if}
+        {#if windowKeyNotice}
+          <Banner
+            kind={windowKeyNotice.conflictBlocked ? 'conflict' : 'info'}
+            wrap={true}
+            lead={t('banner.windowKeyNotice.lead')}
+            message={t(windowKeyNotice.conflictBlocked ? 'banner.windowKeyNotice.conflictMessage' : 'banner.windowKeyNotice.message', { new: windowKeyNoticeLabel })}
+            primaryLabel={windowKeyNotice.conflictBlocked ? t('banner.windowKeyNotice.settingsBtn') : t('banner.windowKeyNotice.switchBtn', { new: windowKeyNoticeLabel })}
+            onPrimary={() => {
+              if (windowKeyNotice.conflictBlocked) {
+                switchTab('shortcuts');
+              } else {
+                fireAndLog(client, 'settings.windowKeyNotice.switch', () => client.run('shortcut.windowNotice.switch'));
+              }
+            }}
+            secondaryLabel={t('banner.windowKeyNotice.keepBtn')}
+            onSecondary={() => fireAndLog(client, 'settings.windowKeyNotice.keep', () => client.run('shortcut.windowNotice.keep'))}
           />
         {/if}
       </div>

@@ -4,7 +4,7 @@
 //! 카탈로그로 추정한 다른 앱 겹침(Snipaste 등)은 실제로 등록해 보고 확인하고,
 //! 규칙·이 표·설정 파일에서 읽은 키(PowerToys 저수준 훅)는 등록이 성공해도 막는다.
 
-use crate::ports::{HotkeyError, LoadOutcome, PersistHook, Ports, SaveRequest, StoreAck, StoreError, SystemEvent};
+use crate::ports::{HotkeyError, LoadOutcome, NoopPresentationProbe, PersistHook, Ports, PresentationProbe, PresentationState, SaveRequest, StoreAck, StoreError, SystemEvent};
 use crate::state::*;
 use ink_domain::geometry::MonitorLayout;
 use ink_domain::i18n::{tr, trf, Lang};
@@ -705,6 +705,10 @@ pub struct InkService {
     kept_conflict_island: bool,
     pub(crate) startup_nudge_emitted: bool,
     pub(crate) last_saved_island_path: Option<String>,
+    pub(crate) presentation_probe: Arc<dyn PresentationProbe>,
+    pub(crate) startup_autostart_launch: bool,
+    pub(crate) startup_policy_disabled: bool,
+    pub(crate) window_notice_jit_armed: bool,
 }
 
 /// 권한 단추 동작(M10) — 플러그인이 받아 요청 + 설정 칸 열기를 한다.
@@ -718,8 +722,14 @@ pub const ACTION_FKEY_VERIFY: &str = "fkey.verify";
 pub const ACTION_FKEY_RESET: &str = "fkey.reset";
 pub const ACTION_FKEY_OPEN_SETTINGS: &str = "fkey.openSettings";
 pub const ACTION_FKEY_OPEN_LOGI: &str = "fkey.openLogi";
+/// Windows 빠른 캡처 기본 키(`F2` → `Ctrl+F1`) 1회 안내 섬·배너 액션.
+pub const ACTION_SETTINGS_OPEN_SHORTCUTS: &str = "settings.openShortcuts";
+pub const ACTION_WINDOW_NOTICE_SWITCH: &str = "shortcut.windowNotice.switch";
+pub const ACTION_WINDOW_NOTICE_KEEP: &str = "shortcut.windowNotice.keep";
 /// 권한 안내 섬은 설정 앱을 다녀올 동안 남겨 둔다.
 pub const PERMISSION_ISLAND_MS: u32 = 15_000;
+/// Windows 빠른 캡처 단축키 변경 1회 안내 섬 표시 시간(ms).
+pub const WINDOW_KEY_NOTICE_ISLAND_MS: u32 = 15_000;
 
 fn peek_lang(file: &Value) -> Lang {
     let s = file
@@ -755,7 +765,9 @@ impl InkService {
                 ],
             ),
             CaptureKind::Window => {
-                let win_key = self.key_text("window").unwrap_or_else(|| "F2".into());
+                let win_key = self
+                    .key_text("window")
+                    .unwrap_or_else(|| catalog().default_combo("window", self.platform));
                 (
                     self.t("island.capture.windowTitle"),
                     "window",
@@ -903,6 +915,7 @@ impl InkService {
                         let (mut s, warnings) = Settings::from_data_for(&data, platform, init_lang);
                         settings_persisted = true;
                         migrated_share_compat = settings::migrate_share_compat_default_v2(&data, &mut s, platform, init_lang);
+                        let _ = settings::init_window_key_notice(&data, &mut s, platform, readonly, init_lang);
                         if let Some(sc) = data.get("shortcuts").and_then(Value::as_object) {
                             migrated_pin_shortcut = ["pin", "pinToggle"].into_iter().any(|id| {
                                 sc.get(id)
@@ -1124,6 +1137,10 @@ impl InkService {
             kept_conflict_island: false,
             startup_nudge_emitted: false,
             last_saved_island_path: None,
+            presentation_probe: Arc::new(NoopPresentationProbe),
+            startup_autostart_launch: ctx.autostart_launch,
+            startup_policy_disabled: ctx.policy_disabled,
+            window_notice_jit_armed: false,
         };
         // 시작 때는 마이크를 묻지 않는다(다른 프로세스를 거치는 호출). 어댑터의 탐지 일꾼이 곧 채운다.
         let startup_env = crate::ports::EnvSnapshot::collect(&*svc.ports.probe, crate::ports::EnvRefresh::Full);
@@ -1155,6 +1172,10 @@ impl InkService {
 
     pub fn set_telemetry(&mut self, sink: std::sync::Arc<dyn crate::ports::TelemetrySink>) {
         self.telemetry = sink;
+    }
+
+    pub fn set_presentation_probe(&mut self, probe: std::sync::Arc<dyn PresentationProbe>) {
+        self.presentation_probe = probe;
     }
 
     pub(crate) fn track(&self, event: crate::ports::TelemetryEvent) {
@@ -1609,6 +1630,7 @@ impl InkService {
             permissions: self.permissions,
             microphone: self.microphone,
             keyboard: self.keyboard_state.clone(),
+            window_key_notice: self.window_key_notice_view(),
         }
     }
 
@@ -1922,6 +1944,155 @@ impl InkService {
             .duration_ms(PERMISSION_ISLAND_MS)
     }
 
+    /// Windows 기존 `F2` 사용자가 새 기본 키(`Ctrl+F1`) 안내 대상(섬 또는 배너)인지 확인한다.
+    pub(crate) fn window_key_notice_pending(&self) -> bool {
+        self.platform == Platform::Win
+            && !self.readonly
+            && self.settings.str("keyboard.windowKeyNotice") == "pending"
+            && self.settings.shortcut("window") == "F2"
+    }
+
+    /// 설정 창 상단 배너에 내려줄 안내 상태를 계산한다(답할 때까지 유지, 조건 불충족 시 `None`).
+    pub(crate) fn window_key_notice_view(&self) -> Option<WindowKeyNoticeView> {
+        if self.platform != Platform::Win || self.readonly {
+            return None;
+        }
+        if !matches!(self.settings.str("keyboard.windowKeyNotice"), "pending" | "asked") {
+            return None;
+        }
+        if self.settings.shortcut("window") != "F2" {
+            return None;
+        }
+        let recommended = catalog().default_combo("window", Platform::Win);
+        let conflict_blocked = self
+            .slot("window")
+            .is_some_and(|slot| self.analyze(slot, &recommended).level == Level::Block);
+        Some(WindowKeyNoticeView {
+            current_combo: "F2".into(),
+            recommended_combo: recommended,
+            conflict_blocked,
+        })
+    }
+
+    /// `window` 슬롯이 `F2` 외의 값으로 확정된 직후 안내 마커를 `switched`로 종료한다.
+    pub fn mark_window_key_notice_switched_if_needed(&mut self) {
+        if self.readonly {
+            return;
+        }
+        if matches!(self.settings.str("keyboard.windowKeyNotice"), "pending" | "asked")
+            && self.settings.shortcut("window") != "F2"
+        {
+            self.enqueue_update_record_detached(crate::package::UpdateRecord::WindowKeyNotice("switched"));
+        }
+    }
+
+    /// `pending` 상태가 실패 등으로 중복 섬을 띄우지 않게 `asked`로 올려 배너만 남긴다.
+    pub fn mark_window_key_notice_asked_if_pending(&mut self) {
+        if !self.readonly && self.settings.str("keyboard.windowKeyNotice") == "pending" {
+            self.enqueue_update_record_detached(crate::package::UpdateRecord::WindowKeyNotice("asked"));
+        }
+    }
+
+    /// Windows 기존 사용자에게 `F2 → Ctrl+F1` 1회 질문 섬을 띄우고 상태를 `asked`로 소비한다.
+    pub fn emit_window_key_notice_island(&mut self, presentation_blocked: bool, from_startup: bool) -> bool {
+        if !self.window_key_notice_pending() {
+            return false;
+        }
+        if presentation_blocked || self.wizard_session_active || self.startup_policy_disabled || self.mode != Mode::Idle {
+            return false;
+        }
+        if from_startup
+            && (self.startup_autostart_launch || self.startup_wizard != StartupWizardTrigger::Silent || self.startup_nudge_emitted)
+        {
+            return false;
+        }
+        let rec = catalog().default_combo("window", Platform::Win);
+        let conflict = self
+            .slot("window")
+            .is_some_and(|slot| self.analyze(slot, &rec).level == Level::Block);
+        let mut ev = IslandEvent::new(IslandKind::Info, self.tf("island.windowKeyNotice.title", &[("new", &rec)]))
+            .detail(self.t("island.windowKeyNotice.detail"))
+            .duration_ms(WINDOW_KEY_NOTICE_ISLAND_MS);
+        ev = if conflict {
+            ev.button(&self.t("island.windowKeyNotice.settingsBtn"), ACTION_SETTINGS_OPEN_SHORTCUTS, None)
+                .secondary(&self.t("island.windowKeyNotice.keepBtn"), ACTION_WINDOW_NOTICE_KEEP, None)
+        } else {
+            ev.button(
+                &self.tf("island.windowKeyNotice.switchBtn", &[("new", &rec)]),
+                ACTION_WINDOW_NOTICE_SWITCH,
+                None,
+            )
+            .secondary(&self.t("island.windowKeyNotice.keepBtn"), ACTION_WINDOW_NOTICE_KEEP, None)
+        };
+        self.window_notice_jit_armed = false;
+        self.enqueue_update_record_detached(crate::package::UpdateRecord::WindowKeyNotice("asked"));
+        self.island(ev);
+        self.emit_state();
+        true
+    }
+
+    /// 첫 빠른 캡처(`window`) 완료 직후 대기 중이던 1회 안내 섬을 방해 없는 상태에서만 띄운다.
+    pub(crate) fn maybe_emit_window_key_notice_jit(&mut self) {
+        if self.mode != Mode::Idle || !self.window_key_notice_pending() {
+            return;
+        }
+        let blocked = self.presentation_probe.probe() == PresentationState::Blocked;
+        let _ = self.emit_window_key_notice_island(blocked, false);
+    }
+
+    /// [F2 그대로 쓰기] 비동기 저장 성공 뒤 안내 섬·상태 갱신을 마무리한다.
+    pub fn notify_window_key_notice_kept(&mut self) {
+        self.window_notice_jit_armed = false;
+        self.island(IslandEvent::new(IslandKind::Result, self.t("island.windowKeyNotice.keptDone")));
+        self.emit_state();
+    }
+
+    /// [F2 그대로 쓰기] 동기 저장(테스트/직접 호출용).
+    pub fn keep_window_key_notice(&mut self) -> Result<(), String> {
+        self.window_notice_jit_armed = false;
+        self.save_update_record(crate::package::UpdateRecord::WindowKeyNotice("kept"))?;
+        self.notify_window_key_notice_kept();
+        Ok(())
+    }
+
+    /// [Ctrl+F1로 바꾸기] 실패 시 기존 `F2` 등록과 `asked` 배너 상태를 유지하고 실패 섬을 띄운다.
+    pub fn notify_window_key_notice_switch_failed(&mut self, res: &SetShortcutResult) {
+        self.mark_window_key_notice_asked_if_pending();
+        let reason = res
+            .reason
+            .clone()
+            .unwrap_or_else(|| self.t("error.hotkey.taken"));
+        let mut ev = IslandEvent::new(IslandKind::Problem, reason)
+            .button(&self.t("island.windowKeyNotice.settingsBtn"), ACTION_SETTINGS_OPEN_SHORTCUTS, None);
+        if let Some(first) = res.suggestions.first() {
+            let key_disp = spoken_for(first, self.platform, self.lang());
+            ev = ev.detail(self.tf("island.windowKeyNotice.suggestDetail", &[("combo", &key_disp)]));
+        }
+        self.island(ev);
+        self.emit_state();
+    }
+
+    /// [Ctrl+F1로 바꾸기] 동기 처리(테스트/직접 호출용).
+    pub fn switch_window_key_notice(&mut self) -> SetShortcutResult {
+        if self.settings.shortcut("window") != "F2" {
+            self.mark_window_key_notice_switched_if_needed();
+            self.emit_state();
+            return SetShortcutResult {
+                ok: true,
+                status: RowStatus::Ok,
+                reason: None,
+                owner: None,
+                suggestions: vec![],
+            };
+        }
+        let rec = catalog().default_combo("window", Platform::Win);
+        let res = self.set_shortcut("window", &rec);
+        if !res.ok {
+            self.notify_window_key_notice_switch_failed(&res);
+        }
+        res
+    }
+
     /// 지금 이 스레드에서 이 PC 사정을 다시 읽어 반영한다(상태는 보내지 않음). OS 권한 서비스를 거치므로
     /// 앱은 [`Self::request_env_refresh`]를 쓰고, 이 함수는 시험·동기 경로만 쓴다.
     pub fn refresh_environment(&mut self) {
@@ -2220,6 +2391,7 @@ impl InkService {
             );
         }
         self.refresh_cancel_esc_and_island();
+        self.mark_window_key_notice_switched_if_needed();
         let ev = if pending.combo.is_empty() {
             IslandEvent::new(IslandKind::Result, self.t("island.settings.shortcutCleared"))
                 .detail(self.t("shortcut.emptyHint"))
@@ -2287,6 +2459,7 @@ impl InkService {
                 self.setting_key_rev.insert(shortcut_key(id), rev);
                 self.push_history(rev, Undo::Shortcut { id: id.to_string(), prev });
                 self.refresh_cancel_esc_and_island();
+                self.mark_window_key_notice_switched_if_needed();
                 let ev = if combo.is_empty() {
                     IslandEvent::new(IslandKind::Result, self.t("island.settings.shortcutCleared")).detail(self.t("shortcut.emptyHint")).undo_button_for(lang)
                 } else {
@@ -2456,6 +2629,7 @@ impl InkService {
         }
         let lang = self.lang();
         self.refresh_cancel_esc_and_island();
+        self.mark_window_key_notice_switched_if_needed();
         let text = if pending.failed == 0 {
             self.t("island.settings.shortcutsRestored")
         } else {
@@ -2484,6 +2658,7 @@ impl InkService {
             self.mark_changed_keys(&keys, rev);
             self.push_history(rev, Undo::Batch(done));
             self.refresh_cancel_esc_and_island();
+            self.mark_window_key_notice_switched_if_needed();
             let text = if failed == 0 {
                 self.t("island.settings.shortcutsRestored")
             } else {
@@ -2696,29 +2871,45 @@ impl InkService {
         if slot == "timer" {
             return HotkeyOutcome::Timer;
         }
+        if slot == "active" {
+            self.window_notice_jit_armed = false;
+        }
         if slot == "window"
             && self.settings.str("capture.quickMode") != "pick"
             && !matches!(self.mode, Mode::Capture { kind: CaptureKind::Window, .. })
         {
+            self.window_notice_jit_armed = self.window_key_notice_pending();
             self.trigger_quick_capture(None);
             return HotkeyOutcome::Captured;
         }
         match mode::on_hotkey(&self.mode, slot, self.now_ms()) {
             ModeCommand::Start(kind) => {
+                if slot == "window" && kind == CaptureKind::Window {
+                    self.window_notice_jit_armed = self.window_key_notice_pending();
+                } else {
+                    self.window_notice_jit_armed = false;
+                }
                 self.begin_capture_with_detail(kind, pressed, "hotkey", false);
                 HotkeyOutcome::Captured
             }
             ModeCommand::Switch(kind) => {
+                if slot == "window" && kind == CaptureKind::Window {
+                    self.window_notice_jit_armed = self.window_key_notice_pending();
+                } else {
+                    self.window_notice_jit_armed = false;
+                }
                 self.end_capture_quiet();
                 self.begin_capture_with_detail(kind, pressed, "hotkey", false);
                 HotkeyOutcome::Captured
             }
             ModeCommand::End => {
+                self.window_notice_jit_armed = false;
                 self.end_capture();
                 HotkeyOutcome::Captured
             }
             ModeCommand::ActiveWindow => {
                 // F2 두 번(400 ms 안) = 지금 활성 창(R-WIN-2)
+                self.window_notice_jit_armed = self.window_key_notice_pending();
                 self.end_capture_quiet();
                 self.capture_active_window_with(None, true);
                 HotkeyOutcome::Captured
@@ -2831,6 +3022,9 @@ impl InkService {
     ) -> bool {
         if self.shutting_down {
             return false;
+        }
+        if kind != CaptureKind::Window {
+            self.window_notice_jit_armed = false;
         }
         self.cancel_delay_quiet();
         if self.ports.probe.secure_desktop() {
@@ -3658,6 +3852,7 @@ impl InkService {
         let kenv = self.keyboard_env.clone();
         self.sync_keyboard_from_env(kenv);
         self.reregister_all();
+        self.mark_window_key_notice_switched_if_needed();
         let bad = self.failures.len();
         let text = if bad == 0 {
             self.t("island.settings.imported")
@@ -3697,6 +3892,7 @@ impl InkService {
         let kenv = self.keyboard_env.clone();
         self.sync_keyboard_from_env(kenv);
         self.reregister_all();
+        self.mark_window_key_notice_switched_if_needed();
         let bad = self.failures.len();
         let text = if bad == 0 {
             self.t("island.settings.imported")
@@ -3777,6 +3973,7 @@ impl InkService {
         let kenv = self.keyboard_env.clone();
         self.sync_keyboard_from_env(kenv);
         self.reregister_all();
+        self.mark_window_key_notice_switched_if_needed();
         self.island(IslandEvent::new(IslandKind::Result, self.t("island.settings.reset")));
         self.track(
             crate::ports::TelemetryEvent::activity("settings_action", Some("system_ui"))
@@ -3816,6 +4013,7 @@ impl InkService {
         let kenv = self.keyboard_env.clone();
         self.sync_keyboard_from_env(kenv);
         self.reregister_all();
+        self.mark_window_key_notice_switched_if_needed();
         self.island(IslandEvent::new(IslandKind::Result, self.t("island.settings.reset")));
         self.track(
             crate::ports::TelemetryEvent::activity("settings_action", Some("system_ui"))
@@ -4014,7 +4212,7 @@ impl InkService {
     }
 
     /// 저장 실패 뒤 안내. 롤백에서 '지금 키를 그대로 두었다'를 방금 띄웠으면 그 안내(더 구체적인 이유)를 남긴다.
-    fn save_error_island(&mut self) {
+    pub fn save_error_island(&mut self) {
         if std::mem::take(&mut self.kept_conflict_island) {
             return;
         }
@@ -4084,12 +4282,16 @@ impl InkService {
                     // 디스크의 '기다림'을 덮으면 새 사용자에게 마법사가 다시는 뜨지 않는다. 이번 실행은 계속 조용히 둔다.
                     normalize_onboarding_from_disk(&data, &mut next, self.platform, file_lang);
                     settings::migrate_share_compat_default_v2(&data, &mut next, self.platform, file_lang);
+                    settings::init_window_key_notice(&data, &mut next, self.platform, self.readonly, file_lang);
                     // 다시 저장이 실패하면 시작 때 대체 값이 아니라 지금 디스크 값으로 되돌린다.
                     *lock_durable(&self.durable) = DurableSettings::initial(self.settings_revision, next.clone());
                     // 읽기 전용인 동안 사용자가 손댄 설정·단축키는 지킨다(손대지 않은 키는 디스크 값). 읽기 전용 중에는
                     // 저장이 일어나지 않아 롤백도 없으므로 손댄 키 기록에는 사용자 명령만 남는다.
                     let touched: BTreeSet<&String> = self.setting_key_rev.keys().chain(self.session_touched.iter()).collect();
                     overlay_session_changes(&mut next, &self.settings, touched.into_iter());
+                    if next.shortcut("window") != "F2" && matches!(next.str("keyboard.windowKeyNotice"), "pending" | "asked") {
+                        let _ = next.set_for("keyboard.windowKeyNotice", &Value::String("switched".into()), self.platform, file_lang);
+                    }
                     self.settings = next;
                     self.settings_persisted = file.pointer("/sections/settings").is_some();
                 }
@@ -4230,7 +4432,7 @@ impl InkService {
         state
     }
 
-    pub(crate) fn emit_state(&self) {
+    pub fn emit_state(&self) {
         self.wake_ticker();
         self.ports.notifier.state(&self.state());
     }

@@ -28,8 +28,8 @@
   const loadCaptureOverlay = () => import('@screen-ink/ui/screens/CaptureOverlay.svelte');
   const loadDrawOverlay = () => import('@screen-ink/ui/screens/DrawOverlay.svelte');
 
-  /** @type {{ client: import('@screen-ink/client').InkClient, view: 'popover'|'settings'|'wizard'|'island'|'capture-toast'|'overlay'|'pin'|'pin-toolbar'|'zoom-hud'|'recframe'|'update'|'timer', standby?: boolean, firstRun?: boolean, wizardStep?: number|null, wizardReplay?: boolean, monitorId?: number, primary?: boolean, pinId?: number, timerId?: number }} */
-  let { client, view, standby = false, firstRun = false, wizardStep = null, wizardReplay = false, monitorId = 0, primary = undefined, pinId = 0, timerId = 1 } = $props();
+  /** @type {{ client: import('@screen-ink/client').InkClient, view: 'popover'|'settings'|'wizard'|'island'|'capture-toast'|'overlay'|'pin'|'pin-toolbar'|'zoom-hud'|'recframe'|'update'|'timer', standby?: boolean, firstRun?: boolean, initialTab?: string, wizardStep?: number|null, wizardReplay?: boolean, monitorId?: number, primary?: boolean, pinId?: number, timerId?: number }} */
+  let { client, view, standby = false, firstRun = false, initialTab = undefined, wizardStep = null, wizardReplay = false, monitorId = 0, primary = undefined, pinId = 0, timerId = 1 } = $props();
 
   /** @returns {'windows' | 'macos' | undefined} */
   function detectInitialPlatform() {
@@ -55,6 +55,8 @@
   // 첫 실행 시트: 창을 열 때 ?first=1, 이미 열린 창이면 이벤트로 다시(일반 > [다시 보기])
   let showFirstRun = $state(untrack(() => firstRun));
   let firstRunKey = $state(0);
+  let settingsTab = $state(untrack(() => initialTab));
+  let settingsTabNonce = $state(0);
   let activeWizardStep = $state(untrack(() => wizardStep));
   let activeWizardReplay = $state(untrack(() => wizardReplay));
   let activeWizardReplayNonce = $state(0);
@@ -346,6 +348,13 @@
       showFirstRun = true;
       firstRunKey += 1;
     }).catch((error) => logUiError(client, 'app.firstRun.listen', error));
+    const unTab = listen('screen-ink://settings-tab', (e) => {
+      if (!alive) return;
+      if (typeof e.payload === 'string' && e.payload) {
+        settingsTab = e.payload;
+        settingsTabNonce += 1;
+      }
+    }).catch((error) => logUiError(client, 'app.settingsTab.listen', error));
     const unResized = win.onResized(syncMax);
     void Promise.resolve(unResized)
       .then(() => {
@@ -355,6 +364,9 @@
     return () => {
       alive = false;
       void Promise.resolve(unFirst)
+        .then((f) => f?.())
+        .catch(() => {});
+      void Promise.resolve(unTab)
         .then((f) => f?.())
         .catch(() => {});
       void Promise.resolve(unResized)
@@ -684,6 +696,8 @@
     onToggleMaximize={handleToggleSettingsMaximize}
     firstRun={showFirstRun}
     firstRunNonce={firstRunKey}
+    initialTab={settingsTab}
+    tabNonce={settingsTabNonce}
     onClose={() => fireAndLog(client, 'app.settingsClose', () => client.run('settings.close'))}
   />
 {/if}

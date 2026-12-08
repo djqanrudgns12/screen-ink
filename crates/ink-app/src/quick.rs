@@ -29,9 +29,16 @@ impl InkService {
             "last" => self.capture_last_range(),
             "desktop" => self.capture_desktop(),
             "repeat" => self.repeat_capture(None),
-            "pickWindow" => self.start_capture(CaptureKind::Window),
-            "quick" | "window" => self.trigger_quick_capture(None),
+            "pickWindow" => {
+                self.window_notice_jit_armed = false;
+                self.start_capture(CaptureKind::Window);
+            }
+            "quick" | "window" => {
+                self.window_notice_jit_armed = self.window_key_notice_pending();
+                self.trigger_quick_capture(None);
+            }
             "active" => {
+                self.window_notice_jit_armed = false;
                 self.end_capture();
                 self.capture_active_window();
             }
@@ -54,6 +61,7 @@ impl InkService {
 
     /// `Shift+F1`: 지금 모니터 구성에서 쓴 마지막 범위.
     pub fn capture_last_range(&mut self) {
+        self.window_notice_jit_armed = false;
         if self.secure_blocked() {
             return;
         }
@@ -73,9 +81,11 @@ impl InkService {
     /// `F2` 빠른 캡처(`capture.quickMode = "screen"`): 커서가 있는 모니터 전체(작업 표시줄 포함).
     pub fn capture_quick_screen(&mut self) {
         if self.secure_blocked() {
+            self.window_notice_jit_armed = false;
             return;
         }
         if !self.prepare_zoom_for_capture() {
+            self.window_notice_jit_armed = false;
             return;
         }
         self.end_capture();
@@ -83,6 +93,7 @@ impl InkService {
         let layout = self.ports.monitors.layout();
         let cursor = self.ports.monitors.cursor();
         let Some(rect) = layout.monitor_at(cursor).or_else(|| layout.nearest(cursor)).map(|m| m.bounds) else {
+            self.window_notice_jit_armed = false;
             self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
             return;
         };
@@ -127,12 +138,14 @@ impl InkService {
         let frames = match self.ports.screen.capture(&layout) {
             Ok(f) if !f.is_empty() => f,
             Err(e) if e.starts_with(NO_SCREEN_PERMISSION) => {
+                self.window_notice_jit_armed = false;
                 log::warn!("capture failed: {e}");
                 self.dismiss_capture_toast();
                 self.island(self.no_screen_permission_island());
                 return;
             }
             other => {
+                self.window_notice_jit_armed = false;
                 log::warn!("capture failed: {}", other.err().as_deref().unwrap_or("no frames"));
                 self.dismiss_capture_toast();
                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
@@ -199,6 +212,7 @@ impl InkService {
 
     /// `Alt+F1`: 3·5·10초(`capture.delay`) 뒤 F1. 카운트다운 중 같은 키 = 취소.
     pub fn toggle_delay(&mut self) {
+        self.window_notice_jit_armed = false;
         if self.rec.delay.is_some() {
             self.cancel_delay_with_notice();
             return;

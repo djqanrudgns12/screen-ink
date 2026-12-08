@@ -199,6 +199,9 @@
   let hasThumb = $derived(Boolean(thumbnail || (thumbUrl && !thumbFailed)));
   let pathItems = $derived(formatCapturePath(path, level, { lang: locale.lang }));
   let isResultCard = $derived(variant === 'result' && Boolean(detail));
+  let isStackedCard = $derived(
+    isResultCard || ((variant === 'info' || variant === 'problem') && Boolean(detail) && Boolean(button && secondaryButton)),
+  );
   let chipHex = $derived(chip ? (extractHexColor(chip.hex) ?? extractHexColor(chip.label)) : null);
   let omitButtonKeys = $derived(
     shouldOmitButtonKeys({ button, secondaryButton, chip, overflow: overflowDetected }),
@@ -232,7 +235,7 @@
   data-muted={mutedSurface ? 'true' : undefined}
   data-twoline={hasSecondLine ? 'true' : undefined}
   data-thumb={hasThumb ? 'true' : undefined}
-  data-result-card={isResultCard ? 'true' : undefined}
+  data-result-card={isStackedCard ? 'true' : undefined}
   data-compact-keys={omitButtonKeys ? 'true' : undefined}
   data-idle-dim={idleDim ? 'true' : undefined}
   data-avoid={avoid ? 'true' : undefined}
@@ -255,11 +258,14 @@
       </div>
     {/if}
 
-    {#if isResultCard}
+    {#if isStackedCard}
       <div class="ink-island-result-body">
         <span class="ink-island-result-title">
-          <span class="ink-island-icon" data-tone="ok">
-            <Icon name="check" size={14} inverted={true} />
+          <span
+            class="ink-island-icon"
+            data-tone={variant === 'result' ? 'ok' : variant === 'problem' ? 'accent' : 'light'}
+          >
+            <Icon name={variant === 'result' ? 'check' : variant === 'problem' ? 'warning' : 'info'} size={14} inverted={true} />
           </span>
           <strong>{text}</strong>
         </span>

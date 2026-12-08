@@ -655,6 +655,7 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
         app.package_info().version.to_string(),
         startup_ctx,
     );
+    service.set_presentation_probe(probe_arc);
     #[cfg(windows)]
     {
         service.set_window_pinner(Box::new(ink_platform_windows::topmost::WinWindowPinner::default()));
@@ -997,7 +998,9 @@ fn finish_setup<R: Runtime>(
             let ink_state = app.state::<Ink>();
             let mut ink = ink_state.lock();
             ink.startup_permission_check();
-            let _ = ink.emit_startup_onboarding_nudge(blocked);
+            if !ink.emit_startup_onboarding_nudge(blocked) && !crate::desktop_shortcut::is_startup_announce_active() {
+                let _ = ink.emit_window_key_notice_island(blocked, true);
+            }
         });
     });
     if let Err(e) = zoom_hud::build(app) {

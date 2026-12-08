@@ -135,7 +135,7 @@
   "meta.setting.capture.historyMax": "Capture history",
   "meta.setting.capture.magnet": "Snap to edges",
   "meta.setting.capture.quickFolder": "Quick capture save folder",
-  "meta.setting.capture.quickMode": "When pressing F2",
+  "meta.setting.capture.quickMode": "Quick capture mode",
   "meta.setting.capture.quickResult": "Quick capture action",
   "meta.setting.capture.result": "On Enter or double-click",
   "meta.setting.capture.sound": "Shutter sound",

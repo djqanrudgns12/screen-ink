@@ -165,6 +165,14 @@ pub(crate) fn should_schedule_island_fallback(kind: IslandKind, mode_active: boo
     kind != IslandKind::Mode && kind != IslandKind::End && !mode_active
 }
 
+/// 일시 섬의 안전 자동 숨김 시간. `duration_ms`가 기본(8초)보다 길면 UI 타이머+4초 여유까지 보장한다.
+pub(crate) fn island_fallback_duration(duration_ms: Option<u32>) -> Duration {
+    duration_ms
+        .map(|ms| Duration::from_millis(u64::from(ms)).saturating_add(Duration::from_secs(4)))
+        .unwrap_or(ISLAND_FALLBACK)
+        .max(ISLAND_FALLBACK)
+}
+
 /// 지정된 모니터 id에 섬을 핀 고정한다(LiveZoom ↔ ZoomDraw 멀티 모니터 점프 방지).
 /// `monitor_id`가 없거나 해당 모니터를 찾지 못하면 커서 모니터로 폴백한다.
 pub(crate) fn monitor_island_placement<R: Runtime>(app: &AppHandle<R>, monitor_id: Option<u32>, avoid: Option<PhysRect>) -> Option<(PhysRect, IslandDock)> {
@@ -209,7 +217,7 @@ pub(crate) fn cursor_island_placement<R: Runtime>(_app: &AppHandle<R>, avoid: Op
     }
 }
 
-pub(crate) fn show_island<R: Runtime>(app: &AppHandle<R>, target: Option<PhysRect>, keep_open: bool) {
+pub(crate) fn show_island<R: Runtime>(app: &AppHandle<R>, target: Option<PhysRect>, keep_open: bool, fallback: Duration) {
     let state = app.state::<IslandGen>();
     let gen = state.0.fetch_add(1, Ordering::SeqCst) + 1;
     state.set_shown(true);
@@ -248,7 +256,7 @@ pub(crate) fn show_island<R: Runtime>(app: &AppHandle<R>, target: Option<PhysRec
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(ISLAND_FALLBACK).await;
+        tokio::time::sleep(fallback).await;
         hide_island_at(&app, gen);
     });
 }

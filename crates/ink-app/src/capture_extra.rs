@@ -432,6 +432,7 @@ impl InkService {
     }
 
     pub(crate) fn capture_desktop(&mut self) {
+        self.window_notice_jit_armed = false;
         if self.secure_blocked() {
             return;
         }
@@ -451,6 +452,7 @@ impl InkService {
 
     /// 마지막 캡처를 같은 방식으로 다시 찍는다. 이번 실행에서 찍은 것이 없으면 저장된 직전 범위(Shift+F1과 같음)로.
     pub fn repeat_capture(&mut self, fallback_handle: Option<u64>) {
+        self.window_notice_jit_armed = false;
         let Some(target) = self.cap.repeat.clone() else {
             self.capture_last_range();
             return;

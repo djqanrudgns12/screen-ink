@@ -49,7 +49,10 @@ impl InkService {
             Input::Move(p) | Input::MoveWithAlt { point: p, .. } | Input::MoveWithMods { point: p, .. } => self.hover_window(p, false),
             Input::Down(_, Button::Right)
             | Input::DownWithAlt { button: Button::Right, .. }
-            | Input::DownWithMods { button: Button::Right, .. } => self.end_capture(),
+            | Input::DownWithMods { button: Button::Right, .. } => {
+                self.window_notice_jit_armed = false;
+                self.end_capture();
+            }
             Input::Up(p, Button::Left)
             | Input::UpWithAlt { point: p, button: Button::Left, .. }
             | Input::UpWithMods { point: p, button: Button::Left, .. } => {
@@ -58,6 +61,7 @@ impl InkService {
             }
             Input::Key(k) => {
                 if modekeys::matches(&keys.cancel, &k) {
+                    self.window_notice_jit_armed = false;
                     self.end_capture();
                 } else if modekeys::matches(&keys.copy, &k) {
                     self.shoot_hovered(false);
@@ -65,7 +69,10 @@ impl InkService {
                     self.shoot_hovered(true);
                 }
             }
-            Input::Command(Command::Cancel) => self.end_capture(),
+            Input::Command(Command::Cancel) => {
+                self.window_notice_jit_armed = false;
+                self.end_capture();
+            }
             Input::Command(Command::Save | Command::QuickSave) => self.shoot_hovered(true),
             Input::Command(Command::Copy) => self.shoot_hovered(false),
             Input::Command(Command::Pin) => {}
@@ -143,9 +150,11 @@ impl InkService {
     pub fn capture_active_window_with(&mut self, fallback_handle: Option<u64>, quick_policy: bool) {
         self.cancel_delay_quiet();
         if self.secure_blocked() {
+            self.window_notice_jit_armed = false;
             return;
         }
         if !self.prepare_zoom_for_capture() {
+            self.window_notice_jit_armed = false;
             return;
         }
         self.end_capture();
@@ -163,6 +172,7 @@ impl InkService {
             .and_then(|h| windows.iter().find(|w| w.handle == h).cloned())
             .or_else(|| fallback_handle.and_then(|h| windows.iter().find(|w| w.handle == h).cloned()));
         let Some(w) = chosen else {
+            self.window_notice_jit_armed = false;
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.window.noActive")));
             return;
         };
@@ -180,6 +190,7 @@ impl InkService {
                 self.deliver_window(&w, grab.w, grab.h, grab.bgra, grab.method, grab.has_alpha, grab.effective_scale, save, quick_policy, source);
             }
             Err(GrabError::NoScreenPermission) => {
+                self.window_notice_jit_armed = false;
                 log::warn!("window shot failed: screen recording permission missing");
                 self.track_error("capture", "no_permission");
                 self.end_capture();
@@ -187,6 +198,7 @@ impl InkService {
                 self.island(self.no_screen_permission_island());
             }
             Err(GrabError::ProtectedOrBlank) => {
+                self.window_notice_jit_armed = false;
                 log::info!("window shot refused: protected or blank");
                 let quick_mode = if source == CaptureToastSource::ActiveWindow { "active" } else { "pick" };
                 self.track(

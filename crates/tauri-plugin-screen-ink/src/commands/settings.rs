@@ -106,10 +106,9 @@ pub fn preview_shortcut(ink: State<'_, Ink>, id: String, combo: String) -> Previ
     ink.lock().preview_shortcut(&id, &combo)
 }
 
-#[tauri::command]
-pub async fn set_shortcut<R: Runtime>(app: AppHandle<R>, id: String, combo: String) -> Result<SetShortcutResult, String> {
+pub(crate) async fn set_shortcut_async<R: Runtime>(app: &AppHandle<R>, id: String, combo: String) -> Result<SetShortcutResult, String> {
     let (tx, rx) = tauri::async_runtime::channel(1);
-    let step = on_main_thread(&app, move |h| {
+    let step = on_main_thread(app, move |h| {
         h.state::<Ink>().lock().begin_set_shortcut_with_ack(&id, &combo, Box::new(move |res| {
             let _ = tx.try_send(res);
         }))
@@ -119,9 +118,14 @@ pub async fn set_shortcut<R: Runtime>(app: AppHandle<R>, id: String, combo: Stri
         SetShortcutStep::Done(r) => Ok(r),
         SetShortcutStep::Pending(pending) => {
             let write_res = wait_store_ack(rx).await;
-            on_main_thread(&app, move |h| h.state::<Ink>().lock().finish_set_shortcut(pending, write_res)).await
+            on_main_thread(app, move |h| h.state::<Ink>().lock().finish_set_shortcut(pending, write_res)).await
         }
     }
+}
+
+#[tauri::command]
+pub async fn set_shortcut<R: Runtime>(app: AppHandle<R>, id: String, combo: String) -> Result<SetShortcutResult, String> {
+    set_shortcut_async(&app, id, combo).await
 }
 
 #[tauri::command]

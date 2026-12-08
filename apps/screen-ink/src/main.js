@@ -87,6 +87,7 @@ async function bootstrap() {
       view,
       standby: params.get('standby') === '1',
       firstRun: params.get('first') === '1',
+      initialTab: params.get('tab') ?? undefined,
       wizardStep: parsedStep,
       wizardReplay: params.get('replay') === '1',
       monitorId: Number(params.get('monitor') ?? 0),

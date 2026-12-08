@@ -56,6 +56,7 @@
   "onboarding.conflicts.howtoBtn": "How to turn off",
   "onboarding.conflicts.changeBtn": "Change shortcuts",
   "onboarding.conflicts.fkeyInfo": "While active, F1–F3 override Help, Rename, and Find in other apps",
+  "onboarding.conflicts.fkeyInfo~win": "While active, F1 and F3 override Help and Find in other apps",
   "onboarding.autostart.title": "Start at sign-in",
   "onboarding.autostart.sub": "Keep ShookShok ready in the background when you sign in",
   "onboarding.autostart.sub~mac": "Keep ShookShok ready in your menu bar when you turn on your Mac",

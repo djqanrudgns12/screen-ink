@@ -36,7 +36,7 @@
     t,
   } from '../lib/index.js';
   import { keycaps } from '@screen-ink/client';
-  import { formatComboReadable } from '../lib/models/shortcutDisplay.js';
+  import { defaultSlotCombo, formatComboReadable } from '../lib/models/shortcutDisplay.js';
 
   let { client: rawClient } = $props();
 
@@ -378,6 +378,7 @@
   }
 
   let kSave = $derived(initialPlatform === 'macos' ? 'Cmd+S' : 'Ctrl+S');
+  let kWindow = $derived(defaultSlotCombo('window', initialPlatform));
   let kDraw = $derived(initialPlatform === 'macos' ? 'Option+1' : 'Alt+1');
   let kDelay = $derived(initialPlatform === 'macos' ? 'Option+F1' : 'Alt+F1');
   let kZoom = $derived(initialPlatform === 'macos' ? 'Option+2' : 'Alt+2');
@@ -689,7 +690,7 @@
             class="pv-pill ink-focus"
             onclick={() => client.run('capture.window')}
           >
-            {t('shortcuts.slot.window')} (F2)
+            {t('shortcuts.slot.window')} ({formatComboReadable(kWindow, initialPlatform) || kWindow})
           </button>
           <button
             type="button"
@@ -788,8 +789,8 @@
           </Island>
         </div>
         <div class="pv-isl-item">
-          <p>{t('island.capture.windowTitle')}<small class="ink-mono">F2</small></p>
-          <Island variant="window" platform={initialPlatform} text={t('island.capture.windowTitle')} detail="PowerPoint" keys={['F2']} keyHint={t('meta.preview.islandWindowKeyHint')} />
+          <p>{t('island.capture.windowTitle')}<small class="ink-mono">{formatComboReadable(kWindow, initialPlatform)}</small></p>
+          <Island variant="window" platform={initialPlatform} text={t('island.capture.windowTitle')} detail="PowerPoint" keys={keycaps(kWindow, initialPlatform)} keyHint={t('meta.preview.islandWindowKeyHint')} />
         </div>
         <div class="pv-isl-item">
           <p>{t('meta.preview.islandDelayTitle')}<small class="ink-mono">{formatComboReadable(kDelay, initialPlatform)}</small></p>
@@ -917,7 +918,7 @@
                 <div class="pv-inline">
                   <Keycap combo={kPin} platform={initialPlatform} variant="default" />
                   <Keycap label="F1" variant="waiting" />
-                  <Keycap label="F2" variant="dim" />
+                  <Keycap combo={kWindow} platform={initialPlatform} variant="dim" />
                 </div>
               </Row>
               <Row label={t('meta.preview.boardSheet')}>

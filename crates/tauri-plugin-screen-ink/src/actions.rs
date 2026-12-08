@@ -8,8 +8,9 @@ use crate::island::{
     hide_capture_toast_at, hide_island_at, resolve_island_hidden_cas, CaptureToastState, IslandGen,
 };
 use crate::settings_window::{
-    capture_and_flush_settings, is_wizard_visually_present, open_settings, open_settings_with,
-    open_wizard_window, record_onboarding_stage, SettingsTracker, WizardOrigin, WizardRuntimeState,
+    capture_and_flush_settings, is_wizard_visually_present, open_settings, open_settings_tab,
+    open_settings_with, open_wizard_window, record_onboarding_stage, SettingsTracker,
+    WizardOrigin, WizardRuntimeState,
 };
 #[cfg(windows)]
 use crate::tray::TrayPinTarget;
@@ -492,6 +493,64 @@ pub async fn run<R: Runtime>(
     };
     match action.as_str() {
         "settings.open" | "snipaste.howto" => open_settings(&app),
+        ink_app::ACTION_SETTINGS_OPEN_SHORTCUTS => open_settings_tab(&app, "shortcuts"),
+        ink_app::ACTION_WINDOW_NOTICE_SWITCH => {
+            let target = on_main_thread(&app, |h| {
+                let ink = h.state::<Ink>();
+                let mut s = ink.lock();
+                if s.settings().shortcut("window") != "F2" {
+                    s.mark_window_key_notice_switched_if_needed();
+                    s.emit_state();
+                    return None;
+                }
+                let rec = catalog().default_combo("window", ink_domain::shortcuts::Platform::Win);
+                (s.platform() == ink_domain::shortcuts::Platform::Win && rec != "F2").then_some(rec)
+            })
+            .await?;
+            if let Some(combo) = target {
+                let res = crate::commands::settings::set_shortcut_async(&app, "window".to_string(), combo).await?;
+                if !res.ok {
+                    on_main_thread(&app, move |h| {
+                        h.state::<Ink>().lock().notify_window_key_notice_switch_failed(&res);
+                    })
+                    .await?;
+                }
+            }
+        }
+        ink_app::ACTION_WINDOW_NOTICE_KEEP => {
+            let (tx, rx) = tauri::async_runtime::channel(1);
+            let step = on_main_thread(&app, move |h| {
+                h.state::<Ink>().lock().begin_update_record_with_ack(
+                    ink_app::UpdateRecord::WindowKeyNotice("kept"),
+                    Box::new(move |res| {
+                        let _ = tx.try_send(res);
+                    }),
+                )
+            })
+            .await??;
+            match step {
+                ink_app::UpdateRecordStep::Done => {
+                    on_main_thread(&app, |h| {
+                        h.state::<Ink>().lock().notify_window_key_notice_kept();
+                    })
+                    .await?;
+                }
+                ink_app::UpdateRecordStep::Pending(pending) => {
+                    let write_res = crate::commands::settings::wait_store_ack(rx).await;
+                    on_main_thread(&app, move |h| {
+                        let ink = h.state::<Ink>();
+                        let mut s = ink.lock();
+                        if s.finish_update_record(pending, write_res).is_ok() {
+                            s.notify_window_key_notice_kept();
+                        } else {
+                            s.save_error_island();
+                            s.emit_state();
+                        }
+                    })
+                    .await?;
+                }
+            }
+        }
         "wizard.open" | "firstRun.open" => {
             let step = id.unwrap_or(0).min(5) as u8;
             open_wizard_window(&app, step, WizardOrigin::User);

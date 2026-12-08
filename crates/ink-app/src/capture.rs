@@ -2436,6 +2436,7 @@ impl InkService {
             }
             if let Err(e) = &result {
                 if latest {
+                    s.window_notice_jit_armed = false;
                     s.copy_error("capture", e);
                 }
             }
@@ -2451,6 +2452,9 @@ impl InkService {
             } else if latest && copied {
                 let ev = s.make_toast_event(CaptureToastKind::Copy, &last, false, false, can_draw);
                 s.emit_capture_toast(ev);
+                if std::mem::take(&mut s.window_notice_jit_armed) {
+                    s.maybe_emit_window_key_notice_jit();
+                }
             }
         };
         if copy {
@@ -3684,11 +3688,15 @@ impl InkService {
                 let can_draw = if ticket.is_toast_trigger { self.cap.handoff.is_some() } else { ticket.can_draw };
                 let ev = self.make_toast_event(kind, &snapshot, saved.fell_back, ticket.is_toast_trigger, can_draw);
                 self.emit_capture_toast(ev);
+                if ticket.kind == SaveTicketKind::InitialCapture && std::mem::take(&mut self.window_notice_jit_armed) {
+                    self.maybe_emit_window_key_notice_jit();
+                }
                 if ticket.kind == SaveTicketKind::SaveAs {
                     self.resume_deferred_return_for_save_as(ticket.capture_id);
                 }
             }
             Err(e) => {
+                self.window_notice_jit_armed = false;
                 log::warn!("save failed: {e}");
                 let denied = e.starts_with(crate::ports::SAVE_ERR_PERMISSION);
                 let key = match (denied, self.platform) {

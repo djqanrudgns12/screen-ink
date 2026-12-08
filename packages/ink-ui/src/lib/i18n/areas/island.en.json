@@ -252,5 +252,13 @@
   "island.onboarding.autostartDeferredDetail": "Open the first-run guide anytime",
   "island.desktopShortcut.created": "Added a ShookShok shortcut to your desktop",
   "island.desktopShortcut.detail": "Turn it off in Settings › General",
-  "island.desktopShortcut.remove": "Remove"
+  "island.desktopShortcut.remove": "Remove",
+  "island.windowKeyNotice.title": "Quick capture default is now {new}",
+  "island.windowKeyNotice.detail": "F2 clashes with rename in other apps",
+  "island.windowKeyNotice.detail~win": "F2 clashes with File Explorer rename",
+  "island.windowKeyNotice.switchBtn": "Use {new}",
+  "island.windowKeyNotice.keepBtn": "Keep F2",
+  "island.windowKeyNotice.settingsBtn": "Shortcuts",
+  "island.windowKeyNotice.keptDone": "Keeping F2 for quick capture",
+  "island.windowKeyNotice.suggestDetail": "Suggested: {combo}"
 }
