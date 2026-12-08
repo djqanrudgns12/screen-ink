@@ -2,7 +2,7 @@
 
 - **작성 기준**: `v1.8.7` → `main` (`v1.8.9`, 2026-12-04). `v1.8.8`은 릴리스 빌드 시험에서 멈춰 공개하지 않았다(같은 내용 + 시험 수정).
 - **상태**: 첫 실행 마법사·설정 창 멈춤 수정, Store판 바탕화면 바로가기, 설정 저장 안정화, 영역 캡처 확정·판서·핀 크기 조절 개선, 맥 화면 확대 정리, Windows 제거 정리를 담은 패치 릴리스. Windows(NSIS·Portable·서명 피드·Store MSIX)와 macOS 자산을 함께 낸다. macOS는 1.8.6에서 바로 1.8.9로 올라간다(1.8.7은 Windows 전용 핫픽스).
-- **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md) · [notes-1.8.7.md](notes-1.8.7.md) · [notes-1.8.6.md](notes-1.8.6.md)
+- **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md)
 
 ---
 
