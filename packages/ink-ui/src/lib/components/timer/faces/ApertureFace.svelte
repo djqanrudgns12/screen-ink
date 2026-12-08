@@ -17,6 +17,7 @@
    *   scaleFactor?: number,
    *   onAdjustSeconds?: (deltaSec: number) => void,
    *   onKnobFeedback?: () => void,
+   *   onOpenTimeInput?: () => void,
    * }}
    */
   let {
@@ -31,10 +32,13 @@
     scaleFactor = 1,
     onAdjustSeconds = undefined,
     onKnobFeedback = undefined,
+    onOpenTimeInput = undefined,
   } = $props();
 
   let dialEl = $state(null);
   let dragging = $state(false);
+  let startPt = { x: 0, y: 0 };
+  let didDialStep = false;
   let lastPt = { x: 0, y: 0 };
   let accDeg = 0;
 
@@ -53,10 +57,12 @@
   let activePointerId = null;
 
   function handlePointerDown(e) {
-    if (mode !== 'countdown' || !dialEl || !onAdjustSeconds || e.button !== 0 || activePointerId !== null) return;
+    if (mode !== 'countdown' || !dialEl || e.button !== 0 || activePointerId !== null) return;
     activePointerId = e.pointerId;
     dragging = true;
     accDeg = 0;
+    didDialStep = false;
+    startPt = { x: e.clientX, y: e.clientY };
     const rect = dialEl.getBoundingClientRect();
     dialCenter = { cx: rect.left + rect.width / 2, cy: rect.top + rect.height / 2 };
     lastPt = { x: e.clientX, y: e.clientY };
@@ -73,6 +79,9 @@
       handlePointerUp(e);
       return;
     }
+    if (Math.hypot(e.clientX - startPt.x, e.clientY - startPt.y) >= 4) {
+      didDialStep = true;
+    }
     const center =
       dialCenter ??
       (() => {
@@ -87,6 +96,7 @@
     const steps = Math.trunc(accDeg / stepDeg);
     if (steps !== 0) {
       accDeg -= steps * stepDeg;
+      didDialStep = true;
       onAdjustSeconds(steps);
       onKnobFeedback?.();
     }
@@ -95,6 +105,8 @@
   function handlePointerUp(e) {
     if (!dragging || activePointerId !== e.pointerId) return;
     if (e.type === 'pointerup' && e.button !== 0) return;
+    const moved = Math.hypot(e.clientX - startPt.x, e.clientY - startPt.y);
+    const shouldOpen = e.type === 'pointerup' && !didDialStep && moved < 4 && e.detail === 1;
     activePointerId = null;
     dragging = false;
     dialCenter = null;
@@ -102,6 +114,9 @@
       e.currentTarget.releasePointerCapture?.(e.pointerId);
     } catch {
       // ignore
+    }
+    if (shouldOpen) {
+      onOpenTimeInput?.();
     }
   }
 
@@ -130,6 +145,7 @@
   class:dragging
   class:warning={warningActive}
   class:completed
+  data-no-drag={mode === 'countdown' ? 'true' : undefined}
   style:--dial-scale={scaleFactor}
   style:--num-font={metrics.cssFamily}
   style:--num-run-dynamic={metrics.totalRunUnits}
@@ -185,12 +201,12 @@
 
 <style>
   .ap-wrap {
-    --dial-size: calc(min(276px, 42vh, 84vw) * var(--dial-scale, 1));
+    --dial-size: clamp(88px, min(92cqw, 92cqh), 760px);
     position: relative;
     width: var(--dial-size);
     height: var(--dial-size);
-    min-width: 128px;
-    min-height: 128px;
+    min-width: 80px;
+    min-height: 80px;
     border-radius: 50%;
     display: grid;
     place-items: center;
@@ -199,7 +215,7 @@
   }
 
   .ap-wrap.snug {
-    --dial-size: calc(min(156px, 60vh, 72vw) * var(--dial-scale, 1));
+    --dial-size: clamp(78px, min(94cqw, 94cqh), 420px);
   }
 
   .ap-wrap.interactive {
@@ -299,11 +315,5 @@
     color: var(--ink-sub);
     margin-left: 1px;
     white-space: nowrap;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .ap-progress {
-      transition: none;
-    }
   }
 </style>

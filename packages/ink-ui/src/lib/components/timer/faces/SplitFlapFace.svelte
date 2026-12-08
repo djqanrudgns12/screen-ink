@@ -15,6 +15,7 @@
    *   scaleFactor?: number,
    *   onAdjustSeconds?: (deltaSec: number) => void,
    *   onKnobFeedback?: () => void,
+   *   onOpenTimeInput?: () => void,
    * }}
    */
   let {
@@ -29,9 +30,11 @@
     scaleFactor = 1,
     onAdjustSeconds = undefined,
     onKnobFeedback = undefined,
+    onOpenTimeInput = undefined,
   } = $props();
 
   let metrics = $derived(computeNumeralMetrics(parts.mainText, parts.centisText, fontId));
+  let tapStart = /** @type {{ x: number, y: number, id: number } | null} */ (null);
 
   function handleSlotWheel(group, e) {
     if (mode !== 'countdown' || !onAdjustSeconds) return;
@@ -41,19 +44,38 @@
     onAdjustSeconds(dir * step);
     onKnobFeedback?.();
   }
+
+  function handleChassisPointerDown(e) {
+    if (e.button !== 0 || mode !== 'countdown' || !onOpenTimeInput || e.detail !== 1) return;
+    tapStart = { x: e.clientX, y: e.clientY, id: e.pointerId };
+  }
+
+  function handleChassisPointerUp(e) {
+    if (!tapStart || tapStart.id !== e.pointerId) return;
+    const moved = Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y);
+    tapStart = null;
+    if (moved < 4 && e.button === 0 && e.detail === 1 && mode === 'countdown') {
+      onOpenTimeInput?.();
+    }
+  }
 </script>
 
+<!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   class="flip-deck"
   class:snug={snugWidget}
   class:dark={isDark}
   class:warning={warningActive}
   class:completed
+  class:wide-digits={Boolean(parts.hasHours || parts.centisText)}
   style:--flip-scale={scaleFactor}
   style:--flip-dur="{FLIP_DURATION_MS}ms"
   style:--num-font={metrics.cssFamily}
   role="group"
   aria-label={parts.fullText}
+  onpointerdown={handleChassisPointerDown}
+  onpointerup={handleChassisPointerUp}
+  onpointercancel={() => (tapStart = null)}
 >
   <div class="flip-chassis">
     {#if parts.hasHours}
@@ -130,41 +152,49 @@
 
 <style>
   .flip-deck {
-    --tile-w: calc(clamp(46px, 8.6vw, 76px) * var(--flip-scale, 1));
-    --tile-h: calc(clamp(68px, 12.6vw, 112px) * var(--flip-scale, 1));
-    --tile-r: 9px;
+    --tile-w: clamp(22px, min(17.5cqw, 48cqh), 240px);
+    --tile-h: calc(var(--tile-w) * 1.44);
+    --tile-r: clamp(5px, calc(var(--tile-w) * 0.14), 22px);
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    max-width: 100%;
+    max-height: 100%;
     user-select: none;
   }
 
+  .flip-deck.wide-digits {
+    --tile-w: clamp(20px, min(14.5cqw, 44cqh), 210px);
+  }
+
   .flip-deck.snug {
-    --tile-w: calc(clamp(30px, 13vw, 44px) * var(--flip-scale, 1));
-    --tile-h: calc(clamp(46px, 20vw, 66px) * var(--flip-scale, 1));
-    --tile-r: 6px;
+    --tile-w: clamp(20px, min(17.5cqw, 52cqh), 180px);
+    --tile-h: calc(var(--tile-w) * 1.44);
+    --tile-r: clamp(4px, calc(var(--tile-w) * 0.14), 16px);
   }
 
   .flip-chassis {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    padding: 12px 14px;
-    border-radius: 16px;
+    gap: clamp(4px, calc(var(--tile-w) * 0.11), 22px);
+    padding: clamp(5px, calc(var(--tile-w) * 0.16), 24px) clamp(7px, calc(var(--tile-w) * 0.2), 28px);
+    border-radius: clamp(10px, calc(var(--tile-w) * 0.22), 28px);
     background: var(--ink-timer-flap-chassis);
     box-shadow: var(--ink-timer-flap-chassis-shadow);
     border: 1px solid var(--ink-timer-flap-chassis-line);
+    box-sizing: border-box;
+    max-width: 100%;
   }
 
   .flip-deck.snug .flip-chassis {
-    padding: 7px 9px;
-    gap: 5px;
-    border-radius: 11px;
+    padding: clamp(4px, calc(var(--tile-w) * 0.14), 16px) clamp(6px, calc(var(--tile-w) * 0.17), 20px);
+    gap: clamp(3px, calc(var(--tile-w) * 0.09), 14px);
+    border-radius: clamp(8px, calc(var(--tile-w) * 0.2), 22px);
   }
 
   .flip-pair {
     display: inline-flex;
-    gap: 5px;
+    gap: clamp(2.5px, calc(var(--tile-w) * 0.08), 14px);
   }
 
   .flip-hour-prefix,
@@ -195,8 +225,8 @@
   }
 
   .colon-dot {
-    width: 5px;
-    height: 5px;
+    width: clamp(3.5px, calc(var(--tile-w) * 0.085), 14px);
+    height: clamp(3.5px, calc(var(--tile-w) * 0.085), 14px);
     border-radius: 50%;
     background: var(--ink-sub);
     display: block;
@@ -352,16 +382,5 @@
     0% { opacity: 0.7; }
     50% { opacity: 0.55; }
     100% { opacity: 0; }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .flap-half.top.moving,
-    .flap-half.bottom.moving,
-    .top-shade,
-    .bottom-shade {
-      animation: none;
-      transform: none;
-      opacity: 0;
-    }
   }
 </style>

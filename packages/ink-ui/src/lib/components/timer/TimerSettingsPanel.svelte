@@ -10,6 +10,7 @@
     WARNING_SOUNDS,
   } from '../../models/timer/soundLibrary.js';
   import { WIDGET_FORM_PRESETS } from '../../models/timer/windowBounds.js';
+  import { partsToClampedSeconds, secondsToParts } from '../../models/timer/timeInput.js';
   import Icon from '../../icons/Icon.svelte';
 
   /**
@@ -18,6 +19,8 @@
    *   platform?: 'macos'|'windows'|string,
    *   activeFace: string,
    *   widgetPreset?: string,
+   *   currentSeconds?: number,
+   *   onApplyDirectTime?: (totalSec: number, autoStart?: boolean) => void,
    *   onUpdatePref: (key: string, val: any) => void,
    *   onPreviewSound: (role: 'tick'|'warning'|'end', id: string) => void,
    *   onEnterWidgetPreset?: (id: string) => void,
@@ -29,6 +32,8 @@
     platform = 'macos',
     activeFace = 'aperture',
     widgetPreset = 'compact',
+    currentSeconds = 300,
+    onApplyDirectTime = undefined,
     onUpdatePref,
     onPreviewSound,
     onEnterWidgetPreset = undefined,
@@ -37,6 +42,32 @@
 
   const FONTS = Object.values(TIMER_FONT_CATALOG);
   const PRESETS = Object.values(WIDGET_FORM_PRESETS);
+
+  let customMin = $state('05');
+  let customSec = $state('00');
+
+  $effect(() => {
+    const p = secondsToParts(currentSeconds);
+    customMin = String(p.minutes).padStart(2, '0');
+    customSec = String(p.seconds).padStart(2, '0');
+  });
+
+  function sanitizeDigits(v) {
+    return String(v ?? '').replace(/\D+/g, '').slice(0, 2);
+  }
+
+  function commitCustomDuration(autoStart = false) {
+    const sec = partsToClampedSeconds(customMin, customSec);
+    onApplyDirectTime?.(sec, autoStart);
+  }
+
+  function handleCustomDurationKeyDown(e) {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      commitCustomDuration(Boolean(e.shiftKey || e.metaKey || e.ctrlKey));
+    }
+  }
 
   let excludeHint = $derived(
     platform === 'macos'
@@ -56,6 +87,44 @@
   </header>
 
   <div class="ts-scroll">
+    {#if onApplyDirectTime}
+      <section class="ts-group">
+        <h4 class="ts-group-title">{t('timer.settings.section.duration')}</h4>
+        <div class="ts-duration-row">
+          <div class="ts-duration-fields">
+            <input
+              type="text"
+              inputmode="numeric"
+              class="ts-time-box"
+              aria-label={t('timer.timeInput.minutes')}
+              value={customMin}
+              oninput={(e) => (customMin = sanitizeDigits(e.currentTarget.value))}
+              onkeydown={handleCustomDurationKeyDown}
+            />
+            <span class="ts-time-sep" aria-hidden="true">:</span>
+            <input
+              type="text"
+              inputmode="numeric"
+              class="ts-time-box"
+              aria-label={t('timer.timeInput.seconds')}
+              value={customSec}
+              oninput={(e) => (customSec = sanitizeDigits(e.currentTarget.value))}
+              onkeydown={handleCustomDurationKeyDown}
+            />
+          </div>
+          <div class="ts-duration-btns">
+            <button type="button" class="ts-pill" onclick={() => commitCustomDuration(false)}>
+              {t('timer.timeInput.apply')}
+            </button>
+            <button type="button" class="ts-pill active" onclick={() => commitCustomDuration(true)}>
+              {t('timer.timeInput.applyAndStart')}
+            </button>
+          </div>
+        </div>
+        <p class="ts-hint">{t('timer.timeInput.rangeHint')}</p>
+      </section>
+    {/if}
+
     <section class="ts-group">
       <h4 class="ts-group-title">{t('timer.settings.section.typography')}</h4>
 
@@ -525,5 +594,47 @@
     line-height: 1.45;
     color: var(--ink-sub);
     word-break: keep-all;
+  }
+
+  .ts-duration-row {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .ts-duration-fields {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .ts-time-box {
+    width: 56px;
+    padding: 5px 6px;
+    border-radius: 7px;
+    border: 1px solid var(--ink-line);
+    background: var(--ink-input-bg);
+    color: var(--ink-text);
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 15px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+  }
+
+  .ts-time-sep {
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ink-sub);
+  }
+
+  .ts-duration-btns {
+    display: flex;
+    gap: 6px;
+  }
+
+  .ts-duration-btns .ts-pill {
+    flex: 1;
   }
 </style>

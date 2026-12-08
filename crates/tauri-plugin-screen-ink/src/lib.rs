@@ -44,6 +44,8 @@ mod pins;
 mod rec_frame;
 mod surfaces;
 mod timer;
+mod timer_drag;
+mod timer_resize;
 mod tray_art;
 mod zoom_hud;
 mod update;
@@ -417,6 +419,12 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             timer::timer_claim_audio,
             timer::timer_set_active,
             timer::timer_force_close_all,
+            timer::timer_set_window_mode,
+            timer::timer_set_always_on_top,
+            timer_drag::timer_drag_start,
+            timer_drag::timer_drag_end,
+            timer_resize::timer_resize_start,
+            timer_resize::timer_resize_end,
             commands::capture::save_last_with,
             commands::capture::set_capture_toast_focusable,
             commands::capture::report_self_layout,

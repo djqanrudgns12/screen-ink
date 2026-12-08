@@ -46,7 +46,15 @@ const VIEW_EVENTS = Object.freeze({
   'zoom-hud': ['screen-ink://state', 'screen-ink://zoom'],
   recframe: ['screen-ink://state'],
   update: ['screen-ink://state', 'screen-ink://update', 'screen-ink://update-check-finished'],
-  timer: ['screen-ink://state', 'screen-ink://system-power', 'screen-ink://timer-audio-owner', 'screen-ink://timer-close-all'],
+  timer: [
+    'screen-ink://state',
+    'screen-ink://system-power',
+    'screen-ink://timer-audio-owner',
+    'screen-ink://timer-close-all',
+    'screen-ink://timer-drag-end',
+    'screen-ink://timer-resize-end',
+    'screen-ink://timer-mode-changed',
+  ],
 });
 
 /** @template T
@@ -270,6 +278,21 @@ export function createTauriClient(opts = {}) {
     timerClaimAudio: (kind) => callCmd('timer_claim_audio', { kind }),
     timerSetActive: (active) => callCmd('timer_set_active', { active: Boolean(active) }),
     timerForceCloseAll: () => callCmd('timer_force_close_all'),
+    timerSetWindowMode: (mode, opts) =>
+      callCmd('timer_set_window_mode', {
+        mode,
+        targetBounds: opts?.targetBounds ?? null,
+        alwaysOnTop: opts?.alwaysOnTop ?? null,
+      }),
+    timerSetAlwaysOnTop: (alwaysOnTop) => callCmd('timer_set_always_on_top', { alwaysOnTop: Boolean(alwaysOnTop) }),
+    timerDragStart: (opts) =>
+      callCmd('timer_drag_start', {
+        unmaximizeRatioX: opts?.unmaximizeRatioX ?? null,
+        unmaximizeRatioY: opts?.unmaximizeRatioY ?? null,
+      }),
+    timerDragEnd: () => callCmd('timer_drag_end'),
+    timerResizeStart: (dir) => callCmd('timer_resize_start', { dir }),
+    timerResizeEnd: () => callCmd('timer_resize_end'),
     reportSelfLayout: (payload) => callCmd('report_self_layout', payload),
     getUpdateCheckResult: (requestId) => callCmd('get_update_check_result', { requestId }),
     uiLog: (level, message) => callCmd('ui_log', { level, message: String(message ?? '').slice(0, 400) }).catch(() => {}),

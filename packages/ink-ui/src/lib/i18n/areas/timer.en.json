@@ -16,6 +16,9 @@
   "timer.action.pinTop": "Keep on top",
   "timer.action.widget": "Widget",
   "timer.action.exitWidget": "Standard",
+  "timer.action.maximize": "Maximize",
+  "timer.action.restore": "Restore",
+  "timer.action.editTime": "Set time",
   "timer.action.fullscreen": "Fullscreen",
   "timer.action.exitFullscreen": "Exit fullscreen",
   "timer.action.settings": "Settings",
@@ -39,6 +42,7 @@
   "timer.laps.fastest": "Fastest",
   "timer.laps.slowest": "Slowest",
   "timer.settings.title": "Timer Settings",
+  "timer.settings.section.duration": "Custom Duration",
   "timer.settings.section.typography": "Title · Description · Font",
   "timer.settings.font": "Numeral font",
   "timer.settings.titleScale": "Title size",
@@ -107,5 +111,13 @@
   "timer.widgetPreset.square": "Square dial",
   "timer.error.readonlyTemp": "Settings are read-only; changes apply to this window temporarily.",
   "timer.error.saveFailed": "Could not save settings.",
-  "timer.error.saveNetwork": "A communication error occurred while saving settings."
+  "timer.error.saveNetwork": "A communication error occurred while saving settings.",
+  "timer.timeInput.title": "Set Custom Time",
+  "timer.timeInput.minutes": "Min",
+  "timer.timeInput.seconds": "Sec",
+  "timer.timeInput.apply": "Apply",
+  "timer.timeInput.applyAndStart": "Apply & Start",
+  "timer.timeInput.cancel": "Cancel",
+  "timer.timeInput.hint": "00:01 ~ 60:00 · Enter to apply · Shift+Enter to start",
+  "timer.timeInput.rangeHint": "Clamped to 1s – 60m"
 }
