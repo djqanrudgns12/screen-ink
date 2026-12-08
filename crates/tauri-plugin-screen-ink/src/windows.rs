@@ -185,6 +185,9 @@ pub(crate) fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Res
     if let Err(e) = rec_frame::build(app) {
         log::error!("rec frame window build failed (isolated): {e}");
     }
+    if let Err(e) = crate::clipboard_vault::build_window(app) {
+        log::error!("clipboard vault window build failed (isolated): {e}");
+    }
     Ok(())
 }
 

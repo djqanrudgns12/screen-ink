@@ -45,6 +45,8 @@ export const EVENT_MAP = Object.freeze([
     subOpen: Boolean(p?.subOpen),
   })],
   ['screen-ink://update-check-finished', (p) => ({ type: 'updateCheckFinished', result: p ?? null })],
+  ['screen-ink://vault', (p) => ({ type: 'vault', vault: p ?? null })],
+  ['screen-ink://settings-tab', (p) => ({ type: 'settingsTab', tab: typeof p === 'string' ? p : (p?.tab ?? null) })],
 ]);
 
 /**

@@ -260,5 +260,12 @@
   "island.windowKeyNotice.keepBtn": "Keep F2",
   "island.windowKeyNotice.settingsBtn": "Shortcuts",
   "island.windowKeyNotice.keptDone": "Keeping F2 for quick capture",
-  "island.windowKeyNotice.suggestDetail": "Suggested: {combo}"
+  "island.windowKeyNotice.suggestDetail": "Suggested: {combo}",
+  "island.vault.accessDenied": "Clipboard access denied",
+  "island.vault.autoPasteNeedAx": "Auto-paste needs Accessibility permission (copied to clipboard)",
+  "island.vault.capacitySkipped": "Skipped saving: vault limit ({limit}) exceeded",
+  "island.vault.copied": "Copied",
+  "island.vault.pinLimitReached": "Up to {max} items can be pinned",
+  "island.vault.preservedAfterUpdate": "Preserved {n} vault items after update",
+  "island.vault.savedFile": "Saved clipboard image"
 }

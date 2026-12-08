@@ -33,6 +33,7 @@ All screen capture, annotation, drawing, magnification, and recording features r
 | **UI element & window bounds detection** | Screen coordinates and control types under the cursor (UI Automation / MSAA on Windows; Accessibility on macOS) | Processed transiently in memory only (never written to disk or logs) | None |
 | **Microphone audio (optional, off by default)** | Microphone input only when explicitly enabled by the user (`record.mic`) during screen recording | Muxed locally into your MP4 recording file | None |
 | **Excluded apps list** | Executable or app names you choose to exclude (`capture.excluded`) | Local `settings.json` | None |
+| **Clipboard Vault snapshots (`clipboard-vault/`)** | Text, link, color, and image snapshots you copy (window titles, file lists, and folders are never stored). Default retention clears non-pinned items on app exit while preserving items across app updates. Excluded app names are stored only in local `settings.json` (`clipboard.excludedApps`) and are never included in telemetry, settings exports, or diagnostic ZIP bundles | `clipboard-vault/` inside the app settings folder | None |
 
 - **Screen Recording and Accessibility permissions (macOS)** and **Windows capture APIs (Windows.Graphics.Capture / Magnification API)** are used strictly to capture the screen, detect UI element bounds, magnify the screen, and record video on your device.
 
@@ -72,6 +73,7 @@ You have full control over all locally stored data:
 
 - **Captures and recordings**: Delete output files directly from your save folder at any time.
 - **Region history and settings**: Clear capture history in Settings > Capture & Record, reset all settings in Settings > General, or delete the settings folder.
+- **Clipboard Vault**: Delete individual items, click `Clear all`, adjust retention, or turn off background capture anytime in Settings > Clipboard Vault.
 - **Diagnostic logs**: Open the log folder from Settings > General and delete `Shookshok.log`.
 - **Uninstalling**: Uninstalling the Microsoft Store (MSIX) edition removes its package-virtualized settings and cache. Deleting the portable folder removes portable data completely.
 

@@ -460,6 +460,7 @@ pub(super) fn apply_ready_on_main<R: Runtime>(app: &AppHandle<R>, offered: Arc<O
                 Ok(()) => {
                     // 실행 성공 뒤에만 핀을 해제해 실패 시 핀이 사라지지 않게 보장한다.
                     app.state::<Ink>().lock().unpin_all(false);
+                    crate::clipboard_vault::mark_update_handoff(app);
                     app.exit(0);
                     ApplyOutcome::LaunchedExit
                 }

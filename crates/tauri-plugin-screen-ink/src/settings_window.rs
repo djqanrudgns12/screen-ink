@@ -589,9 +589,16 @@ pub fn open_settings<R: Runtime>(app: &AppHandle<R>) {
 
 /// 설정 창을 열고 지정한 탭으로 전환한다(이미 열려 있으면 앞으로 가져온 뒤 탭 전환 이벤트를 보낸다).
 pub fn open_settings_tab<R: Runtime>(app: &AppHandle<R>, tab: &str) {
-    let tab_owned = tab.to_string();
+    let clean: String = tab
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    if clean.is_empty() {
+        open_settings(app);
+        return;
+    }
     let app_main = app.clone();
-    if let Err(e) = app.run_on_main_thread(move || open_settings_on_main_with(&app_main, false, Some(&tab_owned))) {
+    if let Err(e) = app.run_on_main_thread(move || open_settings_on_main_with(&app_main, false, Some(&clean))) {
         log::error!("settings window main-thread dispatch failed: {e}");
     }
 }

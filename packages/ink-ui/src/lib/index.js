@@ -36,6 +36,8 @@ export { default as RecordingPage } from './screens/RecordingPage.svelte';
 export { default as DrawBoardPage } from './screens/DrawBoardPage.svelte';
 export { default as ZoomPage } from './screens/ZoomPage.svelte';
 export { default as PinPage } from './screens/PinPage.svelte';
+export { default as ClipboardPage } from './screens/ClipboardPage.svelte';
+export { default as ClipboardVaultWindow } from './screens/ClipboardVaultWindow.svelte';
 export { default as TimerPage } from './screens/TimerPage.svelte';
 export { default as StoragePage } from './screens/StoragePage.svelte';
 export { default as GeneralPage } from './screens/GeneralPage.svelte';
@@ -254,6 +256,7 @@ export * as palette from './models/palette.js';
 export * as inkSize from './models/inkSize.js';
 export * as onboarding from './models/onboarding.js';
 export * as settingsSearch from './models/settingsSearch.js';
+export * as vault from './models/vault.js';
 export * as trayMenu from './models/trayMenu.js';
 export {
   TOAST_DURATION_MS,

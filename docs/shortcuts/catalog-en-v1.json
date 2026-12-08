@@ -23,6 +23,7 @@
     "pin": "Paste clipboard to screen",
     "pinToggle": "Show/hide pasted items",
     "timer": "Timer",
+    "clipboardVault": "Clipboard Vault",
     "c-detect": "Switch window / element",
     "c-pin": "Paste capture",
     "c-copy": "Copy and finish",

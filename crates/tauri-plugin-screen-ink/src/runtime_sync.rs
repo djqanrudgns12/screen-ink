@@ -145,15 +145,21 @@ impl RuntimeSync {
 pub(crate) fn reconcile<R: Runtime>(app: &AppHandle<R>, force_autostart: bool) -> bool {
     let Some(sync) = app.try_state::<Arc<RuntimeSync>>() else { return false };
     let mut applied = sync.applied.lock().unwrap_or_else(|e| e.into_inner());
-    let (target, held, writable) = {
+    let (target, held, writable, vault_policy) = {
         let ink = app.state::<Ink>();
         let svc = ink.lock();
-        (RuntimeSettingsSnapshot::capture(&svc), HeldKeys::of(&svc), !svc.is_readonly())
+        (
+            RuntimeSettingsSnapshot::capture(&svc),
+            HeldKeys::of(&svc),
+            !svc.is_readonly(),
+            ink_domain::vault::VaultPolicy::from_settings(svc.settings()),
+        )
     };
     let p = plan(&applied, &target, held, force_autostart);
     apply(app, &p);
     applied.record(&p);
     drop(applied);
+    crate::clipboard_vault::sync_policy(app, vault_policy);
     if take_writable_notice(&mut sync.updater_readonly.lock().unwrap_or_else(|e| e.into_inner()), writable) {
         update::set_store_writable(app);
     }

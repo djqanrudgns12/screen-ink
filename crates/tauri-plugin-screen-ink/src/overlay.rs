@@ -773,6 +773,16 @@ pub fn serve_async<R: Runtime>(app: &AppHandle<R>, req: &Request<Vec<u8>>) -> Re
         let Some(bmp) = bmp else { return not_found() };
         return Response::builder().header("Content-Type", "image/bmp").header("Cache-Control", "no-store").header("Access-Control-Allow-Origin", "*").body(bmp).unwrap_or_else(|_| not_found());
     }
+    if first == Some("vault") {
+        let (Some(kind), Some(id)) = (parts.next(), parts.next()) else { return not_found() };
+        let Some((mime, bytes)) = crate::clipboard_vault::read_asset(app, kind, id) else { return not_found() };
+        return Response::builder()
+            .header("Content-Type", mime)
+            .header("Cache-Control", "no-store")
+            .header("Access-Control-Allow-Origin", "*")
+            .body(bytes)
+            .unwrap_or_else(|_| not_found());
+    }
     if first == Some("pin") {
         let Some(id) = parts.next().and_then(|s| s.parse::<u64>().ok()) else { return not_found() };
         let Some(store) = app.try_state::<crate::pins::PinStore>() else { return not_found() };

@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-vault-toggle-pin"
+description = "Enables the vault_toggle_pin command without any pre-configured scope."
+commands.allow = ["vault_toggle_pin"]
+
+[[permission]]
+identifier = "deny-vault-toggle-pin"
+description = "Denies the vault_toggle_pin command without any pre-configured scope."
+commands.deny = ["vault_toggle_pin"]

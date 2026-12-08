@@ -64,6 +64,14 @@ export const SETTING_LABEL_KEYS = {
   'pin.mixPool': 'meta.setting.pin.mixPool',
   'pin.kindThemes': 'meta.setting.pin.kindThemes',
   'pin.imageFrame': 'meta.setting.pin.imageFrame',
+  'clipboard.enabled': 'meta.setting.clipboard.enabled',
+  'clipboard.maxItems': 'meta.setting.clipboard.maxItems',
+  'clipboard.maxBytes': 'meta.setting.clipboard.maxBytes',
+  'clipboard.retention': 'meta.setting.clipboard.retention',
+  'clipboard.autoPaste': 'meta.setting.clipboard.autoPaste',
+  'clipboard.ignoreConcealed': 'meta.setting.clipboard.ignoreConcealed',
+  'clipboard.excludedApps': 'meta.setting.clipboard.excludedApps',
+  'clipboard.clearOsOnPurge': 'meta.setting.clipboard.clearOsOnPurge',
   'keyboard.fkeyVerified': 'meta.setting.keyboard.fkeyVerified',
   'update.auto': 'updateUi.autoLabel',
   'update.snooze': 'integ.setting.update.snooze',
@@ -250,6 +258,12 @@ const VALUE_KEY_MAPS = {
     note: 'timer.settings.focusNote',
     timer: 'timer.settings.focusTimer',
   },
+  'clipboard.retention': {
+    session: 'clipboard.retention.session',
+    '24h': 'clipboard.retention.24h',
+    '7d': 'clipboard.retention.7d',
+    manual: 'clipboard.retention.manual',
+  },
 };
 
 /**
@@ -302,9 +316,11 @@ export function formatSettingValue(path, value, lang = 'ko') {
     return compactFontLabel(parsed.family, parsed.weight);
   }
   if (path === 'topmost.border') return Number(value) === 0 ? translate(lang, 'common.off') : `${value}px`;
-  if (path === 'capture.excluded') {
+  if (path === 'capture.excluded' || path === 'clipboard.excludedApps') {
     return translate(lang, 'meta.value.countItems', { n: Array.isArray(value) ? value.length : 0 });
   }
+  if (path === 'clipboard.maxItems') return translate(lang, 'meta.value.countItems', { n: value });
+  if (path === 'clipboard.maxBytes') return `${Math.round(Number(value) / (1024 * 1024))} MB`;
   if (path === 'board.recentTemplates' || path === 'pin.mixPool') {
     return translate(lang, 'meta.value.countItems', { n: Array.isArray(value) ? value.length : 0 });
   }

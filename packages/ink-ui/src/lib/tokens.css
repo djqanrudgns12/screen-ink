@@ -518,6 +518,15 @@
   --ink-wiz-kbd-shadow: 0 1px 0 rgba(20, 20, 22, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --ink-wiz-check-bg: #121214;
   --ink-wiz-check-fg: #FFFFFF;
+
+  /* 클립보드 보관함(Studio Craft · Contact Sheet & Glass Modal) */
+  --ink-vault-glass: rgba(255, 255, 255, 0.94);
+  --ink-vault-glass-solid: #FFFFFF;
+  --ink-vault-cell-hover: #F8F8F9;
+  --ink-vault-cell-selected: rgba(217, 119, 6, 0.08);
+  --ink-vault-pin-bg: rgba(217, 119, 6, 0.055);
+  --ink-vault-mark-bg: rgba(217, 119, 6, 0.13);
+  --ink-vault-drawer-bg: #F9F9FB;
 }
 
 [data-theme='dark'] {
@@ -785,6 +794,15 @@
   --ink-wiz-kbd-shadow: 0 1px 0 rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   --ink-wiz-check-bg: #F7F8FA;
   --ink-wiz-check-fg: #111315;
+
+  /* 클립보드 보관함(다크) */
+  --ink-vault-glass: rgba(28, 28, 30, 0.94);
+  --ink-vault-glass-solid: #1C1C1E;
+  --ink-vault-cell-hover: #27272A;
+  --ink-vault-cell-selected: rgba(245, 158, 11, 0.14);
+  --ink-vault-pin-bg: rgba(245, 158, 11, 0.09);
+  --ink-vault-mark-bg: rgba(245, 158, 11, 0.28);
+  --ink-vault-drawer-bg: #222226;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -1053,6 +1071,15 @@
     --ink-wiz-kbd-shadow: 0 1px 0 rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
     --ink-wiz-check-bg: #F7F8FA;
     --ink-wiz-check-fg: #111315;
+
+    /* 클립보드 보관함(시스템 다크) */
+    --ink-vault-glass: rgba(28, 28, 30, 0.94);
+    --ink-vault-glass-solid: #1C1C1E;
+    --ink-vault-cell-hover: #27272A;
+    --ink-vault-cell-selected: rgba(245, 158, 11, 0.14);
+    --ink-vault-pin-bg: rgba(245, 158, 11, 0.09);
+    --ink-vault-mark-bg: rgba(245, 158, 11, 0.28);
+    --ink-vault-drawer-bg: #222226;
   }
 }
 

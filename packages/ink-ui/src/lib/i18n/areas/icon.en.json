@@ -76,5 +76,6 @@
   "icon.refreshCw": "Check Updates",
   "icon.chevronDown": "Expand",
   "icon.bookOpen": "User Guide",
-  "icon.fileText": "Legal & Licenses"
+  "icon.fileText": "Legal & Licenses",
+  "icon.clipboard": "Clipboard Vault"
 }

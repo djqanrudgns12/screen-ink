@@ -95,6 +95,7 @@ export const ICON_NAMES = [
   'book-open',
   'file-text',
   'bar-chart',
+  'clipboard',
 ];
 
 /** "지금 고른 도구"용 채움 변형 9종 */
@@ -903,6 +904,17 @@ export const ICONS = {
       { tag: 'rect', attrs: { x: 5.5, y: 12, width: 3, height: 5, rx: 1 } },
       { tag: 'rect', attrs: { x: 10.5, y: 7.5, width: 3, height: 9.5, rx: 1 } },
       { tag: 'rect', attrs: { x: 15.5, y: 4.5, width: 3, height: 12.5, rx: 1 } },
+    ],
+  },
+  clipboard: {
+    label: '클립보드 보관함',
+    labelKey: 'icon.clipboard',
+    mode: true,
+    shapes: [
+      { tag: 'rect', attrs: { x: 8.5, y: 3.25, width: 7, height: 3.5, rx: 1.2 } },
+      { tag: 'path', attrs: { d: 'M8.5 5H6.8A2.3 2.3 0 0 0 4.5 7.3v11.4A2.3 2.3 0 0 0 6.8 21h10.4a2.3 2.3 0 0 0 2.3-2.3V7.3A2.3 2.3 0 0 0 17.2 5h-1.7' } },
+      { tag: 'path', attrs: { d: 'M8.25 11.25h7.5M8.25 15h4.25' } },
+      { tag: 'circle', role: 'accent', attrs: { cx: 16.2, cy: 15.6, r: 1.65 } },
     ],
   },
 };

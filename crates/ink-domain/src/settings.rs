@@ -82,6 +82,8 @@ enum Rule {
     ExcludedApps,
     /// 자유 글(장치 ID 등) — 제어 문자 없이 `max`자까지
     Text(usize),
+    /// 문자열 목록 — 최대 개수·길이·제어 문자 검사
+    StringList { max_items: usize, max_len: usize },
 }
 
 struct Field {
@@ -234,6 +236,35 @@ fn fields() -> &'static [Field] {
                 json!({ "text": "butter-note", "image": "studio-window", "color": pin::DEFAULT_PIN_THEME }),
             ),
             f("pin.imageFrame", Choice(&pin::PIN_IMAGE_FRAMES), json!("auto")),
+
+            // ── 클립보드 보관함 (PRD v2.0) ──
+            f("clipboard.enabled", Bool, json!(true)),
+            f(
+                "clipboard.maxItems",
+                IntSet(crate::vault::ALLOWED_MAX_ITEMS),
+                json!(20),
+            ),
+            f(
+                "clipboard.maxBytes",
+                IntSet(crate::vault::ALLOWED_MAX_BYTES),
+                json!(262_144_000_i64),
+            ),
+            f(
+                "clipboard.retention",
+                Choice(&["session", "24h", "7d", "manual"]),
+                json!("session"),
+            ),
+            f("clipboard.autoPaste", Bool, json!(false)),
+            f("clipboard.ignoreConcealed", Bool, json!(false)),
+            f(
+                "clipboard.excludedApps",
+                StringList {
+                    max_items: crate::vault::MAX_EXCLUDED_APPS,
+                    max_len: 128,
+                },
+                json!([]),
+            ),
+            f("clipboard.clearOsOnPurge", Bool, json!(false)),
         ]
     })
 }
@@ -388,7 +419,59 @@ pub fn validate_for(path: &str, value: &Value, p: Platform, lang: Lang) -> Resul
             Some(s) if s.chars().count() <= *max && !s.chars().any(char::is_control) => Ok(json!(s)),
             _ => Err(invalid(path, trf(lang, "error.settings.maxChars", &[("max", max)]))),
         },
+        Rule::StringList { max_items, max_len } => {
+            validate_string_list(path, value, *max_items, *max_len, lang)
+        }
     }
+}
+
+fn validate_string_list(
+    path: &str,
+    value: &Value,
+    max_items: usize,
+    max_len: usize,
+    lang: Lang,
+) -> Result<Value, SettingError> {
+    let Some(arr) = value.as_array() else {
+        let msg = match lang {
+            Lang::Ko => format!("최대 {max_items}개 문자열 목록이어야 합니다"),
+            Lang::En => format!("Expected a list of up to {max_items} strings"),
+        };
+        return Err(invalid(path, msg));
+    };
+    if arr.len() > max_items {
+        let msg = match lang {
+            Lang::Ko => format!("최대 {max_items}개까지만 지정할 수 있습니다"),
+            Lang::En => format!("Up to {max_items} entries are allowed"),
+        };
+        return Err(invalid(path, msg));
+    }
+    let mut cleaned: Vec<Value> = Vec::with_capacity(arr.len());
+    let mut seen = std::collections::HashSet::new();
+    for item in arr {
+        let Some(raw) = item.as_str() else {
+            let msg = match lang {
+                Lang::Ko => "문자열 항목만 입력할 수 있습니다".to_string(),
+                Lang::En => "Only string entries are allowed".to_string(),
+            };
+            return Err(invalid(path, msg));
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.chars().count() > max_len
+            || trimmed.chars().any(char::is_control)
+        {
+            return Err(invalid(
+                path,
+                trf(lang, "error.settings.maxChars", &[("max", &max_len)]),
+            ));
+        }
+        let key = trimmed.to_ascii_lowercase();
+        if seen.insert(key) {
+            cleaned.push(json!(trimmed));
+        }
+    }
+    Ok(Value::Array(cleaned))
 }
 
 /// 사용자 설정 내보내기·가져오기·되돌리기(`Undo::Whole`)·일반 `update_setting` IPC에서 제외할 내부 운영 키.
@@ -907,8 +990,8 @@ mod tests {
             assert_eq!(validate(f.path, &f.default).as_ref(), Ok(&f.default), "{}", f.path);
         }
         let s = Settings::defaults(Platform::Win);
-        assert_eq!(s.shortcuts.len(), 74);
-        assert_eq!(Settings::defaults(Platform::Mac).shortcuts.len(), 73);
+        assert_eq!(s.shortcuts.len(), 75);
+        assert_eq!(Settings::defaults(Platform::Mac).shortcuts.len(), 74);
     }
 
     #[test]
@@ -1696,5 +1779,75 @@ mod tests {
         let (s_bt, w_bt) = Settings::from_data_for(&bad_type, Platform::Win, Lang::Ko);
         assert!(w_bt.is_empty());
         assert_eq!(s_bt.str("keyboard.windowKeyNotice"), "none");
+    }
+
+    #[test]
+    fn 클립보드_보관함_설정은_유효값과_제외앱목록과_구버전폴백을_검증한다() {
+        let mut s = Settings::defaults(Platform::Win);
+        assert!(s.bool("clipboard.enabled"));
+        assert_eq!(s.get("clipboard.maxItems"), Some(&json!(20)));
+        assert_eq!(s.get("clipboard.maxBytes"), Some(&json!(262_144_000_i64)));
+        assert_eq!(s.str("clipboard.retention"), "session");
+        assert!(!s.bool("clipboard.autoPaste"));
+        assert!(!s.bool("clipboard.ignoreConcealed"));
+        assert_eq!(s.get("clipboard.excludedApps"), Some(&json!([])));
+        assert!(!s.bool("clipboard.clearOsOnPurge"));
+
+        for n in [5, 10, 20, 30, 50] {
+            assert!(s.set("clipboard.maxItems", &json!(n)).is_ok(), "{n}");
+        }
+        assert!(s.set("clipboard.maxItems", &json!(15)).is_err());
+
+        for b in [104_857_600_i64, 262_144_000, 524_288_000] {
+            assert!(s.set("clipboard.maxBytes", &json!(b)).is_ok(), "{b}");
+        }
+        assert!(s.set("clipboard.maxBytes", &json!(1024)).is_err());
+
+        for r in ["session", "24h", "7d", "manual"] {
+            assert!(s.set("clipboard.retention", &json!(r)).is_ok(), "{r}");
+        }
+        assert!(s.set("clipboard.retention", &json!("1h")).is_err());
+
+        // 대소문자 중복 제거 및 공백 정리
+        let prev_apps = s
+            .set(
+                "clipboard.excludedApps",
+                &json!([" 1Password ", "1password", "KeePass.exe"]),
+            )
+            .unwrap();
+        assert_eq!(prev_apps, json!([]));
+        assert_eq!(
+            s.get("clipboard.excludedApps"),
+            Some(&json!(["1Password", "KeePass.exe"]))
+        );
+
+        // 제어문자·64개 초과 거부
+        assert!(s
+            .set("clipboard.excludedApps", &json!(["bad\napp"]))
+            .is_err());
+        let too_many: Vec<String> = (0..65).map(|i| format!("app-{i}")).collect();
+        assert!(s.set("clipboard.excludedApps", &json!(too_many)).is_err());
+
+        // 내보내기 → 가져오기 왕복 보존
+        let exported = export_file(&s);
+        let data = migrate(&exported).unwrap();
+        let (reimported, warnings) = Settings::from_data(&data, Platform::Mac);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            reimported.get("clipboard.excludedApps"),
+            Some(&json!(["1Password", "KeePass.exe"]))
+        );
+
+        // 구버전 파일(clipboard.* 누락) 로드 시 안전 기본값 폴백
+        let legacy = json!({
+            "schemaVersion": 3,
+            "settings": { "values": { "output.format": "png" }, "shortcuts": {} }
+        });
+        let (from_legacy, warnings) = Settings::from_data(&migrate(&legacy).unwrap(), Platform::Mac);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(from_legacy.bool("clipboard.enabled"));
+        assert_eq!(from_legacy.get("clipboard.maxItems"), Some(&json!(20)));
+        assert_eq!(from_legacy.str("clipboard.retention"), "session");
+        assert!(!from_legacy.bool("clipboard.ignoreConcealed"));
     }
 }

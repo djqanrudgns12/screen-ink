@@ -3,7 +3,7 @@
 /**
  * @typedef {{
  *   id: string,
- *   tab: 'capture' | 'recording' | 'draw' | 'zoom' | 'pin' | 'timer' | 'storage' | 'shortcuts' | 'general' | 'help' | 'info',
+ *   tab: 'capture' | 'recording' | 'draw' | 'zoom' | 'pin' | 'clipboard' | 'timer' | 'storage' | 'shortcuts' | 'general' | 'help' | 'info',
  *   tabKey: string,
  *   titleKo: string,
  *   titleEn: string,
@@ -406,7 +406,81 @@ export const SETTINGS_SEARCH_ITEMS = [
     keywords: ['타이머 숨기기', '캡처 제외', '화면 공유 보호', 'exclude', 'hide timer'],
   },
 
-  // ── 07 파일·저장 ──
+  // ── 07 클립보드 보관함 ──
+  {
+    id: 'clipboard.enabled',
+    tab: 'clipboard',
+    tabKey: 'settings.tab.clipboard',
+    titleKo: '백그라운드 자동 보관',
+    titleEn: 'Auto-save clipboard',
+    matchTexts: ['백그라운드 자동 보관', 'Auto-save clipboard'],
+    keywords: ['클립보드', '보관함', '히스토리', '복사 기록', '자동 보관', '감시', 'clipboard', 'vault', 'history', 'capture', 'auto save'],
+  },
+  {
+    id: 'clipboard.maxItems',
+    tab: 'clipboard',
+    tabKey: 'settings.tab.clipboard',
+    titleKo: '최대 보관 개수',
+    titleEn: 'Max stored items',
+    matchTexts: ['최대 보관 개수', 'Max stored items'],
+    keywords: ['보관함', '개수', '상한', '최대', '스냅샷', '5개', '10개', '20개', '30개', '50개', 'clipboard', 'vault', 'limit', 'items', 'count'],
+  },
+  {
+    id: 'clipboard.maxBytes',
+    tab: 'clipboard',
+    tabKey: 'settings.tab.clipboard',
+    titleKo: '총 용량 상한',
+    titleEn: 'Max total size',
+    matchTexts: ['총 용량 상한', 'Max total size'],
+    keywords: ['보관함', '용량', '상한', '크기', '저장 공간', '100MB', '250MB', '500MB', 'clipboard', 'vault', 'size', 'storage', 'bytes'],
+  },
+  {
+    id: 'clipboard.retention',
+    tab: 'clipboard',
+    tabKey: 'settings.tab.clipboard',
+    titleKo: '보관 수명',
+    titleEn: 'Retention',
+    matchTexts: ['보관 수명', 'Retention', '종료 시 비우기', '직접 비우기'],
+    keywords: ['보관함', '수명', '기간', '자동 비우기', '종료', '24시간', '7일', '유지', '업데이트', 'clipboard', 'vault', 'retention', 'session', 'expire'],
+  },
+  {
+    id: 'clipboard.autoPaste',
+    tab: 'clipboard',
+    tabKey: 'settings.tab.clipboard',
+    titleKo: '항목 클릭 시 자동 붙여넣기',
+    titleEn: 'Auto-paste on click',
+    matchTexts: ['항목 클릭 시 자동 붙여넣기', 'Auto-paste on click'],
+    keywords: ['보관함', '자동 붙여넣기', '붙여넣기', '복원', '클릭', '위젯', 'auto paste', 'paste', 'restore', 'clipboard', 'vault'],
+  },
+  {
+    id: 'clipboard.ignoreConcealed',
+    tab: 'clipboard',
+    tabKey: 'settings.tab.clipboard',
+    titleKo: '민감·비밀 클립보드 저장 안 함',
+    titleEn: 'Ignore sensitive clipboards',
+    matchTexts: ['민감·비밀 클립보드 저장 안 함', 'Ignore sensitive clipboards'],
+    keywords: ['보관함', '비밀번호', '암호', '민감', '프라이버시', '보안', '패스워드', 'password', 'concealed', 'secret', 'privacy', 'ignore'],
+  },
+  {
+    id: 'clipboard.excludedApps',
+    tab: 'clipboard',
+    tabKey: 'settings.tab.clipboard',
+    titleKo: '제외 앱 목록',
+    titleEn: 'Excluded apps',
+    matchTexts: ['제외 앱 목록', 'Excluded apps'],
+    keywords: ['보관함', '제외 앱', '차단 앱', '패스워드 매니저', '무시', 'clipboard', 'vault', 'excluded', 'ignore', 'apps'],
+  },
+  {
+    id: 'clipboard.clearOsOnPurge',
+    tab: 'clipboard',
+    tabKey: 'settings.tab.clipboard',
+    titleKo: '비울 때 시스템 클립보드도 초기화',
+    titleEn: 'Also clear OS clipboard on purge',
+    matchTexts: ['비울 때 시스템 클립보드도 초기화', 'Also clear OS clipboard on purge'],
+    keywords: ['보관함', '비우기', '초기화', '시스템 클립보드', '완전 삭제', 'clear', 'purge', 'wipe', 'clipboard', 'vault'],
+  },
+
+  // ── 08 파일·저장 ──
   {
     id: 'output.folder',
     tab: 'storage',

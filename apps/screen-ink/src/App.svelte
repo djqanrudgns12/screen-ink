@@ -20,6 +20,7 @@
     update: () => import('@screen-ink/ui/screens/UpdateFloatingWindow.svelte'),
     wizard: () => import('@screen-ink/ui/screens/OnboardingWizard.svelte'),
     timer: () => import('@screen-ink/ui/screens/TimerWindow.svelte'),
+    clipboard: () => import('@screen-ink/ui/screens/ClipboardVaultWindow.svelte'),
     settings: () => import('@screen-ink/ui/screens/SettingsWindow.svelte'),
   };
   /** 오버레이 예열 시작(ms): 주 모니터는 칠판 2종 + WebGL, 보조 모니터는 칠판 2종만 더 늦게. */
@@ -28,7 +29,7 @@
   const loadCaptureOverlay = () => import('@screen-ink/ui/screens/CaptureOverlay.svelte');
   const loadDrawOverlay = () => import('@screen-ink/ui/screens/DrawOverlay.svelte');
 
-  /** @type {{ client: import('@screen-ink/client').InkClient, view: 'popover'|'settings'|'wizard'|'island'|'capture-toast'|'overlay'|'pin'|'pin-toolbar'|'zoom-hud'|'recframe'|'update'|'timer', standby?: boolean, firstRun?: boolean, initialTab?: string, wizardStep?: number|null, wizardReplay?: boolean, monitorId?: number, primary?: boolean, pinId?: number, timerId?: number }} */
+  /** @type {{ client: import('@screen-ink/client').InkClient, view: 'popover'|'settings'|'wizard'|'island'|'capture-toast'|'overlay'|'pin'|'pin-toolbar'|'zoom-hud'|'recframe'|'update'|'timer'|'clipboard', standby?: boolean, firstRun?: boolean, initialTab?: string, wizardStep?: number|null, wizardReplay?: boolean, monitorId?: number, primary?: boolean, pinId?: number, timerId?: number }} */
   let { client, view, standby = false, firstRun = false, initialTab = undefined, wizardStep = null, wizardReplay = false, monitorId = 0, primary = undefined, pinId = 0, timerId = 1 } = $props();
 
   /** @returns {'windows' | 'macos' | undefined} */
@@ -676,6 +677,10 @@
       onOpenSettings={() => fireAndLog(client, 'app.wizardOpenSettings', () => client.run('wizard.openSettings'))}
     />
   {/if}
+{:else if view === 'clipboard'}
+  {#if ViewComponent}
+    <ViewComponent {client} />
+  {/if}
 {:else if view === 'timer'}
   <svelte:boundary>
     {#if ViewComponent}
@@ -717,7 +722,9 @@
   :global(html[data-view='pin-toolbar']),
   :global(html[data-view='pin-toolbar'] body),
   :global(html[data-view='timer']),
-  :global(html[data-view='timer'] body) {
+  :global(html[data-view='timer'] body),
+  :global(html[data-view='clipboard']),
+  :global(html[data-view='clipboard'] body) {
     background: transparent;
     overflow: hidden;
   }
