@@ -825,6 +825,7 @@ pub struct PinBoard {
     pub closed: Vec<u64>,
     pub fail_open: bool,
     pub style_updates: Vec<(u64, String, String, u64)>,
+    pub text_updates: Vec<(u64, String, u32, bool)>,
     /// 핀 그림 화소(BGRA, 열린 핀)
     pub bgra: BTreeMap<u64, Arc<Vec<u8>>>,
 }
@@ -932,6 +933,24 @@ impl ink_app::PinHost for FakePins {
             }
             b.style_updates.push((*id, theme_id.clone(), image_frame.clone(), *layout_rev));
         }
+    }
+
+    fn update_text(&mut self, id: u64, display: String, truncated_lines: u32, truncated_chars: bool) {
+        let mut b = self.0.lock().unwrap();
+        if let Some(spec) = b.specs.get_mut(&id) {
+            if let ink_app::PinOpenKind::Text {
+                display: d,
+                truncated_lines: tl,
+                truncated_chars: tc,
+                ..
+            } = &mut spec.kind
+            {
+                *d = display.clone();
+                *tl = truncated_lines;
+                *tc = truncated_chars;
+            }
+        }
+        b.text_updates.push((id, display, truncated_lines, truncated_chars));
     }
 
     fn current_rect_and_zoom(&self, id: u64) -> Option<(PhysRect, u32)> {

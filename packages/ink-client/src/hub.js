@@ -30,6 +30,7 @@ export const EVENT_MAP = Object.freeze([
   ['screen-ink://timer-close-all', (p) => ({ type: 'timerCloseAll', promptOwner: p?.promptOwner ?? null, force: Boolean(p?.force) })],
   ['screen-ink://pin-style', (p) => ({ type: 'pinStyle', id: p?.id, themeId: p?.themeId, imageFrame: p?.imageFrame, layoutRev: p?.layoutRev })],
   ['screen-ink://pin-image-ready', (p) => ({ type: 'pinImageReady', id: p?.id, url: p?.url, rev: p?.rev })],
+  ['screen-ink://pin-edit', (p) => ({ type: 'pinEdit', id: p?.id })],
   ['screen-ink://pin-toolbar-open', (p) => ({ type: 'pinToolbarOpen', payload: p })],
   ['screen-ink://pin-toolbar-sync', (p) => ({ type: 'pinToolbarSync', payload: p })],
   ['screen-ink://pin-toolbar-hide', (p) => ({ type: 'pinToolbarHide', sessionSeq: p?.sessionSeq })],

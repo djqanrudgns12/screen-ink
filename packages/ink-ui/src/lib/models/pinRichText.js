@@ -16,6 +16,28 @@ export const DEFAULT_CARD_STYLE = Object.freeze({
 
 export const MIN_PIN_FONT_PX = 10;
 export const MAX_PIN_FONT_PX = 96;
+export const MAX_PIN_TEXT_BYTES = 64 * 1024;
+
+/**
+ * UTF-8 바이트 상한(`maxBytes`)을 넘지 않도록 코드포인트 경계를 지켜 잘라낸다(Rust `truncate_utf8_bytes` 대칭).
+ * @param {string} text
+ * @param {number} [maxBytes]
+ */
+export function truncateUtf8Bytes(text, maxBytes = MAX_PIN_TEXT_BYTES) {
+  const s = String(text ?? '');
+  if (maxBytes <= 0 || s.length === 0) return '';
+  let bytes = 0;
+  let i = 0;
+  while (i < s.length) {
+    const cp = s.codePointAt(i) ?? 0;
+    const step = cp > 0xffff ? 2 : 1;
+    const byteLen = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    if (bytes + byteLen > maxBytes) break;
+    bytes += byteLen;
+    i += step;
+  }
+  return i === s.length ? s : s.slice(0, i);
+}
 
 const STYLE_KEYS = ['fontSize', 'fontFamily', 'color', 'bg', 'bold', 'italic', 'underline', 'strike'];
 
@@ -277,6 +299,105 @@ export function sliceSegments(text, runs, borrowedRange = null) {
 }
 
 /**
+ * 두 문자열 사이의 단일 연속 편집 구간을 계산한다(UTF-16 서로게이트 페어 경계 보존).
+ * @param {string} prevText
+ * @param {string} nextText
+ * @returns {{ start: number, oldEnd: number, newEnd: number } | null}
+ */
+export function diffSingleEdit(prevText, nextText) {
+  const a = String(prevText ?? '');
+  const b = String(nextText ?? '');
+  if (a === b) return null;
+  const minLen = Math.min(a.length, b.length);
+  let prefix = 0;
+  while (prefix < minLen && a.charCodeAt(prefix) === b.charCodeAt(prefix)) {
+    prefix += 1;
+  }
+  if (prefix > 0) {
+    const hi = a.charCodeAt(prefix - 1);
+    if (hi >= 0xd800 && hi <= 0xdbff) {
+      prefix -= 1;
+    }
+  }
+  let suffix = 0;
+  const maxSuffix = minLen - prefix;
+  while (
+    suffix < maxSuffix &&
+    a.charCodeAt(a.length - 1 - suffix) === b.charCodeAt(b.length - 1 - suffix)
+  ) {
+    suffix += 1;
+  }
+  if (suffix > 0) {
+    const lo = a.charCodeAt(a.length - suffix);
+    if (lo >= 0xdc00 && lo <= 0xdfff) {
+      suffix -= 1;
+    }
+  }
+  return {
+    start: prefix,
+    oldEnd: a.length - suffix,
+    newEnd: b.length - suffix,
+  };
+}
+
+/**
+ * 텍스트 편집(`prevText -> nextText`) 뒤 기존 부분 서식 `runs`의 문자 오프셋을 보정한다.
+ * 앞/뒤 삽입·삭제·치환 시 겹치지 않는 서식은 그대로 보존하고, 내부 수정은 확장/축소, 완전 삭제된 서식은 제거한다.
+ * @param {string} prevText
+ * @param {string} nextText
+ * @param {Array<Record<string, any>>} runs
+ */
+export function rebaseRunsForTextEdit(prevText, nextText, runs) {
+  const a = String(prevText ?? '');
+  const b = String(nextText ?? '');
+  const norm = normalizeRuns(a.length, runs);
+  if (norm.length === 0 || b.length === 0) return [];
+  const diff = diffSingleEdit(a, b);
+  if (!diff) return normalizeRuns(b.length, norm);
+
+  const { start, oldEnd, newEnd } = diff;
+  const delta = newEnd - oldEnd;
+  /** @type {Array<Record<string, any>>} */
+  const mapped = [];
+
+  for (const r of norm) {
+    const props = pickRunProps(r);
+    let ns = r.start;
+    let ne = r.end;
+
+    if (oldEnd <= r.start) {
+      // 편집 구간이 run 완전히 앞(시작 경계 순수 삽입 포함) → 평행 이동
+      ns = r.start + delta;
+      ne = r.end + delta;
+    } else if (start >= r.end) {
+      // 편집 구간이 run 완전히 뒤(끝 경계 순수 삽입 포함) → 그대로 유지
+      ns = r.start;
+      ne = r.end;
+    } else if (start <= r.start && oldEnd >= r.end) {
+      // 편집 구간이 run 전체를 덮음 → 서식 제거
+      continue;
+    } else if (start >= r.start && oldEnd <= r.end) {
+      // 편집 구간이 run 내부 → 길이 확장/축소
+      ns = r.start;
+      ne = r.end + delta;
+    } else if (start <= r.start && oldEnd < r.end) {
+      // 앞부분 겹침 → 겹치지 않은 뒷부분만 이동
+      ns = newEnd;
+      ne = r.end + delta;
+    } else {
+      // 뒷부분 겹침 → 겹치지 않은 앞부분만 유지
+      ns = r.start;
+      ne = start;
+    }
+
+    if (ne > ns) {
+      mapped.push({ start: ns, end: ne, ...props });
+    }
+  }
+  return normalizeRuns(b.length, mapped);
+}
+
+/**
  * 50단계 서식 실행 취소/다시 실행 스택 생성기(순수 상태 변환).
  * @template T
  * @param {T} initial
@@ -321,6 +442,13 @@ export function createStyleHistory(initial, maxSteps = 50) {
       past = [];
       present = structuredClone(value);
       future = [];
+    },
+    /** @param {Partial<T>} patch */
+    patchCurrent(patch) {
+      if (present && typeof present === 'object' && patch && typeof patch === 'object') {
+        present = { ...present, ...structuredClone(patch) };
+      }
+      return present;
     },
   };
 }

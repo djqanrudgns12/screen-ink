@@ -1,7 +1,35 @@
 use crate::export::on_main_thread;
 use crate::{pin_toolbar, pins, Ink};
 use serde_json::Value;
-use tauri::{AppHandle, Manager, Runtime, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
+
+/// 텍스트 핀 편집 동기화 응답(프런트 표시 본문·절단 상태).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PinTextUpdatePayload {
+    pub text: String,
+    pub truncated_lines: u32,
+    pub truncated_chars: bool,
+    pub trimmed_bytes: bool,
+}
+
+/// 핀 창에 OS 키보드·IME 포커스를 준다(macOS는 Space 점프·NSApp 활성화 없이 TaoPanel key + 2벌식 IME 문맥 확보).
+fn focus_pin_window<R: Runtime>(win: &tauri::WebviewWindow<R>) {
+    #[cfg(target_os = "macos")]
+    if let Ok(ns) = win.ns_window() {
+        ink_platform_macos::window::order_front(ns);
+        ink_platform_macos::window::make_key(ns);
+        let _ = ink_platform_macos::window::ensure_text_input(ns);
+    }
+    #[cfg(windows)]
+    if let Ok(hwnd) = win.hwnd() {
+        ink_platform_windows::events::focus_window(hwnd.0 as isize);
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        crate::overlay::focus_raw(win);
+    }
+}
 
 /// 핀 화면이 처음 묻는 것: 그림 크기·주소·배율(R-CAP-29).
 #[tauri::command]
@@ -16,6 +44,15 @@ pub(crate) fn dispatch_pin_menu_action<R: Runtime>(app: &AppHandle<R>, id: u64, 
     }
     crate::overlay::defer(app, move |app| {
         if action != "closeAll" && app.state::<pins::PinStore>().get(id).is_none() {
+            return;
+        }
+        if action == "editText" {
+            pin_toolbar::close(app, Some(id));
+            let label = pins::label(id);
+            if let Some(win) = app.get_webview_window(&label) {
+                focus_pin_window(&win);
+                let _ = app.emit_to(label.as_str(), pins::EVT_PIN_EDIT, serde_json::json!({ "id": id }));
+            }
             return;
         }
         let mut ink = app.state::<Ink>().inner().lock();
@@ -83,7 +120,7 @@ pub async fn pin_action<R: Runtime>(
                         if let Some(action) = selected {
                             crate::dispatch_pin_menu_action(&h, id, action.to_string());
                         }
-                        if matches!(selected, Some("copy" | "copyRgb")) || (selected.is_none() && host_still_foreground) {
+                        if matches!(selected, Some("copy" | "copyRgb" | "editText")) || (selected.is_none() && host_still_foreground) {
                             if let Ok(hwnd) = win.hwnd() {
                                 ink_platform_windows::events::focus_window(hwnd.0 as isize);
                             }
@@ -107,11 +144,21 @@ pub async fn pin_action<R: Runtime>(
         })?;
         return Ok(());
     }
-    if !matches!(action.as_str(), "close" | "closeAll" | "hideAll" | "copy" | "copyRgb" | "save" | "drag" | "dragEnd") {
+    if !matches!(action.as_str(), "close" | "closeAll" | "hideAll" | "copy" | "copyRgb" | "save" | "drag" | "dragEnd" | "focus") {
         return Err(format!("unknown pin action: {action}"));
     }
     if matches!(action.as_str(), "copy" | "copyRgb") {
         return copy_pin(window.app_handle(), id, action == "copyRgb", None).await;
+    }
+    if action == "focus" {
+        return crate::on_main_thread(window.app_handle(), move |h| -> Result<(), String> {
+            pin_toolbar::close(h, Some(id));
+            if let Some(win) = h.get_webview_window(&pins::label(id)) {
+                focus_pin_window(&win);
+            }
+            Ok(())
+        })
+        .await?;
     }
     crate::on_main_thread(window.app_handle(), move |h| -> Result<(), String> {
         let ink = h.state::<Ink>();
@@ -275,6 +322,39 @@ pub async fn pin_copy_text<R: Runtime>(window: tauri::WebviewWindow<R>, id: u64,
         return Err("pin window mismatch".into());
     }
     copy_pin(window.app_handle(), id, false, Some(text)).await
+}
+
+/// 텍스트 핀 전체 원문(최대 64 KiB) 조회 — 표시 상한으로 잘린 텍스트 핀 편집 진입 시 원문 유실 방지.
+#[tauri::command]
+pub async fn pin_full_text<R: Runtime>(
+    app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
+    id: u64,
+) -> Result<Option<String>, String> {
+    if window.label() != pins::label(id) {
+        return Err("pin window mismatch".into());
+    }
+    on_main_thread(&app, move |h| h.state::<Ink>().lock().pin_full_text(id)).await
+}
+
+/// 텍스트 핀 본문 편집 내용을 서비스 원본과 핀 저장소에 동기화한다.
+#[tauri::command]
+pub async fn pin_update_text<R: Runtime>(
+    app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
+    id: u64,
+    text: String,
+) -> Result<PinTextUpdatePayload, String> {
+    if window.label() != pins::label(id) {
+        return Err("pin window mismatch".into());
+    }
+    let updated = on_main_thread(&app, move |h| h.state::<Ink>().lock().pin_update_text(id, &text)).await??;
+    Ok(PinTextUpdatePayload {
+        text: updated.display,
+        truncated_lines: updated.truncated_lines,
+        truncated_chars: updated.truncated_chars,
+        trimmed_bytes: updated.trimmed_bytes,
+    })
 }
 
 async fn copy_pin<R: Runtime>(app: &AppHandle<R>, id: u64, rgb: bool, selection: Option<String>) -> Result<(), String> {

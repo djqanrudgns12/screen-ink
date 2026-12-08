@@ -1106,19 +1106,17 @@ pub fn parse_color(input: &str) -> Option<ParsedColor> {
     Some(ParsedColor { r, g, b, a, hex: format_hex_label(r, g, b, a), rgb: format_rgba_label(r, g, b, a) })
 }
 
-/// 클립보드 문자열을 빈 문자열 · 색상 카드 · 평문 텍스트 카드로 분류한다.
-pub fn classify_text(raw: &str) -> ClassifiedText {
-    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
-    let bounded = truncate_utf8_bytes(&normalized, MAX_CLIPBOARD_TEXT_BYTES);
-    let trimmed = bounded.trim();
-    if trimmed.is_empty() {
-        return ClassifiedText::Empty;
-    }
-    if let Some(color) = parse_color(trimmed) {
-        return ClassifiedText::Color(color);
-    }
+/// 텍스트 핀 편집 결과를 저장·표시용으로 정규화한 결과.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NormalizedPinText {
+    pub full: String,
+    pub display: String,
+    pub truncated_lines: u32,
+    pub truncated_chars: bool,
+    pub trimmed_bytes: bool,
+}
 
-    let full = bounded.to_string();
+fn build_pin_text_display(full: &str) -> (String, u32, bool) {
     let total_lines = full.split('\n').count();
     let mut lines_out = Vec::new();
     let mut char_count = 0usize;
@@ -1147,9 +1145,43 @@ pub fn classify_text(raw: &str) -> ClassifiedText {
     }
 
     let truncated_lines = total_lines.saturating_sub(kept_lines) as u32;
+    (lines_out.join("\n"), truncated_lines, truncated_chars)
+}
+
+/// 텍스트 핀 편집 본문을 줄바꿈·64 KiB UTF-8 경계·화면 표시 한도(200줄/16,000자)에 맞춰 정규화한다.
+/// 편집 중 색상 코드나 빈 문자열을 입력해도 텍스트 핀 성격을 그대로 유지한다.
+pub fn normalize_pin_text_edit(raw: &str) -> NormalizedPinText {
+    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let bounded = truncate_utf8_bytes(&normalized, MAX_CLIPBOARD_TEXT_BYTES);
+    let trimmed_bytes = bounded.len() < normalized.len();
+    let full = bounded.to_string();
+    let (display, truncated_lines, truncated_chars) = build_pin_text_display(&full);
+    NormalizedPinText {
+        full,
+        display,
+        truncated_lines,
+        truncated_chars,
+        trimmed_bytes,
+    }
+}
+
+/// 클립보드 문자열을 빈 문자열 · 색상 카드 · 평문 텍스트 카드로 분류한다.
+pub fn classify_text(raw: &str) -> ClassifiedText {
+    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let bounded = truncate_utf8_bytes(&normalized, MAX_CLIPBOARD_TEXT_BYTES);
+    let trimmed = bounded.trim();
+    if trimmed.is_empty() {
+        return ClassifiedText::Empty;
+    }
+    if let Some(color) = parse_color(trimmed) {
+        return ClassifiedText::Color(color);
+    }
+
+    let full = bounded.to_string();
+    let (display, truncated_lines, truncated_chars) = build_pin_text_display(&full);
     ClassifiedText::Text {
         full,
-        display: lines_out.join("\n"),
+        display,
         truncated_lines,
         truncated_chars,
     }
@@ -1545,5 +1577,50 @@ mod tests {
             manual_offset: None,
         });
         assert_eq!(left.side, ToolbarSide::Left);
+    }
+
+    #[test]
+    fn 텍스트_핀_편집_정규화는_줄바꿈_바이트상한_표시상한을_지키고_색상코드와_빈문자열을_텍스트로_유지한다() {
+        // 1. CRLF/CR 정규화 및 색상 코드 텍스트 유지
+        let color_like = normalize_pin_text_edit("#FF5733\r\n둘째 줄\r셋째 줄");
+        assert_eq!(color_like.full, "#FF5733\n둘째 줄\n셋째 줄");
+        assert_eq!(color_like.display, "#FF5733\n둘째 줄\n셋째 줄");
+        assert_eq!(color_like.truncated_lines, 0);
+        assert!(!color_like.truncated_chars);
+        assert!(!color_like.trimmed_bytes);
+
+        let pure_hex = normalize_pin_text_edit("#0A84FF");
+        assert_eq!(pure_hex.full, "#0A84FF");
+        assert_eq!(pure_hex.display, "#0A84FF");
+
+        // 2. 빈 문자열 허용
+        let empty = normalize_pin_text_edit("");
+        assert_eq!(empty.full, "");
+        assert_eq!(empty.display, "");
+        assert_eq!(empty.truncated_lines, 0);
+
+        // 3. 200줄 초과 표시 절단
+        let many_lines = (1..=205).map(|i| format!("line-{i}")).collect::<Vec<_>>().join("\n");
+        let res_lines = normalize_pin_text_edit(&many_lines);
+        assert_eq!(res_lines.full, many_lines);
+        assert_eq!(res_lines.display.split('\n').count(), MAX_PIN_TEXT_DISPLAY_LINES);
+        assert_eq!(res_lines.truncated_lines, 5);
+        assert!(!res_lines.truncated_chars);
+        assert!(!res_lines.trimmed_bytes);
+
+        // 4. 16,000자 초과 표시 절단
+        let long_line = "a".repeat(MAX_PIN_TEXT_DISPLAY_CHARS + 50);
+        let res_chars = normalize_pin_text_edit(&long_line);
+        assert_eq!(res_chars.full.len(), MAX_PIN_TEXT_DISPLAY_CHARS + 50);
+        assert_eq!(res_chars.display.chars().count(), MAX_PIN_TEXT_DISPLAY_CHARS);
+        assert!(res_chars.truncated_chars);
+        assert!(!res_chars.trimmed_bytes);
+
+        // 5. 64 KiB UTF-8 경계(한글 3바이트) 절단
+        let korean_over = "가".repeat((MAX_CLIPBOARD_TEXT_BYTES / 3) + 10);
+        let res_bytes = normalize_pin_text_edit(&korean_over);
+        assert!(res_bytes.full.len() <= MAX_CLIPBOARD_TEXT_BYTES);
+        assert_eq!(res_bytes.full.len() % 3, 0);
+        assert!(res_bytes.trimmed_bytes);
     }
 }

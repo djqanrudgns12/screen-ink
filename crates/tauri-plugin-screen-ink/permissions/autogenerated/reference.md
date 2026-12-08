@@ -36,6 +36,8 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 - `allow-pin-resize-end`
 - `allow-pin-reset-size`
 - `allow-pin-copy-text`
+- `allow-pin-full-text`
+- `allow-pin-update-text`
 - `allow-pin-toolbar-open`
 - `allow-pin-toolbar-sync`
 - `allow-pin-toolbar-close`
@@ -841,6 +843,32 @@ Denies the pin_fit command without any pre-configured scope.
 <tr>
 <td>
 
+`screen-ink:allow-pin-full-text`
+
+</td>
+<td>
+
+Enables the pin_full_text command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-pin-full-text`
+
+</td>
+<td>
+
+Denies the pin_full_text command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `screen-ink:allow-pin-info`
 
 </td>
@@ -1224,6 +1252,32 @@ Enables the pin_toolbar_sync command without any pre-configured scope.
 <td>
 
 Denies the pin_toolbar_sync command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-pin-update-text`
+
+</td>
+<td>
+
+Enables the pin_update_text command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-pin-update-text`
+
+</td>
+<td>
+
+Denies the pin_update_text command without any pre-configured scope.
 
 </td>
 </tr>

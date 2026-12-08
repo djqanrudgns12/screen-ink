@@ -536,6 +536,15 @@ pub(crate) struct CaptureHandoff {
     pub at: Instant,
 }
 
+/// 텍스트 핀 본문 편집 동기화 결과(표시 본문·절단 상태).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinTextUpdate {
+    pub display: String,
+    pub truncated_lines: u32,
+    pub truncated_chars: bool,
+    pub trimmed_bytes: bool,
+}
+
 /// 열린 핀 하나의 서비스 측 원본 레코드(SSOT).
 #[derive(Clone)]
 pub(crate) enum PinContent {
@@ -3132,6 +3141,38 @@ impl InkService {
     /// 텍스트 핀에서 드래그로 선택한 일부분만 OS 클립보드에 복사한다(비어 있으면 전체 원본 fallback).
     pub fn pin_copy_text_slice(&mut self, id: u64, text: &str) -> Result<(), String> {
         self.pin_copy_request(id, false, Some(text.to_owned()), |_| {})
+    }
+
+    /// 텍스트 핀의 전체 원문(최대 64 KiB)을 조회한다(표시 상한으로 잘린 핀 편집 시 원문 유실 방지).
+    pub fn pin_full_text(&self, id: u64) -> Option<String> {
+        match &self.cap.pins.get(&id)?.content {
+            PinContent::Text { full } => Some(full.clone()),
+            _ => None,
+        }
+    }
+
+    /// 텍스트 핀 본문을 수정해 서비스 원본(`full`)과 호스트 표시 저장소를 동기화한다.
+    pub fn pin_update_text(&mut self, id: u64, raw: &str) -> Result<PinTextUpdate, String> {
+        let Some(rec) = self.cap.pins.get_mut(&id) else {
+            return Err("pin not found".into());
+        };
+        let PinContent::Text { full } = &mut rec.content else {
+            return Err("pin is not text".into());
+        };
+        let normalized = pin_math::normalize_pin_text_edit(raw);
+        *full = normalized.full;
+        self.ports.pins.update_text(
+            id,
+            normalized.display.clone(),
+            normalized.truncated_lines,
+            normalized.truncated_chars,
+        );
+        Ok(PinTextUpdate {
+            display: normalized.display,
+            truncated_lines: normalized.truncated_lines,
+            truncated_chars: normalized.truncated_chars,
+            trimmed_bytes: normalized.trimmed_bytes,
+        })
     }
 
     /// 테마·프레임 변경 후 텍스트 핀이 새 레이아웃을 재측정해 제자리 크기만 갱신한다(위치·배율 유지).

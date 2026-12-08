@@ -41,6 +41,7 @@ pub fn pin_url(id: u64) -> String {
 pub const EVT_PIN_STYLE: &str = "screen-ink://pin-style";
 pub const EVT_PIN_IMAGE_READY: &str = "screen-ink://pin-image-ready";
 pub const EVT_PIN_ACTIVATE: &str = "screen-ink://pin-activate";
+pub const EVT_PIN_EDIT: &str = "screen-ink://pin-edit";
 
 const STANDBY_REPLENISH_DELAY: Duration = Duration::from_millis(350);
 const STANDBY_INIT_SIZE: (f64, f64) = (240.0, 180.0);
@@ -512,6 +513,26 @@ impl PinStore {
                 }
             }
         }
+    }
+
+    pub(crate) fn update_text(&self, id: u64, display: String, truncated_lines: u32, truncated_chars: bool) -> bool {
+        let mut g = self.lock();
+        let Some(e) = g.get_mut(&id) else {
+            return false;
+        };
+        if let PinEntryKind::Text {
+            display: cur_display,
+            truncated_lines: cur_lines,
+            truncated_chars: cur_chars,
+            ..
+        } = &mut e.kind
+        {
+            *cur_display = display;
+            *cur_lines = truncated_lines;
+            *cur_chars = truncated_chars;
+            return true;
+        }
+        false
     }
 
     #[cfg(any(target_os = "macos", test))]
@@ -1018,6 +1039,10 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
                 }
             }
         });
+    }
+
+    fn update_text(&mut self, id: u64, display: String, truncated_lines: u32, truncated_chars: bool) {
+        self.store.update_text(id, display, truncated_lines, truncated_chars);
     }
 }
 
@@ -1572,8 +1597,9 @@ pub fn popup_menu<R: Runtime>(win: &tauri::WebviewWindow<R>, store: &PinStore, i
             win.popup_menu(&menu)
         }
         Some(PinEntryKind::Text { .. }) => {
+            let edit_text = item("editText", "plugin.pinMenu.editText")?;
             let copy_text = item("copy", "plugin.pinMenu.copyText")?;
-            let items: [&dyn IsMenuItem<R>; 5] = [&copy_text, &sep, &hide_all, &close, &close_all];
+            let items: [&dyn IsMenuItem<R>; 6] = [&edit_text, &copy_text, &sep, &hide_all, &close, &close_all];
             let menu = Menu::with_items(app, &items)?;
             win.popup_menu(&menu)
         }
@@ -1605,6 +1631,7 @@ pub fn popup_menu_windows<R: Runtime>(win: &tauri::WebviewWindow<R>, store: &Pin
             ("closeAll", "plugin.pinMenu.closeAll"),
         ],
         Some(PinEntryKind::Text { .. }) => &[
+            ("editText", "plugin.pinMenu.editText"),
             ("copy", "plugin.pinMenu.copyText"),
             ("", ""),
             ("hideAll", "plugin.pinMenu.hideAll"),
@@ -1655,7 +1682,7 @@ pub fn parse_menu_id(id: &str) -> Option<(&str, u64)> {
     let rest = id.strip_prefix(MENU_PREFIX)?;
     let (action, n) = rest.rsplit_once(':')?;
     match action {
-        "copy" | "copyRgb" | "save" | "hideAll" | "close" | "closeAll" => Some((action, n.parse().ok()?)),
+        "editText" | "copy" | "copyRgb" | "save" | "hideAll" | "close" | "closeAll" => Some((action, n.parse().ok()?)),
         _ => None,
     }
 }
@@ -1668,12 +1695,54 @@ mod tests {
     fn 핀_이름과_메뉴_id() {
         assert_eq!(label(3), "ink-pin-3");
         assert!(pin_url(3).ends_with("/pin/3"));
+        assert_eq!(parse_menu_id("pin:editText:5"), Some(("editText", 5)));
         assert_eq!(parse_menu_id("pin:closeAll:12"), Some(("closeAll", 12)));
         assert_eq!(parse_menu_id("pin:copyRgb:7"), Some(("copyRgb", 7)));
         assert_eq!(parse_menu_id("pin:hideAll:7"), Some(("hideAll", 7)));
         assert_eq!(parse_menu_id("pin:unknown:7"), None);
         assert_eq!(parse_menu_id("pin:copy:x"), None);
         assert_eq!(parse_menu_id("tray:quit"), None);
+    }
+
+    #[test]
+    fn 저장소는_텍스트_핀_수정_표시본을_갱신한다() {
+        let store = PinStore::default();
+        store.put(
+            42,
+            PinEntry {
+                kind: PinEntryKind::Text {
+                    display: "원본".into(),
+                    truncated_lines: 2,
+                    truncated_chars: false,
+                    await_fit: false,
+                    provisional_fit: false,
+                },
+                rect: PhysRect::new(10, 20, 240, 120),
+                natural_logical: (240.0, 120.0),
+                base_logical: (240.0, 120.0),
+                zoom: 100,
+                visible: true,
+                window_ready: true,
+                theme_id: "frosted-tahoe".into(),
+                image_frame: "auto".into(),
+                layout_rev: 1,
+            },
+        );
+        assert!(store.update_text(42, "수정됨".into(), 0, true));
+        assert!(!store.update_text(999, "없음".into(), 0, false));
+        match view(&store, 42) {
+            Some(PinView::Text {
+                text,
+                truncated_lines,
+                truncated_chars,
+                ..
+            }) => {
+                assert_eq!(text, "수정됨");
+                assert_eq!(truncated_lines, 0);
+                assert!(truncated_chars);
+            }
+            other => panic!("expected PinView::Text, got {other:?}"),
+        }
     }
 
     #[test]
