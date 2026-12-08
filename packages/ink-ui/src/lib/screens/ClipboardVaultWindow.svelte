@@ -188,6 +188,7 @@
   }
 
   function handleKeydown(e) {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -436,8 +437,10 @@
               oncontextmenu={(e) => openCtxMenu(e, entry)}
               onmouseenter={() => { selectedIndex = idx; }}
               onkeydown={(e) => {
+                if (e.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
+                  e.stopPropagation();
                   void copyAndClose(entry);
                 }
               }}

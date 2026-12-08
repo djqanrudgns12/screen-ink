@@ -187,3 +187,44 @@ test('ClipboardVaultWindow는 검색창 포커스 중에는 숫자 입력을 허
   expect(calls.vaultCopy.length).toBe(1);
   expect(calls.vaultCopy[0].autoClose).toBe(true);
 });
+
+test('ClipboardVaultWindow는 한글 IME 조합 중 Enter·Escape로 복사하거나 닫지 않는다', async () => {
+  const { client, calls } = createSpiedWidgetClient();
+  const { container } = renderWithClient(ClipboardVaultWindow, { client });
+  await flushClientState();
+
+  const searchInput = /** @type {HTMLInputElement} */ (container.querySelector('.vw-search-input'));
+  expect(searchInput).toBeTruthy();
+  searchInput.focus();
+  await fireEvent.input(searchInput, { target: { value: '한글' } });
+  await flushClientState();
+
+  // isComposing=true 상태에서 Enter·Escape는 복사·검색 초기화·창 닫기를 실행하면 안 된다
+  await fireEvent.keyDown(searchInput, { key: 'Enter', isComposing: true });
+  await fireEvent.keyDown(searchInput, { key: 'Escape', isComposing: true });
+  // 구형 웹뷰/IME의 keyCode=229 신호에서도 동일하게 무시한다
+  await fireEvent.keyDown(searchInput, { key: 'Enter', keyCode: 229 });
+  await fireEvent.keyDown(searchInput, { key: 'Escape', keyCode: 229 });
+  await flushClientState();
+
+  expect(calls.vaultCopy.length).toBe(0);
+  expect(calls.vaultClose).toBe(0);
+  expect(searchInput.value).toBe('한글');
+});
+
+test('ClipboardVaultWindow는 .vw-cell 포커스 상태에서 Enter 시 복사를 1회만 실행한다', async () => {
+  const { client, calls } = createSpiedWidgetClient();
+  const { container } = renderWithClient(ClipboardVaultWindow, { client });
+  await flushClientState();
+
+  const firstCell = /** @type {HTMLElement} */ (
+    container.querySelector('.vw-grid-2x4 .vw-cell:not(.is-placeholder)')
+  );
+  expect(firstCell).toBeTruthy();
+  firstCell.focus();
+
+  await fireEvent.keyDown(firstCell, { key: 'Enter' });
+  await flushClientState();
+
+  expect(calls.vaultCopy.length).toBe(1);
+});

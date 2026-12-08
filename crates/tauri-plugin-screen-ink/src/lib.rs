@@ -1172,19 +1172,27 @@ mod tests {
         assert!(!serialized.contains("777"));
         assert!(!serialized.contains("1024"));
 
-        // clipboard.excludedApps 역시 진단 ZIP에서 가려져야 한다.
+        // clipboard.excludedApps는 설정 내보내기에서 제외되며, 수동 포함된 JSON도 진단 ZIP에서 가려져야 한다.
         let mut s_excl = Settings::defaults(Platform::Win);
         s_excl
             .set(
                 "clipboard.excludedApps",
-                &serde_json::json!(["1Password", "keepass.exe"]),
+                &serde_json::json!(["PassVault", "keysafe.exe"]),
             )
             .unwrap();
         let exported_excl = settings::export_file(&s_excl);
-        let san_excl = diag::sanitize_settings_for_diag(&exported_excl, true);
+        let ser_exported = serde_json::to_string(&exported_excl).unwrap();
+        assert!(exported_excl.pointer("/settings/values/clipboard.excludedApps").is_none());
+        assert!(!ser_exported.contains("PassVault"));
+        assert!(!ser_exported.contains("keysafe.exe"));
+
+        let mut manual_with_excl = exported_excl.clone();
+        manual_with_excl["settings"]["values"]["clipboard.excludedApps"] =
+            serde_json::json!(["PassVault", "keysafe.exe"]);
+        let san_excl = diag::sanitize_settings_for_diag(&manual_with_excl, true);
         let ser_excl = serde_json::to_string(&san_excl).unwrap();
-        assert!(!ser_excl.contains("1Password"));
-        assert!(!ser_excl.contains("keepass.exe"));
+        assert!(!ser_excl.contains("PassVault"));
+        assert!(!ser_excl.contains("keysafe.exe"));
         assert_eq!(
             san_excl["settings"]["values"]["clipboard.excludedAppsCount"],
             serde_json::json!(2)

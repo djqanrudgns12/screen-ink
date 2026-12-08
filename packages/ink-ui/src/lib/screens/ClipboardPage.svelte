@@ -278,6 +278,7 @@
     if (ctxMenu) ctxMenu = null;
   }}
   onkeydown={(e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape' && ctxMenu) {
       e.preventDefault();
       e.stopPropagation();
@@ -424,8 +425,10 @@
                   onclick={() => copyEntry(entry)}
                   oncontextmenu={(e) => openContextMenu(e, entry)}
                   onkeydown={(e) => {
+                    if (e.isComposing || e.keyCode === 229) return;
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
+                      e.stopPropagation();
                       void copyEntry(entry);
                     }
                   }}
@@ -715,6 +718,7 @@
                 placeholder={t('clipboard.excluded.placeholder')}
                 bind:value={appInput}
                 onkeydown={(e) => {
+                  if (e.isComposing || e.keyCode === 229) return;
                   if (e.key === 'Enter') {
                     e.preventDefault();
                     addExcludedApp();

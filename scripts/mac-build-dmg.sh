@@ -13,6 +13,29 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+verify_elements_bundle() {
+  elem_dir="$1/Contents/Resources/elements"
+  for f in \
+    elements-manifest.json \
+    THIRD-PARTY-NOTICES.txt \
+    emoji-3d.pak \
+    emoji-vec.pak \
+    graphics.pak \
+    icons.pak \
+    illust.pak; do
+    if [ ! -f "$elem_dir/$f" ] || [ ! -s "$elem_dir/$f" ]; then
+      echo "오류: 요소 리소스가 없거나 크기가 0이에요: $elem_dir/$f" >&2
+      return 1
+    fi
+  done
+}
+
+if [ "${1:-}" = "--verify-elements" ]; then
+  [ -n "${2:-}" ] || { echo "사용법: sh scripts/mac-build-dmg.sh --verify-elements <.app 경로>" >&2; exit 2; }
+  verify_elements_bundle "$2"
+  exit $?
+fi
+
 # 출시 CI와 같은 Node 메이저(.nvmrc)로 빌드한다 — 프런트 산출물이 Node 판마다 달라지지 않게.
 # fnm이 있으면 그 판으로 이 스크립트를 다시 실행하고, 없으면 멈춘다(전역 Node는 건드리지 않는다).
 WANT_NODE=$(tr -d ' \r\n' < .nvmrc 2>/dev/null || true)
@@ -65,6 +88,8 @@ APP=$(ls -d target/release/bundle/macos/*.app 2>/dev/null | head -1)
 DMG=$(ls -t target/release/bundle/dmg/*"_${VERSION}_"*.dmg 2>/dev/null | head -1 || true)
 [ -n "$DMG" ] || DMG=$(ls -t target/release/bundle/dmg/*.dmg 2>/dev/null | head -1 || true)
 [ -n "$APP" ] || { echo "빌드한 .app을 찾지 못했어요(target/release/bundle/macos)"; exit 1; }
+
+verify_elements_bundle "$APP"
 
 codesign --verify --deep --strict "$APP"
 node scripts/release-verify.mjs --check-telemetry-binary "$APP" --telemetry-endpoint "$TELEMETRY_ENDPOINT"

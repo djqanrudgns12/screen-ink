@@ -670,8 +670,12 @@ pub struct Desk {
     pub fail_save: bool,
     /// 클립보드에 넣은 그림 화소(BGRA) — `images`와 같은 순서
     pub image_bgra: Vec<Vec<u8>>,
+    /// 클립보드에 넣은 이미지의 CC-BY 출처 문자열 — `images`와 같은 순서
+    pub image_attributions: Vec<Option<String>>,
     /// 저장한 그림 화소(BGRA) — `saved`와 같은 순서
     pub saved_bgra: Vec<Vec<u8>>,
+    /// 저장한 이미지의 CC-BY 출처 문자열 — `saved`와 같은 순서
+    pub saved_attributions: Vec<Option<String>>,
     /// 저장 폴더에 이미 있는 척할 파일 이름(일련번호 건너뛰기 시험)
     pub existing_names: std::collections::HashSet<String>,
     /// `file_exists`를 부른 횟수(서비스 잠금 안 파일 확인 계측)
@@ -686,6 +690,14 @@ pub struct FakeDesk(pub Arc<Mutex<Desk>>);
 
 impl ink_app::Clipboard for FakeDesk {
     fn set_image(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
+        self.set_image_with_xmp(w, h, bgra, None)
+    }
+
+    fn set_image_preserving_alpha(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
+        self.set_image_preserving_alpha_with_xmp(w, h, bgra, None)
+    }
+
+    fn set_image_with_xmp(&mut self, w: u32, h: u32, bgra: &[u8], attribution: Option<&str>) -> Result<(), String> {
         let mut d = self.0.lock().unwrap();
         std::thread::sleep(d.copy_delay);
         if d.clipboard_locked {
@@ -693,10 +705,17 @@ impl ink_app::Clipboard for FakeDesk {
         }
         d.images.push((w, h));
         d.image_bgra.push(bgra.to_vec());
+        d.image_attributions.push(attribution.map(str::to_string));
         Ok(())
     }
 
-    fn set_image_preserving_alpha(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
+    fn set_image_preserving_alpha_with_xmp(
+        &mut self,
+        w: u32,
+        h: u32,
+        bgra: &[u8],
+        attribution: Option<&str>,
+    ) -> Result<(), String> {
         let mut d = self.0.lock().unwrap();
         std::thread::sleep(d.copy_delay);
         if d.clipboard_locked {
@@ -705,6 +724,7 @@ impl ink_app::Clipboard for FakeDesk {
         d.alpha_preserved_copies += 1;
         d.images.push((w, h));
         d.image_bgra.push(bgra.to_vec());
+        d.image_attributions.push(attribution.map(str::to_string));
         Ok(())
     }
 
@@ -742,6 +762,21 @@ impl ink_app::FileSink for FakeDesk {
         opts: &ink_domain::output::SaveImageOpts,
         date_dir: Option<&str>,
     ) -> Result<ink_app::SavedFile, String> {
+        self.save_image_with_xmp(folder, stem, w, h, bgra, opts, date_dir, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn save_image_with_xmp(
+        &mut self,
+        folder: &str,
+        stem: &str,
+        w: u32,
+        h: u32,
+        bgra: &[u8],
+        opts: &ink_domain::output::SaveImageOpts,
+        date_dir: Option<&str>,
+        attribution: Option<&str>,
+    ) -> Result<ink_app::SavedFile, String> {
         let mut d = self.0.lock().unwrap();
         if d.fail_save {
             return Err("disk full".into());
@@ -752,6 +787,7 @@ impl ink_app::FileSink for FakeDesk {
         d.saved_opts.push(opts.clone());
         d.saved_date_dirs.push(date_dir.map(str::to_string));
         d.saved_bgra.push(bgra.to_vec());
+        d.saved_attributions.push(attribution.map(str::to_string));
         let bytes = bgra.len() as u64;
         drop(d);
         let dir = match date_dir {

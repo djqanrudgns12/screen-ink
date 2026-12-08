@@ -3820,6 +3820,7 @@ impl InkService {
             }
         };
         next.preserve_internal_runtime_from(&self.settings);
+        next.preserve_export_excluded_from(&self.settings);
         let prev_settings = std::mem::replace(&mut self.settings, next);
         self.touch_all_user_keys();
         self.settings_revision += 1;
@@ -3883,6 +3884,7 @@ impl InkService {
             Err(e) => return UpdateResult { ok: false, error: Some(e), state: self.state() },
         };
         next.preserve_internal_runtime_from(&self.settings);
+        next.preserve_export_excluded_from(&self.settings);
         let prev = std::mem::replace(&mut self.settings, next);
         self.touch_all_user_keys();
         if let Err(f) = self.save() {

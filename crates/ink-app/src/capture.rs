@@ -698,6 +698,7 @@ enum ClipboardContent {
         h: u32,
         pixels: Arc<Vec<u8>>,
         alpha: Option<bool>,
+        attribution: Option<String>,
     },
     Text(String),
 }
@@ -712,6 +713,7 @@ impl ClipboardContent {
             h: last.h,
             pixels: last.bgra.clone(),
             alpha,
+            attribution: last.attribution.clone(),
         }
     }
 }
@@ -724,11 +726,11 @@ pub struct ClipboardJob {
 impl ClipboardJob {
     pub fn execute(self, clipboard: &mut dyn crate::Clipboard) -> (ClipboardCompletion, Result<(), String>) {
         let result = match self.content {
-            ClipboardContent::Image { w, h, pixels, alpha } => {
+            ClipboardContent::Image { w, h, pixels, alpha, attribution } => {
                 if alpha.unwrap_or_else(|| image::has_any_transparency(&pixels)) {
-                    clipboard.set_image_preserving_alpha(w, h, &pixels)
+                    clipboard.set_image_preserving_alpha_with_xmp(w, h, &pixels, attribution.as_deref())
                 } else {
-                    clipboard.set_image(w, h, &pixels)
+                    clipboard.set_image_with_xmp(w, h, &pixels, attribution.as_deref())
                 }
             }
             ClipboardContent::Text(text) => clipboard.set_text(&text),
@@ -2610,6 +2612,7 @@ impl InkService {
         source_scale: f64,
         scale_known: bool,
         spans_mixed_dpi: bool,
+        attribution: Option<String>,
     ) -> LastCapture {
         self.cap.capture_seq += 1;
         LastCapture {
@@ -2637,7 +2640,7 @@ impl InkService {
             source_scale,
             scale_known,
             spans_mixed_dpi,
-            attribution: None,
+            attribution,
         }
     }
 
@@ -2849,6 +2852,7 @@ impl InkService {
                     monitor.scale,
                     true,
                     false,
+                    None,
                 );
                 (
                     "image",
@@ -3270,6 +3274,7 @@ impl InkService {
         let Some((w, h, px, app)) = self.render_rect(rect) else { return };
         let was_annotated = self.annotated();
         let mosaic_used = self.cap.annot.layer.as_ref().is_some_and(|l| !l.mosaics.is_empty());
+        let attribution = self.cap.annot.layer.as_ref().and_then(|l| l.attribution.clone());
         let is_delay_capture = self.cap.delay_capture;
         let pin_layout = self.snapshot.as_ref().map(|s| s.layout.clone()).unwrap_or_else(|| self.ports.monitors.layout());
         let (source_scale, scale_known, spans_mixed_dpi) = Self::capture_scale_for_rect(rect, &pin_layout);
@@ -3335,6 +3340,7 @@ impl InkService {
                     source_scale,
                     scale_known,
                     spans_mixed_dpi,
+                    attribution,
                 );
                 self.remember_capture(&capture);
                 self.emit_capture_completed(is_delay_capture, "pin", "png", false, false, was_annotated, mosaic_used);
@@ -3530,7 +3536,7 @@ impl InkService {
             is_toast_trigger: false,
             expected_toast_id: None,
             seq: Some(seq),
-            attribution: None,
+            attribution: p.attribution.clone(),
         };
         self.track(crate::ports::TelemetryEvent::activity("pin_action", Some("pin")).prop("action", "save"));
         self.dispatch_image_save(ticket);

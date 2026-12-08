@@ -429,6 +429,20 @@ pub trait Clipboard: Send {
     fn set_image_preserving_alpha(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
         self.set_image(w, h, bgra)
     }
+    /// `set_image`와 동일하되, PNG 포맷에 요소 CC-BY 출처 XMP 메타데이터를 함께 넣는다.
+    fn set_image_with_xmp(&mut self, w: u32, h: u32, bgra: &[u8], _attribution: Option<&str>) -> Result<(), String> {
+        self.set_image(w, h, bgra)
+    }
+    /// `set_image_preserving_alpha`와 동일하되, PNG 포맷에 요소 CC-BY 출처 XMP 메타데이터를 함께 넣는다.
+    fn set_image_preserving_alpha_with_xmp(
+        &mut self,
+        w: u32,
+        h: u32,
+        bgra: &[u8],
+        _attribution: Option<&str>,
+    ) -> Result<(), String> {
+        self.set_image_preserving_alpha(w, h, bgra)
+    }
     fn set_text(&mut self, text: &str) -> Result<(), String>;
 }
 

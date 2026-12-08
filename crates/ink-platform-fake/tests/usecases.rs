@@ -1977,3 +1977,36 @@ fn macos와_신규설치와_읽기전용에서는_window_key_notice가_발동하
     assert!(!s_ro.emit_window_key_notice_island(false, true));
     assert_eq!(s_ro.settings().str("keyboard.windowKeyNotice"), "none");
 }
+
+#[test]
+fn 서비스_설정_내보내기_가져오기에서_보관함_제외앱목록은_제외되고_로컬목록이_보존된다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    assert!(s
+        .update_setting("clipboard.excludedApps", &json!(["PassVault", "KeySafe.exe"]))
+        .ok);
+
+    let exported = s.export_file();
+    assert!(exported.pointer("/settings/values/clipboard.excludedApps").is_none());
+
+    let mut crafted = exported.clone();
+    crafted["settings"]["values"]["clipboard.maxItems"] = json!(50);
+    crafted["settings"]["values"]["clipboard.excludedApps"] = json!(["InjectedApp.exe"]);
+
+    let preview = s.preview_import(&crafted);
+    assert!(preview.ok);
+    assert!(
+        preview.changes.iter().all(|c| c.path != "clipboard.excludedApps"),
+        "가져오기 미리보기에 clipboard.excludedApps가 포함되면 안 된다: {:?}",
+        preview.changes
+    );
+
+    let res = s.apply_import(&crafted);
+    assert!(res.ok);
+    assert_eq!(s.settings().get("clipboard.maxItems"), Some(&json!(50)));
+    assert_eq!(
+        s.settings().get("clipboard.excludedApps"),
+        Some(&json!(["PassVault", "KeySafe.exe"])),
+        "가져오기 후에도 로컬 기기의 제외 앱 목록이 덮어쓰이거나 초기화되면 안 된다"
+    );
+}
