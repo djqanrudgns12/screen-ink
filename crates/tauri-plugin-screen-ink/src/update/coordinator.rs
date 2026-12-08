@@ -871,14 +871,8 @@ fn handle_msg<R: Runtime>(
             persisted_release_seq,
         } => {
             let ch = update_telemetry_channel(core, ctx);
-            match &outcome {
-                ApplyOutcome::LaunchedExit | ApplyOutcome::PortableCompleted => {
-                    record_update_action(app, "install_succeeded", false, ch, None);
-                }
-                ApplyOutcome::Failed { .. } => {
-                    record_update_action(app, "install_failed", false, ch, Some("apply"));
-                }
-                _ => {}
+            if let Some((action, error_code)) = apply_finished_telemetry(&outcome) {
+                record_update_action(app, action, false, ch, error_code);
             }
             if let Some(seq) = persisted_release_seq {
                 ctx.persisted_release_seq = ctx.persisted_release_seq.max(seq);
@@ -954,7 +948,16 @@ fn update_telemetry_channel(core: &SchedulerCore, ctx: &RuntimeContext) -> &'sta
     }
 }
 
-fn record_update_action<R: Runtime>(
+fn apply_finished_telemetry(outcome: &ApplyOutcome) -> Option<(&'static str, Option<&'static str>)> {
+    match outcome {
+        // LaunchedExit는 app.exit(0) 직전에 먼저 기록해 종료 flush와 경합하지 않는다.
+        ApplyOutcome::PortableCompleted => Some(("install_succeeded", None)),
+        ApplyOutcome::Failed { .. } => Some(("install_failed", Some("apply"))),
+        _ => None,
+    }
+}
+
+pub(super) fn record_update_action<R: Runtime>(
     app: &AppHandle<R>,
     action: &'static str,
     counts_as_activity: bool,
@@ -1558,6 +1561,8 @@ fn run_apply_worker<R: Runtime>(
                         } else if let Some(bundle) = updater::current_bundle() {
                             match updater::install(&staged, &bundle) {
                                 Ok(()) => {
+                                    // app.exit(0)이 텔레메트리 flush_shutdown을 바로 트리거하므로 종료 직전에 먼저 기록한다.
+                                    record_update_action(&h, "install_succeeded", false, "mac-app", None);
                                     h.exit(0);
                                     ApplyOutcome::LaunchedExit
                                 }
@@ -1791,5 +1796,24 @@ fn make_mac_snapshot(
         progress,
         steps: UpdateSteps::for_status(status, pct),
         error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_finished_텔레메트리는_종료전_기록된_launched_exit를_중복_기록하지_않는다() {
+        assert_eq!(apply_finished_telemetry(&ApplyOutcome::LaunchedExit), None);
+        assert_eq!(apply_finished_telemetry(&ApplyOutcome::BusyKeepReady), None);
+        assert_eq!(apply_finished_telemetry(&ApplyOutcome::PortableCompleted), Some(("install_succeeded", None)));
+        assert_eq!(
+            apply_finished_telemetry(&ApplyOutcome::Failed {
+                message: "locked".into(),
+                retry: super::scheduler::RetryAction::Reapply,
+            }),
+            Some(("install_failed", Some("apply")))
+        );
     }
 }

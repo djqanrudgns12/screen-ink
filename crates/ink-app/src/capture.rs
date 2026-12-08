@@ -1028,10 +1028,30 @@ impl InkService {
     }
 
     fn copy_error(&self, area: &'static str, error: &str) {
-        log::warn!("클립보드 쓰기 실패: {error}");
-        self.track_error(area, "copy_failed");
+        let code = copy_error_code(error);
+        log::warn!("클립보드 쓰기 실패({area}/{code}): {error}");
+        self.track_error(area, code);
         self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
     }
+}
+
+/// 클립보드 복사 실패 원인을 집계 가능한 고정 오류 코드로 분류한다.
+pub(crate) fn copy_error_code(error: &str) -> &'static str {
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("busy") {
+        "copy_busy"
+    } else if lower.contains("worker") || lower.contains("panicked") {
+        "copy_worker"
+    } else if lower.contains("empty") || lower.contains("short image") || lower.contains("overflow") || lower.contains("too large") {
+        "copy_invalid"
+    } else if lower.contains("setclipboarddata") || lower.contains("globalalloc") || lower.contains("pasteboard refused") {
+        "copy_os_failed"
+    } else {
+        "copy_failed"
+    }
+}
+
+impl InkService {
 
     /// 근거 준비 시작(배경): 커서 아래 창 UIA 색인·자식창 캐시(자기 창 제외 0회) + V 전처리. 정지 화면을 띄우기 **전에** 부른다.
     pub(crate) fn warm_evidence(&mut self, snap: &Snapshot, frames: &[Frame], cursor: PhysPoint) {
@@ -5557,5 +5577,152 @@ mod tests {
         assert_eq!((saved[0].1, saved[0].2), (60, 40));
         assert!(saved[0].3.chunks_exact(4).all(|px| px[0] == 17 && px[1] == 17 && px[2] == 17 && px[3] == 255));
         assert_eq!(svc.cap.last.as_ref().unwrap().w, 30);
+    }
+
+    #[test]
+    fn 클립보드_복사_실패는_원인별_오류_코드를_구분해_기록한다() {
+        use crate::*;
+        use ink_domain::geometry::{Monitor, MonitorLayout};
+        use ink_domain::naming::NameContext;
+        use ink_domain::shortcuts::Platform;
+        use ink_domain::snapshot::CaptureKind;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct ErrorSpy(Arc<Mutex<Vec<(String, String)>>>);
+        impl TelemetrySink for ErrorSpy {
+            fn record(&self, event: TelemetryEvent) {
+                if event.name == "app_error" {
+                    let area = event.props.get("area").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let code = event.props.get("code").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    self.0.lock().unwrap().push((area, code));
+                }
+            }
+        }
+
+        struct ErrClip(Arc<Mutex<String>>);
+        impl Clipboard for ErrClip {
+            fn set_image(&mut self, _w: u32, _h: u32, _bgra: &[u8]) -> Result<(), String> {
+                Err(self.0.lock().unwrap().clone())
+            }
+            fn set_text(&mut self, _t: &str) -> Result<(), String> {
+                Err(self.0.lock().unwrap().clone())
+            }
+        }
+
+        struct Stub;
+        impl Notifier for Stub {
+            fn state(&self, _s: &InkState) {}
+            fn island(&self, _e: &IslandEvent) {}
+        }
+        impl ScreenSource for Stub {
+            fn capture(&mut self, layout: &MonitorLayout) -> Result<Vec<Frame>, String> {
+                Ok(layout
+                    .monitors
+                    .iter()
+                    .map(|m| Frame { monitor_id: m.id, width: m.bounds.w as u32, height: m.bounds.h as u32, bgra: Arc::new(vec![200u8; (m.bounds.w * m.bounds.h * 4) as usize]) })
+                    .collect())
+            }
+        }
+        impl OverlayHost for Stub {
+            fn prepare(&mut self, _layout: &MonitorLayout) {}
+            fn show(&mut self, _session: &OverlaySession, _frames: Vec<Frame>) -> Result<Option<Instant>, String> { Ok(None) }
+            fn highlight(&mut self, _session: u64, _rect: Option<PhysRect>) {}
+            fn hide(&mut self, _session: u64) {}
+        }
+        impl FileSink for Stub {
+            fn save_png(&mut self, _f: &str, stem: &str, _w: u32, _h: u32, _p: &[u8]) -> Result<SavedFile, String> {
+                Ok(SavedFile { name: format!("{stem}.png"), path: format!("{stem}.png"), fell_back: false, bytes: 0 })
+            }
+        }
+        impl HotkeyRegistry for Stub {
+            fn register(&mut self, _s: &str, _a: &str) -> Result<(), HotkeyError> { Ok(()) }
+            fn unregister(&mut self, _a: &str) {}
+        }
+        impl SystemProbe for Stub {
+            fn foreground_window(&self) -> Option<u64> { Some(1) }
+            fn running_apps(&self) -> Vec<String> { vec![] }
+            fn live_bindings(&self) -> Option<Vec<ink_domain::shortcuts::LiveBinding>> { Some(vec![]) }
+        }
+        impl SettingsStore for Stub {
+            fn load(&mut self) -> Loaded { Loaded::default() }
+            fn save_section(&mut self, _n: &str, _d: &serde_json::Value) -> Result<(), StoreError> { Ok(()) }
+            fn location(&self) -> StoreLocation { StoreLocation::default() }
+        }
+        impl WindowCatalog for Stub {
+            fn windows(&self) -> Vec<RawWindow> { vec![] }
+        }
+        impl MonitorProbe for Stub {
+            fn layout(&self) -> MonitorLayout {
+                MonitorLayout::new(vec![Monitor { id: 0, bounds: PhysRect::new(0, 0, 100, 100), work: PhysRect::new(0, 0, 100, 100), scale: 1.0, primary: true }])
+            }
+            fn cursor(&self) -> PhysPoint { PhysPoint { x: 10, y: 10 } }
+        }
+        impl ElementSource for Stub {
+            fn request(&self, _w: u64, _e: &str) {}
+            fn elements_at(&self, _w: u64, _p: PhysPoint) -> Vec<ink_domain::recog::ElementCand> { vec![] }
+            fn clear(&self) {}
+        }
+        impl Clock for Stub {
+            fn local(&self) -> NameContext { NameContext { year: 2026, month: 12, day: 9, hour: 5, minute: 0, second: 0, app: None, n: 0 } }
+            fn unix(&self) -> u64 { 0 }
+        }
+
+        let err_msg = Arc::new(Mutex::new("clipboard busy".to_string()));
+        let spy = ErrorSpy::default();
+        let ports = Ports {
+            hotkeys: Box::new(Stub),
+            probe: Box::new(Stub),
+            store: Box::new(Stub),
+            notifier: Box::new(Stub),
+            screen: Box::new(Stub),
+            windows: Box::new(Stub),
+            monitors: Box::new(Stub),
+            overlay: Box::new(Stub),
+            elements: Box::new(Stub),
+            vision: Box::new(NoVision),
+            clipboard: Box::new(ErrClip(err_msg.clone())),
+            files: Box::new(Stub),
+            pins: Box::new(NoPins),
+            clock: Box::new(Stub),
+        };
+        let mut svc = InkService::new(ports, Platform::Win, "test");
+        svc.set_telemetry(Arc::new(spy.clone()));
+
+        // 1) 캡처 복사: busy
+        svc.start_capture(CaptureKind::Region);
+        svc.capture_input(CaptureInput::Down { x: 0, y: 0, button: 0 });
+        svc.capture_input(CaptureInput::Move { x: 40, y: 40 });
+        svc.capture_input(CaptureInput::Up { x: 40, y: 40, button: 0 });
+        svc.capture_input(CaptureInput::Command { name: "copy".into() });
+
+        // 2) 프리뷰 재복사: OS 쓰기 거부
+        *err_msg.lock().unwrap() = "SetClipboardData failed".into();
+        svc.copy_last();
+
+        // 3) 프리뷰 재복사: 워커 대기열 포화/중단
+        svc.set_clipboard_writer(Err);
+        svc.copy_last();
+
+        // 4) 판서 내보내기 복사: busy
+        let ticket = DrawExportTicket {
+            session: 1,
+            seq: 1,
+            meta: DrawExportMeta { action: ExportAction::Copy, w: 40, h: 40, session: Some(1), bgra: false, ticket: None },
+            save_target: None,
+            monitor_id: 0,
+            scale: 1.0,
+        };
+        let _ = svc.complete_draw_export_copy(&ticket, (1, 1, vec![0; 4]), Err("clipboard busy".into()));
+
+        assert_eq!(
+            *spy.0.lock().unwrap(),
+            vec![
+                ("capture".to_string(), "copy_busy".to_string()),
+                ("capture".to_string(), "copy_os_failed".to_string()),
+                ("capture".to_string(), "copy_worker".to_string()),
+                ("draw".to_string(), "copy_busy".to_string()),
+            ]
+        );
     }
 }

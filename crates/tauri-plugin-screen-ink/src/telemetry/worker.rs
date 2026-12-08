@@ -1233,4 +1233,58 @@ mod tests {
         assert_eq!(ev.properties.get("update_channel").and_then(Value::as_str), Some("win-portable"));
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn t23_종료_flush_직전_기록한_install_succeeded는_누락되지_않고_전송된다() {
+        struct SharedTransport(Arc<Mutex<Vec<Vec<QueuedEvent>>>>);
+        impl TelemetryTransport for SharedTransport {
+            fn send_batch(&mut self, _endpoint: &str, events: &[QueuedEvent]) -> SendOutcome {
+                self.0.lock().unwrap().push(events.to_vec());
+                SendOutcome::Accepted
+            }
+            fn reset_client(&mut self) {}
+        }
+
+        let dir = tmp_dir("t23");
+        let sent = Arc::new(Mutex::new(Vec::<Vec<QueuedEvent>>::new()));
+        let ring = Arc::new(Mutex::new(VecDeque::new()));
+        let pref = Arc::new(Mutex::new(TelemetryPreference::new(TelemetryMode::Enabled)));
+        let latch = Arc::new(Mutex::new(None));
+        let (tx, rx) = mpsc::sync_channel::<TelemetryCmd>(16);
+
+        let cfg = WorkerConfig {
+            data_dir: dir.clone(),
+            writable: true,
+            initial_mode: TelemetryMode::Enabled,
+            app_version: "1.9.1".into(),
+            channel: "win-nsis".into(),
+            environment: "production".into(),
+            endpoint: "https://telemetry.ssamuniverse.com/v1/batch".into(),
+        };
+        let sent_worker = sent.clone();
+        let worker = std::thread::spawn(move || {
+            run_worker_loop_with_shutdown(cfg, rx, ring, pref, latch, Box::new(SharedTransport(sent_worker)));
+        });
+
+        let ev = TelemetryEvent::passive("update_action", Some("system_ui"))
+            .prop("action", "install_succeeded")
+            .prop("update_channel", "win-nsis");
+        tx.send(TelemetryCmd::Event(ev, 0)).unwrap();
+
+        let (done_tx, done_rx) = mpsc::channel();
+        tx.send(TelemetryCmd::FlushAndStop(done_tx)).unwrap();
+        done_rx.recv_timeout(Duration::from_secs(5)).expect("shutdown flush must complete");
+        worker.join().unwrap();
+
+        let all_events: Vec<QueuedEvent> = sent.lock().unwrap().iter().flatten().cloned().collect();
+        assert!(
+            all_events.iter().any(|e| {
+                e.event == "update_action"
+                    && e.properties.get("action").and_then(Value::as_str) == Some("install_succeeded")
+                    && e.properties.get("update_channel").and_then(Value::as_str) == Some("win-nsis")
+            }),
+            "expected install_succeeded in flushed events: {all_events:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

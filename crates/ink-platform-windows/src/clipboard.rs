@@ -33,6 +33,24 @@ pub enum DibError {
     Invalid(String),
 }
 
+/// Windows 클립보드 일시 점유(원격 데스크톱·클립보드 감시 앱·문서 편집기 등) 대비 점진 재시도 대기(ms).
+/// 총 8회 시도(최초 즉시 + 7회 재시도, 누적 대기 650ms).
+pub const CLIPBOARD_OPEN_RETRY_DELAYS_MS: &[u64] = &[20, 40, 60, 80, 100, 150, 200];
+
+/// 클립보드 열기를 점진 대기로 재시도한다.
+pub fn retry_open_clipboard(mut try_open: impl FnMut() -> bool, mut wait_ms: impl FnMut(u64)) -> bool {
+    if try_open() {
+        return true;
+    }
+    for &ms in CLIPBOARD_OPEN_RETRY_DELAYS_MS {
+        wait_ms(ms);
+        if try_open() {
+            return true;
+        }
+    }
+    false
+}
+
 const BI_RGB: u32 = 0;
 const BI_BITFIELDS: u32 = 3;
 const BI_ALPHABITFIELDS: u32 = 6;
@@ -251,7 +269,7 @@ mod win32 {
     use ink_domain::pin::{classify_text, MAX_CLIPBOARD_TEXT_BYTES, MAX_COMPRESSED_CLIPBOARD_BYTES, MAX_UNCOMPRESSED_CLIPBOARD_BYTES};
     use std::ptr::copy_nonoverlapping;
     use std::sync::Mutex;
-    use windows_sys::Win32::Foundation::{GlobalFree, HANDLE, HWND};
+    use windows_sys::Win32::Foundation::{GetLastError, GlobalFree, HANDLE, HWND};
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
         SetClipboardData,
@@ -605,16 +623,22 @@ mod win32 {
     }
 
     fn open(owner: isize) -> bool {
-        for i in 0..4 {
-            // SAFETY: 우리 창을 소유자로 연다.
-            if unsafe { OpenClipboard(owner as HWND) } != 0 {
-                return true;
-            }
-            if i < 3 {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
+        let opened = super::retry_open_clipboard(
+            || {
+                // SAFETY: 우리 창을 소유자로 연다.
+                unsafe { OpenClipboard(owner as HWND) != 0 }
+            },
+            |ms| std::thread::sleep(std::time::Duration::from_millis(ms)),
+        );
+        if !opened {
+            // SAFETY: 직전 Win32 API 실패 코드 조회.
+            let err = unsafe { GetLastError() };
+            log::warn!(
+                "OpenClipboard failed after {} attempts (last_error={err})",
+                super::CLIPBOARD_OPEN_RETRY_DELAYS_MS.len() + 1
+            );
         }
-        false
+        opened
     }
 
     /// 형식 여러 개를 한 번에 올린다(성공한 개수).
@@ -623,21 +647,26 @@ mod win32 {
             return Err("clipboard busy".into());
         }
         let mut ok = 0;
+        let mut last_err = 0u32;
         // SAFETY: 연 클립보드를 비우고, 넘긴 핸들은 시스템이 갖는다(실패한 것만 우리가 푼다).
         unsafe {
             EmptyClipboard();
             for (fmt, bytes) in items {
                 if let Some(h) = global(bytes) {
                     if SetClipboardData(*fmt, h).is_null() {
+                        last_err = GetLastError();
                         GlobalFree(h);
                     } else {
                         ok += 1;
                     }
+                } else {
+                    last_err = GetLastError();
                 }
             }
             CloseClipboard();
         }
         if ok == 0 {
+            log::warn!("SetClipboardData failed for all {} formats (last_error={last_err})", items.len());
             Err("SetClipboardData failed".into())
         } else {
             Ok(ok)
@@ -698,6 +727,7 @@ mod win32 {
             return Err(PutError::Busy);
         }
         let mut ok = 0;
+        let mut last_err = 0u32;
         // SAFETY: 연 클립보드를 비우고, 넘긴 핸들은 시스템이 갖는다(실패한 것만 우리가 푼다).
         unsafe {
             EmptyClipboard();
@@ -706,6 +736,7 @@ mod win32 {
                 // `Drop`이 중복 해제하지 않도록 먼저 비운 뒤 넘긴다.
                 std::mem::forget(handle);
                 if SetClipboardData(fmt, raw).is_null() {
+                    last_err = GetLastError();
                     GlobalFree(raw);
                 } else {
                     ok += 1;
@@ -714,6 +745,7 @@ mod win32 {
             CloseClipboard();
         }
         if ok == 0 {
+            log::warn!("try_put_prepared SetClipboardData failed (last_error={last_err})");
             Err(PutError::Failed("SetClipboardData failed".into()))
         } else {
             Ok(())
@@ -829,5 +861,38 @@ mod tests {
         assert_eq!(extract_masked(0, 0x8000_0001), 0);
         assert_eq!(extract_masked(0x8000_0001, 0x8000_0001), 255);
         assert_eq!(extract_masked(0x8000_0000, 0x8000_0001), 170);
+    }
+
+    #[test]
+    fn 클립보드_열기_재시도는_5회_연속_잠김_뒤_성공하고_점진_대기를_쓴다() {
+        let mut attempts = 0usize;
+        let mut waits = Vec::new();
+        let ok = retry_open_clipboard(
+            || {
+                attempts += 1;
+                attempts > 5
+            },
+            |ms| waits.push(ms),
+        );
+        assert!(ok);
+        assert_eq!(attempts, 6);
+        assert_eq!(waits, vec![20, 40, 60, 80, 100]);
+    }
+
+    #[test]
+    fn 클립보드_열기가_모두_실패하면_예정된_백오프를_소진하고_false를_돌려준다() {
+        let mut attempts = 0usize;
+        let mut waits = Vec::new();
+        let ok = retry_open_clipboard(
+            || {
+                attempts += 1;
+                false
+            },
+            |ms| waits.push(ms),
+        );
+        assert!(!ok);
+        assert_eq!(attempts, CLIPBOARD_OPEN_RETRY_DELAYS_MS.len() + 1);
+        assert_eq!(waits, CLIPBOARD_OPEN_RETRY_DELAYS_MS);
+        assert!(waits.iter().sum::<u64>() >= 500);
     }
 }

@@ -754,7 +754,7 @@ mod tests {
                     ))
                 }
             },
-            || {
+            |_wait| {
                 sleeps_ref.fetch_add(1, Ordering::SeqCst);
                 async {}
             },
@@ -791,7 +791,7 @@ mod tests {
                     ))
                 }
             },
-            || {
+            |_wait| {
                 sleeps_ref.fetch_add(1, Ordering::SeqCst);
                 async {}
             },
@@ -802,12 +802,12 @@ mod tests {
         assert_eq!(sleeps.load(Ordering::SeqCst), 2);
         assert_eq!(*completed.lock().unwrap(), vec![Ok(())]);
 
-        // 3. Busy 4회 소진: on_main 4회, sleep 3회 후 오류 완료.
+        // 3. Busy 전체 소진: on_main 8회, 점진 백오프 sleep 7회 후 오류 완료.
         let main_calls = AtomicUsize::new(0);
-        let sleeps = AtomicUsize::new(0);
+        let wait_ms = Mutex::new(Vec::<u64>::new());
         let completed = Mutex::new(Vec::<Result<(), String>>::new());
         let main_ref = &main_calls;
-        let sleeps_ref = &sleeps;
+        let wait_ref = &wait_ms;
         let completed_ref = &completed;
         let res = tauri::async_runtime::block_on(drive_prepared_copy(
             7u8,
@@ -828,15 +828,15 @@ mod tests {
                     ))
                 }
             },
-            || {
-                sleeps_ref.fetch_add(1, Ordering::SeqCst);
+            |wait| {
+                wait_ref.lock().unwrap().push(wait.as_millis() as u64);
                 async {}
             },
         ))
         .unwrap();
         assert!(!res.ok);
-        assert_eq!(main_calls.load(Ordering::SeqCst), 4);
-        assert_eq!(sleeps.load(Ordering::SeqCst), 3);
+        assert_eq!(main_calls.load(Ordering::SeqCst), crate::export::PREPARED_COPY_RETRY_DELAYS_MS.len() + 1);
+        assert_eq!(*wait_ms.lock().unwrap(), crate::export::PREPARED_COPY_RETRY_DELAYS_MS);
         assert_eq!(*completed.lock().unwrap(), vec![Err("clipboard busy".to_string())]);
 
         // 4. 비-Busy 실패는 재시도 없이 같은 on_main에서 즉시 오류 완료.
@@ -865,7 +865,7 @@ mod tests {
                     ))
                 }
             },
-            || {
+            |_wait| {
                 sleeps_ref.fetch_add(1, Ordering::SeqCst);
                 async {}
             },
@@ -905,7 +905,7 @@ mod tests {
                     ))
                 }
             },
-            || async {},
+            |_wait| async {},
         ))
         .unwrap();
         assert!(!res.ok);
@@ -913,6 +913,49 @@ mod tests {
         assert_eq!(main_calls.load(Ordering::SeqCst), 1);
         assert_eq!(put_calls.load(Ordering::SeqCst), 0);
         assert_eq!(complete_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn 판서_클립보드_복사는_5회_연속_점유_뒤_성공하면_복사를_완료한다() {
+        use crate::export::{drive_prepared_copy, run_copy_attempt_on_main};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Mutex;
+
+        let main_calls = AtomicUsize::new(0);
+        let waits = Mutex::new(Vec::<u64>::new());
+        let completed = Mutex::new(Vec::<Result<(), String>>::new());
+        let main_ref = &main_calls;
+        let waits_ref = &waits;
+        let completed_ref = &completed;
+        let res = tauri::async_runtime::block_on(drive_prepared_copy(
+            7u8,
+            (1, 1, vec![0; 4]),
+            |attempt, prepared, thumb| {
+                let n = main_ref.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    Ok(run_copy_attempt_on_main(
+                        attempt,
+                        Ok(()),
+                        prepared,
+                        thumb,
+                        |_| if n < 5 { Err(adapters::ClipboardPutError::Busy) } else { Ok(()) },
+                        |_thumb, outcome| {
+                            completed_ref.lock().unwrap().push(outcome);
+                            ink_app::DrawExported { ok: true, name: None, error: None }
+                        },
+                    ))
+                }
+            },
+            |wait| {
+                waits_ref.lock().unwrap().push(wait.as_millis() as u64);
+                async {}
+            },
+        ))
+        .unwrap();
+        assert!(res.ok);
+        assert_eq!(main_calls.load(Ordering::SeqCst), 6);
+        assert_eq!(*waits.lock().unwrap(), vec![20, 40, 60, 80, 100]);
+        assert_eq!(*completed.lock().unwrap(), vec![Ok(())]);
     }
 
     #[test]
