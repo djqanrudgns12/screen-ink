@@ -782,7 +782,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       platform, theme: settings['general.theme'], hotkeysEnabled, pinnedCount: 2, pins: pins.size, hiddenPins, recording: { active: false, elapsedMs: 0, micSupported: isMac },
       recentCaptures: recent.filter((entry) => Date.now() - entry.at < recentTtl)
         .map(({ id, at, thumbUrl }) => ({ id, capturedAt: Math.floor(at / 1000), thumbUrl })),
-      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.10.0',
+      settings: { ...settings }, settingsRevision, shortcuts: r, version: '2.0.5',
       conflicts: { count: bad.length, app: owners.length === 1 && owners[0] !== '슉쇽' ? owners[0] : undefined, combos: bad.map((x) => x.combo) },
       readonly: false,
       location: {
@@ -942,16 +942,16 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   /** @type {import('./index.js').UpdateState} */
   let updateState = {
     revision: 1,
-    offerId: `fake:1:1.10.0:${defaultUpdateChannel}`,
+    offerId: `fake:1:2.0.5:${defaultUpdateChannel}`,
     actionKind: defaultUpdateChannel === 'win-portable' ? 'downloadPortable' : 'install',
     status: 'available',
     channel: defaultUpdateChannel,
-    currentVersion: '1.10.0',
-    nextVersion: '1.10.0',
+    currentVersion: '2.0.5',
+    nextVersion: '2.0.5',
     releaseDate: '2026-12-04',
     sizeBytes: defaultTotalBytes,
     signatureState: 'trusted',
-    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.10.0',
+    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v2.0.5',
     notes: {
       highlights: [
         '첫 실행 마법사와 설정 창이 응답 없음으로 멈추던 문제를 고쳤어요',
