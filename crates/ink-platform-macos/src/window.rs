@@ -69,6 +69,10 @@ pub fn island_level() -> isize {
 pub const POPOVER_LEVEL: isize = 101;
 /// 화면 고정 핀 = `NSFloatingWindowLevel`(일반 앱 위, 메뉴 막대·팝오버·오버레이·섬 아래).
 pub const PIN_LEVEL: isize = 3;
+/// 일반 AppKit 창 레벨(`NSNormalWindowLevel`).
+pub const NORMAL_LEVEL: isize = 0;
+/// 보더리스 타이머 전체화면 레벨(`NSMainMenuWindowLevel(24) + 1`, 메뉴 막대·Dock 위, 팝오버·F1 오버레이 아래).
+pub const FULLSCREEN_TIMER_LEVEL: isize = 25;
 /// 외부 서식 도구막대(`ink-pinbar`) = 핀 창 바로 위 층(메뉴 막대·팝오버·오버레이·섬 아래).
 pub const PIN_TOOLBAR_LEVEL: isize = PIN_LEVEL + 1;
 
@@ -175,6 +179,51 @@ pub fn invalidate_shadow(ns_window: *mut c_void) {
     unsafe {
         let _: () = msg_send![w, invalidateShadow];
     }
+}
+
+/// 타이머 위젯 창(`ink-timer-*`)의 투명 배경·모서리 클립·그림자 유무를 원자적으로 맞춘다.
+/// 최대화·전체화면에서는 `corner_radius = 0.0`, `has_shadow = false`로 호출해 외곽 유령 테두리/그림자를 없앤다.
+pub fn configure_timer_chrome(ns_window: *mut c_void, corner_radius: f64, has_shadow: bool) {
+    if MainThreadMarker::new().is_none() || !corner_radius.is_finite() || corner_radius < 0.0 {
+        return;
+    }
+    let Some(w) = window(ns_window) else { return };
+    crate::guard::objc_guard("window::configure_timer_chrome", || {
+        // SAFETY: AppKit NSWindow·NSColor·NSView·CALayer 공개 메서드(메인 스레드).
+        unsafe {
+            let clear: *mut AnyObject = msg_send![objc2::class!(NSColor), clearColor];
+            let _: () = msg_send![w, setOpaque: false];
+            if !clear.is_null() {
+                let _: () = msg_send![w, setBackgroundColor: clear];
+            }
+            let _: () = msg_send![w, setHasShadow: has_shadow];
+            let cv: *mut AnyObject = msg_send![w, contentView];
+            if !cv.is_null() {
+                let _: () = msg_send![cv, setWantsLayer: true];
+                let layer: *mut AnyObject = msg_send![cv, layer];
+                if !layer.is_null() {
+                    let _: () = msg_send![layer, setCornerRadius: corner_radius];
+                    let _: () = msg_send![layer, setMasksToBounds: true];
+                }
+            }
+            let _: () = msg_send![w, invalidateShadow];
+        }
+    });
+}
+
+/// 창의 AppKit Z 레벨을 설정한다(메인 스레드 전용).
+pub fn set_window_level(ns_window: *mut c_void, level: isize) {
+    if MainThreadMarker::new().is_none() {
+        log::warn!("set_window_level called off main thread");
+        return;
+    }
+    let Some(w) = window(ns_window) else { return };
+    crate::guard::objc_guard("window::set_window_level", || {
+        // SAFETY: NSWindow::setLevel: 공개 메서드(메인 스레드).
+        unsafe {
+            let _: () = msg_send![w, setLevel: level];
+        }
+    });
 }
 
 /// 스크린숏·화면 기록에 찍히지 않게 또는 다시 찍히게 설정한다(`NSWindowSharingNone` ↔ `NSWindowSharingReadOnly`).

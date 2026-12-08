@@ -1,47 +1,110 @@
 // 스마트 레이아웃 · 강화 한국어 줄바꿈 방지 · 창 크기 폼팩터 분류
 
 /**
- * 창 외부/뷰포트 크기 `(winW, winH)`만으로 4종 폼팩터를 결정한다(패널 내부 크기 입력 금지 -> 진동 루프 차단).
+ * 2D 창 크기`(winW, winH)`를 4종 위젯 형태(`strip` | `tile` | `tall` | `card`)로 분류한다.
+ * 경계선 근처 떨림을 막기 위해 이전 형태(`prevForm`) 기준 `±6px` / `±0.05` 히스테리시스 데드밴드를 적용한다.
  * @param {number} winW
  * @param {number} winH
+ * @param {'strip'|'tile'|'tall'|'card'} [prevForm]
+ * @returns {'strip'|'tile'|'tall'|'card'}
  */
-export function classifyTimerSurface(winW, winH) {
-  const w = Math.max(180, Number(winW) || 920);
-  const h = Math.max(120, Number(winH) || 620);
+export function classifyTimerForm(winW, winH, prevForm = undefined) {
+  const w = Math.max(180, Number(winW) || 560);
+  const h = Math.max(100, Number(winH) || 380);
+  const ratio = w / h;
 
-  if (w <= 400 || h <= 310) {
+  const isStripStrict = h < 209 || (ratio >= 2.0 && h < 294);
+  const keepStrip = prevForm === 'strip' && (h <= 221 || (ratio >= 1.9 && h <= 306));
+  if (isStripStrict || keepStrip) return 'strip';
+
+  const isTileStrict = w < 324 && h < 269;
+  const keepTile = prevForm === 'tile' && w <= 336 && h <= 281;
+  if (isTileStrict || keepTile) return 'tile';
+
+  const isTallStrict = (w < 354 && h >= 281) || ratio < 0.73;
+  const keepTall = prevForm === 'tall' && ((w <= 366 && h >= 269) || ratio <= 0.83);
+  if (isTallStrict || keepTall) return 'tall';
+
+  return 'card';
+}
+
+/**
+ * 2D 연속 반응형 확장 계수(`0` ~ `1`, 기준 `360×240` ~ `1200×780`).
+ * @param {number} winW
+ * @param {number} winH
+ * @returns {number}
+ */
+export function computeGrowFactor(winW, winH) {
+  const w = Math.max(180, Number(winW) || 560);
+  const h = Math.max(100, Number(winH) || 380);
+  const gx = Math.max(0, Math.min(1, (w - 360) / (1200 - 360)));
+  const gy = Math.max(0, Math.min(1, (h - 240) / (780 - 240)));
+  return Math.round(Math.min(gx, gy) * 1000) / 1000;
+}
+
+/**
+ * 창 외부/뷰포트 크기 `(winW, winH)`만으로 폼팩터·위젯 형태·연속 배율을 결정한다(패널 내부 크기 입력 금지 -> 진동 루프 차단).
+ * @param {number} winW
+ * @param {number} winH
+ * @param {'strip'|'tile'|'tall'|'card'} [prevForm]
+ */
+export function classifyTimerSurface(winW, winH, prevForm = undefined) {
+  const w = Math.max(180, Number(winW) || 560);
+  const h = Math.max(120, Number(winH) || 380);
+  const form = classifyTimerForm(w, h, prevForm);
+  const grow = computeGrowFactor(w, h);
+  const showInlinePresets = w >= 420 && h >= 300 && form !== 'strip' && form !== 'tile';
+  const showHeaderModes = w >= 470 && form !== 'strip' && form !== 'tile';
+
+  if (w <= 400 || h <= 310 || form === 'strip' || form === 'tile') {
     return {
       kind: 'snugWidget',
+      form,
+      grow,
       snugWidget: true,
       compactControls: true,
       narrowDrawer: true,
-      dialScale: 0.72,
+      showInlinePresets: false,
+      showHeaderModes,
+      dialScale: 0.72 + grow * 0.14,
     };
   }
   if (w < 680 || h < 480) {
     return {
       kind: 'compact',
+      form,
+      grow,
       snugWidget: false,
       compactControls: true,
       narrowDrawer: w < 820,
-      dialScale: 0.86,
+      showInlinePresets,
+      showHeaderModes,
+      dialScale: 0.88 + grow * 0.16,
     };
   }
   if (w < 1040) {
     return {
       kind: 'standard',
+      form,
+      grow,
       snugWidget: false,
       compactControls: false,
       narrowDrawer: w < 820,
-      dialScale: 1,
+      showInlinePresets,
+      showHeaderModes: true,
+      dialScale: 1 + grow * 0.12,
     };
   }
   return {
     kind: 'wide',
+    form,
+    grow,
     snugWidget: false,
     compactControls: false,
     narrowDrawer: false,
-    dialScale: 1.08,
+    showInlinePresets: true,
+    showHeaderModes: true,
+    dialScale: 1.08 + grow * 0.12,
   };
 }
 

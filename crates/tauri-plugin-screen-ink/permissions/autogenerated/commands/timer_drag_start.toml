@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-timer-drag-start"
+description = "Enables the timer_drag_start command without any pre-configured scope."
+commands.allow = ["timer_drag_start"]
+
+[[permission]]
+identifier = "deny-timer-drag-start"
+description = "Denies the timer_drag_start command without any pre-configured scope."
+commands.deny = ["timer_drag_start"]

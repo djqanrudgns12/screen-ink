@@ -9,6 +9,7 @@
     isWidgetPopoverFullSheet,
     resolveWidgetHeadline,
   } from '../../models/timer/smartLayout.js';
+  import { timerDrag } from '../../models/timer/timerDrag.js';
   import Icon from '../../icons/Icon.svelte';
   import ApertureFace from './faces/ApertureFace.svelte';
   import SplitFlapFace from './faces/SplitFlapFace.svelte';
@@ -18,6 +19,7 @@
   import TimerSettingsPanel from './TimerSettingsPanel.svelte';
   import WidgetDisplayPopover from './WidgetDisplayPopover.svelte';
   import TimerResizeHandles from './TimerResizeHandles.svelte';
+  import TimeDirectInputPopover from './TimeDirectInputPopover.svelte';
 
   /**
    * @type {{
@@ -30,11 +32,15 @@
    *   winH: number,
    *   isDark: boolean,
    *   platform?: 'macos'|'windows'|string,
+   *   windowMode?: 'normal'|'widget'|'maximized'|'fullscreen',
    *   settingsOpen: boolean,
    *   widgetMode: boolean,
    *   widgetPreset: string,
+   *   maximized?: boolean,
    *   fullscreen: boolean,
    *   alwaysOnTop: boolean,
+   *   resizingDir?: string | null,
+   *   timeInputOpen?: boolean,
    *   warningActive?: boolean,
    *   audioError?: string | null,
    *   readonlyNotice?: string | null,
@@ -48,6 +54,9 @@
    *   onLap: () => void,
    *   onSelectDurationSec: (sec: number) => void,
    *   onAdjustSeconds: (deltaSec: number) => void,
+   *   onApplyDirectTime?: (sec: number, autoStart?: boolean) => void,
+   *   onOpenTimeInput?: () => void,
+   *   onCloseTimeInput?: () => void,
    *   onUpdateTitle: (title: string) => void,
    *   onUpdateNote: (note: string) => void,
    *   onUpdatePref: (key: string, val: any) => void,
@@ -56,10 +65,13 @@
    *   onNewWindow: () => void,
    *   onTogglePinTop: () => void,
    *   onToggleWidget: (preset?: string) => void,
+   *   onToggleMaximize?: () => void,
    *   onToggleFullscreen: () => void,
    *   onToggleSettings: () => void,
    *   onMinimize: () => void,
    *   onCloseWindow: () => void,
+   *   onDragStart?: (opts?: { unmaximizeRatioX?: number | null, unmaximizeRatioY?: number | null }) => void,
+   *   onDragEnd?: () => void,
    *   onResizeStart: (dir: string) => void,
    *   onDoubleTapRestore: () => void,
    *   onConfirmCloseAll?: (yes: boolean) => void,
@@ -76,11 +88,15 @@
     winH,
     isDark = false,
     platform = 'macos',
+    windowMode = 'normal',
     settingsOpen = false,
     widgetMode = false,
     widgetPreset = 'compact',
+    maximized = false,
     fullscreen = false,
     alwaysOnTop = false,
+    resizingDir = null,
+    timeInputOpen = false,
     warningActive = false,
     audioError = null,
     readonlyNotice = null,
@@ -94,6 +110,9 @@
     onLap,
     onSelectDurationSec,
     onAdjustSeconds,
+    onApplyDirectTime = undefined,
+    onOpenTimeInput = undefined,
+    onCloseTimeInput = undefined,
     onUpdateTitle,
     onUpdateNote,
     onUpdatePref,
@@ -102,10 +121,13 @@
     onNewWindow,
     onTogglePinTop,
     onToggleWidget,
+    onToggleMaximize = undefined,
     onToggleFullscreen,
     onToggleSettings,
     onMinimize,
     onCloseWindow,
+    onDragStart = undefined,
+    onDragEnd = undefined,
     onResizeStart,
     onDoubleTapRestore,
     onConfirmCloseAll = undefined,
@@ -114,11 +136,37 @@
 
   let mainEl = $state(null);
   let noteEl = $state(null);
-  let mainW = $state(900);
-  let mainH = $state(580);
+  let mainW = $state(560);
+  let mainH = $state(340);
   let widgetPopoverOpen = $state(false);
+  let idle = $state(false);
   let prevTitlePx = 0;
   let prevNotePx = 0;
+
+  $effect(() => {
+    if (!fullscreen || settingsOpen || timeInputOpen || confirmCloseAllOpen || typeof window === 'undefined') {
+      idle = false;
+      return;
+    }
+    let timerId = null;
+    const armIdle = () => {
+      idle = false;
+      if (timerId) clearTimeout(timerId);
+      timerId = setTimeout(() => {
+        idle = true;
+      }, 3000);
+    };
+    armIdle();
+    window.addEventListener('pointermove', armIdle, { passive: true });
+    window.addEventListener('pointerdown', armIdle, { passive: true });
+    window.addEventListener('keydown', armIdle);
+    return () => {
+      if (timerId) clearTimeout(timerId);
+      window.removeEventListener('pointermove', armIdle);
+      window.removeEventListener('pointerdown', armIdle);
+      window.removeEventListener('keydown', armIdle);
+    };
+  });
 
   $effect(() => {
     const el = mainEl;
@@ -174,6 +222,17 @@
   let isDrawer = $derived(surface.narrowDrawer || winW < 820);
   let widgetHeadline = $derived(resolveWidgetHeadline(snap.title, snap.note, t('timer.widget.defaultHeadline')));
   let activeFontCss = $derived((TIMER_FONT_CATALOG[prefs.fontId] ?? TIMER_FONT_CATALOG.mono).cssFamily);
+  let isExpanded = $derived(maximized || fullscreen);
+  let isCompactQuiet = $derived(Boolean((surface.snugWidget || surface.form === 'strip' || surface.form === 'tile') && !isExpanded));
+  let growFactor = $derived(Number(surface.grow ?? 0));
+  let currentCountdownSec = $derived(Math.max(1, Math.round((snap.totalMs || 300000) / 1000)));
+  let dragOpts = $derived({
+    enabled: !settingsOpen && !timeInputOpen && !confirmCloseAllOpen && !widgetPopoverOpen,
+    isExpanded,
+    onDragStart,
+    onDragEnd,
+    onDoubleClick: onToggleMaximize ?? onDoubleTapRestore,
+  });
 
   const FACE_KEYS = {
     aperture: 'timer.face.aperture',
@@ -222,18 +281,36 @@
   class="timer-shell"
   class:snug={surface.snugWidget}
   class:widget={widgetMode}
+  class:maximized
   class:fullscreen
+  class:expanded={isExpanded}
+  class:quiet={isCompactQuiet}
+  class:idle
+  class:force-show-chrome={widgetPopoverOpen || timeInputOpen || confirmCloseAllOpen || settingsOpen}
   class:completed={evalState.completed}
+  data-platform={platform}
+  data-window-mode={windowMode}
+  data-expanded={isExpanded ? 'true' : 'false'}
+  data-form={surface.form ?? 'card'}
+  data-idle={idle ? 'true' : 'false'}
   data-face={snap.face}
   data-mode={snap.mode}
+  style:--grow={growFactor}
+  tabindex="-1"
 >
-  <TimerResizeHandles {onResizeStart} {onDoubleTapRestore} />
+  <TimerResizeHandles
+    disabled={isExpanded}
+    {resizingDir}
+    {onResizeStart}
+    {onDoubleTapRestore}
+    onCornerDoubleClick={onToggleFullscreen}
+  />
 
-  <!-- 상단 드래그 창 바 & 시계 4종 탭 -->
-  <header class="ts-topbar" data-tauri-drag-region>
-    <div class="ts-brand-tabs" data-tauri-drag-region>
-      {#if !surface.snugWidget}
-        <div class="face-tabs" role="tablist" aria-label={t('timer.appTitle')}>
+  <!-- 보더리스 위젯 상단 드래그 바 & 시계 4종 탭 -->
+  <header class="ts-topbar" use:timerDrag={dragOpts}>
+    <div class="ts-brand-tabs">
+      {#if !surface.snugWidget && surface.showHeaderModes !== false}
+        <div class="face-tabs" role="tablist" aria-label={t('timer.appTitle')} data-no-drag="true">
           {#each CLOCK_FACES as face (face)}
             <button
               type="button"
@@ -249,7 +326,7 @@
           {/each}
         </div>
 
-        <div class="mode-seg" role="group" aria-label={t('timer.mode.countdown')}>
+        <div class="mode-seg" role="group" aria-label={t('timer.mode.countdown')} data-no-drag="true">
           <button
             type="button"
             class:active={snap.mode === 'countdown'}
@@ -270,7 +347,7 @@
       {/if}
     </div>
 
-    <div class="ts-win-tools">
+    <div class="ts-win-tools" data-no-drag="true">
       {#if !surface.snugWidget}
         <button
           type="button"
@@ -300,17 +377,44 @@
         aria-label={widgetMode ? t('timer.action.exitWidget') : t('timer.action.widget')}
         onclick={() => onToggleWidget()}
       >
-        <Icon name="window-restore" size={14} />
+        <Icon name="layout-grid" size={13} />
       </button>
-      {#if !surface.snugWidget}
+      {#if !surface.snugWidget || maximized}
         <button
           type="button"
           class="icon-btn"
+          class:accent-on={maximized}
+          data-maximize-btn="true"
+          title={maximized ? t('timer.action.restore') : t('timer.action.maximize')}
+          aria-label={maximized ? t('timer.action.restore') : t('timer.action.maximize')}
+          onclick={() => (onToggleMaximize ?? onDoubleTapRestore)?.()}
+        >
+          <Icon name={maximized ? 'window-restore' : 'window-maximize'} size={13} />
+        </button>
+      {/if}
+      {#if !surface.snugWidget || fullscreen}
+        <button
+          type="button"
+          class="icon-btn"
+          class:accent-on={fullscreen}
+          data-fullscreen-btn="true"
           title={fullscreen ? t('timer.action.exitFullscreen') : t('timer.action.fullscreen')}
           aria-label={fullscreen ? t('timer.action.exitFullscreen') : t('timer.action.fullscreen')}
           onclick={onToggleFullscreen}
         >
-          <Icon name={fullscreen ? 'window-restore' : 'window-maximize'} size={13} />
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            {#if fullscreen}
+              <polyline points="4 14 10 14 10 20" />
+              <polyline points="20 10 14 10 14 4" />
+              <line x1="14" y1="10" x2="21" y2="3" />
+              <line x1="3" y1="21" x2="10" y2="14" />
+            {:else}
+              <polyline points="15 3 21 3 21 9" />
+              <polyline points="9 21 3 21 3 15" />
+              <line x1="21" y1="3" x2="14" y2="10" />
+              <line x1="3" y1="21" x2="10" y2="14" />
+            {/if}
+          </svg>
         </button>
       {/if}
       <button
@@ -351,7 +455,7 @@
   </header>
 
   <div class="ts-body">
-    <main class="ts-main" bind:this={mainEl}>
+    <main class="ts-main" bind:this={mainEl} use:timerDrag={dragOpts}>
       <!-- 비차단 상태 배너 -->
       {#if audioError || readonlyNotice || excludeNotice || (audioMutedByOther && prefs.tickEnabled && evalState.running)}
         <div class="ts-notices" role="status">
@@ -364,7 +468,7 @@
         </div>
       {/if}
 
-      <div class="ts-stage" style:--clock-scale={surface.dialScale * typo.focusClockScale}>
+      <div class="ts-stage" class:strip-row={surface.form === 'strip'} style:--clock-scale={surface.dialScale * typo.focusClockScale}>
         {#if evalState.completed}
           <div class="done-pill">{t('timer.status.completed')}</div>
         {/if}
@@ -383,6 +487,7 @@
               scaleFactor={surface.dialScale * typo.focusClockScale}
               {onAdjustSeconds}
               {onKnobFeedback}
+              {onOpenTimeInput}
             />
           {:else if snap.face === 'flip'}
             <SplitFlapFace
@@ -397,6 +502,7 @@
               scaleFactor={surface.dialScale * typo.focusClockScale}
               {onAdjustSeconds}
               {onKnobFeedback}
+              {onOpenTimeInput}
             />
           {:else if snap.face === 'vernier'}
             <VernierFace
@@ -412,6 +518,7 @@
               scaleFactor={surface.dialScale * typo.focusClockScale}
               {onAdjustSeconds}
               {onKnobFeedback}
+              {onOpenTimeInput}
             />
           {:else}
             <SwissFace
@@ -429,6 +536,7 @@
               scaleFactor={surface.dialScale * typo.focusClockScale}
               {onAdjustSeconds}
               {onKnobFeedback}
+              {onOpenTimeInput}
             />
           {/if}
         </div>
@@ -466,7 +574,7 @@
           </div>
         {/if}
 
-        <div class="controls-dock" class:compact={compactControls}>
+        <div class="controls-dock" class:compact={compactControls} data-no-drag="true">
           <div class="primary-actions">
             {#if snap.mode === 'countdown' && !surface.snugWidget}
               <button type="button" class="nudge-btn" onclick={() => onAdjustSeconds(-60)}>-{t('timer.minUnit', { n: 1 })}</button>
@@ -485,6 +593,22 @@
               {t('timer.action.reset')}
             </button>
 
+            {#if snap.mode === 'countdown' && onOpenTimeInput}
+              <button
+                type="button"
+                class="nudge-btn time-edit-btn"
+                data-edit-time-btn="true"
+                title={t('timer.timeInput.title')}
+                aria-label={t('timer.action.editTime')}
+                onclick={() => onOpenTimeInput?.()}
+              >
+                <Icon name="clock" size={13} />
+                {#if !surface.snugWidget}
+                  <span>{t('timer.action.editTime')}</span>
+                {/if}
+              </button>
+            {/if}
+
             {#if snap.mode === 'stopwatch' && !surface.snugWidget}
               <button type="button" class="btn-secondary" onclick={onLap} disabled={!evalState.running && evalState.elapsedMs === 0}>
                 {t('timer.action.lap')}
@@ -496,7 +620,7 @@
             {/if}
           </div>
 
-          {#if snap.mode === 'countdown' && !surface.snugWidget}
+          {#if snap.mode === 'countdown' && surface.showInlinePresets !== false && !surface.snugWidget}
             <div class="preset-row" role="group" aria-label={t('timer.mode.countdown')}>
               {#each PRESET_MINUTES as mins (mins)}
                 {@const sec = mins * 60}
@@ -538,6 +662,8 @@
           {platform}
           activeFace={snap.face}
           {widgetPreset}
+          currentSeconds={currentCountdownSec}
+          {onApplyDirectTime}
           {onUpdatePref}
           {onPreviewSound}
           onEnterWidgetPreset={(id) => onToggleWidget(id)}
@@ -546,6 +672,13 @@
       </div>
     {/if}
   </div>
+
+  <TimeDirectInputPopover
+    open={timeInputOpen && snap.mode === 'countdown'}
+    currentSeconds={currentCountdownSec}
+    onApply={(sec, autoStart) => onApplyDirectTime?.(sec, autoStart)}
+    onClose={() => onCloseTimeInput?.()}
+  />
 
   {#if confirmCloseAllOpen}
     <div class="confirm-scrim" role="dialog" aria-modal="true" aria-label={t('timer.confirmCloseAll.title')}>
@@ -572,18 +705,37 @@
     height: 100vh;
     display: flex;
     flex-direction: column;
-    background: var(--ink-surface);
+    background: var(--ink-timer-widget-bg-solid);
     color: var(--ink-text);
-    border-radius: 16px;
-    border: 1px solid var(--ink-line);
+    border-radius: 20px;
+    border: none;
+    box-shadow:
+      inset 0 0 0 1px var(--ink-timer-widget-rim),
+      inset 0 1px 0 var(--ink-timer-widget-specular),
+      inset 0 -1px 0 var(--ink-timer-widget-bottom-rim);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
     overflow: hidden;
     box-sizing: border-box;
     font-family: 'Freesentation', sans-serif;
+    outline: none;
   }
 
+  .timer-shell[data-platform='macos'] {
+    background: var(--ink-timer-widget-bg-glass);
+    backdrop-filter: blur(28px) saturate(165%);
+    -webkit-backdrop-filter: blur(28px) saturate(165%);
+  }
+
+  .timer-shell.expanded,
   .timer-shell.fullscreen {
     border-radius: 0;
     border: none;
+    box-shadow: none;
+  }
+
+  .timer-shell:focus {
+    outline: none;
   }
 
   .ts-topbar {
@@ -591,17 +743,38 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 8px 12px;
-    min-height: 42px;
-    border-bottom: 1px solid var(--ink-hair);
-    background: var(--ink-raised);
+    padding: 10px 16px 4px;
+    min-height: 40px;
+    background: transparent;
     flex-shrink: 0;
-    -webkit-app-region: drag;
+    user-select: none;
+    cursor: grab;
+    transition: opacity 180ms ease;
+  }
+
+  .ts-topbar:active {
+    cursor: grabbing;
   }
 
   .timer-shell.snug .ts-topbar {
-    min-height: 32px;
-    padding: 4px 8px;
+    min-height: 30px;
+    padding: 8px 14px 2px;
+  }
+
+  .timer-shell.quiet:not(:hover):not(:focus-within):not(.force-show-chrome) .ts-topbar,
+  .timer-shell.idle .ts-topbar {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .timer-shell.quiet:not(:hover):not(:focus-within):not(.force-show-chrome) .controls-dock,
+  .timer-shell.idle .controls-dock {
+    opacity: 0.14;
+    transition: opacity 180ms ease;
+  }
+
+  .timer-shell.quiet.idle .controls-dock {
+    opacity: 0;
   }
 
   .ts-brand-tabs {
@@ -616,11 +789,9 @@
     display: inline-flex;
     align-items: center;
     padding: 2px;
-    border-radius: 8px;
-    background: var(--ink-bg);
-    border: 1px solid var(--ink-line);
+    border-radius: 9px;
+    background: var(--ink-timer-header-pill-bg);
     gap: 2px;
-    -webkit-app-region: no-drag;
   }
 
   .face-tab,
@@ -631,10 +802,16 @@
     font-size: 11.5px;
     font-weight: 600;
     padding: 4px 9px;
-    border-radius: 6px;
+    border-radius: 7px;
     white-space: nowrap;
     cursor: pointer;
     transition: background 120ms ease, color 120ms ease;
+  }
+
+  .face-tab:hover,
+  .mode-seg button:hover {
+    background: var(--ink-timer-header-pill-hover);
+    color: var(--ink-text);
   }
 
   .face-tab.active,
@@ -661,7 +838,6 @@
     display: flex;
     align-items: center;
     gap: 3px;
-    -webkit-app-region: no-drag;
   }
 
   .icon-btn {
@@ -691,19 +867,20 @@
   }
 
   .ts-main {
-    flex: 1;
+    flex: 1 1 0;
     min-width: 0;
+    min-height: 0;
     position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: flex-start;
-    padding: 12px 20px 14px;
-    overflow-y: auto;
+    justify-content: center;
+    padding: 6px 16px 12px;
+    overflow: hidden;
   }
 
   .timer-shell.snug .ts-main {
-    padding: 6px 10px 8px;
+    padding: 4px 10px 8px;
   }
 
   .ts-notices {
@@ -737,12 +914,28 @@
 
   .ts-stage {
     width: 100%;
-    max-width: 760px;
-    margin: auto 0;
+    height: 100%;
+    flex: 1 1 0;
+    min-height: 0;
+    max-width: none;
+    margin: 0;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 12px;
+    justify-content: center;
+    gap: clamp(6px, calc(8px + var(--grow, 0) * 10px), 22px);
+  }
+
+  .ts-stage.strip-row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .ts-stage.strip-row .controls-dock {
+    width: auto;
+    flex-shrink: 0;
   }
 
   .timer-shell.snug .ts-stage {
@@ -757,6 +950,7 @@
     background: var(--ink-accent-soft);
     color: var(--ink-accent-text);
     border: 1px solid var(--ink-timer-warn-border);
+    flex-shrink: 0;
   }
 
   :global([data-theme='dark']) .done-pill {
@@ -764,10 +958,15 @@
   }
 
   .clock-slot {
+    container-type: size;
+    flex: 1 1 0;
+    min-height: 0;
+    min-width: 140px;
     display: flex;
     align-items: center;
     justify-content: center;
     width: 100%;
+    position: relative;
   }
 
   .text-block {
@@ -888,6 +1087,17 @@
     font-family: 'IBM Plex Mono', monospace;
     font-size: 11.5px;
     color: var(--ink-sub);
+  }
+
+  .time-edit-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-family: 'Freesentation', sans-serif;
+  }
+
+  .timer-shell.snug .time-edit-btn {
+    padding: 5px 8px;
   }
 
   .timer-shell.snug .btn-secondary {

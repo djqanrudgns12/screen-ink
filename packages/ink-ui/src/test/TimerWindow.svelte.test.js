@@ -2,6 +2,8 @@
 // C2-19: 창 최소화 등으로 requestAnimationFrame이 중단되어도 runAudioTick에서 카운트다운 완료·종료음이 발화되고
 // 완료 직후 리셋 시 유령 종료음이 재생되지 않음을 검증
 import { afterEach, expect, test, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { createFakeClient } from '@screen-ink/client/fake';
 import { createTauriClient } from '@screen-ink/client/tauri';
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
@@ -208,4 +210,161 @@ test('TimerWindow 완료 직후 timerClaimAudio 응답 전에 리셋하면 뒤�
   await flushClientState();
 
   expect(audioEnv.getStartCount()).toBe(0);
+});
+
+test('TimerWindow는 prefers-reduced-motion: reduce에서도 플립 애니메이션과 CSS 예외를 유지한다', async () => {
+  timers = setupFakeTimers();
+  const origMatchMedia = window.matchMedia;
+  window.matchMedia = vi.fn().mockImplementation((query) => ({
+    matches: String(query).includes('prefers-reduced-motion'),
+    media: query,
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }));
+
+  try {
+    const base = createFakeClient();
+    const state = await base.getState();
+    state.settings['timer.defaultFace'] = 'flip';
+    state.settings['timer.defaultDurationSec'] = 65;
+    const client = {
+      ...base,
+      async getState() {
+        return state;
+      },
+      async timerSetActive() {},
+    };
+
+    const { container } = renderWithClient(TimerWindow, { client, props: { timerId: 11 } });
+    await flushClientState();
+
+    // 스플릿 플립 1분 추가(+1분) 시 즉시 전환(immediate)이 아닌 실제 플립 애니메이션 슬롯 활성 확인
+    const plusBtn = Array.from(container.querySelectorAll('button.nudge-btn')).find((b) =>
+      b.textContent?.includes('+1'),
+    );
+    expect(plusBtn).toBeTruthy();
+    /** @type {HTMLButtonElement} */ (plusBtn).click();
+    await flushClientState();
+    const flippingSlots = container.querySelectorAll('.flap-card[data-flipping="true"]');
+    expect(flippingSlots.length).toBeGreaterThan(0);
+
+    // tokens.css가 타이머 창과 .timer-shell을 reduced-motion에서 제외하는지 정적 확인
+    const tokensCss = readFileSync(resolve(import.meta.dirname, '../lib/tokens.css'), 'utf8');
+    expect(tokensCss).toContain("html:not([data-view='timer'])");
+    expect(tokensCss).toContain(':not(.timer-shell)');
+  } finally {
+    window.matchMedia = origMatchMedia;
+  }
+});
+
+test('TimerWindow 직접 시간 입력(02:30 적용·적용 후 시작·Space 가드·Esc 취소)을 검증한다', async () => {
+  timers = setupFakeTimers();
+  installTimerAudioEnv();
+  const { client } = createTimerClient(async () => ({ allowed: true }));
+
+  const { container } = renderWithClient(TimerWindow, { client, props: { timerId: 12 } });
+  await flushClientState();
+
+  // 실행 중일 때 팝오버를 열어도 자동 일시정지되지 않는다
+  window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space' }));
+  await vi.waitFor(() => {
+    expect(container.querySelector('.btn-primary')?.getAttribute('data-running')).toBe('true');
+  });
+
+  const editBtn = /** @type {HTMLButtonElement | null} */ (container.querySelector('[data-edit-time-btn="true"]'));
+  expect(editBtn).not.toBeNull();
+  editBtn?.click();
+  await flushClientState();
+
+  const popover = /** @type {HTMLElement | null} */ (container.querySelector('[data-time-input-popover="true"]'));
+  expect(popover).not.toBeNull();
+  expect(container.querySelector('.btn-primary')?.getAttribute('data-running')).toBe('true');
+
+  const numInputs = /** @type {NodeListOf<HTMLInputElement>} */ (popover?.querySelectorAll('input.td-num-input'));
+  expect(numInputs.length).toBe(2);
+
+  // 입력란 안에서는 Space 키가 타이머 일시정지를 일으키지 않는다
+  numInputs[0].dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', bubbles: true }));
+  await flushClientState();
+  expect(container.querySelector('.btn-primary')?.getAttribute('data-running')).toBe('true');
+
+  numInputs[0].value = '2';
+  numInputs[0].dispatchEvent(new Event('input', { bubbles: true }));
+  numInputs[1].value = '30';
+  numInputs[1].dispatchEvent(new Event('input', { bubbles: true }));
+  await flushClientState();
+
+  // [적용 후 시작]으로 02:30 즉시 반영 및 실행
+  const applyStartBtn = /** @type {HTMLButtonElement | null} */ (container.querySelector('[data-time-apply-start="true"]'));
+  applyStartBtn?.click();
+  await flushClientState();
+
+  expect(container.querySelector('[data-time-input-popover="true"]')).toBeNull();
+  expect(container.textContent).toContain('02:30');
+  expect(container.querySelector('.btn-primary')?.getAttribute('data-running')).toBe('true');
+
+  // Esc로 취소 시 기존 진행 유지
+  /** @type {HTMLButtonElement | null} */ (container.querySelector('[data-edit-time-btn="true"]'))?.click();
+  await flushClientState();
+  expect(container.querySelector('[data-time-input-popover="true"]')).not.toBeNull();
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  await flushClientState();
+  expect(container.querySelector('[data-time-input-popover="true"]')).toBeNull();
+});
+
+test('TimerWindow 최대화·더블클릭·드래그·8방향 리사이즈·전체화면이 네이티브 setFullscreen 없이 동작한다', async () => {
+  const base = createFakeClient();
+  const modeSpy = vi.spyOn(base, 'timerSetWindowMode');
+  const dragSpy = vi.spyOn(base, 'timerDragStart');
+  const resizeSpy = vi.spyOn(base, 'timerResizeStart');
+  const client = { ...base, async timerSetActive() {} };
+
+  const { container } = renderWithClient(TimerWindow, { client, props: { timerId: 13 } });
+  await flushClientState();
+
+  // 1) 최대화 버튼 클릭 -> timerSetWindowMode('maximized') 호출, 확장 상태에서 리사이즈 핸들 제거
+  const maxBtn = /** @type {HTMLButtonElement | null} */ (container.querySelector('[data-maximize-btn="true"]'));
+  expect(maxBtn).not.toBeNull();
+  maxBtn?.click();
+  await flushClientState();
+  expect(modeSpy).toHaveBeenCalledWith('maximized', expect.anything());
+  expect(container.querySelector('.timer-shell')?.getAttribute('data-expanded')).toBe('true');
+  expect(container.querySelectorAll('.rh').length).toBe(0);
+
+  // 2) 상단 헤더 더블클릭 -> 일반 모드로 복원 및 핸들 복구
+  const topbar = /** @type {HTMLElement | null} */ (container.querySelector('.ts-topbar'));
+  topbar?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+  await flushClientState();
+  expect(modeSpy).toHaveBeenLastCalledWith('normal', expect.anything());
+  expect(container.querySelectorAll('.rh').length).toBe(8);
+
+  // 3) 헤더 4px 이상 드래그 -> Rust timerDragStart 호출
+  topbar?.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 50, clientY: 16, detail: 1, pointerId: 21, bubbles: true }));
+  window.dispatchEvent(new PointerEvent('pointermove', { clientX: 64, clientY: 20, buttons: 1, pointerType: 'mouse', pointerId: 21, bubbles: true }));
+  await flushClientState();
+  expect(dragSpy).toHaveBeenCalledTimes(1);
+  window.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 21, bubbles: true }));
+  await flushClientState();
+
+  // 4) 북쪽 변 핸들(2px 문턱) 드래그 -> timerResizeStart('n') 호출
+  const northHandle = /** @type {HTMLElement | null} */ (container.querySelector('.rh.h-n'));
+  northHandle?.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 100, clientY: 2, pointerId: 22, bubbles: true }));
+  northHandle?.dispatchEvent(new PointerEvent('pointermove', { clientX: 100, clientY: 6, buttons: 1, pointerType: 'mouse', pointerId: 22, bubbles: true }));
+  await flushClientState();
+  expect(resizeSpy).toHaveBeenCalledWith('n');
+
+  // 5) 우하단 모서리 더블탭 -> timerSetWindowMode('fullscreen') 호출 + Esc로 복원
+  const seCorner = /** @type {HTMLElement | null} */ (container.querySelector('.rh.h-se'));
+  seCorner?.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 550, clientY: 370, pointerId: 23, bubbles: true }));
+  seCorner?.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 550, clientY: 370, pointerId: 23, bubbles: true }));
+  await flushClientState();
+  expect(modeSpy).toHaveBeenLastCalledWith('fullscreen', expect.anything());
+
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  await flushClientState();
+  expect(modeSpy).toHaveBeenLastCalledWith('normal', expect.anything());
 });

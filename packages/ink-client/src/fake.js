@@ -2921,7 +2921,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       };
     },
     async timerSetCaptureExclude(exclude) {
-      return { requested: Boolean(exclude), effective: true };
+      return { requested: Boolean(exclude), effective: Boolean(exclude) };
     },
     async timerOtherRects() {
       return [];
@@ -2929,6 +2929,33 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     async timerSetActive() {},
     async timerForceCloseAll() {
       emit({ type: 'timerCloseAll', promptOwner: null, force: true });
+    },
+    async timerSetWindowMode(mode, opts) {
+      const tb = opts?.targetBounds;
+      const width = mode === 'maximized' ? 1440 : mode === 'fullscreen' ? 1440 : Number(tb?.width) || 560;
+      const height = mode === 'maximized' ? 875 : mode === 'fullscreen' ? 900 : Number(tb?.height) || 380;
+      const payload = {
+        mode,
+        preExpandMode: mode === 'widget' ? 'widget' : 'normal',
+        x: Number(tb?.x ?? 120),
+        y: Number(tb?.y ?? 80),
+        width,
+        height,
+        alwaysOnTop: Boolean(opts?.alwaysOnTop),
+      };
+      emit({ type: 'timerModeChanged', payload });
+      return payload;
+    },
+    async timerSetAlwaysOnTop(alwaysOnTop) {
+      return Boolean(alwaysOnTop);
+    },
+    async timerDragStart() {},
+    async timerDragEnd() {
+      emit({ type: 'timerDragEnd', bounds: { x: 120, y: 80, width: 560, height: 380 } });
+    },
+    async timerResizeStart() {},
+    async timerResizeEnd() {
+      emit({ type: 'timerResizeEnd', bounds: { x: 120, y: 80, width: 560, height: 380 } });
     },
     async timerClaimAudio(kind) {
       const myLabel = 'ink-timer-1';

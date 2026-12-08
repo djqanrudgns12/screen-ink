@@ -30,7 +30,9 @@ import { FLIP_DURATION_MS, createFlipQueue } from './flipQueue.js';
 import { TIMER_FONT_CATALOG, computeNumeralMetrics, localizedFontLabel } from './fontMetrics.js';
 import { computeApertureArc, computeSwissHandAngles, computeVernierTrack } from './geometry.js';
 import {
+  classifyTimerForm,
   classifyTimerSurface,
+  computeGrowFactor,
   computeSmartTypography,
   isCompactControls,
   isWidgetPopoverFullSheet,
@@ -490,4 +492,46 @@ test('타이머 다국어 헬퍼 및 영어(en) saveError·프리셋·글꼴 라
   const rNet = await syncNetEn.updatePref('volume', 40);
   assert.equal(rNet.ok, false);
   assert.match(rNet.error ?? '', /communication error/i);
+});
+
+test('4상태 windowBounds 전이 및 4형태 히스테리시스 데드밴드가 오염·진동 없이 동작한다', () => {
+  const tracker = createWindowModeTracker();
+  tracker.recordBounds({ x: 100, y: 80, width: 560, height: 380 }, false);
+  tracker.setAlwaysOnTop(false);
+
+  // 1) Normal -> Widget -> Maximized -> Widget 복귀 시 Normal 좌표 유지
+  const enterW = tracker.enterWidget('compact');
+  assert.ok(enterW);
+  assert.equal(tracker.state.windowMode, 'widget');
+  tracker.recordBounds({ x: 200, y: 120, width: 320, height: 220 }, true);
+
+  tracker.enterMaximized();
+  assert.equal(tracker.state.windowMode, 'maximized');
+  assert.equal(tracker.state.preExpandMode, 'widget');
+  // Maximized 중 기록 시도는 normal/widget 경계를 덮어쓰지 않는다
+  tracker.recordBounds({ x: 0, y: 25, width: 1440, height: 875 }, false);
+  assert.equal(tracker.state.normalBounds.width, 560);
+  assert.equal(tracker.state.widgetBounds.width, 320);
+
+  const exMax = tracker.exitMaximized();
+  assert.equal(exMax?.targetMode, 'widget');
+  assert.equal(exMax?.target.width, 320);
+
+  // 2) Widget -> Normal 복귀 시 초기 normalBounds 복원
+  const exW = tracker.exitWidget();
+  assert.equal(exW?.target.width, 560);
+  assert.equal(exW?.target.height, 380);
+  assert.equal(tracker.state.windowMode, 'normal');
+
+  // 3) 4형태 히스테리시스: 200(strip) -> 214(strip 경계 유지) -> 225(card 전환)
+  assert.equal(classifyTimerForm(420, 200), 'strip');
+  assert.equal(classifyTimerForm(420, 214, 'strip'), 'strip');
+  assert.equal(classifyTimerForm(420, 225, 'strip'), 'card');
+  assert.equal(classifyTimerForm(300, 250), 'tile');
+  assert.equal(classifyTimerForm(320, 520), 'tall');
+
+  // 4) 2D 연속 확장 계수 (360x240=0, 1200x780=1)
+  assert.equal(computeGrowFactor(360, 240), 0);
+  assert.equal(computeGrowFactor(1200, 780), 1);
+  assert.ok(computeGrowFactor(780, 510) > 0.45 && computeGrowFactor(780, 510) < 0.55);
 });

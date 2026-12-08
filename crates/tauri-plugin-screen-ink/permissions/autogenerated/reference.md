@@ -67,6 +67,12 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 - `allow-timer-claim-audio`
 - `allow-timer-set-active`
 - `allow-timer-force-close-all`
+- `allow-timer-set-window-mode`
+- `allow-timer-set-always-on-top`
+- `allow-timer-drag-start`
+- `allow-timer-drag-end`
+- `allow-timer-resize-start`
+- `allow-timer-resize-end`
 - `allow-save-last-with`
 - `allow-set-capture-toast-focusable`
 - `allow-report-self-layout`
@@ -1711,6 +1717,58 @@ Denies the timer_claim_audio command without any pre-configured scope.
 <tr>
 <td>
 
+`screen-ink:allow-timer-drag-end`
+
+</td>
+<td>
+
+Enables the timer_drag_end command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-timer-drag-end`
+
+</td>
+<td>
+
+Denies the timer_drag_end command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-timer-drag-start`
+
+</td>
+<td>
+
+Enables the timer_drag_start command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-timer-drag-start`
+
+</td>
+<td>
+
+Denies the timer_drag_start command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `screen-ink:allow-timer-force-close-all`
 
 </td>
@@ -1789,6 +1847,58 @@ Denies the timer_ready command without any pre-configured scope.
 <tr>
 <td>
 
+`screen-ink:allow-timer-resize-end`
+
+</td>
+<td>
+
+Enables the timer_resize_end command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-timer-resize-end`
+
+</td>
+<td>
+
+Denies the timer_resize_end command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-timer-resize-start`
+
+</td>
+<td>
+
+Enables the timer_resize_start command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-timer-resize-start`
+
+</td>
+<td>
+
+Denies the timer_resize_start command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `screen-ink:allow-timer-set-active`
 
 </td>
@@ -1815,6 +1925,32 @@ Denies the timer_set_active command without any pre-configured scope.
 <tr>
 <td>
 
+`screen-ink:allow-timer-set-always-on-top`
+
+</td>
+<td>
+
+Enables the timer_set_always_on_top command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-timer-set-always-on-top`
+
+</td>
+<td>
+
+Denies the timer_set_always_on_top command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `screen-ink:allow-timer-set-capture-exclude`
 
 </td>
@@ -1834,6 +1970,32 @@ Enables the timer_set_capture_exclude command without any pre-configured scope.
 <td>
 
 Denies the timer_set_capture_exclude command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-timer-set-window-mode`
+
+</td>
+<td>
+
+Enables the timer_set_window_mode command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-timer-set-window-mode`
+
+</td>
+<td>
+
+Denies the timer_set_window_mode command without any pre-configured scope.
 
 </td>
 </tr>

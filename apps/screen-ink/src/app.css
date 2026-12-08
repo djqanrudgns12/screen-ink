@@ -8,7 +8,7 @@ body,
   height: 100%;
 }
 
-/* 투명 캔버스 창(Class B): 첫 프레임부터 완전 투명 */
+/* 투명 캔버스 창(Class B) + 보더리스 타이머 위젯: 첫 프레임부터 완전 투명 */
 html[data-view='island'],
 html[data-view='island'] body,
 html[data-view='overlay'],
@@ -18,7 +18,12 @@ html[data-view='pin'] body,
 html[data-view='zoom-hud'],
 html[data-view='zoom-hud'] body,
 html[data-view='recframe'],
-html[data-view='recframe'] body {
+html[data-view='recframe'] body,
+html[data-view='timer'],
+html[data-view='timer'] body,
+html[data-view='timer'] #app {
+  width: 100%;
+  height: 100%;
   background: transparent;
   overflow: hidden;
 }
