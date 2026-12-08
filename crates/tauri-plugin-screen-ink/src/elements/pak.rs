@@ -44,6 +44,9 @@ pub struct PakIndexEntry {
     pub ko: String,
     pub en: String,
     pub tags: Vec<String>,
+    /// 같은 대상을 부르는 다른 이름(이름과 같은 급으로 검색). 옛 팩에는 없다.
+    #[serde(default)]
+    pub aliases: Vec<String>,
     pub source_id: String,
     #[serde(default)]
     pub author: Option<String>,

@@ -382,3 +382,127 @@ mod tests {
         assert!(!svc.notices_text().trim().is_empty());
     }
 }
+
+#[cfg(test)]
+mod golden_tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    const GOLDEN_JSON: &str = include_str!("../../../../scripts/elements/golden-queries.json");
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Golden {
+        min_precision: f64,
+        queries: Vec<GoldenQuery>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct GoldenQuery {
+        q: String,
+        rel: String,
+        #[serde(default)]
+        must: Vec<String>,
+        #[serde(default)]
+        forbid: Vec<String>,
+        /// 교실 안전 필터를 켠 채로 찾는다(기본 켬, 앱 기본값과 같음).
+        #[serde(default = "default_true")]
+        safe: bool,
+    }
+
+    fn default_true() -> bool {
+        true
+    }
+
+    /// 실제 요소 팩에서 골든 질의의 정밀도·필수·금지 항목을 잰다.
+    /// `ELEMENTS_GOLDEN_BASELINE=1`이면 단언 없이 보고만 한다(현재 판 측정용).
+    #[test]
+    #[ignore = "전수 재라벨을 팩에 적용한 뒤 켠다"]
+    fn 골든_질의로_실제_팩의_검색_정확도를_잰다() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/screen-ink/src-tauri/resources/elements");
+        let svc = Arc::new(ElementService::new(dir));
+        let golden: Golden = serde_json::from_str(GOLDEN_JSON).expect("golden json");
+        let baseline = std::env::var_os("ELEMENTS_GOLDEN_BASELINE").is_some();
+        let mut failures: Vec<String> = Vec::new();
+        let mut precision_sum = 0.0f64;
+
+        for g in &golden.queries {
+            let rel = regex::Regex::new(&g.rel).expect("rel regex");
+            let res = svc.search(&ElementSearchQuery {
+                query: g.q.clone(),
+                classroom_safe_only: g.safe,
+                limit: Some(24),
+                ..Default::default()
+            });
+            let label = |it: &ElementMetaDto| {
+                format!(
+                    "{} | {} | {} | {}",
+                    it.ko_name,
+                    it.en_name,
+                    it.aliases.join(","),
+                    it.tags.join(",")
+                )
+                .to_lowercase()
+            };
+            let name = |it: &ElementMetaDto| {
+                format!("{} | {} | {}", it.ko_name, it.en_name, it.aliases.join(",")).to_lowercase()
+            };
+            let shown = res.items.len().max(1);
+            let relevant = res
+                .items
+                .iter()
+                .filter(|it| rel.is_match(&label(it)))
+                .count();
+            let precision = relevant as f64 / shown as f64;
+            precision_sum += precision;
+            let top12: Vec<String> = res.items.iter().take(12).map(name).collect();
+            for m in &g.must {
+                let re = regex::Regex::new(m).expect("must regex");
+                if !top12.iter().any(|n| re.is_match(n)) {
+                    failures.push(format!("[{}] 상위 12개에 '{}' 없음", g.q, m));
+                }
+            }
+            for f in &g.forbid {
+                let re = regex::Regex::new(f).expect("forbid regex");
+                for it in &res.items {
+                    if re.is_match(&name(it)) {
+                        failures.push(format!("[{}] 금지 항목 '{}'", g.q, name(it)));
+                    }
+                }
+            }
+            if precision < golden.min_precision {
+                let bad: Vec<String> = res
+                    .items
+                    .iter()
+                    .filter(|it| !rel.is_match(&label(it)))
+                    .take(5)
+                    .map(name)
+                    .collect();
+                failures.push(format!(
+                    "[{}] 정밀도 {:.2} (총 {}건) 관련 없음 예: {:?}",
+                    g.q, precision, res.total, bad
+                ));
+            }
+        }
+        let mean = precision_sum / golden.queries.len() as f64;
+        println!(
+            "골든 질의 {}개 · 평균 정밀도 {:.3} · 실패 {}",
+            golden.queries.len(),
+            mean,
+            failures.len()
+        );
+        for f in &failures {
+            println!("  {f}");
+        }
+        if !baseline {
+            assert!(
+                failures.is_empty(),
+                "골든 질의 실패 {}건 (평균 정밀도 {:.3})",
+                failures.len(),
+                mean
+            );
+        }
+    }
+}
