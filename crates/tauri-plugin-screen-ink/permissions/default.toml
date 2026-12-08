@@ -35,6 +35,8 @@ permissions = [
   "allow-pin-resize-end",
   "allow-pin-reset-size",
   "allow-pin-copy-text",
+  "allow-pin-full-text",
+  "allow-pin-update-text",
   "allow-pin-toolbar-open",
   "allow-pin-toolbar-sync",
   "allow-pin-toolbar-close",

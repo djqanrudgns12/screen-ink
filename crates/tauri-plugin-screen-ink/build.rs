@@ -31,6 +31,8 @@ const COMMANDS: &[&str] = &[
     "pin_resize_end",
     "pin_reset_size",
     "pin_copy_text",
+    "pin_full_text",
+    "pin_update_text",
     "pin_toolbar_open",
     "pin_toolbar_sync",
     "pin_toolbar_close",

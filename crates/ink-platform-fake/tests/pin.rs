@@ -375,3 +375,66 @@ fn 비동기_오픈실패_롤백_임시fit승격_멱등hide_all_리플로우_및
     s.pin_reflow(id, latest_rev, 420.0, 240.0);
     assert_eq!(w.pins.0.lock().unwrap().open.get(&id).unwrap().0, PhysRect::new(600, 300, 420, 240));
 }
+
+#[test]
+fn 텍스트_핀_수정시_원본과_호스트_표시가_동기화되고_복사에_수정본이_반영된다() {
+    use ink_app::{ClipboardPinRead, HotkeyOutcome};
+    let w = world();
+    let mut s = service(&w);
+
+    // 1. 색상 핀·이미지 핀에는 텍스트 조회/수정이 거부된다
+    pin_row(&mut s); // id = 1 (Image)
+    assert_eq!(s.pin_full_text(1), None);
+    assert!(s.pin_update_text(1, "should fail").is_err());
+
+    let HotkeyOutcome::PinFromClipboard(t_col) = s.on_hotkey("pin") else { panic!() };
+    assert!(s.commit_clipboard_pin(t_col, ClipboardPinRead::Color(ink_domain::pin::parse_color("#123456").unwrap()))); // id = 2
+    assert_eq!(s.pin_full_text(2), None);
+    assert!(s.pin_update_text(2, "should fail").is_err());
+
+    // 2. 잘린 대용량 텍스트 핀 생성 -> pin_full_text로 전체 원문 조회 -> 수정 -> 복사 시 전체 수정본 반영
+    let original_full = (1..=205).map(|i| format!("원문-{i}")).collect::<Vec<_>>().join("\n");
+    let normalized_init = ink_domain::pin::normalize_pin_text_edit(&original_full);
+    let HotkeyOutcome::PinFromClipboard(t_txt) = s.on_hotkey("pin") else { panic!() };
+    assert!(s.commit_clipboard_pin(
+        t_txt,
+        ClipboardPinRead::Text {
+            full: normalized_init.full.clone(),
+            display: normalized_init.display.clone(),
+            truncated_lines: normalized_init.truncated_lines,
+            truncated_chars: normalized_init.truncated_chars,
+        }
+    )); // id = 3
+
+    assert_eq!(s.pin_full_text(3).as_deref(), Some(original_full.as_str()));
+
+    let edited_full = format!("다듬은 첫 줄\r\n{}\r\n다듬은 마지막 줄", original_full);
+    let updated = s.pin_update_text(3, &edited_full).expect("텍스트 핀 수정 성공");
+    assert_eq!(updated.truncated_lines, 7);
+    assert!(!updated.truncated_chars);
+    assert!(!updated.trimmed_bytes);
+    assert!(updated.display.starts_with("다듬은 첫 줄\n원문-1"));
+
+    // 호스트(PinStore 대역)에도 표시본이 갱신됐는지 확인
+    let host_updates = w.pins.0.lock().unwrap().text_updates.clone();
+    assert_eq!(host_updates.len(), 1);
+    assert_eq!(host_updates[0].0, 3);
+    assert_eq!(host_updates[0].2, 7);
+
+    // 전체 복사 시 수정 전 원문이 아닌 수정된 전체 원문(줄바꿈 \n 정규화)이 클립보드에 들어가야 한다
+    s.pin_copy(3).unwrap();
+    let want_copied = edited_full.replace("\r\n", "\n");
+    assert_eq!(w.desk.0.lock().unwrap().texts.last().map(String::as_str), Some(want_copied.as_str()));
+    assert_eq!(s.pin_full_text(3).as_deref(), Some(want_copied.as_str()));
+
+    // 3. 짧은 텍스트·색상 코드 모양·빈 문자열 수정도 텍스트 핀으로 유지된다
+    let hex_edit = s.pin_update_text(3, "#FF5733").unwrap();
+    assert_eq!(hex_edit.display, "#FF5733");
+    assert_eq!(hex_edit.truncated_lines, 0);
+    s.pin_copy(3).unwrap();
+    assert_eq!(w.desk.0.lock().unwrap().texts.last().map(String::as_str), Some("#FF5733"));
+
+    let empty_edit = s.pin_update_text(3, "").unwrap();
+    assert_eq!(empty_edit.display, "");
+    assert_eq!(s.pin_full_text(3).as_deref(), Some(""));
+}

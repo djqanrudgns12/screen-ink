@@ -704,3 +704,281 @@ test('가짜_클라이언트_미리보기에서는_기본_설정으로_크기_�
   expect(after?.baseW ?? 0).toBeGreaterThan(initialW);
   unmount();
 });
+
+function createEditableTextPinClient(extra = {}) {
+  const base = createFakeClient();
+  /** @type {Set<(ev: any) => void>} */
+  const listeners = new Set();
+  /** @type {Array<[number, string]>} */
+  const actions = [];
+  /** @type {Array<[number, string]>} */
+  const textUpdates = [];
+  let resetCalls = 0;
+  let toolbarCloseCalls = 0;
+  let fullTextCalls = 0;
+  let fullTextValue = extra.fullText ?? extra.text ?? '안녕하세요 슉쇽노트입니다';
+
+  const pinInfoData = {
+    id: 1,
+    kind: 'text',
+    text: extra.text ?? '안녕하세요 슉쇽노트입니다',
+    truncatedLines: extra.truncatedLines ?? 0,
+    truncatedChars: Boolean(extra.truncatedChars),
+    baseW: 280,
+    baseH: 120,
+    naturalW: 280,
+    naturalH: 120,
+    zoom: 100,
+    themeId: extra.themeId ?? 'frosted-tahoe',
+    imageFrame: 'theme',
+    awaitFit: false,
+    layoutRev: 1,
+  };
+
+  /** @type {any} */
+  const client = {
+    ...base,
+    subscribe(fn) {
+      listeners.add(fn);
+      const off = base.subscribe(fn);
+      return () => {
+        listeners.delete(fn);
+        off();
+      };
+    },
+    async pinInfo() {
+      return { ...pinInfoData };
+    },
+    async pinAction(id, action) {
+      actions.push([id, action]);
+    },
+    async pinResetSize() {
+      resetCalls += 1;
+      return { w: 280, h: 120, zoom: 100 };
+    },
+    async pinToolbarClose() {
+      toolbarCloseCalls += 1;
+    },
+    async pinFullText() {
+      fullTextCalls += 1;
+      if (extra.fullTextError) throw new Error(extra.fullTextError);
+      return fullTextValue;
+    },
+    async pinUpdateText(id, text) {
+      textUpdates.push([id, text]);
+      if (extra.onUpdateText) {
+        return extra.onUpdateText(id, text);
+      }
+      fullTextValue = text;
+      pinInfoData.text = text;
+      pinInfoData.truncatedLines = 0;
+      pinInfoData.truncatedChars = false;
+      return { text, truncatedLines: 0, truncatedChars: false, trimmedBytes: false };
+    },
+  };
+
+  return {
+    client,
+    actions,
+    textUpdates,
+    emit(ev) {
+      for (const fn of [...listeners]) fn(ev);
+    },
+    getResetCalls: () => resetCalls,
+    getToolbarCloseCalls: () => toolbarCloseCalls,
+    getFullTextCalls: () => fullTextCalls,
+  };
+}
+
+test('텍스트 핀 편집 모드 진입·단축키/IME 차단·Esc 저장·부분 서식 보존·Undo Rust 재동기화가 동작한다', async () => {
+  const h = createEditableTextPinClient({ text: '안녕하세요 슉쇽노트입니다' });
+  const { container, unmount } = renderWithClient(PinView, {
+    client: h.client,
+    props: { pinId: 1, platform: 'macos' },
+  });
+  await flushClientState();
+
+  // '슉쇽노트' [6, 10) 선택 후 굵게 서식 적용
+  const bodyEl = /** @type {HTMLElement} */ (container.querySelector('.ink-pin-text-body'));
+  const firstTextNode = bodyEl.querySelector('[data-seg-start]')?.firstChild;
+  expect(firstTextNode).toBeTruthy();
+  const selRange = document.createRange();
+  selRange.setStart(/** @type {Node} */ (firstTextNode), 6);
+  selRange.setEnd(/** @type {Node} */ (firstTextNode), 10);
+  window.getSelection()?.removeAllRanges();
+  window.getSelection()?.addRange(selRange);
+  bodyEl.dispatchEvent(createPointerEvent('pointerdown', { clientX: 20, clientY: 20 }));
+  document.dispatchEvent(createPointerEvent('pointerup', { clientX: 60, clientY: 20 }));
+  await flushClientState();
+  h.emit({ type: 'pinToolbarState', pinId: 1, open: true, mode: 'selection', subOpen: false, focusBorrowed: false });
+  h.emit({ type: 'pinToolbarCmd', pinId: 1, cmd: { type: 'toggle', flag: 'bold' } });
+  await flushClientState();
+
+  // 헤더 [✎] 버튼 클릭으로 편집 모드 진입
+  const editBtn = /** @type {HTMLButtonElement} */ (container.querySelector('.ink-pin-edit-btn'));
+  expect(editBtn).toBeTruthy();
+  editBtn.click();
+  await flushClientState();
+
+  expect(h.actions).toContainEqual([1, 'focus']);
+  expect(h.getToolbarCloseCalls()).toBeGreaterThanOrEqual(1);
+  const textarea = /** @type {HTMLTextAreaElement} */ (container.querySelector('.ink-pin-text-editor'));
+  expect(textarea).toBeTruthy();
+  expect(textarea.value).toBe('안녕하세요 슉쇽노트입니다');
+
+  // 편집 중 0/1 입력은 크기 100% 원복을 유발하지 않아야 한다
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: '0', bubbles: true, cancelable: true }));
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true, cancelable: true }));
+  await flushClientState();
+  expect(h.getResetCalls()).toBe(0);
+
+  // 한글 IME 조합 중 Esc는 편집을 종료하거나 창을 닫지 않는다
+  textarea.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await flushClientState();
+  expect(container.querySelector('.ink-pin-text-editor')).toBeTruthy();
+  expect(h.actions.some(([, a]) => a === 'close')).toBe(false);
+
+  // 조합 종료 후 앞쪽에 "정말 " 삽입
+  textarea.value = '정말 안녕하세요 슉쇽노트입니다';
+  textarea.dispatchEvent(new Event('compositionend', { bubbles: true }));
+  textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  await flushClientState();
+
+  // IME 가드(40ms) 경과 후 Esc -> 창 닫기 대신 저장 후 보기 모드 복귀
+  await new Promise((r) => setTimeout(r, 50));
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await flushClientState();
+
+  expect(container.querySelector('.ink-pin-text-editor')).toBeNull();
+  expect(h.actions.some(([, a]) => a === 'close')).toBe(false);
+  expect(h.textUpdates).toEqual([[1, '정말 안녕하세요 슉쇽노트입니다']]);
+  expect(container.querySelector('.ink-pin-text-body')?.textContent).toBe('정말 안녕하세요 슉쇽노트입니다');
+  // 앞쪽 삽입("정말 ") 뒤에도 '슉쇽노트' 부분 굵게 서식이 [9, 13)으로 보존되어야 한다
+  const boldSeg = container.querySelector('[data-seg-start="9"][data-seg-end="13"]');
+  expect(boldSeg?.textContent).toBe('슉쇽노트');
+  expect(/** @type {HTMLElement} */ (boldSeg)?.style.fontWeight).toBe('700');
+
+  // 보기 모드에서 ⌘Z -> 수정 전 텍스트 복원 및 Rust 재동기화
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', metaKey: true, bubbles: true, cancelable: true }));
+  await flushClientState();
+  expect(container.querySelector('.ink-pin-text-body')?.textContent).toBe('안녕하세요 슉쇽노트입니다');
+  const restoredBoldSeg = container.querySelector('[data-seg-start="6"][data-seg-end="10"]');
+  expect(restoredBoldSeg?.textContent).toBe('슉쇽노트');
+  expect(/** @type {HTMLElement} */ (restoredBoldSeg)?.style.fontWeight).toBe('700');
+  expect(h.textUpdates.at(-1)).toEqual([1, '안녕하세요 슉쇽노트입니다']);
+  unmount();
+});
+
+test('편집 중 [복사] 클릭은 pinUpdateText 완료를 기다린 뒤 copy를 호출한다', async () => {
+  const gate = deferred();
+  /** @type {string[]} */
+  const order = [];
+  const h = createEditableTextPinClient({
+    text: '초기 문구',
+    onUpdateText: async (_id, text) => {
+      order.push(`update:start:${text}`);
+      await gate.promise;
+      order.push(`update:done:${text}`);
+      return { text, truncatedLines: 0, truncatedChars: false, trimmedBytes: false };
+    },
+  });
+  const origPinAction = h.client.pinAction;
+  h.client.pinAction = async (id, action) => {
+    order.push(`action:${action}`);
+    return origPinAction(id, action);
+  };
+
+  const { container, unmount } = renderWithClient(PinView, { client: h.client, props: { pinId: 1 } });
+  await flushClientState();
+
+  /** @type {HTMLButtonElement} */ (container.querySelector('.ink-pin-edit-btn')).click();
+  await flushClientState();
+
+  const textarea = /** @type {HTMLTextAreaElement} */ (container.querySelector('.ink-pin-text-editor'));
+  textarea.value = '다듬은 문구';
+  textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  await flushClientState();
+
+  // 편집 중 헤더 [복사] 버튼 클릭 -> update 완료 전에는 copy가 호출되면 안 된다
+  const copyBtn = /** @type {HTMLButtonElement} */ (container.querySelector('.ink-pin-copy-btn'));
+  expect(copyBtn).toBeTruthy();
+  copyBtn.click();
+  await flushClientState();
+
+  expect(order).toContain('update:start:다듬은 문구');
+  expect(order).not.toContain('action:copy');
+
+  gate.resolve();
+  await flushClientState();
+  await flushClientState();
+
+  expect(order.indexOf('update:done:다듬은 문구')).toBeLessThan(order.indexOf('action:copy'));
+  unmount();
+});
+
+test('잘린 대용량 텍스트 핀은 pinFullText로 전체 원문을 불러와 편집하고, 조회 실패 시 편집 진입을 차단해 원문을 보호한다', async () => {
+  // 1. 정상 조회 시 전체 원문으로 편집 시작
+  const okHarness = createEditableTextPinClient({
+    text: '앞부분 미리보기',
+    fullText: '앞부분 미리보기\n뒷부분 숨겨진 원문',
+    truncatedLines: 12,
+  });
+  const view1 = renderWithClient(PinView, { client: okHarness.client, props: { pinId: 1 } });
+  await flushClientState();
+
+  // 우클릭 메뉴 [텍스트 수정] 이벤트(pinEdit)로 진입
+  okHarness.emit({ type: 'pinEdit', id: 1 });
+  await flushClientState();
+  await flushClientState();
+
+  expect(okHarness.getFullTextCalls()).toBe(1);
+  const ta1 = /** @type {HTMLTextAreaElement} */ (view1.container.querySelector('.ink-pin-text-editor'));
+  expect(ta1).toBeTruthy();
+  expect(ta1.value).toBe('앞부분 미리보기\n뒷부분 숨겨진 원문');
+  view1.unmount();
+
+  // 2. 전체 원문 조회 실패 시 편집 모드로 들어가지 않아 뒷부분 원문 유실을 막는다
+  const failHarness = createEditableTextPinClient({
+    text: '앞부분 미리보기',
+    truncatedLines: 12,
+    fullTextError: 'ipc failed',
+  });
+  const view2 = renderWithClient(PinView, { client: failHarness.client, props: { pinId: 1 } });
+  await flushClientState();
+
+  /** @type {HTMLButtonElement} */ (view2.container.querySelector('.ink-pin-edit-btn')).click();
+  await flushClientState();
+  await flushClientState();
+
+  expect(view2.container.querySelector('.ink-pin-text-editor')).toBeNull();
+  expect(failHarness.textUpdates).toHaveLength(0);
+  view2.unmount();
+});
+
+test('편집 중 textarea 내부 우클릭은 네이티브 편집 메뉴를 막지 않고, 보기 모드 우클릭은 핀 메뉴를 연다', async () => {
+  const h = createEditableTextPinClient({ text: '우클릭 테스트' });
+  const { container, unmount } = renderWithClient(PinView, { client: h.client, props: { pinId: 1 } });
+  await flushClientState();
+
+  // 보기 모드 본문 우클릭 -> 핀 메뉴 호출 & defaultPrevented
+  const body = /** @type {HTMLElement} */ (container.querySelector('.ink-pin-text-body'));
+  const viewCtx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+  body.dispatchEvent(viewCtx);
+  await flushClientState();
+  expect(viewCtx.defaultPrevented).toBe(true);
+  expect(h.actions).toContainEqual([1, 'menu']);
+
+  // 편집 모드 textarea 우클릭 -> 핀 메뉴 미호출 & defaultPrevented === false
+  const menuCountBefore = h.actions.filter(([, a]) => a === 'menu').length;
+  /** @type {HTMLButtonElement} */ (container.querySelector('.ink-pin-edit-btn')).click();
+  await flushClientState();
+
+  const ta = /** @type {HTMLTextAreaElement} */ (container.querySelector('.ink-pin-text-editor'));
+  const editCtx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+  ta.dispatchEvent(editCtx);
+  await flushClientState();
+  expect(editCtx.defaultPrevented).toBe(false);
+  expect(h.actions.filter(([, a]) => a === 'menu').length).toBe(menuCountBefore);
+  unmount();
+});

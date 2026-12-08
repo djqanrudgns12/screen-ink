@@ -1689,6 +1689,27 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       const copied = text && text.length > 0 ? text : (p?.text ?? '');
       island({ kind: 'result', variant: 'result', text: `${copied ? '텍스트' : '핀'}를 복사했어요` });
     },
+    async pinFullText(id) {
+      const p = pins.get(id);
+      if (!p || p.kind !== 'text') return null;
+      return p.fullText ?? p.text ?? '';
+    },
+    async pinUpdateText(id, text) {
+      const p = pins.get(id);
+      const normalized = String(text ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+      if (p && p.kind === 'text') {
+        p.fullText = normalized;
+        p.text = normalized;
+        p.truncatedLines = 0;
+        p.truncatedChars = false;
+      }
+      return {
+        text: normalized,
+        truncatedLines: 0,
+        truncatedChars: false,
+        trimmedBytes: false,
+      };
+    },
     async pinToolbarOpen(pinId, payload) {
       sessionSeq += 1;
       const seq = sessionSeq;

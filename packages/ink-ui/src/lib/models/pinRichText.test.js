@@ -4,8 +4,10 @@ import {
   DEFAULT_CARD_STYLE,
   applyRunStyle,
   createStyleHistory,
+  diffSingleEdit,
   inspectSelectionFormat,
   normalizeRuns,
+  rebaseRunsForTextEdit,
   scaleRunsFontSize,
   sliceSegments,
   toggleRunFlag,
@@ -66,4 +68,63 @@ test('createStyleHistory tracks up to 50 steps undo/redo', () => {
   assert.equal(h.undo().cardStyle.fontSize, 15);
   assert.equal(h.canRedo, true);
   assert.equal(h.redo().cardStyle.fontSize, 18);
+});
+
+test('diffSingleEdit respects UTF-16 surrogate pairs for emoji edits', () => {
+  assert.equal(diffSingleEdit('same', 'same'), null);
+  assert.deepEqual(diffSingleEdit('😀a', '😃a'), { start: 0, oldEnd: 2, newEnd: 2 });
+  assert.deepEqual(diffSingleEdit('a😀', 'a😃'), { start: 1, oldEnd: 3, newEnd: 3 });
+  assert.deepEqual(diffSingleEdit('안녕 슉쇽', '정말 안녕 슉쇽'), { start: 0, oldEnd: 0, newEnd: 3 });
+});
+
+test('rebaseRunsForTextEdit preserves and shifts formatting runs across edits', () => {
+  const baseText = '안녕하세요 슉쇽노트입니다';
+  // '슉쇽노트' = [6, 10)
+  const baseRuns = [{ start: 6, end: 10, bold: true, bg: '#FEF08A' }];
+
+  // 1. 앞쪽 삽입 -> 평행 이동
+  assert.deepEqual(rebaseRunsForTextEdit(baseText, '정말 안녕하세요 슉쇽노트입니다', baseRuns), [
+    { start: 9, end: 13, bold: true, bg: '#FEF08A' },
+  ]);
+
+  // 2. 앞쪽 삭제 -> 평행 이동
+  assert.deepEqual(rebaseRunsForTextEdit(baseText, '안녕 슉쇽노트입니다', baseRuns), [
+    { start: 3, end: 7, bold: true, bg: '#FEF08A' },
+  ]);
+
+  // 3. 시작 경계 순수 삽입 -> 새 글자는 서식 밖, 기존 서식 이동
+  assert.deepEqual(rebaseRunsForTextEdit(baseText, '안녕하세요 새슉쇽노트입니다', baseRuns), [
+    { start: 7, end: 11, bold: true, bg: '#FEF08A' },
+  ]);
+
+  // 4. 끝 경계 순수 삽입 -> 새 글자는 서식 밖, 기존 서식 유지
+  assert.deepEqual(rebaseRunsForTextEdit(baseText, '안녕하세요 슉쇽노트!입니다', baseRuns), [
+    { start: 6, end: 10, bold: true, bg: '#FEF08A' },
+  ]);
+
+  // 5. 서식 내부 삽입 -> 확장
+  assert.deepEqual(rebaseRunsForTextEdit(baseText, '안녕하세요 슉쇽앱노트입니다', baseRuns), [
+    { start: 6, end: 11, bold: true, bg: '#FEF08A' },
+  ]);
+
+  // 6. 서식 내부 삭제 -> 축소
+  assert.deepEqual(rebaseRunsForTextEdit(baseText, '안녕하세요 슉트입니다', baseRuns), [
+    { start: 6, end: 8, bold: true, bg: '#FEF08A' },
+  ]);
+
+  // 7. 앞부분 겹침 치환 -> 겹치지 않은 뒷부분만 유지
+  assert.deepEqual(rebaseRunsForTextEdit(baseText, '안녕하세X노트입니다', baseRuns), [
+    { start: 5, end: 7, bold: true, bg: '#FEF08A' },
+  ]);
+
+  // 8. 뒷부분 겹침 치환 -> 겹치지 않은 앞부분만 유지
+  assert.deepEqual(rebaseRunsForTextEdit(baseText, '안녕하세요 슉쇽Y다', baseRuns), [
+    { start: 6, end: 8, bold: true, bg: '#FEF08A' },
+  ]);
+
+  // 9. 서식 구간 전체 삭제 -> 제거
+  assert.deepEqual(rebaseRunsForTextEdit(baseText, '안녕하세요 입니다', baseRuns), []);
+
+  // 10. 빈 문자열 전환 -> 빈 배열
+  assert.deepEqual(rebaseRunsForTextEdit(baseText, '', baseRuns), []);
 });

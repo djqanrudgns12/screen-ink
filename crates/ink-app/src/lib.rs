@@ -36,7 +36,7 @@ pub use ports::{EnvRefresh, EnvRefresher, EnvSnapshot, NoEnvRefresher};
 pub use ports::{MicAccess, NoRecorder, RecStartOpts, RecStats, Recorder, WindowShot, REC_ENCODER_FAILED, REC_MEDIA_FEATURE_PACK_MISSING, REC_UNSUPPORTED, REC_WINDOW_CLOSED, WINDOW_PROTECTED};
 pub use quick::Delay;
 pub use recent::RecentThumbStore;
-pub use capture::{CaptureInput, ImageSaveTicket, PendingSaveAs, SaveSeqSpec, SaveTicketKind};
+pub use capture::{CaptureInput, ImageSaveTicket, PendingSaveAs, PinTextUpdate, SaveSeqSpec, SaveTicketKind};
 pub use draw::{
     prepare_draw_export, DrawCaptureKind, DrawCaptureReply, DrawCaptureReplyHeader, DrawCaptureRequest, DrawExportMeta, DrawExportReservation, DrawExportTicket,
     DrawExported, DrawFinish, DrawFinishAction, DrawIslandPatch, DrawRestoreResult, DrawSaveAsRequest, DrawSaveTarget, ExportAction, KeptInk, KeptPayload, PenSample,
