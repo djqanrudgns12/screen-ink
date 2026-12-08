@@ -28,6 +28,7 @@
       <tr><td>캡처한 이미지</td><td>사용자가 고른 곳(클립보드 또는 사용자가 정한 폴더)에만 저장됩니다.</td></tr>
       <tr><td>설정</td><td>앱 데이터 폴더의 설정 파일. 사용자가 지우거나 앱을 제거하면 사라집니다.</td></tr>
       <tr><td>범위 기록</td><td>최근에 캡처한 범위의 <em>사각형 좌표와 시각</em>만(이미지·창 제목 없음). 최대 50개, 30일이 지나면 자동으로 지웁니다. 설정에서 끄거나 모두 지울 수 있습니다.</td></tr>
+      <tr><td>클립보드 보관함</td><td>사용자가 복사한 텍스트·링크·색상·이미지 스냅샷만 앱 설정 폴더 아래 <code>clipboard-vault/</code>에 로컬 저장하며(창 제목·파일 목록·폴더 제외), 외부로 전송하지 않습니다. 비밀번호 관리 앱 등이 비밀·일시 표시한 항목은 기본으로 제외하고, 수집 제외 앱 이름은 로컬 <code>settings.json</code>(<code>clipboard.excludedApps</code>)에만 저장해 익명 통계·설정 내보내기·진단 로그 ZIP에 포함하지 않습니다. 기본 보관 수명은 앱 종료 시 비고정 항목 자동 삭제(앱 업데이트 시 유지)이며, <strong>설정 › 클립보드 보관함</strong>에서 항목별 삭제·<strong>전체 비우기</strong>·보관 수명 변경·백그라운드 자동 보관 끄기로 언제든 지우거나 멈출 수 있습니다.</td></tr>
       <tr><td>로그</td><td>동작 기록(창 제목·파일 이름·사용자 이름은 쓰지 않음). 크기를 정해 두고(2MB) 오래된 것부터 지우며, 컴퓨터 밖으로 나가지 않습니다.</td></tr>
     </table>
 
@@ -71,6 +72,7 @@
       <li><strong>Captured images</strong> — only where you put them (the clipboard or a folder you choose).</li>
       <li><strong>Settings</strong> — a settings file in the app data folder; removed when you delete it or uninstall the app.</li>
       <li><strong>Capture history</strong> — only the rectangle coordinates and time of recent captures (no images, no window titles), up to 50 entries, deleted automatically after 30 days. It can be turned off or cleared in Settings.</li>
+      <li><strong>Clipboard Vault</strong> — stores only text, link, color, and image snapshots you copy locally in <code>clipboard-vault/</code> inside the app settings folder (window titles, file lists, and folders are never stored), with zero external transmission. Items marked as concealed or transient by password managers are excluded by default, and excluded app names stay only in local <code>settings.json</code> (<code>clipboard.excludedApps</code>) without being included in telemetry, settings exports, or diagnostic ZIP bundles. Default retention clears non-pinned items on app exit while preserving items across updates; you can delete individual items, click <strong>Clear all</strong>, change retention, or turn off background capture anytime in <strong>Settings &gt; Clipboard Vault</strong>.</li>
       <li><strong>Logs</strong> — event logs without window titles, file names or user names, size-limited (2 MB) with the oldest removed first, never leaving your computer.</li>
     </ul>
 

@@ -3,6 +3,7 @@ import { expect, test, vi } from 'vitest';
 import { render } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { createFakeClient } from '@screen-ink/client/fake';
+import { createTauriClient } from '@screen-ink/client/tauri';
 import { flushClientState } from './helpers.js';
 
 const getCurrentWindowSpy = vi.fn(() => ({
@@ -432,3 +433,63 @@ test.each(['island', 'capture-toast'])('%s의 첫 접촉은 호버 없이 같은
     delete window.__TAURI_INTERNALS__;
   }
 });
+
+test('설정 창은 screen-ink://settings-tab을 hub 한 경로로만 구독해 탭 전환이 1회만 일어난다', async () => {
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
+  listenSpy.mockClear();
+  const base = createFakeClient({ platform: 'windows' });
+  /** @type {Record<string, (e: { payload: any }) => void>} */
+  const hubListeners = {};
+  /** @type {Array<{ surface?: string, key?: string }>} */
+  const trackedSurfaces = [];
+
+  const client = createTauriClient({
+    view: 'settings',
+    _listen: async (name, cb) => {
+      hubListeners[name] = cb;
+      return () => {};
+    },
+    _invoke: async (cmd, args) => {
+      if (cmd === 'plugin:screen-ink|get_state') return base.getState();
+      if (cmd === 'plugin:screen-ink|get_update_state') return null;
+      if (cmd === 'plugin:screen-ink|vault_list') return base.vaultList();
+      if (cmd === 'plugin:screen-ink|admin_stats_status') return { present: false };
+      if (cmd === 'plugin:screen-ink|analytics_track' && args?.event === 'ui_surface_opened') {
+        trackedSurfaces.push(args.payload ?? {});
+        return undefined;
+      }
+      return undefined;
+    },
+    _emitTo: async () => {},
+  });
+
+  const { container, unmount } = render(App, {
+    props: { client: /** @type {any} */ (client), view: 'settings', initialTab: 'capture' },
+  });
+  try {
+    await vi.waitFor(
+      () => {
+        expect(container.querySelector('.ink-settings-win')).toBeTruthy();
+      },
+      { timeout: 15000 },
+    );
+    await flushClientState();
+
+    // App.svelte가 window listen('screen-ink://settings-tab')으로 이중 구독하지 않아야 한다
+    const directTabListeners = listenSpy.mock.calls.filter(([name]) => name === 'screen-ink://settings-tab');
+    expect(directTabListeners).toHaveLength(0);
+
+    // hub 경로로 한 번 수신 시 탭 전환과 ui_surface_opened 기록이 한 번만 일어난다
+    trackedSurfaces.length = 0;
+    expect(typeof hubListeners['screen-ink://settings-tab']).toBe('function');
+    hubListeners['screen-ink://settings-tab']({ payload: 'clipboard' });
+    await flushClientState();
+
+    expect(container.querySelector('.ink-nav[aria-current="page"]')?.textContent).toContain('클립보드');
+    expect(trackedSurfaces.filter((p) => p.surface === 'settings_tab' && p.key === 'clipboard')).toHaveLength(1);
+  } finally {
+    unmount();
+    vi.unstubAllGlobals();
+    listenSpy.mockImplementation(async () => () => {});
+  }
+}, 20000);

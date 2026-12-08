@@ -146,6 +146,7 @@ export function createTauriClient(opts = {}) {
       }
       return inflightState;
     },
+    takePendingSettingsTab: () => callCmd('take_pending_settings_tab'),
     getStorageStats: () => callCmd('get_storage_stats'),
     updateSetting: async (path, value) => {
       const res = await callCmd('update_setting', { path, value });

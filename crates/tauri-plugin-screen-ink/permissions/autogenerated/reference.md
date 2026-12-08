@@ -5,6 +5,7 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 #### This default permission set includes the following:
 
 - `allow-get-state`
+- `allow-take-pending-settings-tab`
 - `allow-get-storage-stats`
 - `allow-get-update-state`
 - `allow-get-update-check-result`
@@ -1820,6 +1821,32 @@ Enables the system_fonts command without any pre-configured scope.
 <td>
 
 Denies the system_fonts command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-take-pending-settings-tab`
+
+</td>
+<td>
+
+Enables the take_pending_settings_tab command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-take-pending-settings-tab`
+
+</td>
+<td>
+
+Denies the take_pending_settings_tab command without any pre-configured scope.
 
 </td>
 </tr>

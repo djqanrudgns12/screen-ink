@@ -1,5 +1,6 @@
 const COMMANDS: &[&str] = &[
     "get_state",
+    "take_pending_settings_tab",
     "get_storage_stats",
     "get_update_state",
     "get_update_check_result",

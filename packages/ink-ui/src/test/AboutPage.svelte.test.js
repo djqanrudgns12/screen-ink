@@ -189,3 +189,37 @@ test('AboutPage는 전체 라이선스·요소 고지 모달을 열고 닫는다
   expect(queryByRole('dialog')).toBeNull();
   unmount();
 });
+
+test('AboutPage handleTelemetryToggle은 stale 응답이면 서버 상태로 되돌린다', async () => {
+  const base = createFakeClient({ state: { channel: 'direct', version: '1.10.0' } });
+  const client = {
+    ...base,
+    async updateSetting(path, _value) {
+      const cur = await base.getState();
+      return {
+        ok: true,
+        stale: true,
+        error: null,
+        state: {
+          ...cur,
+          settings: { ...cur.settings, [path]: true },
+        },
+      };
+    },
+  };
+
+  const { getByRole, unmount } = renderWithClient(AboutPage, { client });
+  await flushClientState();
+
+  await fireEvent.click(getByRole('button', { name: '관리' }));
+  await flushClientState();
+
+  const sw = getByRole('switch');
+  expect(sw.getAttribute('aria-checked')).toBe('true');
+
+  await fireEvent.click(sw);
+  await flushClientState();
+
+  expect(sw.getAttribute('aria-checked')).toBe('true');
+  unmount();
+});
