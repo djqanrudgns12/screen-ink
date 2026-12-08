@@ -70,9 +70,9 @@ test('SettingsWindow는 windowKeyNotice 배너를 띄워 전환·유지·단축�
 
   const banner = container.querySelector('.ink-top-banners .ink-banner[data-kind="info"]');
   expect(banner?.getAttribute('data-wrap')).toBe('true');
-  expect(banner?.textContent).toContain('F2가 탐색기와 겹쳐 Ctrl F1로 바뀌었어요');
+  expect(banner?.textContent).toContain('F2가 탐색기와 겹쳐 Ctrl+F1로 바뀌었어요');
   const switchBtn = banner?.querySelector('.ink-banner-primary');
-  expect(switchBtn?.textContent?.trim()).toBe('Ctrl F1로 바꾸기');
+  expect(switchBtn?.textContent?.trim()).toBe('Ctrl+F1로 바꾸기');
   await fireEvent.click(/** @type {HTMLButtonElement} */ (switchBtn));
   await flushClientState();
   expect((await client.getState()).shortcuts.find((r) => r.id === 'window')?.combo).toBe('Ctrl+F1');
@@ -98,7 +98,7 @@ test('SettingsWindow conflictBlocked windowKeyNotice 배너는 [단축키에서 
   await flushClientState();
 
   const banner = container.querySelector('.ink-top-banners .ink-banner[data-kind="conflict"]');
-  expect(banner?.textContent).toContain('Ctrl F1');
+  expect(banner?.textContent).toContain('Ctrl+F1');
   await fireEvent.click(getByRole('button', { name: '단축키에서 고르기' }));
   await flushClientState();
   expect(container.textContent).toContain('단축키');
@@ -144,4 +144,43 @@ test('CapturePage는 window 단축키 상태에 따라 quickMode 라벨을 동�
     },
   });
   expect(singleBtnIsland.container.querySelector('.ink-island')?.getAttribute('data-result-card')).toBeNull();
+});
+
+test('SettingsWindow는 이벤트 허브 준비 후 takePendingSettingsTab으로 대기 탭을 당겨와 전환한다', async () => {
+  const base = createFakeClient({ platform: 'windows' });
+  let resolveReady;
+  const readyPromise = new Promise((r) => {
+    resolveReady = r;
+  });
+  const callOrder = [];
+  let pendingTab = 'clipboard';
+  const client = {
+    ...base,
+    whenEventsReady() {
+      callOrder.push('whenEventsReady');
+      return readyPromise;
+    },
+    async takePendingSettingsTab() {
+      callOrder.push('takePendingSettingsTab');
+      const next = pendingTab;
+      pendingTab = null;
+      return next;
+    },
+  };
+
+  const { container, unmount } = renderWithClient(SettingsWindow, {
+    client,
+    props: { initialTab: 'capture', tabNonce: 0 },
+  });
+  await flushClientState();
+  expect(callOrder).toEqual(['whenEventsReady']);
+
+  resolveReady?.(true);
+  await flushClientState();
+  await new Promise((r) => setTimeout(r, 10));
+  await flushClientState();
+
+  expect(callOrder).toEqual(['whenEventsReady', 'takePendingSettingsTab']);
+  expect(container.querySelector('.ink-nav[aria-current="page"]')?.textContent).toContain('클립보드');
+  unmount();
 });

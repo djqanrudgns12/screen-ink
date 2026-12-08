@@ -319,7 +319,8 @@ const inkItems = (doc) => {
  * @param {{platform?: 'windows'|'macos', snipasteRunning?: boolean, frameUrl?: string, fakeMonitors?: number, channel?: 'unpackaged'|'msix-store'|'msix-direct', autostartNotice?: string, permissions?: {screen?: boolean, accessibility?: boolean, screenRevoked?: boolean, accessibilityRevoked?: boolean}, keyboard?: Partial<import('./index.js').KeyboardState>, windowKeyNotice?: import('./index.js').WindowKeyNotice | null, lang?: 'ko'|'en', screenNeedsRelaunch?: boolean, nowMs?: () => number}} [opts]
  *   frameUrl = 미리보기에서 오버레이 바탕으로 쓸 정지 이미지(없으면 오버레이가 빈 바탕)
  */
-export function createFakeClient({ platform = 'windows', snipasteRunning = true, frameUrl = undefined, fakeMonitors = Number(new URLSearchParams(globalThis.location?.search).get('fakeMonitors')), channel = 'unpackaged', autostartNotice = undefined, permissions = undefined, keyboard = undefined, windowKeyNotice = null, lang = 'ko', screenNeedsRelaunch = false, adminStatsDemo = false, nowMs = () => performance.now() } = {}) {
+export function createFakeClient({ platform = 'windows', snipasteRunning = true, frameUrl = undefined, fakeMonitors = Number(new URLSearchParams(globalThis.location?.search).get('fakeMonitors')), channel = 'unpackaged', autostartNotice = undefined, permissions = undefined, keyboard = undefined, windowKeyNotice = null, pendingSettingsTab = null, lang = 'ko', screenNeedsRelaunch = false, adminStatsDemo = false, nowMs = () => performance.now() } = {}) {
+  let pendingTab = pendingSettingsTab;
   const screenBounds = { x: 0, y: 0, w: 1920, h: 1080 };
   const captureMonitors = [{ id: 0, bounds: screenBounds, work: { ...screenBounds, h: 1040 }, scale: 1, primary: true, frameUrl }];
   if (fakeMonitors === 2) {
@@ -3131,6 +3132,11 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     /** 클립보드 보관함: 설정창 보관함 탭 열기 */
     async vaultOpenSettings() {
       emit({ type: 'settingsTab', tab: 'clipboard' });
+    },
+    async takePendingSettingsTab() {
+      const next = pendingTab;
+      pendingTab = null;
+      return next;
     },
     /** 클립보드 보관함: 빠른 위젯 닫기 */
     async vaultClose() {

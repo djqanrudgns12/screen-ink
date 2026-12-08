@@ -986,6 +986,7 @@
     setOS(root.dataset.os);
     const btns = $$('[data-combo]', wrap);
     const keyEl = (k) => {
+      if (k === 'ctrl') return mods[0];
       if (k === 'alt') return mods[root.dataset.os === 'mac' ? 1 : 2];
       return $(`[data-key="${k}"]`, kb);
     };

@@ -2876,9 +2876,6 @@ impl InkService {
         if slot == "clipboardVault" {
             return HotkeyOutcome::ClipboardVault;
         }
-        if slot == "active" {
-            self.window_notice_jit_armed = false;
-        }
         if slot == "window"
             && self.settings.str("capture.quickMode") != "pick"
             && !matches!(self.mode, Mode::Capture { kind: CaptureKind::Window, .. })

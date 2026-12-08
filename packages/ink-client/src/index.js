@@ -578,6 +578,7 @@
  *
  * @typedef {Object} InkClient
  * @property {() => Promise<InkState>} getState
+ * @property {() => Promise<string | null>} [takePendingSettingsTab]  설정 창 UI 마운트 후 대기 중이던 초기 탭을 가져오고 준비 완료를 알림
  * @property {() => Promise<StorageStats>} [getStorageStats]  저장 폴더 내 저장된 캡처 이미지 개수 조회
  * @property {(path: string, value: any) => Promise<{ok: boolean, error?: string, state: InkState}>} updateSetting
  * @property {(id: string, combo: string) => Promise<SetShortcutResult>} setShortcut

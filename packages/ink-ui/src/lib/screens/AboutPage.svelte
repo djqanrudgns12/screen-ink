@@ -98,6 +98,8 @@
 
   async function handleTelemetryToggle(next) {
     if (readonly) return;
+    const prev = telemetryEnabled;
+    telemetryEnabled = next;
     telemetryError = '';
     const r = await safeCall(client, 'about.updateSetting:telemetry.enabled', () => client.updateSetting('telemetry.enabled', next), {
       fallbackMessage: t('error.store.saveFailed'),
@@ -105,14 +107,23 @@
         telemetryError = msg;
       },
     });
-    if (r.ok && r.value && r.value.ok === false) {
+    if (!r.ok) {
+      telemetryEnabled = prev;
+      return;
+    }
+    const serverVal = r.value?.state?.settings?.['telemetry.enabled'];
+    if (r.value && r.value.ok === false) {
+      telemetryEnabled = typeof serverVal === 'boolean' ? serverVal : prev;
       telemetryError = r.value.error || t('error.store.saveFailed');
       return;
     }
-    if (r.ok) {
-      telemetryEnabled = next;
+    if (r.value?.stale) {
+      telemetryEnabled = typeof serverVal === 'boolean' ? serverVal : prev;
       await refreshTelemetryPreview();
+      return;
     }
+    telemetryEnabled = typeof serverVal === 'boolean' ? serverVal : next;
+    await refreshTelemetryPreview();
   }
 
   $effect(() => {

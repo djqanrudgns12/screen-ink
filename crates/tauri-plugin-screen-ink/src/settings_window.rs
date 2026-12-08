@@ -247,6 +247,8 @@ pub(crate) struct SettingsTrackerState {
     pub(crate) building: bool,
     pub(crate) pending_open_first_run: Option<bool>,
     pub(crate) pending_open_tab: Option<String>,
+    pub(crate) ui_ready: bool,
+    pub(crate) deferred_tab: Option<String>,
     pub(crate) reopen_on_destroy: Option<bool>,
     pub(crate) reopen_tab: Option<String>,
     pub(crate) pending_display_reconcile: bool,
@@ -1164,7 +1166,30 @@ fn try_claim_settings_build_with_tab(
     st.building = true;
     st.pending_open_first_run = None;
     st.pending_open_tab = None;
+    st.ui_ready = false;
+    st.deferred_tab = None;
     true
+}
+
+/// 이미 존재하는 설정 창에 탭 전환 요청이 왔을 때 즉시 이벤트 발송 가능 여부를 반환한다.
+/// UI가 아직 준비(`take_pending_settings_tab`) 전이면 `deferred_tab`에 보관하고 `false`를 반환한다.
+pub(crate) fn record_settings_tab_request(st: &mut SettingsTrackerState, tab: &str) -> bool {
+    let trimmed = tab.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if st.ui_ready {
+        true
+    } else {
+        st.deferred_tab = Some(trimmed.to_string());
+        false
+    }
+}
+
+/// 설정 창 UI가 이벤트 구독을 마친 뒤 준비 완료를 표시하고 대기 중이던 탭을 한 번 꺼낸다.
+pub(crate) fn mark_settings_ui_ready_and_take_tab(st: &mut SettingsTrackerState) -> Option<String> {
+    st.ui_ready = true;
+    st.deferred_tab.take()
 }
 
 fn build_settings_webview<R: Runtime>(
@@ -1229,7 +1254,15 @@ fn open_settings_on_main_with<R: Runtime>(app: &AppHandle<R>, first_run: bool, i
         let _ = w.show();
         let _ = w.set_focus();
         if let Some(tab) = initial_tab.filter(|t| !t.is_empty()) {
-            let _ = app.emit_to(SETTINGS, EVT_SETTINGS_TAB, tab);
+            let emit_now = if let Some(tracker) = app.try_state::<SettingsTracker>() {
+                let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+                record_settings_tab_request(&mut st, tab)
+            } else {
+                true
+            };
+            if emit_now {
+                let _ = app.emit_to(SETTINGS, EVT_SETTINGS_TAB, tab);
+            }
         }
         let need_reconcile = if let Some(tracker) = app.try_state::<SettingsTracker>() {
             tracker.inner.lock().unwrap_or_else(|e| e.into_inner()).pending_display_reconcile
@@ -1336,6 +1369,8 @@ fn finish_settings_build_on_main<R: Runtime>(
                 st.debounce_seq = st.debounce_seq.wrapping_add(1);
                 st.restoring = true;
                 st.closing = false;
+                st.ui_ready = false;
+                st.deferred_tab = deferred_tab;
                 st.reopen_on_destroy = None;
                 st.reopen_tab = None;
                 st.pending_display_reconcile = false;
@@ -1424,6 +1459,8 @@ fn finish_settings_build_on_main<R: Runtime>(
                             if st.generation == gen {
                                 st.closing = false;
                                 st.restoring = false;
+                                st.ui_ready = false;
+                                st.deferred_tab = None;
                             }
                             let reopen = st.reopen_on_destroy.take();
                             let reopen_tab = st.reopen_tab.take();
@@ -1502,9 +1539,6 @@ fn finish_settings_build_on_main<R: Runtime>(
                             sync_settings_min_size(&settle_main, &win);
                             let _ = record_settings_snapshot(&settle_main, &win, gen, true);
                         }
-                        if let Some(tab) = deferred_tab {
-                            let _ = settle_main.emit_to(SETTINGS, EVT_SETTINGS_TAB, tab);
-                        }
                     })
                     .is_err()
                 {
@@ -1535,6 +1569,8 @@ fn finish_settings_build_on_main<R: Runtime>(
             if let Some(tracker) = app.try_state::<SettingsTracker>() {
                 let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
                 st.closing = false;
+                st.ui_ready = false;
+                st.deferred_tab = None;
                 if effective_first_run {
                     st.onboarding_gen = None;
                 }
@@ -1627,6 +1663,31 @@ mod tests {
         tab_st.closing = true;
         assert!(!try_claim_settings_build_with_tab(&mut tab_st, false, Some("shortcuts")));
         assert_eq!(tab_st.reopen_tab.as_deref(), Some("shortcuts"));
+    }
+
+    #[test]
+    fn 설정_ui_준비_전_대기_탭은_pull로_한번만_소비되고_준비_후에는_즉시_전달된다() {
+        let mut st = SettingsTrackerState::default();
+        assert!(!st.ui_ready);
+
+        // UI가 준비되기 전 요청은 즉시 emit하지 않고 deferred_tab에 최신 값만 보관한다
+        assert!(!record_settings_tab_request(&mut st, "shortcuts"));
+        assert!(!record_settings_tab_request(&mut st, "clipboard"));
+        assert_eq!(st.deferred_tab.as_deref(), Some("clipboard"));
+
+        // UI가 준비되면 대기 탭을 한 번만 꺼내 주고, 재조회 시에는 None이다
+        assert_eq!(mark_settings_ui_ready_and_take_tab(&mut st).as_deref(), Some("clipboard"));
+        assert!(st.ui_ready);
+        assert_eq!(mark_settings_ui_ready_and_take_tab(&mut st), None);
+
+        // UI 준비 이후 요청은 즉시 emit 대상(true)으로 판정한다
+        assert!(record_settings_tab_request(&mut st, "general"));
+        assert_eq!(st.deferred_tab, None);
+
+        // 새 창 빌드가 시작되면 다시 미준비 상태로 초기화된다
+        assert!(try_claim_settings_build_with_tab(&mut st, false, Some("capture")));
+        assert!(!st.ui_ready);
+        assert_eq!(st.deferred_tab, None);
     }
 
     #[test]

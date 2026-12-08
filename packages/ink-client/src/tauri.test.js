@@ -288,3 +288,22 @@ test('pinFullText·pinUpdateText 커맨드 전달과 pin 뷰의 pin-edit 이벤�
   assert.deepEqual(received, [{ type: 'pinEdit', id: 7 }]);
   unsub();
 });
+
+test('takePendingSettingsTab은 take_pending_settings_tab 명령을 호출해 대기 탭을 반환한다', async () => {
+  /** @type {Array<{ cmd: string, args: any }>} */
+  const calls = [];
+  const client = createTauriClient({
+    view: 'settings',
+    _invoke: async (cmd, args) => {
+      calls.push({ cmd, args });
+      return 'clipboard';
+    },
+    _listen: async () => () => {},
+    _emitTo: async () => {},
+  });
+
+  const tab = await client.takePendingSettingsTab();
+  assert.equal(tab, 'clipboard');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cmd, 'plugin:screen-ink|take_pending_settings_tab');
+});

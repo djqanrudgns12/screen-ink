@@ -1,6 +1,5 @@
 <script>
   import { withSlotLabels } from '../models/shortcutLabels.js';
-  import { formatComboReadable } from '../models/shortcutDisplay.js';
   import { tick, untrack } from 'svelte';
   import AppIcon from '../icons/AppIcon.svelte';
   import Icon from '../icons/Icon.svelte';
@@ -301,6 +300,16 @@
         switchTab(e.tab);
       }
     });
+    if (typeof client.takePendingSettingsTab === 'function') {
+      Promise.resolve(client.whenEventsReady?.())
+        .then(() => (alive ? client.takePendingSettingsTab?.() : null))
+        .then((tab) => {
+          if (alive && typeof tab === 'string' && tab) {
+            switchTab(tab);
+          }
+        })
+        .catch((err) => logUiError(client, 'settings.takePendingSettingsTab', err));
+    }
     return () => {
       alive = false;
       off();
@@ -335,11 +344,7 @@
       : '',
   );
   let windowKeyNotice = $derived(!state?.readonly ? (state?.windowKeyNotice ?? null) : null);
-  let windowKeyNoticeLabel = $derived(
-    windowKeyNotice
-      ? formatComboReadable(windowKeyNotice.recommendedCombo, state?.platform ?? 'windows') || windowKeyNotice.recommendedCombo
-      : '',
-  );
+  let windowKeyNoticeLabel = $derived(windowKeyNotice?.recommendedCombo ?? '');
 
   function switchTab(tabId) {
     const target = normalizeTabId(tabId);
