@@ -216,6 +216,6 @@
   "adminStats.partial.retry": "Retry failed sections",
   "adminStats.defs.title": "How to read these stats, and how they stay anonymous",
   "adminStats.defs.p1": "Daily active installs (DAU) are based on a one-time random ID created fresh at every midnight Korea time (KST). After the date changes, the same PC counts with a new ID, so period totals are shown as install-days and average DAU; multi-day cumulative MAU is not calculated.",
-  "adminStats.defs.p2": "Users on every channel (Microsoft Store, Windows NSIS, portable, macOS) can turn this off anytime in Settings › General › Anonymous usage stats, or view the raw payloads of the last 20 sends.",
+  "adminStats.defs.p2": "Users on every channel (Microsoft Store, Windows NSIS, portable, macOS) can turn this off anytime in Settings › About › Privacy & network, or view the raw payloads of the last 20 sends.",
   "adminStats.keyFile": "Key file {path} · project {id}"
 }
