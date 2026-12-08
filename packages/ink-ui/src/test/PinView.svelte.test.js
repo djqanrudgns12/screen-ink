@@ -982,3 +982,129 @@ test('편집 중 textarea 내부 우클릭은 네이티브 편집 메뉴를 막�
   expect(h.actions.filter(([, a]) => a === 'menu').length).toBe(menuCountBefore);
   unmount();
 });
+
+test('편집 포커스 시 ink-text-focus를 알리고, IME 조합 중 blur 후 재편집 및 Tab/Shift+Tab 들여쓰기가 정상 동작한다', async () => {
+  /** @type {string[]} */
+  const focusPlaces = [];
+  const onTextFocus = (/** @type {Event} */ e) => {
+    focusPlaces.push(String(/** @type {CustomEvent} */ (e).detail ?? ''));
+  };
+  window.addEventListener('ink-text-focus', onTextFocus);
+  try {
+    const h = createEditableTextPinClient({ text: '항목A' });
+    const { container, unmount } = renderWithClient(PinView, {
+      client: h.client,
+      props: { pinId: 1, platform: 'macos' },
+    });
+    await flushClientState();
+
+    // 1. 편집 진입 시 macOS 2벌식 IME용 ink-text-focus 이벤트 발사
+    /** @type {HTMLButtonElement} */ (container.querySelector('.ink-pin-edit-btn')).click();
+    await flushClientState();
+    expect(focusPlaces).toContain('pin-editor');
+
+    const ta1 = /** @type {HTMLTextAreaElement} */ (container.querySelector('.ink-pin-text-editor'));
+    expect(ta1).toBeTruthy();
+
+    // 2. Tab은 포커스 이탈 대신 2칸 공백 삽입, Shift+Tab은 앞 2칸 제거
+    ta1.setSelectionRange(0, 0);
+    ta1.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    await flushClientState();
+    expect(container.querySelector('.ink-pin-text-editor')).toBeTruthy();
+    expect(ta1.value).toBe('  항목A');
+
+    ta1.setSelectionRange(2, 2);
+    ta1.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
+    await flushClientState();
+    expect(ta1.value).toBe('항목A');
+
+    // 3. 한글 IME 조합 중 compositionend 없이 강제 blur 종료 -> imeGuard 고착 금지
+    ta1.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+    ta1.value = '항목AB';
+    ta1.dispatchEvent(new Event('input', { bubbles: true }));
+    ta1.dispatchEvent(new FocusEvent('blur', { bubbles: false }));
+    await flushClientState();
+    expect(container.querySelector('.ink-pin-text-editor')).toBeNull();
+    expect(h.textUpdates.at(-1)).toEqual([1, '항목AB']);
+
+    // 4. 재편집 진입 직후 Esc로 즉시 정상 종료되어야 한다(이전 composing 고착 없음)
+    /** @type {HTMLButtonElement} */ (container.querySelector('.ink-pin-edit-btn')).click();
+    await flushClientState();
+    expect(container.querySelector('.ink-pin-text-editor')).toBeTruthy();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await flushClientState();
+    expect(container.querySelector('.ink-pin-text-editor')).toBeNull();
+    unmount();
+  } finally {
+    window.removeEventListener('ink-text-focus', onTextFocus);
+  }
+});
+
+test('편집 중 Shift+휠·창 blur 자동 저장·Undo 동기화 실패 롤백·awaitFit 진입 차단을 보장한다', async () => {
+  // 1. awaitFit: true(미측정) 동안 pinEdit 이벤트는 편집 진입을 차단한다
+  const unready = createEditableTextPinClient({ text: '측정 중' });
+  const origInfo = unready.client.pinInfo;
+  unready.client.pinInfo = async () => ({ ...(await origInfo()), awaitFit: true });
+  unready.client.pinFit = () => new Promise(() => {}); // 의도적 미완료
+  const viewWait = renderWithClient(PinView, { client: unready.client, props: { pinId: 1 } });
+  await flushClientState();
+  unready.emit({ type: 'pinEdit', id: 1 });
+  await flushClientState();
+  expect(viewWait.container.querySelector('.ink-pin-text-editor')).toBeNull();
+  viewWait.unmount();
+
+  // 2. 편집 중 Shift+휠 폰트 확대 + window blur 자동 저장 + Undo 실패 시 롤백
+  let failNextUpdate = false;
+  const h = createEditableTextPinClient({
+    text: '첫 문장',
+    onUpdateText: async (_id, text) => {
+      if (failNextUpdate) throw new Error('disk/ipc failure');
+      return { text, truncatedLines: 0, truncatedChars: false, trimmedBytes: false };
+    },
+  });
+  h.client.pinZoom = async () => 110;
+
+  const { container, unmount } = renderWithClient(PinView, {
+    client: h.client,
+    props: { pinId: 1, platform: 'macos' },
+  });
+  await flushClientState();
+
+  /** @type {HTMLButtonElement} */ (container.querySelector('.ink-pin-edit-btn')).click();
+  await flushClientState();
+  const ta = /** @type {HTMLTextAreaElement} */ (container.querySelector('.ink-pin-text-editor'));
+  ta.value = '다듬은 문장';
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
+
+  // 편집 중 Shift+휠(위) -> 폰트 크기 13px -> 14px (히스토리 오염 없이 편집 완료 시 함께 반영)
+  const root = /** @type {HTMLElement} */ (container.querySelector('.ink-pin-root'));
+  const shiftWheel = new WheelEvent('wheel', { deltaY: -120, bubbles: true, cancelable: true });
+  Object.defineProperty(shiftWheel, 'shiftKey', { value: true });
+  root.dispatchEvent(shiftWheel);
+  await flushClientState();
+  expect(ta.style.fontSize).toBe('14px');
+
+  // window blur(Alt+6 숨김/타 창 전환) -> 자동 커밋 및 편집 종료
+  window.dispatchEvent(new Event('blur'));
+  await flushClientState();
+  await flushClientState();
+  expect(container.querySelector('.ink-pin-text-editor')).toBeNull();
+  expect(h.textUpdates.at(-1)).toEqual([1, '다듬은 문장']);
+  expect(container.querySelector('.ink-pin-text-body')?.textContent).toBe('다듬은 문장');
+
+  // Undo 시 Rust pinUpdateText가 실패하면 화면과 히스토리가 직전 상태로 롤백되어 불일치를 막는다
+  failNextUpdate = true;
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', metaKey: true, bubbles: true, cancelable: true }));
+  await flushClientState();
+  await flushClientState();
+  expect(container.querySelector('.ink-pin-text-body')?.textContent).toBe('다듬은 문장');
+
+  // 이후 정상 상태에서는 Undo가 성공적으로 '첫 문장'으로 복원된다
+  failNextUpdate = false;
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', metaKey: true, bubbles: true, cancelable: true }));
+  await flushClientState();
+  await flushClientState();
+  expect(container.querySelector('.ink-pin-text-body')?.textContent).toBe('첫 문장');
+  expect(h.textUpdates.at(-1)).toEqual([1, '첫 문장']);
+  unmount();
+});

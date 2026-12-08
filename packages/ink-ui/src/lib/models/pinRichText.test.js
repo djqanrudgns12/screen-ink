@@ -11,6 +11,7 @@ import {
   scaleRunsFontSize,
   sliceSegments,
   toggleRunFlag,
+  truncateUtf8Bytes,
 } from './pinRichText.js';
 
 test('normalizeRuns merges adjacent equal runs and trims out-of-bounds', () => {
@@ -127,4 +128,13 @@ test('rebaseRunsForTextEdit preserves and shifts formatting runs across edits', 
 
   // 10. 빈 문자열 전환 -> 빈 배열
   assert.deepEqual(rebaseRunsForTextEdit(baseText, '', baseRuns), []);
+});
+
+test('truncateUtf8Bytes preserves UTF-8 codepoint boundaries for Korean and emoji', () => {
+  // 한글 3바이트: 7바이트 상한 -> '가나'(6바이트)만 유지
+  assert.equal(truncateUtf8Bytes('가나다', 7), '가나');
+  // 이모지 4바이트: 5바이트 상한 -> '😀'(4바이트)만 유지, 3바이트 상한 -> ''
+  assert.equal(truncateUtf8Bytes('😀😃', 5), '😀');
+  assert.equal(truncateUtf8Bytes('😀😃', 3), '');
+  assert.equal(truncateUtf8Bytes('hello', 10), 'hello');
 });

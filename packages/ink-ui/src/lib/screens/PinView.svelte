@@ -10,6 +10,7 @@
   } from '../models/pinResize.js';
   import {
     DEFAULT_CARD_STYLE,
+    MAX_PIN_TEXT_BYTES,
     applyRunStyle,
     clampFontSize,
     createStyleHistory,
@@ -20,6 +21,7 @@
     scaleRunsFontSize,
     sliceSegments,
     toggleRunFlag,
+    truncateUtf8Bytes,
   } from '../models/pinRichText.js';
   import { createImeGuard } from '../ink/drawKeys.js';
   import { normalizeImageFrame, normalizePinTheme, resolveEffectiveImageFrame } from '../models/pinThemes.js';
@@ -95,7 +97,10 @@
   function cloneRuns(list) {
     return structuredClone($state.snapshot(list));
   }
-  const styleHistory = createStyleHistory({ text: '', fullText: undefined, cardStyle: { ...DEFAULT_CARD_STYLE }, runs: [] }, 50);
+  const styleHistory = createStyleHistory(
+    { text: '', fullText: undefined, truncatedLines: 0, truncatedChars: false, cardStyle: { ...DEFAULT_CARD_STYLE }, runs: [] },
+    50,
+  );
   let historyTick = $state(0);
   let selectionRange = $state(/** @type {{ start: number, end: number } | null} */ (null));
   let lastAnchorRect = $state(/** @type {{ x: number, y: number, w: number, h: number } | null} */ (null));
@@ -112,6 +117,7 @@
   /** @type {Array<Record<string, any>>} */
   let draftRuns = [];
   let editInitialText = '';
+  let editInitialFontPx = DEFAULT_CARD_STYLE.fontSize;
   /** @type {HTMLTextAreaElement | null} */
   let textareaEl = $state(null);
   const imeGuard = createImeGuard();
@@ -123,6 +129,7 @@
   let commitInFlight = null;
   let suppressBlurCommit = false;
   let deferredReflowRev = 0;
+  let viewEpoch = 0;
 
   /** @type {HTMLDivElement | null} */
   let measureEl = $state(null);
@@ -295,6 +302,8 @@
     styleHistory.push({
       text: info?.kind === 'text' ? info.text : '',
       fullText: curFull,
+      truncatedLines: info?.kind === 'text' ? Number(info.truncatedLines ?? 0) : 0,
+      truncatedChars: info?.kind === 'text' ? Boolean(info.truncatedChars) : false,
       cardStyle: { ...nextCard },
       runs: cloneRuns(nextRuns),
     });
@@ -311,7 +320,7 @@
       client.pinUpdateText
         ? client.pinUpdateText(pinId, targetText)
         : Promise.resolve({
-            text: targetText.replace(/\r\n/g, '\n').replace(/\r/g, '\n'),
+            text: truncateUtf8Bytes(targetText.replace(/\r\n/g, '\n').replace(/\r/g, '\n'), MAX_PIN_TEXT_BYTES),
             truncatedLines: 0,
             truncatedChars: false,
             trimmedBytes: false,
@@ -331,8 +340,15 @@
     }
   }
 
+  function notifyMacTextInputFocus() {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('ink-text-focus', { detail: 'pin-editor' }));
+    }
+  }
+
   async function enterEditMode() {
-    if (!info || info.kind !== 'text' || editing || loadingFullText) return;
+    if (!info || info.kind !== 'text' || !textReady || editing || loadingFullText) return;
+    const epoch = viewEpoch;
     selectionRange = null;
     lastAnchorRect = null;
     window.getSelection()?.removeAllRanges();
@@ -347,29 +363,34 @@
       loadingFullText = true;
       try {
         const fetched = await client.pinFullText?.(pinId);
+        if (epoch !== viewEpoch) return;
         if (typeof fetched !== 'string') {
           flash(t('pin.edit.loadFailed'));
           return;
         }
         sourceText = fetched;
         if (styleHistory.current && styleHistory.current.fullText === undefined) {
-          styleHistory.current.fullText = fetched;
+          styleHistory.patchCurrent({ fullText: fetched });
         }
       } catch {
-        flash(t('pin.edit.loadFailed'));
+        if (epoch === viewEpoch) flash(t('pin.edit.loadFailed'));
         return;
       } finally {
         loadingFullText = false;
       }
     }
 
+    if (epoch !== viewEpoch || !info || info.kind !== 'text') return;
     editInitialText = sourceText;
+    editInitialFontPx = Number(cardStyle.fontSize) || DEFAULT_CARD_STYLE.fontSize;
     draftText = sourceText;
     draftRuns = cloneRuns(runs);
     imeSnapshot = null;
+    imeGuard.end(-Infinity);
     editing = true;
     void client.pinAction(pinId, 'focus').catch(() => {});
     await tick();
+    if (epoch !== viewEpoch || !editing) return;
     if (textareaEl) {
       textareaEl.focus();
       textareaEl.scrollTop = prevScrollTop;
@@ -381,6 +402,7 @@
   /** @param {{ forceClose?: boolean }} [opts] */
   function commitEdit(opts = {}) {
     if (commitInFlight) return commitInFlight;
+    const epoch = viewEpoch;
     const task = (async () => {
       try {
         if (!editing || !info || info.kind !== 'text') {
@@ -391,15 +413,29 @@
           draftRuns = rebaseRunsForTextEdit(imeSnapshot.text, draftText, imeSnapshot.runs);
           imeSnapshot = null;
         }
+        imeGuard.end(-Infinity);
         const prevScrollTop = textareaEl?.scrollTop ?? 0;
         const targetText = draftText;
         const targetRuns = cloneRuns(draftRuns);
+        const fontChangedDuringEdit = (Number(cardStyle.fontSize) || DEFAULT_CARD_STYLE.fontSize) !== editInitialFontPx;
 
         if (targetText === editInitialText) {
           editing = false;
+          if (fontChangedDuringEdit) {
+            runs = normalizeRuns(info.text.length, targetRuns);
+            styleHistory.push({
+              text: info.text,
+              fullText: styleHistory.current?.fullText,
+              truncatedLines: Number(info.truncatedLines ?? 0),
+              truncatedChars: Boolean(info.truncatedChars),
+              cardStyle: { ...cardStyle },
+              runs: cloneRuns(runs),
+            });
+            historyTick += 1;
+          }
           applyDeferredReflowIfNeeded();
           void tick().then(() => {
-            if (textBodyEl) textBodyEl.scrollTop = prevScrollTop;
+            if (epoch === viewEpoch && textBodyEl) textBodyEl.scrollTop = prevScrollTop;
           });
           return true;
         }
@@ -409,18 +445,24 @@
         try {
           res = await queueTextSync(targetText);
         } catch {
-          flash(t('pin.edit.saveFailed'));
-          if (opts.forceClose) {
-            editing = false;
+          if (epoch === viewEpoch) {
+            flash(t('pin.edit.saveFailed'));
+            if (opts.forceClose) {
+              editing = false;
+            }
           }
           return false;
         }
 
-        if (!info || info.kind !== 'text') {
+        if (epoch !== viewEpoch || !info || info.kind !== 'text') {
           editing = false;
           return true;
         }
-        const nextDisplay = typeof res?.text === 'string' ? res.text : targetText;
+        const normalizedFull = truncateUtf8Bytes(
+          targetText.replace(/\r\n/g, '\n').replace(/\r/g, '\n'),
+          MAX_PIN_TEXT_BYTES,
+        );
+        const nextDisplay = typeof res?.text === 'string' ? res.text : normalizedFull;
         const nextTruncLines = Number(res?.truncatedLines ?? 0);
         const nextTruncChars = Boolean(res?.truncatedChars);
         info = {
@@ -433,7 +475,9 @@
         editing = false;
         styleHistory.push({
           text: nextDisplay,
-          fullText: targetText,
+          fullText: normalizedFull,
+          truncatedLines: nextTruncLines,
+          truncatedChars: nextTruncChars,
           cardStyle: { ...cardStyle },
           runs: cloneRuns(runs),
         });
@@ -444,7 +488,7 @@
         trackUi(client, 'pin_action', { action: 'edit_text' });
         applyDeferredReflowIfNeeded();
         void tick().then(() => {
-          if (textBodyEl) textBodyEl.scrollTop = prevScrollTop;
+          if (epoch === viewEpoch && textBodyEl) textBodyEl.scrollTop = prevScrollTop;
         });
         return true;
       } finally {
@@ -453,6 +497,52 @@
     })();
     commitInFlight = task;
     return task;
+  }
+
+  function onEditorFocus() {
+    notifyMacTextInputFocus();
+  }
+
+  /** @param {KeyboardEvent} e */
+  function onEditorKeyDown(e) {
+    if (imeGuard.blocks(e, e.timeStamp || performance.now())) return;
+    if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      const el = /** @type {HTMLTextAreaElement} */ (e.currentTarget);
+      const start = el.selectionStart ?? draftText.length;
+      const end = el.selectionEnd ?? start;
+      if (e.shiftKey) {
+        // 현재 줄 맨 앞 공백 최대 2칸(또는 탭 1개) 제거
+        const lineStart = draftText.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+        const removeLen = draftText.startsWith('  ', lineStart)
+          ? 2
+          : draftText[lineStart] === '\t' || draftText[lineStart] === ' '
+            ? 1
+            : 0;
+        if (removeLen === 0) return;
+        const nextVal = `${draftText.slice(0, lineStart)}${draftText.slice(lineStart + removeLen)}`;
+        draftRuns = rebaseRunsForTextEdit(draftText, nextVal, draftRuns);
+        draftText = nextVal;
+        void tick().then(() => {
+          if (textareaEl) {
+            const ns = Math.max(lineStart, start - removeLen);
+            const ne = Math.max(lineStart, end - removeLen);
+            textareaEl.setSelectionRange(ns, ne);
+          }
+        });
+        return;
+      }
+      const insert = '  ';
+      const nextVal = `${draftText.slice(0, start)}${insert}${draftText.slice(end)}`;
+      draftRuns = rebaseRunsForTextEdit(draftText, nextVal, draftRuns);
+      draftText = nextVal;
+      void tick().then(() => {
+        if (textareaEl) {
+          const caret = start + insert.length;
+          textareaEl.setSelectionRange(caret, caret);
+        }
+      });
+    }
   }
 
   /** @param {Event} e */
@@ -496,31 +586,61 @@
     }
   }
 
-  /** @param {any} snap */
-  function applyHistorySnapshot(snap) {
+  /**
+   * @param {'undo'|'redo'} dir
+   * @param {any} snap
+   */
+  function applyHistorySnapshot(dir, snap) {
     if (!snap || !info || info.kind !== 'text') return;
+    const epoch = viewEpoch;
+    const prevInfo = info;
+    const prevCard = { ...cardStyle };
+    const prevRuns = cloneRuns(runs);
+
     cardStyle = snap.cardStyle;
     runs = snap.runs;
-    const prevDisplay = info.text;
-    const targetDisplay = typeof snap.text === 'string' ? snap.text : prevDisplay;
+    const targetDisplay = typeof snap.text === 'string' ? snap.text : prevInfo.text;
     const targetFull = typeof snap.fullText === 'string' ? snap.fullText : targetDisplay;
-    if (targetDisplay !== prevDisplay || (snap.fullText !== undefined && snap.fullText !== prevDisplay)) {
-      info = { ...info, text: targetDisplay };
+    const targetTruncLines = Number(snap.truncatedLines ?? 0);
+    const targetTruncChars = Boolean(snap.truncatedChars);
+    const textChanged =
+      targetDisplay !== prevInfo.text ||
+      targetTruncLines !== Number(prevInfo.truncatedLines ?? 0) ||
+      targetTruncChars !== Boolean(prevInfo.truncatedChars);
+
+    if (textChanged) {
+      info = {
+        ...prevInfo,
+        text: targetDisplay,
+        truncatedLines: targetTruncLines,
+        truncatedChars: targetTruncChars,
+      };
       selectionRange = null;
       lastAnchorRect = null;
       void queueTextSync(targetFull)
         .then((res) => {
-          if (info && info.kind === 'text' && res) {
-            info = {
-              ...info,
-              text: typeof res.text === 'string' ? res.text : targetDisplay,
-              truncatedLines: Number(res.truncatedLines ?? 0),
-              truncatedChars: Boolean(res.truncatedChars),
-            };
-          }
+          if (epoch !== viewEpoch || !info || info.kind !== 'text' || !res) return;
+          info = {
+            ...info,
+            text: typeof res.text === 'string' ? res.text : targetDisplay,
+            truncatedLines: Number(res.truncatedLines ?? 0),
+            truncatedChars: Boolean(res.truncatedChars),
+          };
         })
         .catch(() => {
+          if (epoch !== viewEpoch) return;
+          // Rust 동기화 실패 시 히스토리·화면 상태를 직전 상태로 되돌려 불일치를 차단한다
+          if (dir === 'undo') {
+            styleHistory.redo();
+          } else {
+            styleHistory.undo();
+          }
+          info = prevInfo;
+          cardStyle = prevCard;
+          runs = prevRuns;
+          historyTick += 1;
           flash(t('pin.edit.saveFailed'));
+          void syncExternalToolbar();
         });
     }
     historyTick += 1;
@@ -540,14 +660,14 @@
     if (cmd.type === 'undo') {
       const prev = styleHistory.undo();
       if (prev) {
-        applyHistorySnapshot(prev);
+        applyHistorySnapshot('undo', prev);
       }
       return;
     }
     if (cmd.type === 'redo') {
       const next = styleHistory.redo();
       if (next) {
-        applyHistorySnapshot(next);
+        applyHistorySnapshot('redo', next);
       }
       return;
     }
@@ -675,12 +795,25 @@
     const currentPinId = pinId;
     return untrack(() => {
       let alive = true;
+      viewEpoch += 1;
       fitSent = false;
       textReady = false;
+      editing = false;
+      loadingFullText = false;
+      deferredReflowRev = 0;
+      imeSnapshot = null;
+      imeGuard.end(-Infinity);
       reflowTargetRev = 0;
       lastReflowRev = 0;
       pendingStyle = null;
-      styleHistory.reset({ text: '', fullText: undefined, cardStyle: { ...DEFAULT_CARD_STYLE }, runs: [] });
+      styleHistory.reset({
+        text: '',
+        fullText: undefined,
+        truncatedLines: 0,
+        truncatedChars: false,
+        cardStyle: { ...DEFAULT_CARD_STYLE },
+        runs: [],
+      });
       historyTick += 1;
 
       const unsub = currentClient.subscribe((ev) => {
@@ -767,9 +900,12 @@
         pendingStyle = null;
         info = initial;
         if (initial.kind === 'text') {
+          const isTrunc = Number(initial.truncatedLines ?? 0) > 0 || Boolean(initial.truncatedChars);
           styleHistory.reset({
             text: initial.text,
-            fullText: Number(initial.truncatedLines ?? 0) > 0 || initial.truncatedChars ? undefined : initial.text,
+            fullText: isTrunc ? undefined : initial.text,
+            truncatedLines: Number(initial.truncatedLines ?? 0),
+            truncatedChars: Boolean(initial.truncatedChars),
             cardStyle: { ...cardStyle },
             runs: cloneRuns(runs),
           });
@@ -799,6 +935,7 @@
       }
       return () => {
         alive = false;
+        viewEpoch += 1;
         if (typeof window !== 'undefined') {
           window.removeEventListener('ink-pin-drag-end', onRustDragEnd);
           window.removeEventListener('ink-pin-resize-progress', onRustResizeProgress);
@@ -945,7 +1082,7 @@
     resizeSnapped100 = false;
     cornerStartFontPx = Number(cardStyle.fontSize) || 13;
     cornerStartW = Math.max(1, logicalW);
-    cornerStartRuns = cloneRuns(runs);
+    cornerStartRuns = cloneRuns(editing ? draftRuns : runs);
     const raw = await client.pinResizeStart?.(pinId, dir, chromeInsets, Boolean(directResize))?.catch(() => null);
     const { ok, direct } = normalizeResizeStart(raw);
     if (!ok) {
@@ -1004,11 +1141,20 @@
         const nextFont = computeCornerFontScale(cornerStartFontPx, cornerStartW, res.w);
         const ratio = nextFont / Math.max(1, cornerStartFontPx);
         cardStyle = { ...cardStyle, fontSize: nextFont };
-        runs = scaleRunsFontSize(cornerStartRuns, ratio);
+        const scaled = scaleRunsFontSize(cornerStartRuns, ratio);
+        if (editing) {
+          draftRuns = scaled;
+        } else {
+          runs = scaled;
+        }
         activeFontPx = nextFont;
       } else {
         cardStyle = { ...cardStyle, fontSize: cornerStartFontPx };
-        runs = cornerStartRuns;
+        if (editing) {
+          draftRuns = cloneRuns(cornerStartRuns);
+        } else {
+          runs = cornerStartRuns;
+        }
       }
     }
 
@@ -1056,14 +1202,21 @@
         const nextFont = computeCornerFontScale(cornerStartFontPx, cornerStartW, ended.w);
         const ratio = nextFont / Math.max(1, cornerStartFontPx);
         cardStyle = { ...cardStyle, fontSize: nextFont };
-        runs = scaleRunsFontSize(cornerStartRuns, ratio);
+        const scaled = scaleRunsFontSize(cornerStartRuns, ratio);
+        if (editing) {
+          draftRuns = scaled;
+        } else {
+          runs = scaled;
+        }
       }
     }
     const finalFont = Number(cardStyle.fontSize) || 13;
-    if (wasTextCorner && finalFont !== cornerStartFontPx) {
+    if (wasTextCorner && finalFont !== cornerStartFontPx && !editing) {
       styleHistory.push({
         text: info?.kind === 'text' ? info.text : '',
         fullText: styleHistory.current?.fullText,
+        truncatedLines: info?.kind === 'text' ? Number(info.truncatedLines ?? 0) : 0,
+        truncatedChars: info?.kind === 'text' ? Boolean(info.truncatedChars) : false,
         cardStyle: { ...cardStyle },
         runs: cloneRuns(runs),
       });
@@ -1085,7 +1238,11 @@
       info = { ...info, baseW: res.w, baseH: res.h, zoom: 100 };
     }
     if (info.kind === 'text' && Number(cardStyle.fontSize) !== DEFAULT_CARD_STYLE.fontSize) {
-      commitRichStyle({ ...cardStyle, fontSize: DEFAULT_CARD_STYLE.fontSize }, runs);
+      if (editing) {
+        cardStyle = { ...cardStyle, fontSize: DEFAULT_CARD_STYLE.fontSize };
+      } else {
+        commitRichStyle({ ...cardStyle, fontSize: DEFAULT_CARD_STYLE.fontSize }, runs);
+      }
     }
     flash(t('pin.resize.reset100'));
   }
@@ -1169,7 +1326,11 @@
     // 끌기를 일찍 끊지 않고, 실제 놓기는 Rust(pin_drag)의 OS 버튼 상태 판정과 종료 신호로 정리한다.
     if (!dragging) {
       down = null;
+      const shouldCommitOnWinBlur = editing && !resizing && !suppressBlurCommit;
       suppressBlurCommit = false;
+      if (shouldCommitOnWinBlur) {
+        void commitEdit();
+      }
     }
   }
 
@@ -1237,7 +1398,13 @@
         e.preventDefault();
         const prevPx = Number(cardStyle.fontSize) || 13;
         const nextPx = clampFontSize(prevPx + (dy < 0 ? 1 : -1));
-        commitRichStyle({ ...cardStyle, fontSize: nextPx }, scaleRunsFontSize(runs, nextPx / prevPx));
+        const ratio = nextPx / prevPx;
+        if (editing) {
+          cardStyle = { ...cardStyle, fontSize: nextPx };
+          draftRuns = scaleRunsFontSize(draftRuns, ratio);
+        } else {
+          commitRichStyle({ ...cardStyle, fontSize: nextPx }, scaleRunsFontSize(runs, ratio));
+        }
         const z = await client.pinZoom(pinId, dy, 0.5, 0.5);
         if (typeof z === 'number') {
           info = { ...info, zoom: z };
@@ -1431,8 +1598,11 @@
 
   function closePin(e) {
     e?.stopPropagation();
+    viewEpoch += 1;
     if (editing) {
       editing = false;
+      imeSnapshot = null;
+      imeGuard.end(-Infinity);
     }
     client.pinAction(pinId, 'close').catch(() => {});
   }
@@ -1574,6 +1744,8 @@
       onpointerdown={(e) => e.stopPropagation()}
       ondblclick={(e) => e.stopPropagation()}
       oncontextmenu={(e) => e.stopPropagation()}
+      onfocus={onEditorFocus}
+      onkeydown={onEditorKeyDown}
       oninput={onEditorInput}
       oncompositionstart={onEditorCompStart}
       oncompositionend={onEditorCompEnd}
@@ -1612,6 +1784,7 @@
           type="button"
           class="ink-pin-text-empty"
           onpointerdown={(e) => e.stopPropagation()}
+          ondblclick={(e) => e.stopPropagation()}
           onclick={() => void enterEditMode()}
         >
           {t('pin.edit.emptyHint')}

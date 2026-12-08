@@ -13,12 +13,13 @@ pub struct PinTextUpdatePayload {
     pub trimmed_bytes: bool,
 }
 
-/// 핀 창에 OS 키보드·IME 포커스를 준다(macOS는 Space 점프·NSApp 활성화 없이 TaoPanel key 획득).
+/// 핀 창에 OS 키보드·IME 포커스를 준다(macOS는 Space 점프·NSApp 활성화 없이 TaoPanel key + 2벌식 IME 문맥 확보).
 fn focus_pin_window<R: Runtime>(win: &tauri::WebviewWindow<R>) {
     #[cfg(target_os = "macos")]
     if let Ok(ns) = win.ns_window() {
         ink_platform_macos::window::order_front(ns);
         ink_platform_macos::window::make_key(ns);
+        let _ = ink_platform_macos::window::ensure_text_input(ns);
     }
     #[cfg(windows)]
     if let Ok(hwnd) = win.hwnd() {

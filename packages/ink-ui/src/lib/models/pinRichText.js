@@ -16,6 +16,28 @@ export const DEFAULT_CARD_STYLE = Object.freeze({
 
 export const MIN_PIN_FONT_PX = 10;
 export const MAX_PIN_FONT_PX = 96;
+export const MAX_PIN_TEXT_BYTES = 64 * 1024;
+
+/**
+ * UTF-8 바이트 상한(`maxBytes`)을 넘지 않도록 코드포인트 경계를 지켜 잘라낸다(Rust `truncate_utf8_bytes` 대칭).
+ * @param {string} text
+ * @param {number} [maxBytes]
+ */
+export function truncateUtf8Bytes(text, maxBytes = MAX_PIN_TEXT_BYTES) {
+  const s = String(text ?? '');
+  if (maxBytes <= 0 || s.length === 0) return '';
+  let bytes = 0;
+  let i = 0;
+  while (i < s.length) {
+    const cp = s.codePointAt(i) ?? 0;
+    const step = cp > 0xffff ? 2 : 1;
+    const byteLen = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    if (bytes + byteLen > maxBytes) break;
+    bytes += byteLen;
+    i += step;
+  }
+  return i === s.length ? s : s.slice(0, i);
+}
 
 const STYLE_KEYS = ['fontSize', 'fontFamily', 'color', 'bg', 'bold', 'italic', 'underline', 'strike'];
 
@@ -420,6 +442,13 @@ export function createStyleHistory(initial, maxSteps = 50) {
       past = [];
       present = structuredClone(value);
       future = [];
+    },
+    /** @param {Partial<T>} patch */
+    patchCurrent(patch) {
+      if (present && typeof present === 'object' && patch && typeof patch === 'object') {
+        present = { ...present, ...structuredClone(patch) };
+      }
+      return present;
     },
   };
 }
