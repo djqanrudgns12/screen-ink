@@ -2700,17 +2700,23 @@ impl InkService {
             && self.settings.str("capture.quickMode") != "pick"
             && !matches!(self.mode, Mode::Capture { kind: CaptureKind::Window, .. })
         {
-            self.trigger_quick_capture(None);
+            self.trigger_quick_capture_with(None, true);
             return HotkeyOutcome::Captured;
         }
+        let allow_transient = |kind: CaptureKind| {
+            matches!(
+                kind,
+                CaptureKind::Region | CaptureKind::Fixed | CaptureKind::Freehand | CaptureKind::Scroll | CaptureKind::Window
+            )
+        };
         match mode::on_hotkey(&self.mode, slot, self.now_ms()) {
             ModeCommand::Start(kind) => {
-                self.begin_capture_with_detail(kind, pressed, "hotkey", false);
+                self.begin_capture_with_detail(kind, pressed, "hotkey", allow_transient(kind));
                 HotkeyOutcome::Captured
             }
             ModeCommand::Switch(kind) => {
                 self.end_capture_quiet();
-                self.begin_capture_with_detail(kind, pressed, "hotkey", false);
+                self.begin_capture_with_detail(kind, pressed, "hotkey", allow_transient(kind));
                 HotkeyOutcome::Captured
             }
             ModeCommand::End => {
@@ -2772,6 +2778,10 @@ impl InkService {
 
     /// F2·트레이 [빠른 캡처] 실행: `capture.quickMode` 설정(`screen` | `active` | `pick`)에 따라 분기한다.
     pub fn trigger_quick_capture(&mut self, fallback_window: Option<u64>) {
+        self.trigger_quick_capture_with(fallback_window, false);
+    }
+
+    pub(crate) fn trigger_quick_capture_with(&mut self, fallback_window: Option<u64>, allow_transient: bool) {
         if !self.prepare_zoom_for_capture() {
             return;
         }
@@ -2779,7 +2789,12 @@ impl InkService {
         self.end_draw_for_switch();
         match self.settings.str("capture.quickMode") {
             "active" => self.capture_active_window_with(fallback_window, true),
-            "pick" => self.begin_capture_with_detail(CaptureKind::Window, Instant::now(), "tray", false),
+            "pick" => self.begin_capture_with_detail(
+                CaptureKind::Window,
+                Instant::now(),
+                if allow_transient { "hotkey" } else { "tray" },
+                allow_transient,
+            ),
             _ => self.capture_quick_screen(),
         }
     }

@@ -86,7 +86,10 @@ impl InkService {
             return;
         }
         if force || handle != self.rec.hovered {
-            self.ports.screen.prepare_window(handle);
+            let prepare_target = hit
+                .filter(|w| w.surface_role != Some(ink_domain::snapshot::SurfaceRole::TransientMenu))
+                .map(|w| w.handle);
+            self.ports.screen.prepare_window(prepare_target);
         }
         let prev_rect = self.cap.prev_broadcast_rect;
         let target_monitors = self.affected_monitor_ids(prev_rect, rect, p);
@@ -216,27 +219,32 @@ struct GrabbedWindow {
 impl InkService {
     /// WGC → 정지 스냅숏(F2) 또는 지금 화면(Shift+F2) 자르기.
     fn grab_window(&mut self, w: &WindowInfo) -> Result<GrabbedWindow, GrabError> {
-        match self.ports.screen.capture_window(w.handle, w.rect) {
-            Ok(mut s) if s.width > 0 && s.height > 0 && image::blankness(&s.bgra) == Blankness::Content => {
-                // 사용자 결정: 귀만 투명 — 창 안 반투명(아크릴 등)은 불투명으로, 둥근 모서리 바깥만 알파 0
-                image::make_opaque(&mut s.bgra);
-                let has_alpha = s.corner_radius > 0;
-                if has_alpha {
-                    image::mask_round_corners(&mut s.bgra, s.width, s.height, s.corner_radius);
+        // 포커스를 잃으면 이미 숨겨지는 임시 메뉴 창은 단독 캡처 대기(150~300 ms) 없이 정지 프레임에서 즉시 자른다.
+        let skip_live_window_capture =
+            w.surface_role == Some(ink_domain::snapshot::SurfaceRole::TransientMenu) && !self.cap.frames.is_empty();
+        if !skip_live_window_capture {
+            match self.ports.screen.capture_window(w.handle, w.rect) {
+                Ok(mut s) if s.width > 0 && s.height > 0 && image::blankness(&s.bgra) == Blankness::Content => {
+                    // 사용자 결정: 귀만 투명 — 창 안 반투명(아크릴 등)은 불투명으로, 둥근 모서리 바깥만 알파 0
+                    image::make_opaque(&mut s.bgra);
+                    let has_alpha = s.corner_radius > 0;
+                    if has_alpha {
+                        image::mask_round_corners(&mut s.bgra, s.width, s.height, s.corner_radius);
+                    }
+                    return Ok(GrabbedWindow {
+                        w: s.width,
+                        h: s.height,
+                        bgra: s.bgra,
+                        method: s.method,
+                        has_alpha,
+                        effective_scale: s.effective_scale,
+                    });
                 }
-                return Ok(GrabbedWindow {
-                    w: s.width,
-                    h: s.height,
-                    bgra: s.bgra,
-                    method: s.method,
-                    has_alpha,
-                    effective_scale: s.effective_scale,
-                });
+                Err(e) if e.starts_with(WINDOW_PROTECTED) => return Err(GrabError::ProtectedOrBlank),
+                Err(e) if e.starts_with(NO_SCREEN_PERMISSION) && self.cap.frames.is_empty() => return Err(GrabError::NoScreenPermission),
+                Ok(s) => log::info!("window capture {} gave a blank frame, cropping the snapshot", s.method),
+                Err(e) => log::info!("window capture unavailable ({e}), cropping the snapshot"),
             }
-            Err(e) if e.starts_with(WINDOW_PROTECTED) => return Err(GrabError::ProtectedOrBlank),
-            Err(e) if e.starts_with(NO_SCREEN_PERMISSION) && self.cap.frames.is_empty() => return Err(GrabError::NoScreenPermission),
-            Ok(s) => log::info!("window capture {} gave a blank frame, cropping the snapshot", s.method),
-            Err(e) => log::info!("window capture unavailable ({e}), cropping the snapshot"),
         }
         let layout = self.snapshot.as_ref().map(|s| s.layout.clone()).unwrap_or_else(|| self.ports.monitors.layout());
         let fresh: Vec<Frame>;

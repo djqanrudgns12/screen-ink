@@ -12,6 +12,16 @@ use tauri::PhysicalPosition;
 use tauri::{AppHandle, Emitter, Manager, Rect, Runtime, WebviewUrl, WindowEvent};
 
 static POPOVER_OPEN: AtomicBool = AtomicBool::new(false);
+static POPOVER_RECORDING_EXCLUDED: AtomicBool = AtomicBool::new(false);
+static POPOVER_APPLIED_EXCLUDE: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn resolve_popover_recording_exclude(recording_active: bool, qa_capturable: bool) -> bool {
+    recording_active && !qa_capturable
+}
+
+pub(crate) fn is_popover_recording_excluded() -> bool {
+    POPOVER_RECORDING_EXCLUDED.load(Ordering::Acquire)
+}
 
 pub(crate) fn is_popover_open() -> bool {
     POPOVER_OPEN.load(Ordering::Acquire)
@@ -21,11 +31,68 @@ pub(crate) fn set_popover_open(open: bool) {
     POPOVER_OPEN.store(open, Ordering::Release);
 }
 
-pub(crate) fn hide_popover<R: Runtime>(app: &AppHandle<R>) {
-    set_popover_open(false);
+#[cfg(target_os = "macos")]
+fn sync_macos_popover_surfaces_now<R: Runtime>(app: &AppHandle<R>) {
+    if ink_platform_macos::freeze::on_main_thread() {
+        crate::surfaces::sync_macos_app_surfaces(app);
+    } else {
+        let h = app.clone();
+        let _ = app.run_on_main_thread(move || crate::surfaces::sync_macos_app_surfaces(&h));
+    }
+}
+
+fn sync_popover_recording_exclusion_inner<R: Runtime>(app: &AppHandle<R>, recording_active: bool, force: bool) {
+    let target = resolve_popover_recording_exclude(recording_active, crate::qa_capturable());
+    POPOVER_RECORDING_EXCLUDED.store(target, Ordering::Release);
+    let prev = POPOVER_APPLIED_EXCLUDE.swap(target, Ordering::AcqRel);
+    if !force && prev == target {
+        return;
+    }
     if let Some(w) = app.get_webview_window(POPOVER) {
+        #[cfg(windows)]
+        if let Ok(h) = w.hwnd() {
+            ink_platform_windows::events::exclude_from_capture(h.0 as isize, target);
+        }
+        #[cfg(target_os = "macos")]
+        if let Ok(ns) = w.ns_window() {
+            ink_platform_macos::window::set_capture_excluded(ns, target);
+            let wid = target
+                .then(|| ink_platform_macos::window::window_number(ns))
+                .flatten();
+            ink_platform_macos::recorder::set_popover_recorder_exclude_window(wid);
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        let _ = w;
+    } else {
+        #[cfg(target_os = "macos")]
+        ink_platform_macos::recorder::set_popover_recorder_exclude_window(None);
+    }
+    #[cfg(target_os = "macos")]
+    sync_macos_popover_surfaces_now(app);
+}
+
+/// 녹화 진행 여부에 맞춰 트레이 팝오버의 일시 캡처 제외를 동기화한다(`Ink::lock()` 밖 메인 스레드 전용).
+pub(crate) fn sync_popover_recording_exclusion<R: Runtime>(app: &AppHandle<R>, recording_active: bool) {
+    sync_popover_recording_exclusion_inner(app, recording_active, false);
+}
+
+/// 트레이 팝오버를 닫고, 호출 시점에 현재 Space에 실제로 보이고 있었는지 반환한다.
+pub(crate) fn hide_popover<R: Runtime>(app: &AppHandle<R>) -> bool {
+    set_popover_open(false);
+    let mut was_visible = false;
+    if let Some(w) = app.get_webview_window(POPOVER) {
+        was_visible = w.is_visible().unwrap_or(false);
+        #[cfg(target_os = "macos")]
+        {
+            was_visible = was_visible
+                && (!ink_platform_macos::freeze::on_main_thread()
+                    || w.ns_window().is_ok_and(ink_platform_macos::window::on_active_space));
+        }
         let _ = w.hide();
     }
+    #[cfg(target_os = "macos")]
+    sync_macos_popover_surfaces_now(app);
+    was_visible
 }
 
 /// 팝오버가 포커스를 잃어 막 닫혔는지(트레이 아이콘 클릭이 곧바로 다시 여는 것 막기).
@@ -102,13 +169,13 @@ pub(crate) fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Res
                     }
                 }
                 if let WindowEvent::Focused(false) = e {
-                    set_popover_open(false);
-                    if let Some(w) = handle.get_webview_window(POPOVER) {
-                        let _ = w.hide();
-                    }
+                    let _ = hide_popover(&handle);
                     *handle.state::<PopoverClock>().0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
                 } else if matches!(e, WindowEvent::Destroyed) {
                     set_popover_open(false);
+                    if let Some(sls) = handle.try_state::<crate::surfaces::SelfLayoutStore>() {
+                        sls.remove_label(POPOVER);
+                    }
                 }
             });
         }
@@ -221,8 +288,7 @@ pub(crate) fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
     let on_space = true;
     if visible && on_space {
         log::info!("tray click: hide (visible on this space)");
-        set_popover_open(false);
-        let _ = w.hide();
+        let _ = hide_popover(app);
         return;
     }
     let just_closed = app.state::<PopoverClock>().0.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < Duration::from_millis(250));
@@ -264,17 +330,19 @@ pub(crate) fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
         let before = saved.before_click.take();
         saved.opened = target.or(before).or(pending);
     }
-    let dark = {
+    let (dark, recording_active) = {
         let ink = app.state::<Ink>();
         let s = ink.lock();
         // 지금 가진 값으로 바로 그리고, 탐지 일꾼이 다시 읽어 바뀌었으면 상태를 한 번 더 보낸다.
         s.request_env_refresh(ink_app::EnvRefresh::Full);
         let st = s.state();
         let dark = chrome::resolve_dark(&st.theme);
+        let recording_active = st.recording.active;
         let _ = app.emit_to(POPOVER, EVT_STATE, &st);
-        dark
+        (dark, recording_active)
     };
     chrome::apply_class_a(&w, true, dark);
+    sync_popover_recording_exclusion_inner(app, recording_active, true);
     // 맥: 활성화하지 않는 패널을 지금 Space(전체 화면 앱 포함)에 올리고 키 창으로만 — 앱을 활성화하면 Space가 넘어간다.
     // Tauri `show()`는 부르지 않는다(층·순서를 다시 써 전체 화면 창 뒤로 갈 수 있다 — R2-BUG-TRAY-4). 창 보임은 NSWindow가 판단한다.
     // 클릭마다 판단 근거를 한 줄 남긴다(R2-BUG-TRAY-1 — 숫자·참거짓만): 재발하면 이 줄로 가설을 가린다.
@@ -285,6 +353,10 @@ pub(crate) fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
         let active_before = mw::app_active();
         mw::order_front(ns);
         mw::make_key(ns);
+        if resolve_popover_recording_exclude(recording_active, crate::qa_capturable()) {
+            ink_platform_macos::recorder::set_popover_recorder_exclude_window(mw::window_number(ns));
+        }
+        crate::surfaces::sync_macos_app_surfaces(app);
         log::info!(
             "tray click: show (was visible {visible}, on space {on_space}, app active {active_before}->{}, key {}, on space now {}, level {})",
             mw::app_active(),
@@ -378,5 +450,18 @@ pub(crate) fn place_popover_near<R: Runtime>(w: &tauri::WebviewWindow<R>, tray_r
             return;
         }
         let _ = w.set_position(PhysicalPosition::new(ideal_x, ideal_y));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_popover_recording_exclude;
+
+    #[test]
+    fn 팝오버_녹화_제외는_녹화중이면서_qa모드가_아닐때만_켜진다() {
+        assert!(!resolve_popover_recording_exclude(false, false));
+        assert!(!resolve_popover_recording_exclude(false, true));
+        assert!(resolve_popover_recording_exclude(true, false));
+        assert!(!resolve_popover_recording_exclude(true, true));
     }
 }

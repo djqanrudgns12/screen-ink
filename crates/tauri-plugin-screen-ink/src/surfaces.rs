@@ -201,7 +201,7 @@ pub fn classify_label(label: &str) -> SurfaceRole {
         SurfaceRole::UserSettings
     } else if label == crate::UPDATE {
         SurfaceRole::UserUpdater
-    } else if label == crate::POPOVER || label == crate::pin_toolbar::PIN_TOOLBAR {
+    } else if label == crate::POPOVER {
         SurfaceRole::TransientMenu
     } else if label.starts_with(crate::pins::PREFIX) {
         SurfaceRole::UserPin
@@ -209,6 +209,18 @@ pub fn classify_label(label: &str) -> SurfaceRole {
         SurfaceRole::UserTimer
     } else {
         SurfaceRole::CaptureInfra
+    }
+}
+
+fn is_popover_capturable_on_current_space<R: Runtime>(win: &WebviewWindow<R>) -> bool {
+    let visible = !crate::windows::is_popover_recording_excluded() && win.is_visible().unwrap_or(false);
+    #[cfg(target_os = "macos")]
+    {
+        visible && win.ns_window().is_ok_and(ink_platform_macos::window::on_active_space)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        visible
     }
 }
 
@@ -283,10 +295,12 @@ pub fn sync_macos_app_surfaces<R: Runtime>(app: &AppHandle<R>) {
     let mut ids = Vec::new();
     for (label, win) in app.webview_windows() {
         let role = classify_label(&label);
-        if !matches!(role, SurfaceRole::UserSettings | SurfaceRole::UserUpdater | SurfaceRole::TransientMenu) {
-            continue;
-        }
-        if !win.is_visible().unwrap_or(false) {
+        let visible = match role {
+            SurfaceRole::UserSettings | SurfaceRole::UserUpdater => win.is_visible().unwrap_or(false),
+            SurfaceRole::TransientMenu => is_popover_capturable_on_current_space(&win),
+            _ => continue,
+        };
+        if !visible {
             continue;
         }
         if let Ok(ns) = win.ns_window() {
@@ -378,8 +392,12 @@ impl<R: Runtime> WindowCatalog for TauriWindowCatalog<R> {
                     (ex, root_bounds)
                 }
                 SurfaceRole::CaptureInfra => (true, None),
-                SurfaceRole::UserSettings | SurfaceRole::UserUpdater | SurfaceRole::TransientMenu => {
+                SurfaceRole::UserSettings | SurfaceRole::UserUpdater => {
                     let visible = win.is_visible().unwrap_or(false);
+                    (!visible, root_bounds)
+                }
+                SurfaceRole::TransientMenu => {
+                    let visible = is_popover_capturable_on_current_space(&win);
                     (!visible, root_bounds)
                 }
             };
@@ -485,5 +503,11 @@ mod tests {
         assert_eq!(store.label_for_handle(1), None);
         assert_eq!(store.label_for_handle(2).as_deref(), Some("ink-settings"));
         assert_eq!(store.label_for_handle(3).as_deref(), Some("ink-timer-1"));
+    }
+
+    #[test]
+    fn 팝오버만_transient_menu로_분류하고_핀툴바는_인프라로_격리한다() {
+        assert_eq!(classify_label(crate::POPOVER), SurfaceRole::TransientMenu);
+        assert_eq!(classify_label(crate::pin_toolbar::PIN_TOOLBAR), SurfaceRole::CaptureInfra);
     }
 }

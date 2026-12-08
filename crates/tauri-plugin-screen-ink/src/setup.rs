@@ -17,7 +17,7 @@ use crate::windows::PopoverAnchorWin;
 use crate::windows::PopoverAnchor;
 use crate::{
     adapters, chrome, overlay, pin_toolbar, pins, surfaces, telemetry, timer, update, zoom_hud,
-    Ink, APP_DIR, CAPTURE_TOAST, ISLAND, LEGACY_DIR, POPOVER, TRAY_ID,
+    Ink, APP_DIR, CAPTURE_TOAST, ISLAND, LEGACY_DIR, TRAY_ID,
 };
 use ink_app::ports::PresentationState;
 use ink_app::{
@@ -180,7 +180,7 @@ pub(crate) fn qa_capturable() -> bool {
     std::env::var("SCREEN_INK_QA_CAPTURABLE").is_ok_and(|v| v == "1")
 }
 
-/// 섬·팝오버는 캡처·녹화에 안 찍힌다(R-UI-5, S11).
+/// 섬·캡처 토스트·핀 툴바 같은 보조 창은 캡처·녹화에 안 찍힌다.
 pub(crate) fn exclude_from_capture<R: Runtime>(app: &AppHandle<R>, label: &str) {
     if qa_capturable() {
         log::warn!("QA: {label} stays capturable (SCREEN_INK_QA_CAPTURABLE=1)");
@@ -1011,13 +1011,13 @@ fn finish_setup<R: Runtime>(
             (ISLAND, Role::Island),
             (CAPTURE_TOAST, Role::Island),
             (pin_toolbar::PIN_TOOLBAR, Role::PinToolbar),
-            (POPOVER, Role::Popover),
+            (crate::POPOVER, Role::Popover),
         ] {
             if let Some(w) = app.get_webview_window(label) {
                 if let Ok(ns) = w.ns_window() {
                     configure(ns, role);
                 }
-                if label == POPOVER {
+                if label == crate::POPOVER {
                     chrome::apply_class_a(&w, true, dark);
                 } else {
                     chrome::apply_class_b(&w, true);
@@ -1028,7 +1028,6 @@ fn finish_setup<R: Runtime>(
     exclude_from_capture(app, ISLAND);
     exclude_from_capture(app, CAPTURE_TOAST);
     exclude_from_capture(app, pin_toolbar::PIN_TOOLBAR);
-    exclude_from_capture(app, POPOVER);
     listen_system_events(app);
     start_ticker(app);
     #[cfg(feature = "perf-trace")]

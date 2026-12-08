@@ -343,10 +343,11 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
                 timer::sync_theme(app, dark);
             });
         }
-        // 녹화 범위 꺾쇠 창(단계 6.4) — `Ink::lock()` 바깥 메인 스레드에서 동기화(macOS dispatch_sync 교착 방지)
+        // 녹화 범위 꺾쇠 창(단계 6.4) + 팝오버 녹화 일시 제외 — `Ink::lock()` 바깥 메인 스레드에서 동기화(macOS dispatch_sync 교착 방지)
         let rec_snapshot = state.recording.clone();
         overlay::defer(&self.app, move |app| {
             rec_frame::sync(app, &rec_snapshot);
+            crate::windows::sync_popover_recording_exclusion(app, rec_snapshot.active);
         });
         let mode = if state.recording.active {
             TrayMode::Recording

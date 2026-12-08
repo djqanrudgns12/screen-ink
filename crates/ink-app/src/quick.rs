@@ -21,16 +21,26 @@ impl InkService {
     /// 트레이·명령에서 바로 캡처(단축키가 꺼져 있거나 비워 두어도):
     /// `quick`·`active`·`last`·`delay`·`desktop`(모든 모니터)·`repeat`(직전 캡처 반복)·`pickWindow`(창 고르기).
     pub fn start_quick(&mut self, slot: &str) {
-        self.quick_hotkey(slot);
+        self.quick_hotkey_with(slot, false);
     }
 
     pub(crate) fn quick_hotkey(&mut self, slot: &str) {
+        self.quick_hotkey_with(slot, true);
+    }
+
+    fn quick_hotkey_with(&mut self, slot: &str, from_hotkey: bool) {
         match slot {
             "last" => self.capture_last_range(),
             "desktop" => self.capture_desktop(),
             "repeat" => self.repeat_capture(None),
-            "pickWindow" => self.start_capture(CaptureKind::Window),
-            "quick" | "window" => self.trigger_quick_capture(None),
+            "pickWindow" => {
+                if from_hotkey {
+                    self.start_capture_with_detail(CaptureKind::Window, "hotkey", true);
+                } else {
+                    self.start_capture(CaptureKind::Window);
+                }
+            }
+            "quick" | "window" => self.trigger_quick_capture_with(None, from_hotkey),
             "active" => {
                 self.end_capture();
                 self.capture_active_window();
