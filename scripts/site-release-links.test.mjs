@@ -140,19 +140,20 @@ test('휴대폰·태블릿만 큰 내려받기 단추를 감춘다(데스크톱�
   assert.match(html, /<div class="handheld-note">[\s\S]*?data-share-link/);
 });
 
-test('히어로 "설치가 안 되시나요?"는 아래 Windows 설치 파일(.exe) 링크와 같은 곳을 가리킨다', () => {
+test('설치 도움말은 접힌 인라인 안내를 열고 설치하기에서만 EXE를 받는다', () => {
   const html = fs.readFileSync(new URL('../site/index.html', import.meta.url), 'utf8');
-  const exeLinks = [...html.matchAll(/<a\b([^>]*\bdata-dl="exe"[^>]*)>([\s\S]*?)<\/a>/g)].map((m) => ({
-    href: (m[1].match(/\bhref="([^"]*)"/) || [])[1],
-    text: m[2].replace(/<[^>]+>/g, '').trim(),
-  }));
-  const help = exeLinks.find((l) => l.text === '설치가 안 되시나요?');
-  const footer = exeLinks.find((l) => l.text.startsWith('Windows 설치 파일(.exe)'));
-  assert.ok(help, '히어로에 data-dl="exe"를 단 "설치가 안 되시나요?" 링크');
-  assert.ok(footer, '내려받기 줄의 Windows 설치 파일(.exe) 링크');
-  // 같은 data-dl 채널이라 최신 주소는 landing.js가 둘에 똑같이 넣는다. 스크립트가 못 돌 때의 기본 주소도 같아야 한다.
-  assert.equal(help.href, footer.href, '기본 주소가 같다');
-  assert.ok(exeLinks.every((l) => l.href === footer.href), '모든 exe 링크의 기본 주소가 같다');
-  // Windows용 받기 단추 바로 아래(같은 묶음)에 있다.
-  assert.match(html, /<div class="cta-win">\s*<a class="btn btn--lg" data-os-btn="win"[\s\S]*?<\/a>\s*(?:<!--[\s\S]*?-->\s*)?<a class="link cta-win__help" data-dl="exe"/);
+  const help = html.match(/<details\b([^>]*class="install-help"[^>]*)>([\s\S]*?)<\/details>/);
+  assert.ok(help, '히어로에 브라우저 기본 펼침 안내가 있다');
+  assert.doesNotMatch(help[1], /\bopen(?:\s|=|$)/, '처음에는 접혀 있다');
+  const summary = help[2].match(/<summary\b[^>]*>([\s\S]*?)<\/summary>/);
+  assert.ok(summary);
+  assert.equal(summary[1].replace(/<[^>]+>/g, '').trim(), '설치가 안 되시나요?');
+  assert.doesNotMatch(summary[1], /<a\b|data-dl=/, '도움말을 여는 동작은 다운로드하지 않는다');
+  const installer = help[2].match(/<a\b([^>]*data-dl="exe"[^>]*)>([\s\S]*?)<\/a>/);
+  assert.ok(installer, '펼친 안내 안에 EXE 설치 단추가 있다');
+  assert.equal(installer[2].replace(/<[^>]+>/g, '').trim(), '설치하기');
+  const exeLinks = [...html.matchAll(/<a\b([^>]*\bdata-dl="exe"[^>]*)>/g)]
+    .map((m) => (m[1].match(/\bhref="([^"]*)"/) || [])[1]);
+  assert.equal(exeLinks.length, 2, '안내 설치 단추와 기존 하단 EXE 링크');
+  assert.ok(exeLinks.every((href) => href && href === exeLinks[0]), '같은 최신 채널과 기본 주소를 쓴다');
 });

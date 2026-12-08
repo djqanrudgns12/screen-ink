@@ -417,6 +417,7 @@
   const requestFrame = () => { if (!ticking) { ticking = true; requestAnimationFrame(frame); } };
   addEventListener('scroll', requestFrame, { passive: true });
   addEventListener('resize', () => { layoutHero(); requestFrame(); });
+  $('.install-help')?.addEventListener('toggle', () => { layoutHero(); requestFrame(); });
   layoutHero();
   frame();
 
