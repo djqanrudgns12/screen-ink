@@ -255,7 +255,7 @@ fn fields() -> &'static [Field] {
                 json!("session"),
             ),
             f("clipboard.autoPaste", Bool, json!(false)),
-            f("clipboard.ignoreConcealed", Bool, json!(false)),
+            f("clipboard.ignoreConcealed", Bool, json!(true)),
             f(
                 "clipboard.excludedApps",
                 StringList {
@@ -1789,7 +1789,7 @@ mod tests {
         assert_eq!(s.get("clipboard.maxBytes"), Some(&json!(262_144_000_i64)));
         assert_eq!(s.str("clipboard.retention"), "session");
         assert!(!s.bool("clipboard.autoPaste"));
-        assert!(!s.bool("clipboard.ignoreConcealed"));
+        assert!(s.bool("clipboard.ignoreConcealed"));
         assert_eq!(s.get("clipboard.excludedApps"), Some(&json!([])));
         assert!(!s.bool("clipboard.clearOsOnPurge"));
 
@@ -1848,6 +1848,6 @@ mod tests {
         assert!(from_legacy.bool("clipboard.enabled"));
         assert_eq!(from_legacy.get("clipboard.maxItems"), Some(&json!(20)));
         assert_eq!(from_legacy.str("clipboard.retention"), "session");
-        assert!(!from_legacy.bool("clipboard.ignoreConcealed"));
+        assert!(from_legacy.bool("clipboard.ignoreConcealed"));
     }
 }

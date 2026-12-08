@@ -72,7 +72,7 @@ function defaultSettingsFor(platform, lang = 'ko') {
     'clipboard.maxBytes': 262_144_000,
     'clipboard.retention': 'session',
     'clipboard.autoPaste': false,
-    'clipboard.ignoreConcealed': false,
+    'clipboard.ignoreConcealed': true,
     'clipboard.excludedApps': [],
     'clipboard.clearOsOnPurge': false,
   };

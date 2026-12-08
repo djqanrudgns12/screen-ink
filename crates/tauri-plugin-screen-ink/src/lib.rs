@@ -492,6 +492,9 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
                 if let Some(ink) = _app.try_state::<Ink>() { ink.lock().unpin_all(false); }
             }
             if matches!(event, RunEvent::Exit) {
+                // 로그아웃·Cmd+Q처럼 [끝내기] 밖에서 온 종료도 세션 보관 항목을 디스크에서 지운다.
+                // 업데이트·다시 시작은 인수인계 기록이 있어 항목을 남긴다(두 번 불러도 안전).
+                clipboard_vault::on_explicit_user_quit(_app);
                 // OS·업데이터가 직접 시작한 종료에서도 자동 실행 마지막 요청이 끝난 뒤 저장 워커를 합류한다.
                 setup::drain_autostart(_app);
                 // 마지막: 업데이트 종료 처리까지 끝난 뒤 남은 쓰기를 마치고 저장 워커를 멈춘다.

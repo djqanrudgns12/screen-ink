@@ -282,7 +282,7 @@ impl Default for VaultPolicy {
             max_bytes: DEFAULT_MAX_BYTES,
             retention: VaultRetention::Session,
             auto_paste: false,
-            ignore_concealed: false,
+            ignore_concealed: true,
             excluded_apps: Vec::new(),
             clear_os_on_purge: false,
         }
@@ -1067,7 +1067,7 @@ mod tests {
         assert_eq!(p0.max_bytes, 262_144_000);
         assert_eq!(p0.retention, VaultRetention::Session);
         assert!(!p0.auto_paste);
-        assert!(!p0.ignore_concealed);
+        assert!(p0.ignore_concealed);
         assert!(p0.excluded_apps.is_empty());
         assert!(!p0.clear_os_on_purge);
 
@@ -1076,7 +1076,7 @@ mod tests {
         s.set("clipboard.maxBytes", &serde_json::json!(524_288_000_i64)).unwrap();
         s.set("clipboard.retention", &serde_json::json!("7d")).unwrap();
         s.set("clipboard.autoPaste", &serde_json::json!(true)).unwrap();
-        s.set("clipboard.ignoreConcealed", &serde_json::json!(true)).unwrap();
+        s.set("clipboard.ignoreConcealed", &serde_json::json!(false)).unwrap();
         s.set("clipboard.excludedApps", &serde_json::json!(["1Password", "Bitwarden.exe"])).unwrap();
         s.set("clipboard.clearOsOnPurge", &serde_json::json!(true)).unwrap();
 
@@ -1086,7 +1086,7 @@ mod tests {
         assert_eq!(p1.max_bytes, 524_288_000);
         assert_eq!(p1.retention, VaultRetention::Days7);
         assert!(p1.auto_paste);
-        assert!(p1.ignore_concealed);
+        assert!(!p1.ignore_concealed);
         assert_eq!(p1.excluded_apps, vec!["1Password", "Bitwarden.exe"]);
         assert!(p1.clear_os_on_purge);
     }

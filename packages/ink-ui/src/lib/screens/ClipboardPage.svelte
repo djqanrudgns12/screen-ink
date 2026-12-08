@@ -120,7 +120,7 @@
   let maxBytes = $derived(Number(settings['clipboard.maxBytes'] ?? 262_144_000));
   let retention = $derived(String(settings['clipboard.retention'] ?? 'session'));
   let autoPaste = $derived(Boolean(settings['clipboard.autoPaste'] ?? false));
-  let ignoreConcealed = $derived(Boolean(settings['clipboard.ignoreConcealed'] ?? false));
+  let ignoreConcealed = $derived(Boolean(settings['clipboard.ignoreConcealed'] ?? true));
   let clearOsOnPurge = $derived(Boolean(settings['clipboard.clearOsOnPurge'] ?? false));
   let excludedApps = $derived(Array.isArray(settings['clipboard.excludedApps']) ? settings['clipboard.excludedApps'] : []);
 

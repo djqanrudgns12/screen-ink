@@ -1046,7 +1046,7 @@ mod tests {
             pb.setData_forType(Some(&NSData::with_bytes(b"1")), &concealed);
         }
 
-        // 기본값 ignore_concealed=false 이면 비밀번호 문자열도 수집
+        // 사용자가 비밀 저장 안 함을 끈 경우(ignore_concealed=false)에만 비밀번호 문자열도 수집
         match read_vault_from_pasteboard(&pb, false, Some("1Password.app".into())).1 {
             VaultClipboardRead::Text { raw, owner_app } => {
                 assert_eq!(raw, "pw-1234");
@@ -1055,7 +1055,7 @@ mod tests {
             other => panic!("expected Text when ignore_concealed=false, got {other:?}"),
         }
 
-        // ignore_concealed=true 일 때만 비밀 클립보드 차단
+        // 기본값 ignore_concealed=true 이면 비밀 클립보드 차단
         assert!(matches!(
             read_vault_from_pasteboard(&pb, true, None).1,
             VaultClipboardRead::Concealed
