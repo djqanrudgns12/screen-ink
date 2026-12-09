@@ -9,6 +9,9 @@ export const UPSTREAM_TIMEOUT_MS = 8500;
 const DISTINCT_ID_RE = /^[a-zA-Z0-9_-]{8,128}$/;
 const ISO_TIMESTAMP_RE =
   /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+// 앱이 이벤트마다 한 번 뽑는 무작위 UUID(v4, 소문자). 업스트림 응답 전에 끊겨 앱이 같은 묶음을 다시 보내도
+// PostHog가 같은 uuid를 한 건으로 합치도록 그대로 넘긴다. 형식이 다르면 버리고 PostHog가 새로 매긴다.
+const EVENT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: false });
@@ -219,6 +222,9 @@ function sanitizeEventItem(raw) {
     distinct_id: distinctId,
     properties: sanitizeProperties(raw.event, raw.properties),
   };
+  if (typeof raw.uuid === 'string' && EVENT_UUID_RE.test(raw.uuid)) {
+    entry.uuid = raw.uuid;
+  }
   if (
     typeof raw.timestamp === 'string' &&
     ISO_TIMESTAMP_RE.test(raw.timestamp) &&

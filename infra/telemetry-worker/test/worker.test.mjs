@@ -717,3 +717,54 @@ test('사이트 경로: 다른 Origin·Origin 없음의 text/plain은 415, 앱 �
   const killed = await handleRequest(makeSiteReq({ batch: [pageview] }), { ...VALID_ENV, TELEMETRY_KILL_SWITCH: '1' }, mockFetch);
   assert.equal(killed.status, 503, '사이트 경로도 Kill Switch를 따른다');
 });
+
+test('앱 이벤트의 uuid(v4)는 그대로 넘겨 재전송 중복을 PostHog가 합치게 하고, 형식이 틀리면 버린다', async () => {
+  const GOOD = '84c6c5d6-ebc7-440f-bb35-28e3c5ca4102';
+  let upstream = null;
+  const res = await handleRequest(
+    makeJsonReq({
+      batch: [
+        { uuid: GOOD, event: 'app_active', distinct_id: VALID_ID, timestamp: '2026-12-09T01:54:22Z' },
+        { uuid: '84C6C5D6-EBC7-440F-BB35-28E3C5CA4102', event: 'app_active', distinct_id: VALID_ID },
+        { uuid: '01a25882-44b0-7e82-983e-7306df7249df', event: 'app_active', distinct_id: VALID_ID },
+        { uuid: `${GOOD}x`, event: 'app_active', distinct_id: VALID_ID },
+        { uuid: 42, event: 'app_active', distinct_id: VALID_ID },
+        { event: 'app_active', distinct_id: VALID_ID },
+      ],
+    }),
+    VALID_ENV,
+    async (req) => {
+      upstream = await req.json();
+      return new Response('{}', { status: 200 });
+    },
+  );
+  assert.equal(res.status, 202);
+  assert.equal(upstream.batch.length, 6, 'uuid가 틀려도 이벤트 자체는 버리지 않는다');
+  assert.deepEqual(
+    upstream.batch.map((e) => e.uuid),
+    [GOOD, undefined, undefined, undefined, undefined, undefined],
+  );
+});
+
+test('사이트 이벤트에는 uuid를 붙이지 않는다', async () => {
+  let forwarded = null;
+  const res = await handleRequest(
+    makeSiteReq({
+      batch: [
+        {
+          uuid: '84c6c5d6-ebc7-440f-bb35-28e3c5ca4102',
+          event: 'site_pageview',
+          distinct_id: SITE_ID,
+          properties: { path: '/', device: 'desktop' },
+        },
+      ],
+    }),
+    VALID_ENV,
+    async (req) => {
+      forwarded = await req.json();
+      return new Response('{}', { status: 200 });
+    },
+  );
+  assert.equal(res.status, 202);
+  assert.equal(forwarded.batch[0].uuid, undefined);
+});

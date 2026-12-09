@@ -107,15 +107,12 @@ export function rectsOverlap(a, b, margin = 0) {
 }
 
 /**
- * 현재 모니터/뷰포트 기준 상단 섬(결과·안내 섬 560×88)의 CSS 회피 영역을 계산한다.
- * - `monitor.work`가 있으면 메뉴 막대·작업 표시줄을 반영한 작업 영역 위 가운데에 놓는다.
- * - 여러 모니터·혼합 배율(예: 오른쪽 모니터, 음수 좌표 모니터, 1.5x/2x DPI)에서도 현재 창 좌표로 변환해 잘라낸다.
- * @param {{ left?: number, top?: number, x?: number, y?: number, w?: number, h?: number, width?: number, height?: number } | null | undefined} viewport
- * @param {MonitorBoundsLike | null | undefined} [monitor=null]
- * @param {{ width?: number, height?: number, topOffset?: number, margin?: number }} [opts]
- * @returns {BoxRect | null}
+ * 화면(viewport) 안의 작업 영역(작업 표시줄·메뉴 막대를 뺀 부분)을 논리 좌표로 구한다.
+ * @param {any} viewport
+ * @param {any} [monitor]
+ * @returns {{ bx: number, by: number, vw: number, vh: number, workLeft: number, workTop: number, workRight: number, workBottom: number } | null}
  */
-export function computeTopIslandRect(viewport, monitor = null, opts = {}) {
+function computeWorkArea(viewport, monitor = null) {
   if (!viewport) return null;
   const bx = Number.isFinite(viewport.left)
     ? /** @type {number} */ (viewport.left)
@@ -158,6 +155,22 @@ export function computeTopIslandRect(viewport, monitor = null, opts = {}) {
     }
   }
 
+  return { bx, by, vw, vh, workLeft, workTop, workRight, workBottom };
+}
+
+/**
+ * 현재 모니터/뷰포트 기준 상단 섬(결과·안내 섬 560×88)의 CSS 회피 영역을 계산한다.
+ * - `monitor.work`가 있으면 메뉴 막대·작업 표시줄을 반영한 작업 영역 위 가운데에 놓는다.
+ * - 여러 모니터·혼합 배율(예: 오른쪽 모니터, 음수 좌표 모니터, 1.5x/2x DPI)에서도 현재 창 좌표로 변환해 잘라낸다.
+ * @param {{ left?: number, top?: number, x?: number, y?: number, w?: number, h?: number, width?: number, height?: number } | null | undefined} viewport
+ * @param {MonitorBoundsLike | null | undefined} [monitor=null]
+ * @param {{ width?: number, height?: number, topOffset?: number, margin?: number }} [opts]
+ * @returns {BoxRect | null}
+ */
+export function computeTopIslandRect(viewport, monitor = null, opts = {}) {
+  const area = computeWorkArea(viewport, monitor);
+  if (!area) return null;
+  const { bx, by, vw, vh, workLeft, workTop, workRight, workBottom } = area;
   const workW = workRight - workLeft;
   const workH = workBottom - workTop;
   const targetW = Number.isFinite(opts.width) ? Math.max(0, /** @type {number} */ (opts.width)) : TOP_ISLAND_WIDTH;
@@ -178,6 +191,31 @@ export function computeTopIslandRect(viewport, monitor = null, opts = {}) {
   const right = Math.min(bx + vw, rawLeft + w + margin);
   const bottom = Math.min(by + vh, rawTop + h + margin);
   return { left, top, right, bottom, width: right - left, height: bottom - top };
+}
+
+/** 섬 본체 최대 크기(CSS px, Tauri `ISLAND_BODY_MAX_SIZE`). */
+export const ISLAND_BODY_WIDTH = 520;
+export const ISLAND_BODY_HEIGHT = 68;
+/** 아래에 붙은 섬 본체 윗변이 작업 영역 아래 끝에서 떨어진 거리(창 176 - 위 그림자 여백 40, Tauri `island_placement`). */
+export const BOTTOM_ISLAND_BODY_OFFSET = 136;
+
+/**
+ * 캡처 영역이 위쪽 섬 자리를 덮어 섬이 화면 아래에 붙었을 때, 그 섬 본체(안내 카드)의 CSS 사각형.
+ * Tauri `island_placement`의 하단 도킹 자리와 같은 규칙이다.
+ * @param {{ left?: number, top?: number, x?: number, y?: number, w?: number, h?: number, width?: number, height?: number } | null | undefined} viewport
+ * @param {MonitorBoundsLike | null | undefined} [monitor=null]
+ * @returns {BoxRect | null}
+ */
+export function computeBottomIslandRect(viewport, monitor = null) {
+  const area = computeWorkArea(viewport, monitor);
+  if (!area) return null;
+  const workW = area.workRight - area.workLeft;
+  const w = Math.min(ISLAND_BODY_WIDTH, workW);
+  const h = Math.min(ISLAND_BODY_HEIGHT, area.workBottom - area.workTop);
+  if (w <= 0 || h <= 0) return null;
+  const left = area.workLeft + (workW - w) / 2;
+  const top = Math.max(area.workTop, area.workBottom - BOTTOM_ISLAND_BODY_OFFSET);
+  return { left, top, right: left + w, bottom: top + h, width: w, height: h };
 }
 
 /**
@@ -495,4 +533,56 @@ export function placeAnchoredPopover(anchorRect, popoverSize, bounds, opts = {})
     side,
     clamped,
   };
+}
+
+/**
+ * 고정 크기 패널을 가려선 안 되는 사각형(예: 캡처 툴바)과 겹치지 않게 놓는다.
+ * 원하는 자리 → 기준 사각형(avoid[0])의 위·아래·오른쪽·왼쪽 순으로, 화면 안에 들어가고
+ * 어떤 회피 사각형과도 겹치지 않는 첫 자리를 고른다. 그런 자리가 없으면 기준 사각형과
+ * 덜 겹치는 자리를 고른다(기준 사각형의 단추를 누를 수 있는 쪽이 우선).
+ * @param {{ x: number, y: number }} preferred 원하는 왼쪽 위 좌표
+ * @param {{ w: number, h: number }} size 패널 크기
+ * @param {{ w: number, h: number }} viewport 화면 크기
+ * @param {Array<RectLike | null | undefined>} avoid 피할 사각형(첫 항목이 기준)
+ * @param {{ gap?: number, edge?: number }} [opts]
+ * @returns {{ x: number, y: number, side: 'preferred' | 'above' | 'below' | 'right' | 'left' }}
+ */
+export function placeAvoidingRects(preferred, size, viewport, avoid, opts = {}) {
+  const gap = Number.isFinite(opts.gap) ? /** @type {number} */ (opts.gap) : 8;
+  const edge = Number.isFinite(opts.edge) ? /** @type {number} */ (opts.edge) : POPOVER_EDGE;
+  const maxX = Math.max(edge, viewport.w - size.w - edge);
+  const maxY = Math.max(edge, viewport.h - size.h - edge);
+  /** @param {number} v @param {number} hi */
+  const clamp = (v, hi) => Math.round(Math.max(edge, Math.min(hi, v)));
+  const rects = (avoid || []).map((r) => normalizeRect(r)).filter((r) => r != null);
+  const anchor = rects[0] ?? null;
+  /** @type {Array<{ x: number, y: number, side: 'preferred' | 'above' | 'below' | 'right' | 'left', fits: boolean }>} */
+  const candidates = [{ x: preferred.x, y: preferred.y, side: 'preferred', fits: true }];
+  if (anchor) {
+    candidates.push(
+      { x: preferred.x, y: anchor.top - gap - size.h, side: 'above', fits: anchor.top - gap - size.h >= edge },
+      { x: preferred.x, y: anchor.bottom + gap, side: 'below', fits: anchor.bottom + gap + size.h <= viewport.h - edge },
+      { x: anchor.right + gap, y: preferred.y, side: 'right', fits: anchor.right + gap + size.w <= viewport.w - edge },
+      { x: anchor.left - gap - size.w, y: preferred.y, side: 'left', fits: anchor.left - gap - size.w >= edge },
+    );
+  }
+  /** @param {{ left: number, top: number, right: number, bottom: number }} a @param {{ left: number, top: number, right: number, bottom: number }} b */
+  const overlapArea = (a, b) =>
+    Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) *
+    Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+  let best = null;
+  let bestCost = Infinity;
+  for (const c of candidates) {
+    const x = clamp(c.x, maxX);
+    const y = clamp(c.y, maxY);
+    const box = { left: x, top: y, right: x + size.w, bottom: y + size.h };
+    if (c.fits && !rects.some((r) => rectsOverlap(box, r, 4))) return { x, y, side: c.side };
+    // 기준 사각형과 겹치는 넓이를 가장 무겁게 본다.
+    const cost = rects.reduce((sum, r, i) => sum + overlapArea(box, r) * (i === 0 ? 1000 : 1), 0);
+    if (cost < bestCost) {
+      bestCost = cost;
+      best = { x, y, side: c.side };
+    }
+  }
+  return best ?? { x: clamp(preferred.x, maxX), y: clamp(preferred.y, maxY), side: 'preferred' };
 }

@@ -493,6 +493,7 @@
  *   | {kind:'text', text:string, truncatedLines:number, truncatedChars:boolean, awaitFit:boolean, zoom:number, baseW:number, baseH:number, naturalW?:number, naturalH?:number, themeId:PinThemeId, imageFrame:PinImageFrame, layoutRev:number}} PinView
  *
  * @typedef {Object} TelemetryPreviewItem
+ * @property {string} [uuid] 재전송 중복 제거용 이벤트별 무작위 UUID
  * @property {string} event
  * @property {string} distinct_id
  * @property {string} timestamp
