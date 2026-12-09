@@ -87,6 +87,12 @@
   function sanitizeDigits(val, maxLen = 2) {
     return String(val ?? '').replace(/\D+/g, '').slice(0, maxLen);
   }
+
+  function notifyTextFocus(place) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('ink-text-focus', { detail: place }));
+    }
+  }
 </script>
 
 {#if open}
@@ -122,6 +128,7 @@
             aria-label={t('timer.timeInput.minutes')}
             value={minutesStr}
             oninput={(e) => (minutesStr = sanitizeDigits(e.currentTarget.value))}
+            onfocus={() => notifyTextFocus('timer-time-min')}
             onkeydown={(e) => handleArrowStep('min', e)}
           />
           <span>{t('timer.timeInput.minutes')}</span>
@@ -137,6 +144,7 @@
             aria-label={t('timer.timeInput.seconds')}
             value={secondsStr}
             oninput={(e) => (secondsStr = sanitizeDigits(e.currentTarget.value))}
+            onfocus={() => notifyTextFocus('timer-time-sec')}
             onkeydown={(e) => handleArrowStep('sec', e)}
           />
           <span>{t('timer.timeInput.seconds')}</span>

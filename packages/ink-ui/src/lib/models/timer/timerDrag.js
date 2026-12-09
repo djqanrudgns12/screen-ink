@@ -5,6 +5,7 @@
 const DRAG_THRESHOLD_PX = 4;
 const EXCLUDED_SELECTOR =
   'button, input, textarea, select, option, a, label, [contenteditable="true"], [contenteditable=""], [data-no-drag], .rh';
+export const TIMER_DRAG_END_EVENT = 'ink-timer-drag-end';
 
 /**
  * @param {HTMLElement} node
@@ -22,6 +23,8 @@ export function timerDrag(node, initialOptions = {}) {
   /** @type {{ x: number, y: number, pointerId: number, ratioX: number, ratioY: number } | null} */
   let pending = null;
   let dragging = false;
+  /** @type {{ el: HTMLElement, pointerId: number } | null} */
+  let dragCapture = null;
 
   /** @param {EventTarget | null} target */
   function isExcludedTarget(target) {
@@ -29,18 +32,41 @@ export function timerDrag(node, initialOptions = {}) {
     return Boolean(/** @type {Element} */ (target).closest(EXCLUDED_SELECTOR));
   }
 
-  function finishDrag() {
+  function releaseCapture() {
+    const cap = dragCapture;
+    dragCapture = null;
+    if (!cap) return;
+    try {
+      cap.el.releasePointerCapture?.(cap.pointerId);
+    } catch {
+      // ignore
+    }
+  }
+
+  function finishDrag(notify = true) {
     pending = null;
-    if (!dragging) return;
+    releaseCapture();
+    if (!dragging) {
+      detachWindowListeners();
+      return;
+    }
     dragging = false;
     detachWindowListeners();
-    opts.onDragEnd?.();
+    if (notify) {
+      opts.onDragEnd?.();
+    }
   }
 
   /** @param {PointerEvent} e */
   function handleWindowMove(e) {
+    if (dragging) {
+      if (e.pointerType !== 'touch' && e.buttons === 0) {
+        finishDrag(true);
+      }
+      return;
+    }
     if (!pending || pending.pointerId !== e.pointerId) return;
-    if (e.pointerType === 'mouse' && e.buttons === 0) {
+    if (e.pointerType !== 'touch' && e.buttons === 0) {
       pending = null;
       detachWindowListeners();
       return;
@@ -50,6 +76,12 @@ export function timerDrag(node, initialOptions = {}) {
       const snapPending = pending;
       pending = null;
       dragging = true;
+      try {
+        node.setPointerCapture?.(snapPending.pointerId);
+        dragCapture = { el: node, pointerId: snapPending.pointerId };
+      } catch {
+        // 캡처 실패 시 window 리스너·buttons===0·Rust 신호로 종료한다
+      }
       opts.onDragStart?.({
         unmaximizeRatioX: opts.isExpanded ? snapPending.ratioX : null,
         unmaximizeRatioY: opts.isExpanded ? snapPending.ratioY : null,
@@ -63,17 +95,28 @@ export function timerDrag(node, initialOptions = {}) {
       pending = null;
       if (!dragging) detachWindowListeners();
     }
-    if (dragging) {
-      finishDrag();
+    if (dragging && (e.type === 'pointercancel' || !dragCapture || e.pointerId === dragCapture.pointerId)) {
+      finishDrag(true);
     }
   }
 
   function handleWindowBlur() {
+    // PinView와 동일 계약: 4px 미달 대기 좌표만 비우고, 이미 시작된 드래그는
+    // 포인터 캡처 · buttons===0 · Rust screen-ink://timer-drag-end 신호로 종료한다.
     pending = null;
-    if (dragging) {
-      finishDrag();
-    } else {
+    if (!dragging) {
       detachWindowListeners();
+    }
+  }
+
+  function handleRustDragEnd() {
+    finishDrag(false);
+  }
+
+  /** @param {PointerEvent} e */
+  function handleLostPointerCapture(e) {
+    if (dragCapture && dragCapture.pointerId === e.pointerId) {
+      dragCapture = null;
     }
   }
 
@@ -83,6 +126,7 @@ export function timerDrag(node, initialOptions = {}) {
     window.addEventListener('pointerup', handleWindowUp, true);
     window.addEventListener('pointercancel', handleWindowUp, true);
     window.addEventListener('blur', handleWindowBlur);
+    window.addEventListener(TIMER_DRAG_END_EVENT, handleRustDragEnd);
   }
 
   function detachWindowListeners() {
@@ -91,6 +135,7 @@ export function timerDrag(node, initialOptions = {}) {
     window.removeEventListener('pointerup', handleWindowUp, true);
     window.removeEventListener('pointercancel', handleWindowUp, true);
     window.removeEventListener('blur', handleWindowBlur);
+    window.removeEventListener(TIMER_DRAG_END_EVENT, handleRustDragEnd);
   }
 
   /** @param {PointerEvent} e */
@@ -118,14 +163,18 @@ export function timerDrag(node, initialOptions = {}) {
   function handleDoubleClick(e) {
     if (!opts.enabled || isExcludedTarget(e.target)) return;
     pending = null;
-    dragging = false;
-    detachWindowListeners();
+    if (dragging) {
+      finishDrag(true);
+    } else {
+      detachWindowListeners();
+    }
     e.preventDefault();
     opts.onDoubleClick?.(e);
   }
 
   node.addEventListener('pointerdown', handlePointerDown);
   node.addEventListener('dblclick', handleDoubleClick);
+  node.addEventListener('lostpointercapture', handleLostPointerCapture);
 
   return {
     update(nextOptions = {}) {
@@ -134,9 +183,14 @@ export function timerDrag(node, initialOptions = {}) {
     destroy() {
       node.removeEventListener('pointerdown', handlePointerDown);
       node.removeEventListener('dblclick', handleDoubleClick);
-      pending = null;
-      dragging = false;
-      detachWindowListeners();
+      node.removeEventListener('lostpointercapture', handleLostPointerCapture);
+      if (dragging) {
+        finishDrag(true);
+      } else {
+        pending = null;
+        releaseCapture();
+        detachWindowListeners();
+      }
     },
   };
 }

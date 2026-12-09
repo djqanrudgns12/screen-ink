@@ -41,7 +41,7 @@ import {
   roundDownNoteMaxHeight,
 } from './smartLayout.js';
 import { createDisplaySyncController, fromRustSettings, toRustSettingValue } from './timerDisplayPreferences.js';
-import { WIDGET_FORM_PRESETS, createWindowModeTracker, snapWindowPosition } from './windowBounds.js';
+import { WIDGET_FORM_PRESETS, createWindowModeTracker, ensureRectOnScreen, snapWindowPosition } from './windowBounds.js';
 
 test('카운트다운·스톱워치 경계 및 정수초 알람 계산이 한 박자도 누락하지 않는다', () => {
   // PRD §8 AC: rem=1000.5ms / elapsed=999.5ms -> 다음 경계 0.5ms
@@ -534,4 +534,9 @@ test('4상태 windowBounds 전이 및 4형태 히스테리시스 데드밴드가
   assert.equal(computeGrowFactor(360, 240), 0);
   assert.equal(computeGrowFactor(1200, 780), 1);
   assert.ok(computeGrowFactor(780, 510) > 0.45 && computeGrowFactor(780, 510) < 0.55);
+
+  // 5) workArea=null 폴백 시 음수 좌표 모니터 창이 (0,0) 주 모니터로 송환되지 않는다
+  const negRect = { x: -1200, y: 100, width: 560, height: 380 };
+  assert.deepEqual(ensureRectOnScreen(negRect, null), negRect);
+  assert.deepEqual(snapWindowPosition(negRect, null), negRect);
 });

@@ -56,6 +56,12 @@
     return String(v ?? '').replace(/\D+/g, '').slice(0, 2);
   }
 
+  function notifyTextFocus(place) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('ink-text-focus', { detail: place }));
+    }
+  }
+
   function commitCustomDuration(autoStart = false) {
     const sec = partsToClampedSeconds(customMin, customSec);
     onApplyDirectTime?.(sec, autoStart);
@@ -99,6 +105,7 @@
               aria-label={t('timer.timeInput.minutes')}
               value={customMin}
               oninput={(e) => (customMin = sanitizeDigits(e.currentTarget.value))}
+              onfocus={() => notifyTextFocus('timer-settings-time')}
               onkeydown={handleCustomDurationKeyDown}
             />
             <span class="ts-time-sep" aria-hidden="true">:</span>
@@ -109,6 +116,7 @@
               aria-label={t('timer.timeInput.seconds')}
               value={customSec}
               oninput={(e) => (customSec = sanitizeDigits(e.currentTarget.value))}
+              onfocus={() => notifyTextFocus('timer-settings-time')}
               onkeydown={handleCustomDurationKeyDown}
             />
           </div>

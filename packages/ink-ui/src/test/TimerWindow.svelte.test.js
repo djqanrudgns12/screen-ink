@@ -368,3 +368,165 @@ test('TimerWindow 최대화·더블클릭·드래그·8방향 리사이즈·전�
   await flushClientState();
   expect(modeSpy).toHaveBeenLastCalledWith('normal', expect.anything());
 });
+
+test('TimerWindow 위젯 복원은 targetBounds 없이 호출해 Rust saved_normal_frame 물리 좌표를 사용한다', async () => {
+  const base = createFakeClient();
+  const modeSpy = vi.spyOn(base, 'timerSetWindowMode');
+  const client = { ...base, async timerSetActive() {} };
+
+  const { container } = renderWithClient(TimerWindow, { client, props: { timerId: 14 } });
+  await flushClientState();
+
+  const widgetBtn = /** @type {HTMLButtonElement | null} */ (
+    container.querySelector('.ts-win-tools button[title*="위젯"], .ts-win-tools button[aria-label*="위젯"]')
+  );
+  expect(widgetBtn).not.toBeNull();
+  widgetBtn?.click();
+  await flushClientState();
+  expect(modeSpy).toHaveBeenLastCalledWith('widget', {
+    targetBounds: { x: null, y: null, width: 320, height: 220 },
+    alwaysOnTop: true,
+  });
+
+  const restoreBtn = /** @type {HTMLButtonElement | null} */ (
+    container.querySelector('.ts-win-tools button[title*="일반"], .ts-win-tools button[aria-label*="일반"]')
+  );
+  expect(restoreBtn).not.toBeNull();
+  restoreBtn?.click();
+  await flushClientState();
+  expect(modeSpy).toHaveBeenLastCalledWith('normal', { alwaysOnTop: false });
+});
+
+test('TimerWindow 드래그는 blur에 끊기지 않고 Rust 종료 신호 및 buttons===0 안전망으로 끝난다', async () => {
+  const base = createFakeClient();
+  const dragStartSpy = vi.spyOn(base, 'timerDragStart');
+  const dragEndSpy = vi.spyOn(base, 'timerDragEnd');
+  /** @type {Array<(ev: any) => void>} */
+  const listeners = [];
+  const client = {
+    ...base,
+    subscribe(fn) {
+      listeners.push(fn);
+      const unsub = base.subscribe(fn);
+      return () => {
+        const i = listeners.indexOf(fn);
+        if (i >= 0) listeners.splice(i, 1);
+        unsub();
+      };
+    },
+    async timerSetActive() {},
+  };
+
+  const { container } = renderWithClient(TimerWindow, { client, props: { timerId: 15 } });
+  await flushClientState();
+  const topbar = /** @type {HTMLElement | null} */ (container.querySelector('.ts-topbar'));
+  expect(topbar).not.toBeNull();
+
+  // 1) 드래그 중 window blur가 와도 timerDragEnd를 조기 호출하지 않는다
+  topbar?.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 50, clientY: 14, detail: 1, pointerId: 31, bubbles: true }));
+  window.dispatchEvent(new PointerEvent('pointermove', { clientX: 70, clientY: 20, buttons: 1, pointerType: 'mouse', pointerId: 31, bubbles: true }));
+  await flushClientState();
+  expect(dragStartSpy).toHaveBeenCalledTimes(1);
+
+  window.dispatchEvent(new Event('blur'));
+  await flushClientState();
+  expect(dragEndSpy).toHaveBeenCalledTimes(0);
+
+  // 2) Rust timerDragEnd 신호가 오면 이후 pointerup에서 timerDragEnd를 중복 호출하지 않는다
+  for (const fn of listeners) {
+    fn({ type: 'timerDragEnd', bounds: { x: -1200, y: 120, width: 560, height: 380 } });
+  }
+  await flushClientState();
+  window.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 31, bubbles: true }));
+  await flushClientState();
+  expect(dragEndSpy).toHaveBeenCalledTimes(0);
+
+  // 3) 드래그 중 buttons === 0 pointermove 안전망이 timerDragEnd를 1회 호출한다
+  topbar?.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 50, clientY: 14, detail: 1, pointerId: 32, bubbles: true }));
+  window.dispatchEvent(new PointerEvent('pointermove', { clientX: 70, clientY: 20, buttons: 1, pointerType: 'mouse', pointerId: 32, bubbles: true }));
+  await flushClientState();
+  expect(dragStartSpy).toHaveBeenCalledTimes(2);
+  window.dispatchEvent(new PointerEvent('pointermove', { clientX: 75, clientY: 22, buttons: 0, pointerType: 'mouse', pointerId: 32, bubbles: true }));
+  await flushClientState();
+  expect(dragEndSpy).toHaveBeenCalledTimes(1);
+});
+
+test('TimerWindow 리사이즈는 pointerup · pointercancel · buttons===0 안전망으로 timerResizeEnd를 호출하고 active를 해제한다', async () => {
+  const base = createFakeClient();
+  const resizeStartSpy = vi.spyOn(base, 'timerResizeStart');
+  const resizeEndSpy = vi.spyOn(base, 'timerResizeEnd');
+  const client = { ...base, async timerSetActive() {} };
+
+  const { container } = renderWithClient(TimerWindow, { client, props: { timerId: 16 } });
+  await flushClientState();
+
+  // 1) 북쪽 변 리사이즈 시작 후 window pointerup
+  const north = /** @type {HTMLElement | null} */ (container.querySelector('.rh.h-n'));
+  north?.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 120, clientY: 2, pointerId: 41, bubbles: true }));
+  north?.dispatchEvent(new PointerEvent('pointermove', { clientX: 120, clientY: 7, buttons: 1, pointerType: 'mouse', pointerId: 41, bubbles: true }));
+  await flushClientState();
+  expect(resizeStartSpy).toHaveBeenLastCalledWith('n');
+  expect(north?.classList.contains('active')).toBe(true);
+
+  window.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 41, bubbles: true }));
+  await flushClientState();
+  expect(resizeEndSpy).toHaveBeenCalledTimes(1);
+  expect(north?.classList.contains('active')).toBe(false);
+
+  // 2) 남동쪽 모서리 리사이즈 시작 후 pointercancel
+  const se = /** @type {HTMLElement | null} */ (container.querySelector('.rh.h-se'));
+  se?.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 550, clientY: 370, pointerId: 42, bubbles: true }));
+  se?.dispatchEvent(new PointerEvent('pointermove', { clientX: 560, clientY: 380, buttons: 1, pointerType: 'mouse', pointerId: 42, bubbles: true }));
+  await flushClientState();
+  expect(resizeStartSpy).toHaveBeenLastCalledWith('se');
+  expect(se?.classList.contains('active')).toBe(true);
+
+  window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 42, bubbles: true }));
+  await flushClientState();
+  expect(resizeEndSpy).toHaveBeenCalledTimes(2);
+  expect(se?.classList.contains('active')).toBe(false);
+
+  // 3) 동쪽 변 리사이즈 시작 후 buttons===0 pointermove
+  const east = /** @type {HTMLElement | null} */ (container.querySelector('.rh.h-e'));
+  east?.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 556, clientY: 160, pointerId: 43, bubbles: true }));
+  east?.dispatchEvent(new PointerEvent('pointermove', { clientX: 564, clientY: 160, buttons: 1, pointerType: 'mouse', pointerId: 43, bubbles: true }));
+  await flushClientState();
+  expect(resizeStartSpy).toHaveBeenLastCalledWith('e');
+  expect(east?.classList.contains('active')).toBe(true);
+
+  window.dispatchEvent(new PointerEvent('pointermove', { clientX: 566, clientY: 160, buttons: 0, pointerType: 'mouse', pointerId: 43, bubbles: true }));
+  await flushClientState();
+  expect(resizeEndSpy).toHaveBeenCalledTimes(3);
+  expect(east?.classList.contains('active')).toBe(false);
+});
+
+test('TimeDirectInputPopover 숫자 입력 onfocus 시 ink-text-focus 이벤트를 발행한다', async () => {
+  const { client } = createTimerClient(async () => ({ allowed: true }));
+  /** @type {string[]} */
+  const focusPlaces = [];
+  const onFocusEv = (/** @type {Event} */ e) => {
+    focusPlaces.push(String(/** @type {CustomEvent} */ (e).detail ?? ''));
+  };
+  window.addEventListener('ink-text-focus', onFocusEv);
+
+  try {
+    const { container } = renderWithClient(TimerWindow, { client, props: { timerId: 17 } });
+    await flushClientState();
+
+    const editBtn = /** @type {HTMLButtonElement | null} */ (container.querySelector('[data-edit-time-btn="true"]'));
+    editBtn?.click();
+    await flushClientState();
+
+    const inputs = /** @type {NodeListOf<HTMLInputElement>} */ (
+      container.querySelectorAll('[data-time-input-popover="true"] input.td-num-input')
+    );
+    expect(inputs.length).toBe(2);
+
+    inputs[0].dispatchEvent(new FocusEvent('focus', { bubbles: false }));
+    inputs[1].dispatchEvent(new FocusEvent('focus', { bubbles: false }));
+    expect(focusPlaces).toContain('timer-time-min');
+    expect(focusPlaces).toContain('timer-time-sec');
+  } finally {
+    window.removeEventListener('ink-text-focus', onFocusEv);
+  }
+});

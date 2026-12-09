@@ -6,6 +6,8 @@
 //!   비고정 창의 `always_on_top` 상태를 오염시키지 않는다.
 
 use crate::timer::{TimerBoundsPayload, TimerStore, TimerWindowMode, EVT_MODE_CHANGED, MIN_H, MIN_W, PREFIX};
+#[cfg(any(target_os = "macos", test))]
+use ink_domain::geometry::LogicalRect;
 use ink_domain::geometry::{MonitorLayout, PhysPoint, PhysRect};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,6 +21,183 @@ const MAX_DRAG: Duration = Duration::from_secs(30);
 pub(crate) const EVT_DRAG_END: &str = "screen-ink://timer-drag-end";
 #[cfg(any(windows, test))]
 pub(crate) const DPI_HYSTERESIS_PX: i32 = 10;
+pub(crate) const SNAP_THRESHOLD_LOGICAL: f64 = 12.0;
+
+pub(crate) fn compute_grab_ratio(cursor: (f64, f64), origin: (f64, f64), size: (f64, f64)) -> (f64, f64) {
+    (
+        ((cursor.0 - origin.0) / size.0.max(1.0)).clamp(0.0, 1.0),
+        ((cursor.1 - origin.1) / size.1.max(1.0)).clamp(0.0, 1.0),
+    )
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn snap_and_clamp_phys(
+    cur: PhysRect,
+    logical_size: (f64, f64),
+    layout: &MonitorLayout,
+    others: &[PhysRect],
+    threshold_logical: f64,
+) -> Option<PhysRect> {
+    if cur.is_empty() || layout.monitors.is_empty() {
+        return None;
+    }
+    let center = PhysPoint {
+        x: cur.x + cur.w / 2,
+        y: cur.y + cur.h / 2,
+    };
+    let mon = layout
+        .monitor_at(center)
+        .or_else(|| layout.nearest(center))
+        .or_else(|| layout.primary())?;
+    let scale = mon.scale.max(0.5);
+    let w = (logical_size.0.max(MIN_W) * scale).round().max(1.0) as i32;
+    let h = (logical_size.1.max(MIN_H) * scale).round().max(1.0) as i32;
+    let work = mon.work;
+    let threshold = (threshold_logical * scale).round().max(8.0) as i32;
+    let near_pad = (32.0 * scale).round().max(16.0) as i32;
+
+    let mut x = cur.x;
+    let mut y = cur.y;
+
+    if (x - work.x).abs() <= threshold {
+        x = work.x;
+    } else if (x + w - work.right()).abs() <= threshold {
+        x = work.right() - w;
+    }
+
+    if (y - work.y).abs() <= threshold {
+        y = work.y;
+    } else if (y + h - work.bottom()).abs() <= threshold {
+        y = work.bottom() - h;
+    }
+
+    for o in others {
+        if o.is_empty() {
+            continue;
+        }
+        let y_near = y + h >= o.y - near_pad && y <= o.bottom() + near_pad;
+        let x_near = x + w >= o.x - near_pad && x <= o.right() + near_pad;
+        if y_near {
+            if (x - o.right()).abs() <= threshold {
+                x = o.right();
+            } else if (x + w - o.x).abs() <= threshold {
+                x = o.x - w;
+            }
+        }
+        if x_near {
+            if (y - o.bottom()).abs() <= threshold {
+                y = o.bottom();
+            } else if (y + h - o.y).abs() <= threshold {
+                y = o.y - h;
+            }
+        }
+    }
+
+    let cw = w.min(work.w.max(1));
+    let ch = h.min(work.h.max(1));
+    let max_x = (work.right() - cw).max(work.x);
+    let max_y = (work.bottom() - ch).max(work.y);
+    Some(PhysRect::new(x.clamp(work.x, max_x), y.clamp(work.y, max_y), cw, ch))
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LogicalScreen {
+    pub frame: LogicalRect,
+    pub visible: LogicalRect,
+    pub primary: bool,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn select_logical_screen(screens: &[LogicalScreen], cx: f64, cy: f64) -> Option<LogicalScreen> {
+    screens
+        .iter()
+        .find(|s| {
+            cx >= s.frame.x
+                && cx < s.frame.x + s.frame.w
+                && cy >= s.frame.y
+                && cy < s.frame.y + s.frame.h
+        })
+        .or_else(|| {
+            screens.iter().min_by(|a, b| {
+                let da = {
+                    let dx = (a.frame.x - cx).max(0.0).max(cx - (a.frame.x + a.frame.w));
+                    let dy = (a.frame.y - cy).max(0.0).max(cy - (a.frame.y + a.frame.h));
+                    dx * dx + dy * dy
+                };
+                let db = {
+                    let dx = (b.frame.x - cx).max(0.0).max(cx - (b.frame.x + b.frame.w));
+                    let dy = (b.frame.y - cy).max(0.0).max(cy - (b.frame.y + b.frame.h));
+                    dx * dx + dy * dy
+                };
+                da.total_cmp(&db)
+            })
+        })
+        .or_else(|| screens.iter().find(|s| s.primary))
+        .or_else(|| screens.first())
+        .copied()
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn snap_and_clamp_logical(
+    cur: LogicalRect,
+    screens: &[LogicalScreen],
+    others: &[LogicalRect],
+    threshold: f64,
+) -> Option<LogicalRect> {
+    if cur.w <= 0.0 || cur.h <= 0.0 || screens.is_empty() {
+        return None;
+    }
+    let scr = select_logical_screen(screens, cur.x + cur.w / 2.0, cur.y + cur.h / 2.0)?;
+    let work = scr.visible;
+    let w = cur.w.max(MIN_W).min(work.w.max(MIN_W));
+    let h = cur.h.max(MIN_H).min(work.h.max(MIN_H));
+    let mut x = cur.x;
+    let mut y = cur.y;
+
+    if (x - work.x).abs() <= threshold {
+        x = work.x;
+    } else if (x + w - (work.x + work.w)).abs() <= threshold {
+        x = work.x + work.w - w;
+    }
+
+    if (y - work.y).abs() <= threshold {
+        y = work.y;
+    } else if (y + h - (work.y + work.h)).abs() <= threshold {
+        y = work.y + work.h - h;
+    }
+
+    for o in others {
+        if o.w <= 0.0 || o.h <= 0.0 {
+            continue;
+        }
+        let y_near = y + h >= o.y - 32.0 && y <= o.y + o.h + 32.0;
+        let x_near = x + w >= o.x - 32.0 && x <= o.x + o.w + 32.0;
+        if y_near {
+            if (x - (o.x + o.w)).abs() <= threshold {
+                x = o.x + o.w;
+            } else if (x + w - o.x).abs() <= threshold {
+                x = o.x - w;
+            }
+        }
+        if x_near {
+            if (y - (o.y + o.h)).abs() <= threshold {
+                y = o.y + o.h;
+            } else if (y + h - o.y).abs() <= threshold {
+                y = o.y - h;
+            }
+        }
+    }
+
+    let max_x = (work.x + work.w - w).max(work.x);
+    let max_y = (work.y + work.h - h).max(work.y);
+    Some(LogicalRect {
+        x: x.clamp(work.x, max_x),
+        y: y.clamp(work.y, max_y),
+        w,
+        h,
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DragAnchor {
@@ -97,7 +276,7 @@ impl TimerDragSessions {
         true
     }
 
-    pub(crate) fn finish(&self, label: &str, gen: Option<u64>) -> bool {
+    pub(crate) fn finish(&self, label: &str, gen: Option<u64>) -> Option<DragSession> {
         let mut g = self.lock();
         let matches = match (g.get(label), gen) {
             (Some(_), None) => true,
@@ -105,10 +284,9 @@ impl TimerDragSessions {
             (None, _) => false,
         };
         if matches {
-            g.remove(label);
-            true
+            g.remove(label)
         } else {
-            false
+            None
         }
     }
 
@@ -182,14 +360,16 @@ pub(crate) fn resolve_drag_position_with_dpi_hysteresis(
             .or_else(|| layout.primary())?
     };
 
+    let rx = grab_ratio.0.clamp(0.0, 1.0);
+    let ry = grab_ratio.1.clamp(0.0, 1.0);
     let tw = (win_logical_size.0.max(MIN_W) * active_mon.scale)
         .round()
         .max(1.0) as i32;
     let th = (win_logical_size.1.max(MIN_H) * active_mon.scale)
         .round()
         .max(1.0) as i32;
-    let tx = (cursor_phys.x as f64 - grab_ratio.0 * tw as f64).round() as i32;
-    let ty = (cursor_phys.y as f64 - grab_ratio.1 * th as f64).round() as i32;
+    let tx = (cursor_phys.x as f64 - rx * tw as f64).round() as i32;
+    let ty = (cursor_phys.y as f64 - ry * th as f64).round() as i32;
     let scale_changed = prev_mon.is_some_and(|pm| (pm.scale - active_mon.scale).abs() > 0.01);
 
     Some((PhysRect::new(tx, ty, tw, th), active_mon.id, scale_changed))
@@ -211,14 +391,13 @@ mod host {
         let ns = win.ns_window().ok()?;
         let f = ink_platform_macos::window::frame_logical(ns)?;
         let cur = cursor_logical();
-        let rx = (cur.0 - f.x) / f.w.max(1.0);
-        let ry = (cur.1 - f.y) / f.h.max(1.0);
+        let ratio = compute_grab_ratio(cur, (f.x, f.y), (f.w, f.h));
         Some((
             DragAnchor {
                 origin: (f.x, f.y),
                 logical_size: (f.w, f.h),
                 cursor: cur,
-                grab_ratio: (rx, ry),
+                grab_ratio: ratio,
             },
             None,
         ))
@@ -289,6 +468,64 @@ mod host {
         }
     }
 
+    pub(super) fn snap_after_drag<R: Runtime>(
+        app: &AppHandle<R>,
+        win: &WebviewWindow<R>,
+        label: &str,
+        _session: &DragSession,
+    ) {
+        if win.is_minimized().unwrap_or(false) {
+            return;
+        }
+        let Ok(ns) = win.ns_window() else { return };
+        let Some(f) = ink_platform_macos::window::frame_logical(ns) else { return };
+        let screens: Vec<LogicalScreen> = ink_platform_macos::display::screens()
+            .into_iter()
+            .map(|s| LogicalScreen {
+                frame: LogicalRect {
+                    x: s.frame.x,
+                    y: s.frame.y,
+                    w: s.frame.w,
+                    h: s.frame.h,
+                },
+                visible: LogicalRect {
+                    x: s.visible.x,
+                    y: s.visible.y,
+                    w: s.visible.w,
+                    h: s.visible.h,
+                },
+                primary: s.primary,
+            })
+            .collect();
+        let mut others = Vec::new();
+        for (lbl, w) in app.webview_windows() {
+            if !lbl.starts_with(PREFIX) || lbl == label || w.is_minimized().unwrap_or(false) {
+                continue;
+            }
+            if let Ok(ons) = w.ns_window() {
+                if let Some(of) = ink_platform_macos::window::frame_logical(ons) {
+                    others.push(LogicalRect {
+                        x: of.x,
+                        y: of.y,
+                        w: of.w,
+                        h: of.h,
+                    });
+                }
+            }
+        }
+        let cur = LogicalRect {
+            x: f.x,
+            y: f.y,
+            w: f.w,
+            h: f.h,
+        };
+        if let Some(snapped) = snap_and_clamp_logical(cur, &screens, &others, SNAP_THRESHOLD_LOGICAL) {
+            if (snapped.x - cur.x).abs() > 0.5 || (snapped.y - cur.y).abs() > 0.5 {
+                let _ = ink_platform_macos::window::move_top_left_logical(ns, snapped.x, snapped.y);
+            }
+        }
+    }
+
     pub(super) fn on_end<R: Runtime>(win: &WebviewWindow<R>) {
         crate::chrome::invalidate_macos_shadow(win);
     }
@@ -324,9 +561,10 @@ mod host {
             (size.height as f64 / scale).max(MIN_H),
         );
         let cur = ink_platform_windows::screen::cursor_pos();
-        let ratio = (
-            (cur.x as f64 - pos.x as f64) / (size.width as f64).max(1.0),
-            (cur.y as f64 - pos.y as f64) / (size.height as f64).max(1.0),
+        let ratio = compute_grab_ratio(
+            (cur.x as f64, cur.y as f64),
+            (pos.x as f64, pos.y as f64),
+            (size.width as f64, size.height as f64),
         );
         Some((
             DragAnchor {
@@ -423,6 +661,57 @@ mod host {
         }
     }
 
+    pub(super) fn snap_after_drag<R: Runtime>(
+        app: &AppHandle<R>,
+        win: &WebviewWindow<R>,
+        label: &str,
+        session: &DragSession,
+    ) {
+        if win.is_minimized().unwrap_or(false) {
+            return;
+        }
+        let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) else { return };
+        if crate::timer::is_minimized_phys_frame(pos.x, pos.y, size.width as i32, size.height as i32) {
+            return;
+        }
+        let cur = PhysRect::new(pos.x, pos.y, size.width as i32, size.height as i32);
+        let layout = crate::current_monitors();
+        let mut others = Vec::new();
+        for (lbl, w) in app.webview_windows() {
+            if !lbl.starts_with(PREFIX) || lbl == label || w.is_minimized().unwrap_or(false) {
+                continue;
+            }
+            if let (Ok(opos), Ok(osize)) = (w.outer_position(), w.outer_size()) {
+                if !crate::timer::is_minimized_phys_frame(opos.x, opos.y, osize.width as i32, osize.height as i32) {
+                    others.push(PhysRect::new(opos.x, opos.y, osize.width as i32, osize.height as i32));
+                }
+            }
+        }
+        let Some(snapped) = snap_and_clamp_phys(
+            cur,
+            session.anchor.logical_size,
+            &layout,
+            &others,
+            SNAP_THRESHOLD_LOGICAL,
+        ) else {
+            return;
+        };
+        if snapped != cur {
+            if let Ok(hwnd) = win.hwnd() {
+                let h = hwnd.0 as isize;
+                let _ = ink_platform_windows::events::move_window_nosize(h, snapped.x, snapped.y, session.always_on_top);
+                let _ = ink_platform_windows::events::set_window_rect_atomic(
+                    h,
+                    snapped.x,
+                    snapped.y,
+                    snapped.w,
+                    snapped.h,
+                    session.always_on_top,
+                );
+            }
+        }
+    }
+
     pub(super) fn on_end<R: Runtime>(_win: &WebviewWindow<R>) {}
 }
 
@@ -490,14 +779,21 @@ fn tick_on_main<R: Runtime>(app: &AppHandle<R>, label: &str, gen: u64) {
 
 pub(crate) fn end_on_main<R: Runtime>(app: &AppHandle<R>, label: &str, gen: Option<u64>) {
     let store = app.state::<TimerStore>();
-    if !store.drags.finish(label, gen) {
+    let Some(session) = store.drags.finish(label, gen) else {
         return;
-    }
+    };
     let Some(win) = app.get_webview_window(label) else {
         return;
     };
     #[cfg(any(target_os = "macos", windows))]
-    host::on_end(&win);
+    {
+        if !store.is_expanded(label) {
+            host::snap_after_drag(app, &win, label, &session);
+        }
+        host::on_end(&win);
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = session;
     if let Some(frame) = crate::timer::capture_saved_frame(&win) {
         store.record_frame_if_not_expanded(label, frame);
     }
@@ -709,5 +1005,104 @@ mod tests {
         assert_eq!(decide(&cur, true, t0 + Duration::from_secs(5)), DragTick::Follow);
         assert_eq!(decide(&cur, false, t0 + Duration::from_millis(20)), DragTick::End);
         assert_eq!(decide(&cur, true, t0 + MAX_DRAG), DragTick::End);
+    }
+
+    #[test]
+    fn 드래그_종료_클램프는_음수_모니터_상단_초과_헤더를_주모니터로_송환하지_않고_작업영역에_맞춘다() {
+        let layout = MonitorLayout::new(vec![
+            Monitor {
+                id: 0,
+                bounds: PhysRect::new(-1920, 0, 1920, 1080),
+                work: PhysRect::new(-1920, 0, 1920, 1040),
+                scale: 1.0,
+                primary: false,
+            },
+            Monitor {
+                id: 1,
+                bounds: PhysRect::new(0, 0, 2880, 1800),
+                work: PhysRect::new(0, 0, 2880, 1740),
+                scale: 1.5,
+                primary: true,
+            },
+        ]);
+
+        // 왼쪽 음수 좌표 모니터에서 헤더가 화면 위(-45px, -250px)로 넘어간 상태
+        for raw_y in [-45, -250] {
+            let clamped = snap_and_clamp_phys(
+                PhysRect::new(-1200, raw_y, 560, 380),
+                (560.0, 380.0),
+                &layout,
+                &[],
+                SNAP_THRESHOLD_LOGICAL,
+            )
+            .unwrap();
+            assert_eq!(clamped.x, -1200);
+            assert_eq!(clamped.y, 0);
+            assert_eq!((clamped.w, clamped.h), (560, 380));
+        }
+
+        // 모니터 정보가 비어 있으면 0,0,1440,900으로 송환하지 않고 None을 반환한다
+        let empty = MonitorLayout::new(vec![]);
+        assert!(snap_and_clamp_phys(
+            PhysRect::new(-1200, 100, 560, 380),
+            (560.0, 380.0),
+            &empty,
+            &[],
+            SNAP_THRESHOLD_LOGICAL,
+        )
+        .is_none());
+
+        // 혼합 DPI 경계 근처 다른 창과의 자석 스냅 + 대상 모니터 배율(1.5x) 크기 유지
+        let other = PhysRect::new(800, 120, 840, 570);
+        let snapped = snap_and_clamp_phys(
+            PhysRect::new(1650, 125, 840, 570),
+            (560.0, 380.0),
+            &layout,
+            &[other],
+            SNAP_THRESHOLD_LOGICAL,
+        )
+        .unwrap();
+        assert_eq!(snapped.x, 1640);
+        assert_eq!((snapped.w, snapped.h), (840, 570));
+    }
+
+    #[test]
+    fn 논리_드래그_종료_클램프도_음수_보조화면에서_상단_메뉴막대_아래로_클램프한다() {
+        let screens = vec![
+            LogicalScreen {
+                frame: LogicalRect { x: -1920.0, y: 0.0, w: 1920.0, h: 1080.0 },
+                visible: LogicalRect { x: -1920.0, y: 25.0, w: 1920.0, h: 1015.0 },
+                primary: false,
+            },
+            LogicalScreen {
+                frame: LogicalRect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 },
+                visible: LogicalRect { x: 0.0, y: 25.0, w: 1440.0, h: 835.0 },
+                primary: true,
+            },
+        ];
+        let clamped = snap_and_clamp_logical(
+            LogicalRect { x: -1200.0, y: -30.0, w: 560.0, h: 380.0 },
+            &screens,
+            &[],
+            SNAP_THRESHOLD_LOGICAL,
+        )
+        .unwrap();
+        assert_eq!(clamped.x, -1200.0);
+        assert_eq!(clamped.y, 25.0);
+        assert!(snap_and_clamp_logical(
+            LogicalRect { x: -1200.0, y: 100.0, w: 560.0, h: 380.0 },
+            &[],
+            &[],
+            SNAP_THRESHOLD_LOGICAL,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn grab_ratio는_창_바깥_커서에서도_0에서_1로_클램프된다() {
+        assert_eq!(compute_grab_ratio((50.0, 40.0), (100.0, 80.0), (560.0, 380.0)), (0.0, 0.0));
+        assert_eq!(compute_grab_ratio((900.0, 700.0), (100.0, 80.0), (560.0, 380.0)), (1.0, 1.0));
+        let mid = compute_grab_ratio((380.0, 270.0), (100.0, 80.0), (560.0, 380.0));
+        assert!((mid.0 - 0.5).abs() < 0.001 && (mid.1 - 0.5).abs() < 0.001);
     }
 }

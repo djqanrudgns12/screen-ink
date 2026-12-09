@@ -27,11 +27,10 @@
   import {
     DEFAULT_NORMAL_BOUNDS,
     PROGRAMMATIC_MOVE_LOCK_MS,
-    SNAP_DEBOUNCE_MS,
     WIDGET_FORM_PRESETS,
     createWindowModeTracker,
-    snapWindowPosition,
   } from '../models/timer/windowBounds.js';
+  import { TIMER_DRAG_END_EVENT } from '../models/timer/timerDrag.js';
   import TimerShell from '../components/timer/TimerShell.svelte';
   import { attachSelfLayoutReporter } from '../models/selfLayoutReporter.js';
 
@@ -90,8 +89,8 @@
   let tauriWindow = null;
   let programmaticMoveLock = false;
   let draggingActive = false;
+  let resizeSeq = 0;
   let moveLockTimer = null;
-  let snapDebounceTimer = null;
   let boundsRefreshTimer = null;
   let lastForm = /** @type {'strip'|'tile'|'tall'|'card'|undefined} */ (undefined);
   let syncActiveLoops = () => {};
@@ -196,26 +195,6 @@
     }, PROGRAMMATIC_MOVE_LOCK_MS);
   }
 
-  async function applyBoundsTwoPass(rect) {
-    if (!tauriWindow || !rect) return;
-    armProgrammaticLock();
-    try {
-      const { LogicalPosition, LogicalSize, PhysicalPosition } = await import('@tauri-apps/api/window');
-      if (platform === 'windows' && Number.isFinite(rect.physX) && Number.isFinite(rect.physY)) {
-        await tauriWindow
-          .setPosition(new PhysicalPosition(Math.round(rect.physX), Math.round(rect.physY)))
-          .catch(() => {});
-      } else {
-        await tauriWindow.setPosition(new LogicalPosition(rect.x, rect.y)).catch(() => {});
-      }
-      await tauriWindow.setSize(new LogicalSize(rect.width, rect.height)).catch(() => {});
-      // DPI 다른 모니터 경계 교차 시 OS 스케일 보정용 2-pass 크기 재적용
-      await tauriWindow.setSize(new LogicalSize(rect.width, rect.height)).catch(() => {});
-    } finally {
-      armProgrammaticLock();
-    }
-  }
-
   async function refreshCurrentBounds(isSnugNow = false) {
     if (!tauriWindow) return;
     try {
@@ -292,113 +271,6 @@
     } finally {
       armProgrammaticLock();
     }
-  }
-
-  function scheduleSnapAfterMove() {
-    if (
-      !tauriWindow ||
-      programmaticMoveLock ||
-      draggingActive ||
-      resizingDir !== null ||
-      windowMode === 'maximized' ||
-      windowMode === 'fullscreen'
-    ) {
-      return;
-    }
-    if (snapDebounceTimer) clearTimeout(snapDebounceTimer);
-    snapDebounceTimer = setTimeout(async () => {
-      if (
-        !tauriWindow ||
-        programmaticMoveLock ||
-        draggingActive ||
-        resizingDir !== null ||
-        windowMode === 'maximized' ||
-        windowMode === 'fullscreen'
-      ) {
-        return;
-      }
-      try {
-        const [{ currentMonitor }, otherRects] = await Promise.all([
-          import('@tauri-apps/api/window'),
-          client.timerOtherRects?.() ?? [],
-        ]);
-        const mon = await currentMonitor().catch(() => null);
-        const scale = Math.max(0.5, await tauriWindow.scaleFactor());
-        const pos = await tauriWindow.outerPosition();
-        const size = await tauriWindow.outerSize();
-        const current = {
-          x: pos.x / scale,
-          y: pos.y / scale,
-          width: size.width / scale,
-          height: size.height / scale,
-        };
-        const wa = mon?.workArea
-          ? {
-              x: mon.workArea.position.x / mon.scaleFactor,
-              y: mon.workArea.position.y / mon.scaleFactor,
-              width: mon.workArea.size.width / mon.scaleFactor,
-              height: mon.workArea.size.height / mon.scaleFactor,
-            }
-          : { x: 0, y: 0, width: window.screen?.availWidth || 1440, height: window.screen?.availHeight || 900 };
-        if (platform === 'windows') {
-          const { PhysicalPosition } = await import('@tauri-apps/api/window');
-          const currentPhys = {
-            x: pos.x,
-            y: pos.y,
-            width: size.width,
-            height: size.height,
-          };
-          const waPhys = mon?.workArea
-            ? {
-                x: mon.workArea.position.x,
-                y: mon.workArea.position.y,
-                width: mon.workArea.size.width,
-                height: mon.workArea.size.height,
-              }
-            : {
-                x: Math.round(wa.x * scale),
-                y: Math.round(wa.y * scale),
-                width: Math.round(wa.width * scale),
-                height: Math.round(wa.height * scale),
-              };
-          const otherPhys = (otherRects || []).map((r) => ({
-            label: r.label,
-            x: Number.isFinite(r.physX) ? r.physX : r.x * scale,
-            y: Number.isFinite(r.physY) ? r.physY : r.y * scale,
-            width: Number.isFinite(r.physW) ? r.physW : r.width * scale,
-            height: Number.isFinite(r.physH) ? r.physH : r.height * scale,
-          }));
-          const snappedPhys = snapWindowPosition(currentPhys, waPhys, otherPhys, Math.max(8, Math.round(12 * scale)));
-          if (Math.abs(snappedPhys.x - currentPhys.x) > 1 || Math.abs(snappedPhys.y - currentPhys.y) > 1) {
-            armProgrammaticLock();
-            try {
-              await tauriWindow.setPosition(new PhysicalPosition(snappedPhys.x, snappedPhys.y)).catch(() => {});
-            } finally {
-              armProgrammaticLock();
-            }
-          }
-          modeTracker.recordBounds(
-            {
-              x: snappedPhys.x / scale,
-              y: snappedPhys.y / scale,
-              width: snappedPhys.width / scale,
-              height: snappedPhys.height / scale,
-              physX: snappedPhys.x,
-              physY: snappedPhys.y,
-            },
-            surface.snugWidget || widgetMode,
-          );
-          return;
-        }
-        const snapped = snapWindowPosition(current, wa, otherRects);
-        if (Math.abs(snapped.x - current.x) > 1 || Math.abs(snapped.y - current.y) > 1) {
-          await applyBoundsTwoPass(snapped);
-        }
-        modeTracker.recordBounds(snapped, surface.snugWidget || widgetMode);
-      } catch {
-        // ignore
-      }
-    }, SNAP_DEBOUNCE_MS);
   }
 
   async function syncAudioOwnershipOnStart() {
@@ -605,10 +477,12 @@
       const target = exit?.target ?? DEFAULT_NORMAL_BOUNDS;
       const nextAot = exit?.setAlwaysOnTop ?? false;
       alwaysOnTop = nextAot;
-      await applyNativeWindowMode('normal', {
-        targetBounds: { x: target.x ?? null, y: target.y ?? null, width: target.width, height: target.height },
-        alwaysOnTop: nextAot,
-      });
+      // 복원은 Rust saved_normal_frame 물리 좌표를 기준으로 삼고, 프론트는 논리 targetBounds를 넘기지 않는다
+      await applyNativeWindowMode('normal', { alwaysOnTop: nextAot });
+      if (typeof client.timerSetWindowMode !== 'function') {
+        winW = target.width;
+        winH = target.height;
+      }
       return;
     }
 
@@ -623,15 +497,15 @@
       return;
     }
 
-    const enter = modeTracker.enterWidget(presetId ?? widgetPreset);
+    modeTracker.enterWidget(presetId ?? widgetPreset);
     const dim = WIDGET_FORM_PRESETS[presetId ?? widgetPreset] ?? WIDGET_FORM_PRESETS.compact;
     widgetPreset = dim.id;
     settingsOpen = false;
     alwaysOnTop = true;
     await applyNativeWindowMode('widget', {
       targetBounds: {
-        x: enter?.target?.x ?? null,
-        y: enter?.target?.y ?? null,
+        x: null,
+        y: null,
         width: dim.width,
         height: dim.height,
       },
@@ -689,28 +563,46 @@
     });
   }
 
+  function dispatchLocalDragEnd() {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(TIMER_DRAG_END_EVENT));
+    }
+  }
+
   async function handleDragStart(opts) {
     draggingActive = true;
     try {
       await client.timerDragStart?.(opts);
     } catch {
       draggingActive = false;
+      dispatchLocalDragEnd();
     }
   }
 
   function handleDragEnd() {
+    if (!draggingActive) return;
     draggingActive = false;
     void client.timerDragEnd?.().catch?.(() => {});
   }
 
   async function handleResizeStart(dir) {
     if (windowMode === 'maximized' || windowMode === 'fullscreen') return;
+    const seq = ++resizeSeq;
     resizingDir = dir;
     try {
       await client.timerResizeStart?.(dir);
+      if (resizingDir === null || seq !== resizeSeq) {
+        void client.timerResizeEnd?.().catch?.(() => {});
+      }
     } catch {
-      resizingDir = null;
+      if (seq === resizeSeq) resizingDir = null;
     }
+  }
+
+  function handleResizeEnd() {
+    if (resizingDir === null) return;
+    resizingDir = null;
+    void client.timerResizeEnd?.().catch?.(() => {});
   }
 
   async function handleMinimize() {
@@ -863,7 +755,9 @@
           }
           unsubResize = offResize;
           const offMove = await tauriWindow.onMoved(() => {
-            if (alive) scheduleSnapAfterMove();
+            if (alive && !programmaticMoveLock && !draggingActive && resizingDir === null) {
+              scheduleRefreshBounds(surface.snugWidget || widgetMode);
+            }
           });
           if (!alive) {
             offMove();
@@ -923,8 +817,8 @@
         audio.setAudioOwnerAllowed(isOwner);
       } else if (ev.type === 'timerDragEnd') {
         draggingActive = false;
+        dispatchLocalDragEnd();
         if (ev.bounds) modeTracker.recordBounds(ev.bounds, surface.snugWidget || widgetMode);
-        scheduleSnapAfterMove();
       } else if (ev.type === 'timerResizeEnd') {
         resizingDir = null;
         if (ev.bounds) modeTracker.recordBounds(ev.bounds, surface.snugWidget || widgetMode);
@@ -1065,7 +959,7 @@
       if (audioTimer !== null) clearInterval(audioTimer);
       if (boundsRefreshTimer) clearTimeout(boundsRefreshTimer);
       if (moveLockTimer) clearTimeout(moveLockTimer);
-      if (snapDebounceTimer) clearTimeout(snapDebounceTimer);
+      if (resizingDir !== null) handleResizeEnd();
       domObs?.disconnect();
       media?.removeEventListener?.('change', onMedia);
       window.removeEventListener('resize', onResizeWin);
@@ -1143,6 +1037,7 @@
     onDragStart={handleDragStart}
     onDragEnd={handleDragEnd}
     onResizeStart={handleResizeStart}
+    onResizeEnd={handleResizeEnd}
     onDoubleTapRestore={() => { void handleDoubleTapRestore(); }}
     onConfirmCloseAll={handleConfirmCloseAll}
   />

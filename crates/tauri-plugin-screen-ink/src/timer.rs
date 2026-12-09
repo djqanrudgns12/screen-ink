@@ -938,9 +938,21 @@ pub(crate) fn current_logical_bounds<R: Runtime>(w: &WebviewWindow<R>) -> Option
             });
         }
     }
-    let scale = w.scale_factor().ok().unwrap_or(1.0).max(0.5);
     let pos = w.outer_position().ok()?;
     let size = w.outer_size().ok()?;
+    let fallback_scale = w.scale_factor().ok().unwrap_or(1.0);
+    let layout = crate::current_monitors();
+    let center = ink_domain::geometry::PhysPoint {
+        x: pos.x + (size.width as i32) / 2,
+        y: pos.y + (size.height as i32) / 2,
+    };
+    let scale = layout
+        .monitor_at(center)
+        .or_else(|| layout.nearest(center))
+        .or_else(|| layout.primary())
+        .map(|m| m.scale)
+        .unwrap_or(fallback_scale)
+        .max(0.5);
     Some(TimerBoundsPayload {
         x: pos.x as f64 / scale,
         y: pos.y as f64 / scale,
@@ -949,11 +961,58 @@ pub(crate) fn current_logical_bounds<R: Runtime>(w: &WebviewWindow<R>) -> Option
     })
 }
 
+pub(crate) const MINIMIZED_COORD_SENTINEL: i32 = -30_000;
+
+pub(crate) fn is_minimized_phys_frame(x: i32, y: i32, w: i32, h: i32) -> bool {
+    x <= MINIMIZED_COORD_SENTINEL || y <= MINIMIZED_COORD_SENTINEL || w <= 0 || h <= 0
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+pub(crate) fn build_saved_frame_from_phys(
+    pos: (i32, i32),
+    size: (u32, u32),
+    layout: &ink_domain::geometry::MonitorLayout,
+    fallback_scale: f64,
+) -> Option<SavedTimerFrame> {
+    let pw = size.0 as i32;
+    let ph = size.1 as i32;
+    if is_minimized_phys_frame(pos.0, pos.1, pw, ph) {
+        return None;
+    }
+    let center = ink_domain::geometry::PhysPoint {
+        x: pos.0 + pw / 2,
+        y: pos.1 + ph / 2,
+    };
+    let scale = layout
+        .monitor_at(center)
+        .or_else(|| layout.nearest(center))
+        .or_else(|| layout.primary())
+        .map(|m| m.scale)
+        .unwrap_or(fallback_scale)
+        .max(0.5);
+    Some(SavedTimerFrame {
+        phys_x: pos.0,
+        phys_y: pos.1,
+        phys_w: pw.max(1),
+        phys_h: ph.max(1),
+        log_x: pos.0 as f64 / scale,
+        log_y: pos.1 as f64 / scale,
+        log_w: (size.0 as f64 / scale).max(MIN_W),
+        log_h: (size.1 as f64 / scale).max(MIN_H),
+    })
+}
+
 pub(crate) fn capture_saved_frame<R: Runtime>(w: &WebviewWindow<R>) -> Option<SavedTimerFrame> {
+    if w.is_minimized().unwrap_or(false) {
+        return None;
+    }
     #[cfg(target_os = "macos")]
     {
         let ns = w.ns_window().ok()?;
         let log = ink_platform_macos::window::frame_logical(ns)?;
+        if log.w <= 0.0 || log.h <= 0.0 {
+            return None;
+        }
         let space = ink_platform_macos::space();
         let phys = ink_platform_macos::window::frame_phys(ns, &space).unwrap_or_default();
         Some(SavedTimerFrame {
@@ -971,17 +1030,9 @@ pub(crate) fn capture_saved_frame<R: Runtime>(w: &WebviewWindow<R>) -> Option<Sa
     {
         let pos = w.outer_position().ok()?;
         let size = w.outer_size().ok()?;
-        let scale = w.scale_factor().ok().unwrap_or(1.0).max(0.5);
-        Some(SavedTimerFrame {
-            phys_x: pos.x,
-            phys_y: pos.y,
-            phys_w: (size.width as i32).max(1),
-            phys_h: (size.height as i32).max(1),
-            log_x: pos.x as f64 / scale,
-            log_y: pos.y as f64 / scale,
-            log_w: (size.width as f64 / scale).max(MIN_W),
-            log_h: (size.height as f64 / scale).max(MIN_H),
-        })
+        let fallback_scale = w.scale_factor().ok().unwrap_or(1.0);
+        let layout = crate::current_monitors();
+        build_saved_frame_from_phys((pos.x, pos.y), (size.width, size.height), &layout, fallback_scale)
     }
 }
 
@@ -1028,12 +1079,27 @@ fn macos_screen_for_point(cx: f64, cy: f64) -> Option<ink_platform_macos::coords
     screens
         .iter()
         .find(|s| cx >= s.frame.x && cx < s.frame.right() && cy >= s.frame.y && cy < s.frame.bottom())
+        .or_else(|| {
+            screens.iter().min_by(|a, b| {
+                let da = {
+                    let dx = (a.frame.x - cx).max(0.0).max(cx - a.frame.right());
+                    let dy = (a.frame.y - cy).max(0.0).max(cy - a.frame.bottom());
+                    dx * dx + dy * dy
+                };
+                let db = {
+                    let dx = (b.frame.x - cx).max(0.0).max(cx - b.frame.right());
+                    let dy = (b.frame.y - cy).max(0.0).max(cy - b.frame.bottom());
+                    dx * dx + dy * dy
+                };
+                da.total_cmp(&db)
+            })
+        })
         .or_else(|| screens.iter().find(|s| s.primary))
         .or_else(|| screens.first())
         .copied()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(not(target_os = "macos"), test))]
 fn clamp_phys_in_rect(
     x: i32,
     y: i32,
@@ -1051,9 +1117,137 @@ fn clamp_phys_in_rect(
     ink_domain::geometry::PhysRect::new(x.clamp(work.x, max_x), y.clamp(work.y, max_y), cw, ch)
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
+pub(crate) fn resolve_phys_mode_frame(
+    layout: &ink_domain::geometry::MonitorLayout,
+    cur_frame: SavedTimerFrame,
+    prev_mode: TimerWindowMode,
+    target_mode: TimerWindowMode,
+    restored_frame: Option<SavedTimerFrame>,
+    target_bounds: Option<LogicalBoundsInput>,
+) -> (ink_domain::geometry::PhysRect, f64) {
+    let cur_center = ink_domain::geometry::PhysPoint {
+        x: cur_frame.phys_x + cur_frame.phys_w / 2,
+        y: cur_frame.phys_y + cur_frame.phys_h / 2,
+    };
+    let cur_mon = layout
+        .monitor_at(cur_center)
+        .or_else(|| layout.nearest(cur_center))
+        .or_else(|| layout.primary())
+        .cloned();
+    match target_mode {
+        TimerWindowMode::Fullscreen => {
+            if let Some(m) = cur_mon.as_ref() {
+                (m.bounds, m.scale.max(0.5))
+            } else {
+                (
+                    ink_domain::geometry::PhysRect::new(cur_frame.phys_x, cur_frame.phys_y, cur_frame.phys_w, cur_frame.phys_h),
+                    1.0,
+                )
+            }
+        }
+        TimerWindowMode::Maximized => {
+            if let Some(m) = cur_mon.as_ref() {
+                (m.work, m.scale.max(0.5))
+            } else {
+                (
+                    ink_domain::geometry::PhysRect::new(cur_frame.phys_x, cur_frame.phys_y, cur_frame.phys_w, cur_frame.phys_h),
+                    1.0,
+                )
+            }
+        }
+        TimerWindowMode::Normal | TimerWindowMode::Widget => {
+            // 저장된 물리 프레임(saved_normal_frame / saved_widget_frame)이 있고
+            // target_bounds가 비어 있거나 Widget/Expanded -> Normal 복원이면 물리 좌표를 최우선으로 사용한다.
+            let prefer_saved = restored_frame.is_some()
+                && (target_bounds.is_none() || (target_mode == TimerWindowMode::Normal && prev_mode != TimerWindowMode::Normal));
+
+            if prefer_saved {
+                let sf = restored_frame.expect("checked above");
+                let sf_center = ink_domain::geometry::PhysPoint {
+                    x: sf.phys_x + sf.phys_w / 2,
+                    y: sf.phys_y + sf.phys_h / 2,
+                };
+                let dest_mon = layout
+                    .monitor_at(sf_center)
+                    .or_else(|| layout.nearest(sf_center))
+                    .or(cur_mon.as_ref())
+                    .cloned();
+                let s = dest_mon.as_ref().map_or(1.0, |m| m.scale.max(0.5));
+                let clamped = if let Some(m) = dest_mon.as_ref() {
+                    clamp_phys_in_rect(sf.phys_x, sf.phys_y, sf.phys_w, sf.phys_h, m.work, s)
+                } else {
+                    ink_domain::geometry::PhysRect::new(sf.phys_x, sf.phys_y, sf.phys_w, sf.phys_h)
+                };
+                (clamped, s)
+            } else if let Some(tb) = target_bounds {
+                if let (Some(lx), Some(ly)) = (tb.x, tb.y) {
+                    let matching_mon = cur_mon
+                        .iter()
+                        .chain(layout.monitors.iter())
+                        .find(|m| {
+                            let ms = m.scale.max(0.5);
+                            let pt = ink_domain::geometry::PhysPoint {
+                                x: ((lx + tb.width / 2.0) * ms).round() as i32,
+                                y: ((ly + tb.height / 2.0) * ms).round() as i32,
+                            };
+                            m.bounds.contains(pt)
+                        })
+                        .cloned()
+                        .or(cur_mon.clone());
+                    let s = matching_mon.as_ref().map_or(1.0, |m| m.scale.max(0.5));
+                    let pw = (tb.width.max(MIN_W) * s).round().max(1.0) as i32;
+                    let ph = (tb.height.max(MIN_H) * s).round().max(1.0) as i32;
+                    let px = (lx * s).round() as i32;
+                    let py = (ly * s).round() as i32;
+                    let clamped = if let Some(m) = matching_mon.as_ref() {
+                        clamp_phys_in_rect(px, py, pw, ph, m.work, s)
+                    } else {
+                        ink_domain::geometry::PhysRect::new(px, py, pw, ph)
+                    };
+                    (clamped, s)
+                } else {
+                    let anchor = if matches!(prev_mode, TimerWindowMode::Maximized | TimerWindowMode::Fullscreen) {
+                        restored_frame.unwrap_or(cur_frame)
+                    } else {
+                        cur_frame
+                    };
+                    let anchor_center = ink_domain::geometry::PhysPoint {
+                        x: anchor.phys_x + anchor.phys_w / 2,
+                        y: anchor.phys_y + anchor.phys_h / 2,
+                    };
+                    let base_mon = layout
+                        .monitor_at(anchor_center)
+                        .or_else(|| layout.nearest(anchor_center))
+                        .or(cur_mon.as_ref())
+                        .cloned();
+                    let s = base_mon.as_ref().map_or(1.0, |m| m.scale.max(0.5));
+                    let pw = (tb.width.max(MIN_W) * s).round().max(1.0) as i32;
+                    let ph = (tb.height.max(MIN_H) * s).round().max(1.0) as i32;
+                    let clamped = if let Some(m) = base_mon.as_ref() {
+                        clamp_phys_in_rect(anchor.phys_x, anchor.phys_y, pw, ph, m.work, s)
+                    } else {
+                        ink_domain::geometry::PhysRect::new(anchor.phys_x, anchor.phys_y, pw, ph)
+                    };
+                    (clamped, s)
+                }
+            } else {
+                let s = cur_mon.as_ref().map_or(1.0, |m| m.scale.max(0.5));
+                let clamped = if let Some(m) = cur_mon.as_ref() {
+                    clamp_phys_in_rect(cur_frame.phys_x, cur_frame.phys_y, cur_frame.phys_w, cur_frame.phys_h, m.work, s)
+                } else {
+                    ink_domain::geometry::PhysRect::new(cur_frame.phys_x, cur_frame.phys_y, cur_frame.phys_w, cur_frame.phys_h)
+                };
+                (clamped, s)
+            }
+        }
+    }
+}
+
 fn place_mode_frame<R: Runtime>(
     w: &WebviewWindow<R>,
     cur_frame: SavedTimerFrame,
+    prev_mode: TimerWindowMode,
     target_mode: TimerWindowMode,
     restored_frame: Option<SavedTimerFrame>,
     target_bounds: Option<LogicalBoundsInput>,
@@ -1065,6 +1259,8 @@ fn place_mode_frame<R: Runtime>(
         let cur_cx = cur_frame.log_x + cur_frame.log_w / 2.0;
         let cur_cy = cur_frame.log_y + cur_frame.log_h / 2.0;
         let cur_screen = macos_screen_for_point(cur_cx, cur_cy);
+        let prefer_saved = restored_frame.is_some()
+            && (target_bounds.is_none() || (target_mode == TimerWindowMode::Normal && prev_mode != TimerWindowMode::Normal));
         let (rx, ry, rw, rh) = match target_mode {
             TimerWindowMode::Fullscreen => {
                 if let Some(s) = cur_screen {
@@ -1081,7 +1277,15 @@ fn place_mode_frame<R: Runtime>(
                 }
             }
             TimerWindowMode::Normal | TimerWindowMode::Widget => {
-                if let Some(tb) = target_bounds {
+                if prefer_saved {
+                    let sf = restored_frame.expect("checked above");
+                    let ref_screen = macos_screen_for_point(sf.log_x + sf.log_w / 2.0, sf.log_y + sf.log_h / 2.0).or(cur_screen);
+                    if let Some(s) = ref_screen {
+                        clamp_logical_in_rect(sf.log_x, sf.log_y, sf.log_w, sf.log_h, (s.visible.x, s.visible.y, s.visible.w, s.visible.h))
+                    } else {
+                        (sf.log_x, sf.log_y, sf.log_w, sf.log_h)
+                    }
+                } else if let Some(tb) = target_bounds {
                     let tx = tb.x.unwrap_or(cur_frame.log_x);
                     let ty = tb.y.unwrap_or(cur_frame.log_y);
                     let ref_screen = macos_screen_for_point(tx + tb.width / 2.0, ty + tb.height / 2.0).or(cur_screen);
@@ -1089,13 +1293,6 @@ fn place_mode_frame<R: Runtime>(
                         clamp_logical_in_rect(tx, ty, tb.width, tb.height, (s.visible.x, s.visible.y, s.visible.w, s.visible.h))
                     } else {
                         (tx, ty, tb.width.max(MIN_W), tb.height.max(MIN_H))
-                    }
-                } else if let Some(sf) = restored_frame {
-                    let ref_screen = macos_screen_for_point(sf.log_x + sf.log_w / 2.0, sf.log_y + sf.log_h / 2.0).or(cur_screen);
-                    if let Some(s) = ref_screen {
-                        clamp_logical_in_rect(sf.log_x, sf.log_y, sf.log_w, sf.log_h, (s.visible.x, s.visible.y, s.visible.w, s.visible.h))
-                    } else {
-                        (sf.log_x, sf.log_y, sf.log_w, sf.log_h)
                     }
                 } else {
                     (cur_frame.log_x, cur_frame.log_y, cur_frame.log_w, cur_frame.log_h)
@@ -1119,84 +1316,14 @@ fn place_mode_frame<R: Runtime>(
     #[cfg(not(target_os = "macos"))]
     {
         let layout = crate::current_monitors();
-        let cur_center = ink_domain::geometry::PhysPoint {
-            x: cur_frame.phys_x + cur_frame.phys_w / 2,
-            y: cur_frame.phys_y + cur_frame.phys_h / 2,
-        };
-        let cur_mon = layout
-            .monitor_at(cur_center)
-            .or_else(|| layout.nearest(cur_center))
-            .or_else(|| layout.primary())
-            .cloned();
-        let (target_phys, target_scale) = match target_mode {
-            TimerWindowMode::Fullscreen => {
-                if let Some(m) = cur_mon.as_ref() {
-                    (m.bounds, m.scale.max(0.5))
-                } else {
-                    (
-                        ink_domain::geometry::PhysRect::new(cur_frame.phys_x, cur_frame.phys_y, cur_frame.phys_w, cur_frame.phys_h),
-                        1.0,
-                    )
-                }
-            }
-            TimerWindowMode::Maximized => {
-                if let Some(m) = cur_mon.as_ref() {
-                    (m.work, m.scale.max(0.5))
-                } else {
-                    (
-                        ink_domain::geometry::PhysRect::new(cur_frame.phys_x, cur_frame.phys_y, cur_frame.phys_w, cur_frame.phys_h),
-                        1.0,
-                    )
-                }
-            }
-            TimerWindowMode::Normal | TimerWindowMode::Widget => {
-                if let Some(tb) = target_bounds {
-                    let base_mon = if let (Some(lx), Some(ly)) = (tb.x, tb.y) {
-                        let ref_scale = cur_mon.as_ref().map_or(1.0, |m| m.scale.max(0.5));
-                        let pt = ink_domain::geometry::PhysPoint {
-                            x: ((lx + tb.width / 2.0) * ref_scale).round() as i32,
-                            y: ((ly + tb.height / 2.0) * ref_scale).round() as i32,
-                        };
-                        layout.monitor_at(pt).or(cur_mon.as_ref()).cloned()
-                    } else {
-                        cur_mon.clone()
-                    };
-                    let s = base_mon.as_ref().map_or(1.0, |m| m.scale.max(0.5));
-                    let pw = (tb.width.max(MIN_W) * s).round().max(1.0) as i32;
-                    let ph = (tb.height.max(MIN_H) * s).round().max(1.0) as i32;
-                    let px = tb.x.map_or(cur_frame.phys_x, |lx| (lx * s).round() as i32);
-                    let py = tb.y.map_or(cur_frame.phys_y, |ly| (ly * s).round() as i32);
-                    let clamped = if let Some(m) = base_mon.as_ref() {
-                        clamp_phys_in_rect(px, py, pw, ph, m.work, s)
-                    } else {
-                        ink_domain::geometry::PhysRect::new(px, py, pw, ph)
-                    };
-                    (clamped, s)
-                } else if let Some(sf) = restored_frame {
-                    let sf_center = ink_domain::geometry::PhysPoint {
-                        x: sf.phys_x + sf.phys_w / 2,
-                        y: sf.phys_y + sf.phys_h / 2,
-                    };
-                    let dest_mon = layout
-                        .monitor_at(sf_center)
-                        .or_else(|| layout.nearest(sf_center))
-                        .or(cur_mon.as_ref())
-                        .cloned();
-                    let s = dest_mon.as_ref().map_or(1.0, |m| m.scale.max(0.5));
-                    let clamped = if let Some(m) = dest_mon.as_ref() {
-                        clamp_phys_in_rect(sf.phys_x, sf.phys_y, sf.phys_w, sf.phys_h, m.work, s)
-                    } else {
-                        ink_domain::geometry::PhysRect::new(sf.phys_x, sf.phys_y, sf.phys_w, sf.phys_h)
-                    };
-                    (clamped, s)
-                } else {
-                    (
-                        ink_domain::geometry::PhysRect::new(cur_frame.phys_x, cur_frame.phys_y, cur_frame.phys_w, cur_frame.phys_h),
-                        cur_mon.as_ref().map_or(1.0, |m| m.scale.max(0.5)),
-                    )
-                }
-            }
-        };
+        let (target_phys, target_scale) = resolve_phys_mode_frame(
+            &layout,
+            cur_frame,
+            prev_mode,
+            target_mode,
+            restored_frame,
+            target_bounds,
+        );
         #[cfg(windows)]
         {
             let topmost = always_on_top || target_mode == TimerWindowMode::Fullscreen;
@@ -1371,18 +1498,20 @@ pub async fn timer_other_rects<R: Runtime>(
     crate::on_main_thread(&app, move |h| {
         let mut out = Vec::new();
         for (lbl, w) in h.webview_windows() {
-            if !lbl.starts_with(PREFIX) || lbl == me {
+            if !lbl.starts_with(PREFIX) || lbl == me || w.is_minimized().unwrap_or(false) {
                 continue;
             }
-            let Ok(scale) = w.scale_factor() else { continue };
-            let scale = scale.max(0.5);
             let (Ok(pos), Ok(size)) = (w.outer_position(), w.outer_size()) else { continue };
+            if is_minimized_phys_frame(pos.x, pos.y, size.width as i32, size.height as i32) {
+                continue;
+            }
+            let Some(bounds) = current_logical_bounds(&w) else { continue };
             out.push(TimerRect {
                 label: lbl,
-                x: pos.x as f64 / scale,
-                y: pos.y as f64 / scale,
-                width: size.width as f64 / scale,
-                height: size.height as f64 / scale,
+                x: bounds.x,
+                y: bounds.y,
+                width: bounds.width,
+                height: bounds.height,
                 phys_x: pos.x as f64,
                 phys_y: pos.y as f64,
                 phys_w: size.width as f64,
@@ -1481,7 +1610,18 @@ pub async fn timer_set_window_mode<R: Runtime>(
         store_c.drags.cancel(&label);
         store_c.resizes.cancel(&label);
 
-        let cur_frame = capture_saved_frame(&w).unwrap_or(SavedTimerFrame {
+        let captured_frame = capture_saved_frame(&w);
+        let (prev_mode, restored_frame, next_aot, pre_expand_mode) = {
+            let mut g = store_c.lock();
+            if let Some(e) = g.entries.get_mut(&label) {
+                let prev = e.window_mode;
+                let rf = transition_entry_mode(e, mode, captured_frame, always_on_top);
+                (prev, rf, e.always_on_top, e.pre_expand_mode)
+            } else {
+                (TimerWindowMode::Normal, None, always_on_top.unwrap_or(false), TimerWindowMode::Normal)
+            }
+        };
+        let cur_frame = captured_frame.or(restored_frame).unwrap_or(SavedTimerFrame {
             phys_x: 120,
             phys_y: 80,
             phys_w: DEFAULT_W as i32,
@@ -1492,21 +1632,11 @@ pub async fn timer_set_window_mode<R: Runtime>(
             log_h: DEFAULT_H,
         });
 
-        let (restored_frame, next_aot, pre_expand_mode) = {
-            let mut g = store_c.lock();
-            if let Some(e) = g.entries.get_mut(&label) {
-                let rf = transition_entry_mode(e, mode, Some(cur_frame), always_on_top);
-                (rf, e.always_on_top, e.pre_expand_mode)
-            } else {
-                (None, always_on_top.unwrap_or(false), TimerWindowMode::Normal)
-            }
-        };
-
         let is_fs = mode == TimerWindowMode::Fullscreen;
         let is_expanded = matches!(mode, TimerWindowMode::Maximized | TimerWindowMode::Fullscreen);
 
         apply_native_always_on_top(&w, next_aot, is_fs);
-        let placed = place_mode_frame(&w, cur_frame, mode, restored_frame, target_bounds, next_aot);
+        let placed = place_mode_frame(&w, cur_frame, prev_mode, mode, restored_frame, target_bounds, next_aot);
         crate::chrome::apply_timer_chrome_for_mode(&w, crate::chrome::is_dark_for_app(h), is_expanded);
 
         if matches!(mode, TimerWindowMode::Normal | TimerWindowMode::Widget) {
@@ -1744,5 +1874,136 @@ mod tests {
         let rf_norm = transition_entry_mode(&mut e2, TimerWindowMode::Normal, None, None);
         assert_eq!(rf_norm, Some(norm));
         assert!(!e2.always_on_top);
+    }
+
+    fn mixed_dpi_layout() -> ink_domain::geometry::MonitorLayout {
+        use ink_domain::geometry::{Monitor, MonitorLayout, PhysRect};
+        MonitorLayout::new(vec![
+            Monitor {
+                id: 0,
+                bounds: PhysRect::new(-1920, 0, 1920, 1080),
+                work: PhysRect::new(-1920, 0, 1920, 1040),
+                scale: 1.0,
+                primary: false,
+            },
+            Monitor {
+                id: 1,
+                bounds: PhysRect::new(0, 0, 2880, 1800),
+                work: PhysRect::new(0, 0, 2880, 1740),
+                scale: 1.5,
+                primary: true,
+            },
+        ])
+    }
+
+    #[test]
+    fn 혼합_dpi_음수_좌표_모니터에서_위젯_복원시_saved_normal_frame_물리좌표로_정확히_복귀한다() {
+        use ink_domain::geometry::PhysRect;
+        let layout = mixed_dpi_layout();
+
+        // 1) 왼쪽 모니터(-1920..0, 100%)에서 Normal -> 주 모니터(0..2880, 150%)로 위젯 이동 후 복원
+        let saved_left_norm = SavedTimerFrame {
+            phys_x: -1600,
+            phys_y: 120,
+            phys_w: 560,
+            phys_h: 380,
+            log_x: -1600.0,
+            log_y: 120.0,
+            log_w: 560.0,
+            log_h: 380.0,
+        };
+        let cur_on_primary_widget = SavedTimerFrame {
+            phys_x: 1200,
+            phys_y: 300,
+            phys_w: 480,
+            phys_h: 330,
+            log_x: 800.0,
+            log_y: 200.0,
+            log_w: 320.0,
+            log_h: 220.0,
+        };
+        let (rect_none, scale_none) = resolve_phys_mode_frame(
+            &layout,
+            cur_on_primary_widget,
+            TimerWindowMode::Widget,
+            TimerWindowMode::Normal,
+            Some(saved_left_norm),
+            None,
+        );
+        assert_eq!(rect_none, PhysRect::new(-1600, 120, 560, 380));
+        assert!((scale_none - 1.0).abs() < 0.01);
+
+        // 프론트가 논리 targetBounds를 함께 넘겨도 saved_normal_frame 물리 좌표를 우선 사용해야 한다
+        let (rect_with_tb, scale_with_tb) = resolve_phys_mode_frame(
+            &layout,
+            cur_on_primary_widget,
+            TimerWindowMode::Widget,
+            TimerWindowMode::Normal,
+            Some(saved_left_norm),
+            Some(LogicalBoundsInput {
+                x: Some(-1600.0),
+                y: Some(120.0),
+                width: 560.0,
+                height: 380.0,
+            }),
+        );
+        assert_eq!(rect_with_tb, PhysRect::new(-1600, 120, 560, 380));
+        assert!((scale_with_tb - 1.0).abs() < 0.01);
+
+        // 2) 역방향: 주 모니터(150%) Normal(600, 180, 840x570) -> 왼쪽 모니터(100%) 위젯 -> 복원
+        let saved_primary_norm = SavedTimerFrame {
+            phys_x: 600,
+            phys_y: 180,
+            phys_w: 840,
+            phys_h: 570,
+            log_x: 400.0,
+            log_y: 120.0,
+            log_w: 560.0,
+            log_h: 380.0,
+        };
+        let cur_on_left_widget = SavedTimerFrame {
+            phys_x: -1000,
+            phys_y: 200,
+            phys_w: 320,
+            phys_h: 220,
+            log_x: -1000.0,
+            log_y: 200.0,
+            log_w: 320.0,
+            log_h: 220.0,
+        };
+        let (rect_back, scale_back) = resolve_phys_mode_frame(
+            &layout,
+            cur_on_left_widget,
+            TimerWindowMode::Widget,
+            TimerWindowMode::Normal,
+            Some(saved_primary_norm),
+            Some(LogicalBoundsInput {
+                x: Some(400.0),
+                y: Some(120.0),
+                width: 560.0,
+                height: 380.0,
+            }),
+        );
+        assert_eq!(rect_back, PhysRect::new(600, 180, 840, 570));
+        assert!((scale_back - 1.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn capture_saved_frame은_최소화_좌표를_스킵하고_모니터_배율을_사용한다() {
+        let layout = mixed_dpi_layout();
+
+        assert!(build_saved_frame_from_phys((-32000, -32000), (160, 28), &layout, 1.5).is_none());
+        assert!(build_saved_frame_from_phys((100, 100), (0, 0), &layout, 1.0).is_none());
+
+        // fallback_scale이 1.5여도 왼쪽 100% 모니터에서는 mon.scale(1.0)을 사용해야 한다
+        let left_frame = build_saved_frame_from_phys((-1600, 120), (560, 380), &layout, 1.5).unwrap();
+        assert!((left_frame.log_x - (-1600.0)).abs() < 0.01);
+        assert!((left_frame.log_w - 560.0).abs() < 0.01);
+
+        // fallback_scale이 1.0이어도 주 150% 모니터에서는 mon.scale(1.5)를 사용해야 한다
+        let right_frame = build_saved_frame_from_phys((600, 180), (840, 570), &layout, 1.0).unwrap();
+        assert!((right_frame.log_x - 400.0).abs() < 0.01);
+        assert!((right_frame.log_w - 560.0).abs() < 0.01);
+        assert!((right_frame.log_h - 380.0).abs() < 0.01);
     }
 }
