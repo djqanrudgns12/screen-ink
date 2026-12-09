@@ -188,8 +188,55 @@ struct Hold<T>(T);
 unsafe impl<T> Send for Hold<T> {}
 unsafe impl<T> Sync for Hold<T> {}
 
-/// 녹화(`excludingWindows`)에서 제외할(캡처 제외가 켜진) 타이머 창 `CGWindowID` 목록.
-static TIMER_EXCLUDE_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+#[derive(Clone, Default)]
+struct RecorderExcludeState {
+    timers: Vec<u32>,
+    popover: Option<u32>,
+    clipboard: Option<u32>,
+}
+
+/// 녹화(`excludingWindows`)에서 제외할 타이머·팝오버·보관함 창 `CGWindowID` 상태.
+static RECORDER_EXCLUDES: Mutex<RecorderExcludeState> = Mutex::new(RecorderExcludeState {
+    timers: Vec::new(),
+    popover: None,
+    clipboard: None,
+});
+
+impl RecorderExcludeState {
+    fn ids(&self) -> Vec<u32> {
+        let mut ids = self.timers.clone();
+        ids.extend(self.popover);
+        ids.extend(self.clipboard);
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    fn require_clipboard_window(&self, mut resolved: impl Iterator<Item = u32>) -> Result<(), String> {
+        // 화면에 숨겨 둔 보관함도 녹화 도중 열릴 수 있다.
+        if self.clipboard.is_some_and(|id| !resolved.any(|wid| wid == id)) {
+            return Err("clipboard vault window unavailable for recording exclusion".into());
+        }
+        Ok(())
+    }
+}
+
+fn current_recorder_excludes() -> (RecorderExcludeState, u64) {
+    let state = RECORDER_EXCLUDES.lock().unwrap_or_else(|e| e.into_inner());
+    (state.clone(), TIMER_FILTER_GEN.load(Ordering::Acquire))
+}
+
+fn apply_recorder_exclude_change(excludes: RecorderExcludeState, target_gen: u64) {
+    let active = ACTIVE_REC
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|(disp, s)| (*disp, Hold(s.0.clone())));
+    let Some((display_id, stream)) = active else {
+        return;
+    };
+    spawn_live_filter_sync(display_id, stream, excludes, target_gen);
+}
 /// 타이머 녹화 제외 필터 갱신 단조 증가 세대 번호(`NEON-02`: 스레드 완료 역전으로 구 필터가 최신 필터를 덮어쓰는 레이스 차단).
 static TIMER_FILTER_GEN: AtomicU64 = AtomicU64::new(0);
 /// `updateContentFilter` 최종 적용 직렬화 잠금(세대 검사와 스트림 필터 교체를 원자적으로 묶는다).
@@ -204,17 +251,15 @@ fn is_latest_filter_gen(target_gen: u64, latest_gen: u64) -> bool {
 /// 모니터/범위 녹화용 `SCContentFilter`를 단일 정책으로 생성한다(초기 시작 `filter_for`와 실시간 갱신 공용).
 /// - 우리 보조 창(`ink-island`·`ink-rec-frame`·`F1` 등)은 `NSWindowSharingNone`으로 제외되고,
 ///   `zoom.shareCompat == true`일 때 `PANEL`·`ink-zoom-hud`(`ReadOnly`)와 수업 판서(`Alt+1`)는 WYSIWYG로 함께 녹화된다.
-/// - `c.me`가 조회되는 정상 경로에서도 캡처 제외가 켜진 타이머(`excluded_ids`)는 `excludingWindows`로 즉시 제외한다.
-fn build_display_recording_filter(display_id: u32, excluded_ids: &[u32]) -> Result<Retained<SCContentFilter>, String> {
+/// - 보관함과 제외가 켜진 타이머·팝오버는 `excludingWindows`에 지정한다.
+fn build_display_recording_filter(display_id: u32, excludes: &RecorderExcludeState) -> Result<Retained<SCContentFilter>, String> {
     let display = crate::capture::shareable_display(display_id)?;
-    let excluded_wins = if excluded_ids.is_empty() {
+    let excluded_wins = crate::capture::windows_for_ids(&excludes.ids()).unwrap_or_else(|e| {
+        log::debug!("recording exclude windows lookup failed: {e}");
         Vec::new()
-    } else {
-        crate::capture::windows_for_ids(excluded_ids).unwrap_or_else(|e| {
-            log::debug!("timer exclude windows lookup failed: {e}");
-            Vec::new()
-        })
-    };
+    });
+    // SAFETY: SCK가 반환한 SCWindow의 읽기 전용 식별자.
+    excludes.require_clipboard_window(excluded_wins.iter().map(|win| unsafe { win.windowID() }))?;
     // SAFETY: 필터는 만든 뒤 SCK에 넘기기만 한다.
     let filter = unsafe {
         let arr: Retained<NSArray<objc2_screen_capture_kit::SCWindow>> = if excluded_wins.is_empty() {
@@ -227,13 +272,13 @@ fn build_display_recording_filter(display_id: u32, excluded_ids: &[u32]) -> Resu
     Ok(filter)
 }
 
-fn spawn_live_filter_sync(display_id: u32, stream: Hold<Retained<SCStream>>, ids: Vec<u32>, target_gen: u64) {
+fn spawn_live_filter_sync(display_id: u32, stream: Hold<Retained<SCStream>>, excludes: RecorderExcludeState, target_gen: u64) {
     let _ = std::thread::Builder::new().name("shookshok-rec-filter".into()).spawn(move || {
         let holder = stream;
         if !is_latest_filter_gen(target_gen, TIMER_FILTER_GEN.load(Ordering::Acquire)) {
             return;
         }
-        let Ok(filter) = build_display_recording_filter(display_id, &ids) else { return };
+        let Ok(filter) = build_display_recording_filter(display_id, &excludes) else { return };
         let _apply = TIMER_FILTER_APPLY.lock().unwrap_or_else(|e| e.into_inner());
         if !is_latest_filter_gen(target_gen, TIMER_FILTER_GEN.load(Ordering::Acquire)) {
             return;
@@ -246,6 +291,7 @@ fn spawn_live_filter_sync(display_id: u32, stream: Hold<Retained<SCStream>>, ids
         if !still_same_stream {
             return;
         }
+        log::info!("recording filter updated live (excluded windows {})", excludes.ids().len());
         // SAFETY: 직렬화 잠금 및 세대·스트림 일치 확인 아래 최신 필터만 반영한다.
         unsafe {
             holder.0.updateContentFilter_completionHandler(&filter, None);
@@ -253,32 +299,47 @@ fn spawn_live_filter_sync(display_id: u32, stream: Hold<Retained<SCStream>>, ids
     });
 }
 
-/// 타이머 녹화 제외 목록을 갱신하고, 모니터/범위 녹화 중이면 활성 `SCStream` 필터도 즉시 갱신한다.
-pub fn set_timer_recorder_exclude_windows(mut ids: Vec<u32>) {
-    ids.sort_unstable();
-    ids.dedup();
-    let next_gen = {
-        let mut g = TIMER_EXCLUDE_IDS.lock().unwrap_or_else(|e| e.into_inner());
-        if *g == ids {
-            None
-        } else {
-            *g = ids.clone();
-            Some(TIMER_FILTER_GEN.fetch_add(1, Ordering::SeqCst) + 1)
+fn update_recorder_excludes(update: impl FnOnce(&mut RecorderExcludeState)) {
+    let (excludes, generation) = {
+        let mut state = RECORDER_EXCLUDES.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = state.ids();
+        update(&mut state);
+        let ids = state.ids();
+        if ids == previous {
+            return;
         }
+        crate::capture::set_recorder_exclude_ids(ids);
+        (state.clone(), TIMER_FILTER_GEN.fetch_add(1, Ordering::SeqCst) + 1)
     };
-    crate::capture::set_recorder_exclude_ids(ids.clone());
-    let Some(target_gen) = next_gen else {
-        return;
-    };
-    let active = ACTIVE_REC
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .map(|(disp, s)| (*disp, Hold(s.0.clone())));
-    let Some((display_id, stream)) = active else {
-        return;
-    };
-    spawn_live_filter_sync(display_id, stream, ids, target_gen);
+    apply_recorder_exclude_change(excludes, generation);
+}
+
+/// 타이머·팝오버 설정이 바뀌어도 보관함 위젯은 화면·범위 녹화 제외 목록에 유지한다.
+pub fn set_clipboard_recorder_exclude_window(id: u32) {
+    update_recorder_excludes(|state| state.clipboard = Some(id));
+}
+
+pub fn set_timer_recorder_exclude_windows(ids: Vec<u32>) {
+    update_recorder_excludes(|state| state.timers = ids);
+}
+
+pub fn set_popover_recorder_exclude_window(id: Option<u32>) {
+    update_recorder_excludes(|state| state.popover = id);
+}
+
+/// 작성기 오류를 "도메인 코드 <- 하위 도메인 하위 코드 (실패 이유)"로 적는다(-11800만으로는 원인을 가릴 수 없다).
+fn error_detail(e: &NSError) -> String {
+    let mut out = format!("{} {}", e.domain(), e.code());
+    let info = e.userInfo();
+    if let Some(u) = info.objectForKey(&NSString::from_str("NSUnderlyingError")) {
+        if let Ok(u) = u.downcast::<NSError>() {
+            out.push_str(&format!(" <- {} {}", u.domain(), u.code()));
+        }
+    }
+    if let Some(r) = e.localizedFailureReason() {
+        out.push_str(&format!(" ({r})"));
+    }
+    out
 }
 
 fn classify_writer_failure(frames_written: u64, err: &str) -> String {
@@ -457,6 +518,11 @@ impl Sink {
         log::warn!("recorder: {why}");
         let mut f = self.failure.lock().unwrap_or_else(|e| e.into_inner());
         if f.is_none() {
+            // 첫 실패만 작성기 오류 전체(하위 오류 코드 포함)를 남긴다: -11800만으로는 원인을 가릴 수 없다.
+            // SAFETY: 읽기 전용 상태 조회.
+            if let Some(e) = unsafe { self.writer.0.error() } {
+                log::warn!("recorder: writer error detail: {}", error_detail(&e));
+            }
             *f = Some(why);
         }
     }
@@ -694,8 +760,8 @@ fn filter_for(target: &RecTarget, space: &Space) -> Result<(Retained<SCContentFi
     match *target {
         RecTarget::Monitor { monitor_id, rect } | RecTarget::Region { monitor_id, rect } => {
             let s = space.screens.iter().find(|s| s.id == monitor_id).ok_or("monitor gone")?;
-            let excluded_ids = TIMER_EXCLUDE_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let filter = build_display_recording_filter(s.display, &excluded_ids)?;
+            let (excludes, _) = current_recorder_excludes();
+            let filter = build_display_recording_filter(s.display, &excludes)?;
             let source = matches!(target, RecTarget::Region { .. }).then(|| {
                 let p = space.rect_to_points(rect);
                 CGRect::new(CGPoint::new(p.x - s.pt.x, p.y - s.pt.y), CGSize::new(p.w, p.h))
@@ -754,8 +820,9 @@ fn writer_for(path: &Path, w: u32, h: u32, fps: u32, bitrate: u32, with_audio: b
         input.setExpectsMediaDataInRealTime(true);
         let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&path.to_string_lossy()), false);
         let writer = AVAssetWriter::initWithURL_fileType_error(AVAssetWriter::alloc(), &url, key(AVFileTypeMPEG4)?).map_err(|e| format!("writer: {}", e.code()))?;
-        // 강제 종료로 finishWriting 전에 끊겨도 1초마다 조각(moof)이 디스크에 기록돼 다음 실행에 복구할 수 있다.
-        writer.setMovieFragmentInterval(CMTime::new(1, 1));
+        // 조각 기록(movieFragmentInterval)은 쓰지 않는다: 켜 두면 같은 실행의 두 번째 녹화부터 작성기가
+        // -11800(<- -16341)로 깨졌다(맥 실기 2026-12-09, 끈 판은 연속 7/7 성공). 강제 종료된 임시 파일은
+        // moov가 없어 복구 목록에서 재생 불가로 분류된다.
         if !writer.canAddInput(&input) {
             return Err("writer refused the video input".into());
         }
@@ -987,7 +1054,14 @@ impl MacRecorder {
                     let bytes = std::fs::metadata(&live.temp).map(|m| m.len()).unwrap_or(0);
                     Ok(RecStats { elapsed_ms, bytes, frames, width: live.width, height: live.height })
                 }
-                Ok(()) => Err(format!("finish failed: {}", unsafe { writer.error() }.map(|e| e.code()).unwrap_or(0))),
+                Ok(()) => {
+                    // SAFETY: 마무리가 끝난 작성기의 읽기 전용 오류 조회.
+                    let err = unsafe { writer.error() };
+                    if let Some(e) = &err {
+                        log::warn!("recorder: finish error detail: {}", error_detail(e));
+                    }
+                    Err(format!("finish failed: {}", err.map(|e| e.code()).unwrap_or(0)))
+                }
                 Err(_) => Err("finish timed out".into()),
             },
             Ok(WriterFinishDecision::FailAndCleanup) => Err("writer not writing".into()),
@@ -1149,14 +1223,10 @@ impl Recorder for MacRecorder {
         if let RecTarget::Monitor { monitor_id, .. } | RecTarget::Region { monitor_id, .. } = opts.target {
             if let Some(s) = space.screens.iter().find(|s| s.id == monitor_id) {
                 *ACTIVE_REC.lock().unwrap_or_else(|e| e.into_inner()) = Some((s.display, Hold(stream.clone())));
-                // 스트림 시작 대기 중 타이머 제외 목록이 바뀌었으면 최신 세대로 즉시 한 번 더 맞춘다.
-                let (cur_ids, cur_gen) = {
-                    let ids = TIMER_EXCLUDE_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                    let gen = TIMER_FILTER_GEN.load(Ordering::Acquire);
-                    (ids, gen)
-                };
+                // 스트림 시작 대기 중 타이머·팝오버 제외 목록이 바뀌었으면 최신 세대로 즉시 한 번 더 맞춘다.
+                let (excludes, cur_gen) = current_recorder_excludes();
                 if cur_gen != initial_filter_gen {
-                    spawn_live_filter_sync(s.display, Hold(stream.clone()), cur_ids, cur_gen);
+                    spawn_live_filter_sync(s.display, Hold(stream.clone()), excludes, cur_gen);
                 }
             }
         }
@@ -2036,7 +2106,7 @@ mod tests {
     }
 
     #[test]
-    fn macos_작성기는_강제종료_복구용_조각_간격을_설정한다() {
+    fn macos_작성기는_조각_기록을_쓰지_않는다() {
         let dir = std::env::temp_dir().join(format!("shookshok-frag-interval-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2045,8 +2115,8 @@ mod tests {
         let pair = writer_for(&path, 320, 240, 30, 1_000_000, false).unwrap();
         // SAFETY: 방금 만든 AVAssetWriter의 조각 간격 속성 읽기.
         let frag = unsafe { pair.writer.movieFragmentInterval() };
-        assert_ne!(frag.flags.0 & 1, 0, "유효한 movieFragmentInterval이 설정되어야 한다: {frag:?}");
-        assert!(frag.value > 0 && frag.timescale > 0, "조각 간격이 양수여야 한다: {frag:?}");
+        // 조각 기록을 켜면 같은 실행의 두 번째 녹화부터 마무리가 -11800으로 깨진다(맥 실기).
+        assert_eq!(frag.flags.0 & 1, 0, "movieFragmentInterval은 설정하지 않아야 한다: {frag:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2090,161 +2160,24 @@ mod tests {
     }
 
     #[test]
-    fn 강제_종료로_중단된_녹화_파일도_조각_기록으로_실제_재생할_수_있다() {
-        use objc2_av_foundation::{
-            AVAsset, AVAssetReader, AVAssetReaderOutput, AVAssetReaderTrackOutput, AVAssetWriterInputPixelBufferAdaptor, AVURLAsset,
-        };
-        use objc2_core_foundation::{CFString, CFRetained};
-        use objc2_core_video::{
-            kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_32BGRA, kCVReturnSuccess, CVPixelBuffer, CVPixelBufferCreate,
-        };
-        use std::io::{BufRead, BufReader, Write};
+    fn 녹화_제외_병합은_타이머와_팝오버_식별자를_서로_덮어쓰지_않는다() {
+        let mut excludes = RecorderExcludeState { timers: vec![30, 10], popover: Some(20), ..Default::default() };
+        assert_eq!(excludes.ids(), vec![10, 20, 30]);
+        excludes.timers = vec![10, 20];
+        assert_eq!(excludes.ids(), vec![10, 20]);
+        excludes.timers = vec![30, 10];
+        excludes.popover = None;
+        assert_eq!(excludes.ids(), vec![10, 30]);
+    }
 
-        let bgra_attrs = || -> Retained<NSDictionary<NSString, AnyObject>> {
-            let key: &NSString = unsafe { &*(kCVPixelBufferPixelFormatTypeKey as *const CFString as *const NSString) };
-            let pix_fmt = NSNumber::numberWithUnsignedInt(kCVPixelFormatType_32BGRA);
-            NSDictionary::<NSString, AnyObject>::from_retained_objects(
-                &[key],
-                &[Retained::into_super(Retained::into_super(Retained::into_super(pix_fmt)))],
-            )
-        };
-
-        if let Ok(child_path_str) = std::env::var("SHOOKSHOK_MAC_FRAG_CHILD") {
-            let child_path = PathBuf::from(child_path_str);
-            let pair = writer_for(&child_path, 160, 120, 30, 800_000, false).unwrap();
-            let attrs = bgra_attrs();
-            let adaptor = unsafe {
-                AVAssetWriterInputPixelBufferAdaptor::assetWriterInputPixelBufferAdaptorWithAssetWriterInput_sourcePixelBufferAttributes(
-                    &pair.video,
-                    Some(&attrs),
-                )
-            };
-            assert!(unsafe { pair.writer.startWriting() });
-            unsafe { pair.writer.startSessionAtSourceTime(CMTime::new(0, 30)) };
-
-            let mut fragment_flushed = false;
-            for i in 0..120i64 {
-                let deadline = Instant::now() + Duration::from_secs(2);
-                while !unsafe { pair.video.isReadyForMoreMediaData() } && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-                let mut pb_ptr: *mut CVPixelBuffer = std::ptr::null_mut();
-                let rc = unsafe {
-                    CVPixelBufferCreate(
-                        None,
-                        160,
-                        120,
-                        kCVPixelFormatType_32BGRA,
-                        None,
-                        NonNull::from(&mut pb_ptr),
-                    )
-                };
-                assert_eq!(rc, kCVReturnSuccess);
-                let pb = unsafe { CFRetained::from_raw(NonNull::new(pb_ptr).expect("CVPixelBuffer")) };
-                let appended = unsafe { adaptor.appendPixelBuffer_withPresentationTime(&pb, CMTime::new(i, 30)) };
-                assert!(appended, "frame {i} append failed");
-
-                if i >= 45 && i % 15 == 0 {
-                    let kinds = mp4_kinds(&child_path);
-                    if kinds.iter().any(|k| k == b"moov") && kinds.iter().any(|k| k == b"moof") {
-                        fragment_flushed = true;
-                        break;
-                    }
-                }
-            }
-            if !fragment_flushed {
-                let deadline = Instant::now() + Duration::from_secs(2);
-                while Instant::now() < deadline {
-                    let kinds = mp4_kinds(&child_path);
-                    if kinds.iter().any(|k| k == b"moov") && kinds.iter().any(|k| k == b"moof") {
-                        fragment_flushed = true;
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-            }
-            assert!(fragment_flushed, "조각 기록으로 finishWriting 전에도 moov+moof가 디스크에 기록되어야 한다");
-            // finishWriting / cancelWriting 없이 그대로 유지한 채 부모의 SIGKILL을 기다린다.
-            println!("READY");
-            let _ = std::io::stdout().flush();
-            loop {
-                std::thread::sleep(Duration::from_secs(60));
-            }
-        }
-
-        let dir = std::env::temp_dir().join(format!("shookshok-frag-play-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("rec-1001.mp4");
-
-        let exe = std::env::current_exe().expect("current_exe");
-        let mut child = std::process::Command::new(exe)
-            .args([
-                "--exact",
-                "recorder::tests::강제_종료로_중단된_녹화_파일도_조각_기록으로_실제_재생할_수_있다",
-                "--nocapture",
-            ])
-            .env("SHOOKSHOK_MAC_FRAG_CHILD", &path)
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .expect("spawn child");
-
-        let stdout = child.stdout.take().expect("child stdout");
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                if line.trim() == "READY" {
-                    let _ = tx.send(());
-                    break;
-                }
-                line.clear();
-            }
-        });
-        let ready = rx.recv_timeout(Duration::from_secs(10));
-        if ready.is_err() {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("자식 프로세스가 10초 안에 조각 기록 준비(READY)를 알리지 못했습니다");
-        }
-        // 실제 프로세스 강제 종료(SIGKILL)
-        child.kill().expect("SIGKILL child");
-        let _ = child.wait();
-
-        let leftovers = scan_leftovers(&dir, None);
-        assert_eq!(leftovers.len(), 1, "강제 종료된 녹화 파일이 복구 대상으로 잡혀야 한다");
-        assert!(leftovers[0].playable, "강제 종료된 조각 녹화 파일이 재생 가능으로 판정되어야 한다");
-
-        let kinds = mp4_kinds(&path);
-        assert!(
-            kinds.iter().any(|k| k == b"moov") && kinds.iter().any(|k| k == b"moof"),
-            "강제 종료 파일에 moov와 moof가 기록되어야 한다: {kinds:?}"
-        );
-        assert!(recording::mp4_playable(&kinds), "finishWriting 없이 강제 종료돼도 재생 가능해야 한다: {kinds:?}");
-
-        // AVURLAsset + AVAssetReader로 실제 디코딩/재생 가능 여부를 확인한다.
-        let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&path.to_string_lossy()), false);
-        let url_asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
-        let asset: Retained<AVAsset> = Retained::into_super(url_asset);
-        assert!(unsafe { asset.isPlayable() }, "중단된 fMP4 파일이 AVURLAsset에서 isPlayable=true여야 한다");
-
-        let media_video = unsafe { AVMediaTypeVideo }.expect("AVMediaTypeVideo");
-        #[allow(deprecated)]
-        let tracks = unsafe { asset.tracksWithMediaType(media_video) };
-        assert!(!tracks.is_empty(), "비디오 트랙이 열려야 한다");
-        let track = tracks.firstObject().unwrap();
-
-        let reader = unsafe { AVAssetReader::assetReaderWithAsset_error(&asset) }.expect("AVAssetReader 생성 성공");
-        let attrs = bgra_attrs();
-        let track_output = unsafe { AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(&track, Some(&attrs)) };
-        let output: Retained<AVAssetReaderOutput> = Retained::into_super(track_output);
-        unsafe { reader.addOutput(&output) };
-        assert!(unsafe { reader.startReading() }, "AVAssetReader startReading 성공");
-        let sample = unsafe { output.copyNextSampleBuffer() }.expect("중단된 녹화 파일에서 실제로 디코딩된 비디오 프레임을 1장 이상 읽을 수 있어야 한다");
-        assert!(unsafe { sample.is_valid() }, "디코딩된 CMSampleBuffer가 유효해야 한다");
-        unsafe { reader.cancelReading() };
-
-        let _ = std::fs::remove_dir_all(&dir);
+    #[test]
+    fn 보관함_위젯은_다른_창의_녹화_제외가_해제되어도_남는다() {
+        let mut excludes = RecorderExcludeState { timers: vec![30], popover: Some(20), clipboard: Some(10) };
+        assert_eq!(excludes.ids(), vec![10, 20, 30]);
+        assert!(excludes.require_clipboard_window([20, 30].into_iter()).is_err());
+        assert!(excludes.require_clipboard_window([10].into_iter()).is_ok());
+        excludes.timers.clear();
+        excludes.popover = None;
+        assert_eq!(excludes.ids(), vec![10]);
     }
 }

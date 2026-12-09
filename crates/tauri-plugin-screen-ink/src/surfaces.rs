@@ -201,7 +201,7 @@ pub fn classify_label(label: &str) -> SurfaceRole {
         SurfaceRole::UserSettings
     } else if label == crate::UPDATE {
         SurfaceRole::UserUpdater
-    } else if label == crate::POPOVER || label == crate::pin_toolbar::PIN_TOOLBAR {
+    } else if label == crate::POPOVER {
         SurfaceRole::TransientMenu
     } else if label.starts_with(crate::pins::PREFIX) {
         SurfaceRole::UserPin
@@ -209,6 +209,18 @@ pub fn classify_label(label: &str) -> SurfaceRole {
         SurfaceRole::UserTimer
     } else {
         SurfaceRole::CaptureInfra
+    }
+}
+
+fn is_popover_capturable_on_current_space<R: Runtime>(win: &WebviewWindow<R>) -> bool {
+    let visible = !crate::windows::is_popover_recording_excluded() && win.is_visible().unwrap_or(false);
+    #[cfg(target_os = "macos")]
+    {
+        visible && win.ns_window().is_ok_and(ink_platform_macos::window::on_active_space)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        visible
     }
 }
 
@@ -277,25 +289,58 @@ pub(crate) fn window_phys_geometry<R: Runtime>(
     }
 }
 
-/// macOS `SCContentFilter(exceptingWindows:)`용 사용자 앱 창(`UserSettings`·`UserUpdater` 등) ID 동기화.
+pub(crate) fn user_timer_surface_excluded(visible: bool, store_excluded: bool) -> bool {
+    !visible || store_excluded
+}
+
+/// macOS `SCContentFilter(exceptingWindows:)`용 사용자 앱 창(`UserSettings`·`UserUpdater`·`UserTimer` 등) ID 동기화.
 #[cfg(target_os = "macos")]
 pub fn sync_macos_app_surfaces<R: Runtime>(app: &AppHandle<R>) {
     let mut ids = Vec::new();
+    let mut timer_include_ids = Vec::new();
+    let mut timer_exclude_ids = Vec::new();
+    let timer_store = app.try_state::<crate::timer::TimerStore>();
     for (label, win) in app.webview_windows() {
         let role = classify_label(&label);
-        if !matches!(role, SurfaceRole::UserSettings | SurfaceRole::UserUpdater | SurfaceRole::TransientMenu) {
-            continue;
-        }
-        if !win.is_visible().unwrap_or(false) {
-            continue;
-        }
-        if let Ok(ns) = win.ns_window() {
-            if let Some(wid) = ink_platform_macos::window::window_number(ns) {
-                ids.push(wid);
+        match role {
+            SurfaceRole::UserSettings | SurfaceRole::UserUpdater | SurfaceRole::TransientMenu => {
+                let visible = if role == SurfaceRole::TransientMenu {
+                    is_popover_capturable_on_current_space(&win)
+                } else {
+                    win.is_visible().unwrap_or(false)
+                };
+                if !visible {
+                    continue;
+                }
+                if let Ok(ns) = win.ns_window() {
+                    if let Some(wid) = ink_platform_macos::window::window_number(ns) {
+                        ids.push(wid);
+                    }
+                }
             }
+            SurfaceRole::UserTimer => {
+                if !win.is_visible().unwrap_or(false) {
+                    continue;
+                }
+                if let Ok(ns) = win.ns_window() {
+                    if let Some(wid) = ink_platform_macos::window::window_number(ns) {
+                        let excluded = timer_store
+                            .as_ref()
+                            .is_some_and(|ts| ts.effective_exclude(&label));
+                        if excluded {
+                            timer_exclude_ids.push(wid);
+                        } else {
+                            timer_include_ids.push(wid);
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
     ink_platform_macos::capture::set_app_surface_windows(ids);
+    ink_platform_macos::capture::set_timer_capture_windows(timer_include_ids);
+    ink_platform_macos::recorder::set_timer_recorder_exclude_windows(timer_exclude_ids);
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -372,14 +417,19 @@ impl<R: Runtime> WindowCatalog for TauriWindowCatalog<R> {
                     (ex, cb)
                 }
                 SurfaceRole::UserTimer => {
-                    let ex = timer_store
+                    let visible = win.is_visible().unwrap_or(false);
+                    let store_ex = timer_store
                         .as_ref()
                         .is_some_and(|ts| ts.effective_exclude(&label));
-                    (ex, root_bounds)
+                    (user_timer_surface_excluded(visible, store_ex), root_bounds)
                 }
                 SurfaceRole::CaptureInfra => (true, None),
-                SurfaceRole::UserSettings | SurfaceRole::UserUpdater | SurfaceRole::TransientMenu => {
+                SurfaceRole::UserSettings | SurfaceRole::UserUpdater => {
                     let visible = win.is_visible().unwrap_or(false);
+                    (!visible, root_bounds)
+                }
+                SurfaceRole::TransientMenu => {
+                    let visible = is_popover_capturable_on_current_space(&win);
                     (!visible, root_bounds)
                 }
             };
@@ -485,5 +535,19 @@ mod tests {
         assert_eq!(store.label_for_handle(1), None);
         assert_eq!(store.label_for_handle(2).as_deref(), Some("ink-settings"));
         assert_eq!(store.label_for_handle(3).as_deref(), Some("ink-timer-1"));
+    }
+
+    #[test]
+    fn 타이머_표면은_보이고_캡처제외_꺼짐일_때만_캡처에_포함된다() {
+        assert!(!user_timer_surface_excluded(true, false));
+        assert!(user_timer_surface_excluded(false, false));
+        assert!(user_timer_surface_excluded(true, true));
+        assert!(user_timer_surface_excluded(false, true));
+    }
+
+    #[test]
+    fn 팝오버만_transient_menu로_분류하고_핀툴바는_인프라로_격리한다() {
+        assert_eq!(classify_label(crate::POPOVER), SurfaceRole::TransientMenu);
+        assert_eq!(classify_label(crate::pin_toolbar::PIN_TOOLBAR), SurfaceRole::CaptureInfra);
     }
 }

@@ -186,6 +186,8 @@ jobs:
         run: npm run check:dist
       - name: 에셋 무결성 검사
         run: node scripts/check-board-assets.mjs && node scripts/check-timer-assets.mjs
+      - name: 요소 원천·고지·팩 무결성 검사
+        run: node scripts/elements/audit-sources.mjs && node scripts/build-notices.mjs --check && node scripts/check-elements-assets.mjs
       - name: 텔레메트리 워커 시험
         run: |
           node --test infra/telemetry-worker/test/worker.test.mjs

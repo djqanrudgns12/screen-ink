@@ -40,6 +40,7 @@ pub enum UpdateRecord {
     Snooze(String),
     Inflight(String),
     CoexistenceNotified,
+    WindowKeyNotice(&'static str),
 }
 
 pub struct PendingUpdateRecord {
@@ -116,6 +117,9 @@ impl InkService {
             }
             UpdateRecord::CoexistenceNotified => {
                 set("update.coexistenceNotified", Value::Bool(true))?;
+            }
+            UpdateRecord::WindowKeyNotice(state) => {
+                set("keyboard.windowKeyNotice", Value::String(state.into()))?;
             }
         }
         if self.settings == next {

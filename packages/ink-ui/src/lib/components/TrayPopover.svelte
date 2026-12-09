@@ -18,6 +18,7 @@
    *   header?: import('svelte').Snippet,
    *   footer?: import('svelte').Snippet,
    *   children?: import('svelte').Snippet,
+   *   rootEl?: HTMLElement | null,
    *   class?: string,
    * }}
    */
@@ -32,11 +33,19 @@
     header = undefined,
     footer = undefined,
     children = undefined,
+    rootEl = $bindable(null),
     class: className = '',
   } = $props();
 
   let menuEl = $state(null);
   let resolvedLabel = $derived(label || t('tray.menu.aria'));
+
+  $effect(() => {
+    rootEl = trigger ? null : (open ? menuEl : null);
+    return () => {
+      rootEl = null;
+    };
+  });
 
   // 팝오버 창이 열리거나 초점을 받으면 메뉴로 초점을 옮긴다 — 문서 본문에 초점이 있으면 방향키·Enter·첫 글자가
   // 메뉴 처리기에 닿지 않았다(2026-11-28 Windows 화면 확인 #1). 메뉴 안 항목에 이미 있으면 그대로 둔다.
@@ -146,13 +155,13 @@
         sideOffset={8}
       >
         {#if header}
-          <div class="ink-popover-head">{@render header()}</div>
+          <div class="ink-popover-head" data-self-role="titleHeader">{@render header()}</div>
           <Separator.Root class="ink-popover-sep" />
         {/if}
         <div class="ink-popover-body">{@render children?.()}</div>
         {#if footer}
           <Separator.Root class="ink-popover-sep" />
-          <div class="ink-popover-foot">{@render footer()}</div>
+          <div class="ink-popover-foot" data-self-role="cardGroup">{@render footer()}</div>
         {/if}
       </DropdownMenu.Content>
     </DropdownMenu.Portal>
@@ -168,13 +177,13 @@
     class="ink-popover ink-popover-open {className}"
   >
     {#if header}
-      <div class="ink-popover-head">{@render header()}</div>
+      <div class="ink-popover-head" data-self-role="titleHeader">{@render header()}</div>
       <Separator.Root class="ink-popover-sep" />
     {/if}
     <div class="ink-popover-body">{@render children?.()}</div>
     {#if footer}
       <Separator.Root class="ink-popover-sep" />
-      <div class="ink-popover-foot">{@render footer()}</div>
+      <div class="ink-popover-foot" data-self-role="cardGroup">{@render footer()}</div>
     {/if}
   </div>
 {/if}

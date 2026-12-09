@@ -18,6 +18,7 @@
    *   scaleFactor?: number,
    *   onAdjustSeconds?: (deltaSec: number) => void,
    *   onKnobFeedback?: () => void,
+   *   onOpenTimeInput?: () => void,
    * }}
    */
   let {
@@ -33,6 +34,7 @@
     scaleFactor = 1,
     onAdjustSeconds = undefined,
     onKnobFeedback = undefined,
+    onOpenTimeInput = undefined,
   } = $props();
 
   let track = $derived(computeVernierTrack({ mode, remainingMs, elapsedMs, pxPerSec: 12, periodPx: 600 }));
@@ -42,10 +44,11 @@
   let dragging = $state(false);
   let lastX = 0;
   let accPx = 0;
+  let readoutTap = /** @type {{ x: number, y: number, id: number } | null} */ (null);
   /** @type {number | null} */
   let activePointerId = null;
 
-  const SCALE_MARKS = Array.from({ length: 64 }, (_, i) => ({
+  const SCALE_MARKS = Array.from({ length: 128 }, (_, i) => ({
     idx: i,
     x: i * 12,
     major: i % 10 === 0,
@@ -107,6 +110,19 @@
     onAdjustSeconds(dir * (e.shiftKey ? 1 : 5));
     onKnobFeedback?.();
   }
+  function handleReadoutDown(e) {
+    if (e.button !== 0 || mode !== 'countdown' || !onOpenTimeInput || e.detail !== 1) return;
+    readoutTap = { x: e.clientX, y: e.clientY, id: e.pointerId };
+  }
+
+  function handleReadoutUp(e) {
+    if (!readoutTap || readoutTap.id !== e.pointerId) return;
+    const moved = Math.hypot(e.clientX - readoutTap.x, e.clientY - readoutTap.y);
+    readoutTap = null;
+    if (moved < 4 && e.button === 0 && e.detail === 1 && mode === 'countdown') {
+      onOpenTimeInput?.();
+    }
+  }
 </script>
 
 <div
@@ -121,7 +137,13 @@
   role="group"
   aria-label={parts.fullText}
 >
-  <div class="ver-readout">
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="ver-readout"
+    onpointerdown={handleReadoutDown}
+    onpointerup={handleReadoutUp}
+    onpointercancel={() => (readoutTap = null)}
+  >
     <span class="ver-main">{parts.mainText}</span>
     {#if parts.centisText}
       <span class="ver-cc">{parts.centisText}</span>
@@ -133,6 +155,7 @@
     class="ver-rail-window"
     class:interactive={mode === 'countdown'}
     class:dragging
+    data-no-drag={mode === 'countdown' ? 'true' : undefined}
     onpointerdown={handlePointerDown}
     onpointermove={handlePointerMove}
     onpointerup={handlePointerUp}
@@ -166,16 +189,17 @@
 
 <style>
   .ver-wrap {
-    width: min(560px, 92%);
+    width: min(94cqw, 1180px);
+    max-height: 98cqh;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 14px;
+    gap: clamp(6px, 4.5cqh, 24px);
     user-select: none;
   }
 
   .ver-wrap.snug {
-    gap: 8px;
+    gap: clamp(4px, 3.5cqh, 12px);
   }
 
   .ver-readout {
@@ -191,16 +215,16 @@
   }
 
   .ver-main {
-    font-size: calc(clamp(2.4rem, 7.2vw, 4.3rem) * var(--ver-scale, 1) / max(1, var(--num-run-dynamic, 3.2) / 3.4));
+    font-size: calc(clamp(1.35rem, min(14cqw, 36cqh), 9.5rem) / max(1, var(--num-run-dynamic, 3.2) / 3.4));
     white-space: nowrap;
   }
 
   .ver-wrap.snug .ver-main {
-    font-size: calc(clamp(1.7rem, 11vw, 2.6rem) / max(1, var(--num-run-dynamic, 3.2) / 3.4));
+    font-size: calc(clamp(1.2rem, min(14.5cqw, 40cqh), 5.5rem) / max(1, var(--num-run-dynamic, 3.2) / 3.4));
   }
 
   .ver-cc {
-    font-size: calc(clamp(1.1rem, 2.8vw, 1.7rem) * var(--ver-scale, 1));
+    font-size: clamp(0.85rem, min(5cqw, 12cqh), 3.6rem);
     color: var(--ink-sub);
     margin-left: 2px;
   }
@@ -216,8 +240,8 @@
   .ver-rail-window {
     position: relative;
     width: 100%;
-    height: 76px;
-    border-radius: 12px;
+    height: clamp(32px, 24cqh, 132px);
+    border-radius: clamp(8px, 3cqh, 18px);
     overflow: hidden;
     background: var(--ink-raised);
     border: 1px solid var(--ink-line);
@@ -226,7 +250,7 @@
   }
 
   .ver-wrap.snug .ver-rail-window {
-    height: 44px;
+    height: clamp(26px, 24cqh, 68px);
     border-radius: 9px;
   }
 
@@ -248,7 +272,7 @@
     top: 0;
     bottom: 0;
     left: 0;
-    width: 840px;
+    width: 1536px;
     pointer-events: none;
     will-change: transform;
   }

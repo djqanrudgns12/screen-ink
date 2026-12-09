@@ -20,12 +20,14 @@ function exportRequest(action, bytes, meta) {
   if (meta.session != null) headers['x-ink-session'] = String(meta.session);
   if (meta.format) headers['x-ink-format'] = meta.format;
   if (meta.ticket != null) headers['x-ink-ticket'] = String(meta.ticket);
+  if (meta.attribution) headers['x-ink-attribution'] = encodeURIComponent(String(meta.attribution));
   return { body, headers };
 }
 
 const VIEW_EVENTS = Object.freeze({
   popover: ['screen-ink://state'],
-  settings: ['screen-ink://state', 'screen-ink://update', 'screen-ink://update-check-finished'],
+  settings: ['screen-ink://state', 'screen-ink://update', 'screen-ink://update-check-finished', 'screen-ink://vault', 'screen-ink://settings-tab'],
+  clipboard: ['screen-ink://state', 'screen-ink://vault'],
   wizard: ['screen-ink://state', 'screen-ink://afterimage', 'screen-ink://island', 'screen-ink://capture-toast'],
   island: ['screen-ink://state', 'screen-ink://island', 'screen-ink://capture'],
   'capture-toast': ['screen-ink://state', 'screen-ink://capture-toast', 'screen-ink://capture-toast-dialog', 'screen-ink://island'],
@@ -41,12 +43,20 @@ const VIEW_EVENTS = Object.freeze({
     'screen-ink://afterimage',
     'screen-ink://capture-commit',
   ],
-  pin: ['screen-ink://state', 'screen-ink://pin-style', 'screen-ink://pin-image-ready', 'screen-ink://pin-toolbar-cmd', 'screen-ink://pin-toolbar-state'],
+  pin: ['screen-ink://state', 'screen-ink://pin-style', 'screen-ink://pin-image-ready', 'screen-ink://pin-edit', 'screen-ink://pin-toolbar-cmd', 'screen-ink://pin-toolbar-state'],
   'pin-toolbar': ['screen-ink://state', 'screen-ink://pin-toolbar-open', 'screen-ink://pin-toolbar-sync', 'screen-ink://pin-toolbar-hide'],
   'zoom-hud': ['screen-ink://state', 'screen-ink://zoom'],
   recframe: ['screen-ink://state'],
   update: ['screen-ink://state', 'screen-ink://update', 'screen-ink://update-check-finished'],
-  timer: ['screen-ink://state', 'screen-ink://system-power', 'screen-ink://timer-audio-owner', 'screen-ink://timer-close-all'],
+  timer: [
+    'screen-ink://state',
+    'screen-ink://system-power',
+    'screen-ink://timer-audio-owner',
+    'screen-ink://timer-close-all',
+    'screen-ink://timer-drag-end',
+    'screen-ink://timer-resize-end',
+    'screen-ink://timer-mode-changed',
+  ],
 });
 
 /** @template T
@@ -136,6 +146,7 @@ export function createTauriClient(opts = {}) {
       }
       return inflightState;
     },
+    takePendingSettingsTab: () => callCmd('take_pending_settings_tab'),
     getStorageStats: () => callCmd('get_storage_stats'),
     updateSetting: async (path, value) => {
       const res = await callCmd('update_setting', { path, value });
@@ -225,6 +236,8 @@ export function createTauriClient(opts = {}) {
     pinResizeEnd: (id) => callCmd('pin_resize_end', { id }),
     pinResetSize: (id) => callCmd('pin_reset_size', { id }),
     pinCopyText: (id, text) => callCmd('pin_copy_text', { id, text }),
+    pinFullText: (id) => callCmd('pin_full_text', { id }),
+    pinUpdateText: (id, text) => callCmd('pin_update_text', { id, text }),
     pinToolbarOpen: (pinId, payload) => callCmd('pin_toolbar_open', { pinId, payload }),
     pinToolbarSync: (pinId, payload) => callCmd('pin_toolbar_sync', { pinId, payload }),
     pinToolbarClose: (pinId) => callCmd('pin_toolbar_close', { pinId: pinId ?? null }),
@@ -260,7 +273,10 @@ export function createTauriClient(opts = {}) {
     zoomInput: (input) => callCmd('zoom_input', { input }),
     captureAnnotations: (session, monitorId, items, data) => callCmd('capture_annotations', data !== undefined ? { session, monitorId, items, data } : { session, monitorId, items }),
     // 원본 바이트 IPC(tauri::ipc::Request body) — base64 없음
-    captureCommitAnnotated: (meta, rgba) => invokeFn('plugin:screen-ink|capture_commit_annotated', encodeAnnotatedCommit(meta, rgba)),
+    captureCommitAnnotated: (meta, rgba) => {
+      const headers = meta?.attribution ? { 'x-ink-attribution': encodeURIComponent(String(meta.attribution)) } : undefined;
+      return invokeFn('plugin:screen-ink|capture_commit_annotated', encodeAnnotatedCommit(meta, rgba), headers ? { headers } : undefined);
+    },
     exportDiagnostics: (opts) => callCmd('export_diagnostics', { includeShortcuts: opts?.includeShortcuts ?? true }),
     getUpdateState: () => callCmd('get_update_state'),
     timerReady: () => callCmd('timer_ready'),
@@ -270,7 +286,41 @@ export function createTauriClient(opts = {}) {
     timerClaimAudio: (kind) => callCmd('timer_claim_audio', { kind }),
     timerSetActive: (active) => callCmd('timer_set_active', { active: Boolean(active) }),
     timerForceCloseAll: () => callCmd('timer_force_close_all'),
+    vaultList: () => callCmd('vault_list'),
+    vaultCopy: (id, fromWidget = false) => callCmd('vault_copy', { id: String(id), fromWidget: Boolean(fromWidget) }),
+    vaultTogglePin: (id) => callCmd('vault_toggle_pin', { id: String(id) }),
+    vaultDelete: (id) => callCmd('vault_delete', { id: String(id) }),
+    vaultClear: (includePinned = false) => callCmd('vault_clear', { includePinned: Boolean(includePinned) }),
+    vaultPause: (mode) => callCmd('vault_pause', { mode: String(mode) }),
+    vaultAction: (id, action) => callCmd('vault_action', { id: String(id), action: String(action) }),
+    vaultOpenSettings: () => callCmd('vault_open_settings'),
+    vaultClose: () => callCmd('vault_close'),
+    vaultSetBlurGuard: (active) => callCmd('vault_set_blur_guard', { active: Boolean(active) }),
+    timerSetWindowMode: (mode, opts) =>
+      callCmd('timer_set_window_mode', {
+        mode,
+        targetBounds: opts?.targetBounds ?? null,
+        alwaysOnTop: opts?.alwaysOnTop ?? null,
+      }),
+    timerSetAlwaysOnTop: (alwaysOnTop) => callCmd('timer_set_always_on_top', { alwaysOnTop: Boolean(alwaysOnTop) }),
+    timerDragStart: (opts) =>
+      callCmd('timer_drag_start', {
+        unmaximizeRatioX: opts?.unmaximizeRatioX ?? null,
+        unmaximizeRatioY: opts?.unmaximizeRatioY ?? null,
+      }),
+    timerDragEnd: () => callCmd('timer_drag_end'),
+    timerResizeStart: (dir) => callCmd('timer_resize_start', { dir }),
+    timerResizeEnd: () => callCmd('timer_resize_end'),
     reportSelfLayout: (payload) => callCmd('report_self_layout', payload),
+    elementsStatus: () => callCmd('elements_status'),
+    elementsSearch: (query = {}) => callCmd('elements_search', { query }),
+    elementsMeta: (id) => callCmd('elements_meta', { id: String(id) }),
+    elementsBlobPut: (bytes, mime = 'image/png') => {
+      const body = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      return callCmd('elements_blob_put', body, { headers: { 'x-ink-mime': String(mime) } });
+    },
+    elementsNotices: () => callCmd('elements_notices'),
+    elementsTouchIdle: (open) => callCmd('elements_touch_idle', { open: Boolean(open) }),
     getUpdateCheckResult: (requestId) => callCmd('get_update_check_result', { requestId }),
     uiLog: (level, message) => callCmd('ui_log', { level, message: String(message ?? '').slice(0, 400) }).catch(() => {}),
     whenUpdateReady() {

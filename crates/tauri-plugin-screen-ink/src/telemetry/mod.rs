@@ -5,7 +5,7 @@ pub mod worker;
 
 use ink_app::{TelemetryEvent, TelemetrySink};
 use schema::{
-    resolve_endpoint, resolve_environment, sanitize_event_props, TelemetryPreviewItem, TelemetryPreviewSnapshot,
+    resolve_endpoint, resolve_environment, sanitize_event_props, TelemetryPreviewSnapshot,
 };
 use serde_json::{Map, Value};
 use std::collections::VecDeque;
@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use store::QueuedEvent;
 use tauri::{AppHandle, Manager, Runtime, State};
 pub use worker::TelemetryMode;
 use worker::{run_worker_loop_with_shutdown, TelemetryCmd, TelemetryPreference, WorkerConfig, SHUTDOWN_WAIT_MS};
@@ -39,7 +40,7 @@ pub struct NativeTelemetry {
     preference: Arc<Mutex<TelemetryPreference>>,
     shutdown_latch: ShutdownLatch,
     shutdown_started: std::sync::atomic::AtomicBool,
-    preview_ring: Arc<Mutex<VecDeque<TelemetryPreviewItem>>>,
+    preview_ring: Arc<Mutex<VecDeque<QueuedEvent>>>,
     channel: String,
     environment: String,
     endpoint: String,

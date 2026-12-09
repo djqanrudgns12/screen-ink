@@ -33,6 +33,74 @@ pub enum DibError {
     Invalid(String),
 }
 
+/// 클립보드 보관함 백그라운드 수집 결과(타 앱 창 제목은 포함하지 않는다).
+#[derive(Clone, Debug)]
+pub enum VaultClipboardRead {
+    Empty,
+    IgnoredFile,
+    Concealed,
+    TooLarge,
+    Text {
+        raw: String,
+        owner_app: Option<String>,
+    },
+    Image {
+        w: u32,
+        h: u32,
+        bgra: Vec<u8>,
+        has_alpha: bool,
+        owner_app: Option<String>,
+    },
+    Error(String),
+}
+
+/// 존재만으로 보관함 비밀 차단 대상이 되는 Windows 클립보드 형식 이름 목록.
+pub const VAULT_CONCEALED_FORMAT_NAMES: &[&str] = &[
+    "ExcludeClipboardContentFromMonitorProcessing",
+    "Clipboard Viewer Ignore",
+];
+
+/// `CanIncludeInClipboardHistory` 형식 바이트가 명시적 기록 제외(DWORD 0)인지 판정한다.
+pub fn history_flag_disallowed(bytes: &[u8]) -> bool {
+    bytes.len() >= 4 && u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) == 0
+}
+
+/// Windows 클립보드의 비밀 마커 존재 여부를 판정한다(`read_for_vault`·단위 시험 공용).
+pub fn is_vault_concealed_windows(
+    mut has_format: impl FnMut(&str) -> bool,
+    mut read_format_bytes: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> bool {
+    if VAULT_CONCEALED_FORMAT_NAMES.iter().any(|name| has_format(name)) {
+        return true;
+    }
+    if has_format("CanIncludeInClipboardHistory") {
+        if let Some(bytes) = read_format_bytes("CanIncludeInClipboardHistory") {
+            if history_flag_disallowed(&bytes) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Windows 클립보드 일시 점유(원격 데스크톱·클립보드 감시 앱·문서 편집기 등) 대비 점진 재시도 대기(ms).
+/// 총 8회 시도(최초 즉시 + 7회 재시도, 누적 대기 650ms).
+pub const CLIPBOARD_OPEN_RETRY_DELAYS_MS: &[u64] = &[20, 40, 60, 80, 100, 150, 200];
+
+/// 클립보드 열기를 점진 대기로 재시도한다.
+pub fn retry_open_clipboard(mut try_open: impl FnMut() -> bool, mut wait_ms: impl FnMut(u64)) -> bool {
+    if try_open() {
+        return true;
+    }
+    for &ms in CLIPBOARD_OPEN_RETRY_DELAYS_MS {
+        wait_ms(ms);
+        if try_open() {
+            return true;
+        }
+    }
+    false
+}
+
 const BI_RGB: u32 = 0;
 const BI_BITFIELDS: u32 = 3;
 const BI_ALPHABITFIELDS: u32 = 6;
@@ -251,7 +319,7 @@ mod win32 {
     use ink_domain::pin::{classify_text, MAX_CLIPBOARD_TEXT_BYTES, MAX_COMPRESSED_CLIPBOARD_BYTES, MAX_UNCOMPRESSED_CLIPBOARD_BYTES};
     use std::ptr::copy_nonoverlapping;
     use std::sync::Mutex;
-    use windows_sys::Win32::Foundation::{GlobalFree, HANDLE, HWND};
+    use windows_sys::Win32::Foundation::{GetLastError, GlobalFree, HANDLE, HWND};
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
         SetClipboardData,
@@ -605,16 +673,22 @@ mod win32 {
     }
 
     fn open(owner: isize) -> bool {
-        for i in 0..4 {
-            // SAFETY: 우리 창을 소유자로 연다.
-            if unsafe { OpenClipboard(owner as HWND) } != 0 {
-                return true;
-            }
-            if i < 3 {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
+        let opened = super::retry_open_clipboard(
+            || {
+                // SAFETY: 우리 창을 소유자로 연다.
+                unsafe { OpenClipboard(owner as HWND) != 0 }
+            },
+            |ms| std::thread::sleep(std::time::Duration::from_millis(ms)),
+        );
+        if !opened {
+            // SAFETY: 직전 Win32 API 실패 코드 조회.
+            let err = unsafe { GetLastError() };
+            log::warn!(
+                "OpenClipboard failed after {} attempts (last_error={err})",
+                super::CLIPBOARD_OPEN_RETRY_DELAYS_MS.len() + 1
+            );
         }
-        false
+        opened
     }
 
     /// 형식 여러 개를 한 번에 올린다(성공한 개수).
@@ -623,21 +697,26 @@ mod win32 {
             return Err("clipboard busy".into());
         }
         let mut ok = 0;
+        let mut last_err = 0u32;
         // SAFETY: 연 클립보드를 비우고, 넘긴 핸들은 시스템이 갖는다(실패한 것만 우리가 푼다).
         unsafe {
             EmptyClipboard();
             for (fmt, bytes) in items {
                 if let Some(h) = global(bytes) {
                     if SetClipboardData(*fmt, h).is_null() {
+                        last_err = GetLastError();
                         GlobalFree(h);
                     } else {
                         ok += 1;
                     }
+                } else {
+                    last_err = GetLastError();
                 }
             }
             CloseClipboard();
         }
         if ok == 0 {
+            log::warn!("SetClipboardData failed for all {} formats (last_error={last_err})", items.len());
             Err("SetClipboardData failed".into())
         } else {
             Ok(ok)
@@ -698,6 +777,7 @@ mod win32 {
             return Err(PutError::Busy);
         }
         let mut ok = 0;
+        let mut last_err = 0u32;
         // SAFETY: 연 클립보드를 비우고, 넘긴 핸들은 시스템이 갖는다(실패한 것만 우리가 푼다).
         unsafe {
             EmptyClipboard();
@@ -706,6 +786,7 @@ mod win32 {
                 // `Drop`이 중복 해제하지 않도록 먼저 비운 뒤 넘긴다.
                 std::mem::forget(handle);
                 if SetClipboardData(fmt, raw).is_null() {
+                    last_err = GetLastError();
                     GlobalFree(raw);
                 } else {
                     ok += 1;
@@ -714,6 +795,7 @@ mod win32 {
             CloseClipboard();
         }
         if ok == 0 {
+            log::warn!("try_put_prepared SetClipboardData failed (last_error={last_err})");
             Err(PutError::Failed("SetClipboardData failed".into()))
         } else {
             Ok(())
@@ -737,6 +819,445 @@ mod win32 {
     pub fn set_text(owner: isize, text: &str) -> Result<(), String> {
         let bytes: Vec<u8> = text.encode_utf16().chain(std::iter::once(0)).flat_map(|u| u.to_le_bytes()).collect();
         put(owner, &[(CF_UNICODETEXT, bytes)]).map(|_| ())
+    }
+
+    pub fn clipboard_seq() -> u32 {
+        // SAFETY: 읽기 전용 전역 시퀀스 번호 조회.
+        unsafe { GetClipboardSequenceNumber() }
+    }
+
+    pub fn clear_clipboard(owner: isize) -> Result<(), String> {
+        if !open_backoff(owner, &[25, 50, 100]) {
+            return Err("clipboard busy".into());
+        }
+        // SAFETY: 열린 클립보드를 비우고 즉시 닫는다.
+        unsafe {
+            EmptyClipboard();
+            CloseClipboard();
+        }
+        Ok(())
+    }
+
+    fn open_backoff(owner: isize, delays_ms: &[u64]) -> bool {
+        // SAFETY: 지정한 소유 창으로 클립보드를 연다.
+        if unsafe { OpenClipboard(owner as HWND) } != 0 {
+            return true;
+        }
+        for &ms in delays_ms {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            if unsafe { OpenClipboard(owner as HWND) } != 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn exe_name_for_hwnd(hwnd: HWND) -> Option<String> {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut pid: u32 = 0;
+        // SAFETY: 창 핸들에서 PID만 조회하고, 실행 파일명만 읽는다(창 제목 미조회).
+        unsafe {
+            if GetWindowThreadProcessId(hwnd, &mut pid) == 0 || pid == 0 {
+                return None;
+            }
+            let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if proc.is_null() {
+                return None;
+            }
+            let mut path = vec![0u16; 1024];
+            let mut n = path.len() as u32;
+            let ok = QueryFullProcessImageNameW(proc, 0, path.as_mut_ptr(), &mut n);
+            CloseHandle(proc);
+            if ok == 0 || n == 0 {
+                return None;
+            }
+            let slice = &path[..n as usize];
+            let base = slice.rsplit(|&c| c == b'\\' as u16).next().unwrap_or(slice);
+            let name = String::from_utf16_lossy(base);
+            let trimmed = name.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+    }
+
+    fn current_owner_app() -> Option<String> {
+        use windows_sys::Win32::System::DataExchange::GetClipboardOwner;
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        // SAFETY: 창 제목을 읽지 않고 소유 창 또는 전면 창 프로세스명만 확인한다.
+        unsafe {
+            let owner_hwnd = GetClipboardOwner();
+            exe_name_for_hwnd(owner_hwnd).or_else(|| exe_name_for_hwnd(GetForegroundWindow()))
+        }
+    }
+
+    /// 보관함 워커용 클립보드 읽기: `ignore_concealed == false`면 비밀 플래그 항목도 수집하고 `CF_HDROP`는 무시한다.
+    pub fn read_for_vault(
+        owner: isize,
+        ignore_concealed: bool,
+        decode_png: impl Fn(&[u8]) -> Result<(u32, u32, Vec<u8>, bool), DibError>,
+    ) -> (u32, VaultClipboardRead) {
+        use ink_domain::vault::MAX_TEXT_BYTES;
+
+        let seq = unsafe { GetClipboardSequenceNumber() };
+        if !open_backoff(owner, &[25, 50, 100]) {
+            return (seq, VaultClipboardRead::Error("clipboard busy".into()));
+        }
+        let guard = ClipboardGuard;
+        let owner_app = current_owner_app();
+
+        if ignore_concealed
+            && is_vault_concealed_windows(
+                |name| {
+                    let fmt = reg_format(name);
+                    fmt != 0 && unsafe { IsClipboardFormatAvailable(fmt) } != 0
+                },
+                |name| {
+                    let fmt = reg_format(name);
+                    if fmt == 0 {
+                        return None;
+                    }
+                    copy_global_bytes(unsafe { GetClipboardData(fmt) }, 64).ok()
+                },
+            )
+        {
+            return (seq, VaultClipboardRead::Concealed);
+        }
+
+        // 파일·폴더 드롭은 본문 수집에서 제외한다.
+        if unsafe { IsClipboardFormatAvailable(CF_HDROP) } != 0 {
+            return (seq, VaultClipboardRead::IgnoredFile);
+        }
+
+        let fmt_png = reg_format("PNG");
+        if fmt_png != 0 && unsafe { IsClipboardFormatAvailable(fmt_png) } != 0 {
+            let raw = copy_global_bytes(unsafe { GetClipboardData(fmt_png) }, MAX_COMPRESSED_CLIPBOARD_BYTES);
+            drop(guard);
+            return match raw {
+                Ok(bytes) => match decode_png(&bytes) {
+                    Ok((w, h, bgra, has_alpha)) => (
+                        seq,
+                        VaultClipboardRead::Image {
+                            w,
+                            h,
+                            bgra,
+                            has_alpha,
+                            owner_app,
+                        },
+                    ),
+                    Err(DibError::TooLarge) => (seq, VaultClipboardRead::TooLarge),
+                    Err(DibError::Invalid(e)) => (seq, VaultClipboardRead::Error(e)),
+                },
+                Err(WinClipboardRaw::TooLarge) => (seq, VaultClipboardRead::TooLarge),
+                Err(_) => (seq, VaultClipboardRead::Empty),
+            };
+        }
+
+        for fmt in [CF_DIBV5, CF_DIB] {
+            if unsafe { IsClipboardFormatAvailable(fmt) } != 0 {
+                let raw = copy_global_bytes(unsafe { GetClipboardData(fmt) }, MAX_UNCOMPRESSED_CLIPBOARD_BYTES);
+                drop(guard);
+                return match raw {
+                    Ok(bytes) => match decode_dib(&bytes) {
+                        Ok((w, h, bgra, has_alpha)) => (
+                            seq,
+                            VaultClipboardRead::Image {
+                                w,
+                                h,
+                                bgra,
+                                has_alpha,
+                                owner_app,
+                            },
+                        ),
+                        Err(DibError::TooLarge) => (seq, VaultClipboardRead::TooLarge),
+                        Err(DibError::Invalid(e)) => (seq, VaultClipboardRead::Error(e)),
+                    },
+                    Err(WinClipboardRaw::TooLarge) => (seq, VaultClipboardRead::TooLarge),
+                    Err(_) => (seq, VaultClipboardRead::Empty),
+                };
+            }
+        }
+
+        if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) } != 0 {
+            // 원문 전체 SHA-256 비교를 위해 최대 1MiB까지 UTF-16 텍스트를 읽는다.
+            let max_utf16_bytes = MAX_TEXT_BYTES * 8;
+            let raw_text = match copy_global_bytes(unsafe { GetClipboardData(CF_UNICODETEXT) }, max_utf16_bytes) {
+                Ok(bytes) => Some(bytes),
+                Err(WinClipboardRaw::TooLarge) => {
+                    let h = unsafe { GetClipboardData(CF_UNICODETEXT) };
+                    if !h.is_null() {
+                        unsafe {
+                            let size = GlobalSize(h).min(max_utf16_bytes);
+                            let ptr = GlobalLock(h);
+                            if !ptr.is_null() {
+                                let out = std::slice::from_raw_parts(ptr as *const u8, size).to_vec();
+                                GlobalUnlock(h);
+                                Some(out)
+                            } else {
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    }
+                }
+                Err(_) => None,
+            };
+            drop(guard);
+            if let Some(bytes) = raw_text {
+                let mut units = Vec::with_capacity(bytes.len() / 2);
+                for chunk in bytes.chunks_exact(2) {
+                    let u = u16::from_le_bytes([chunk[0], chunk[1]]);
+                    if u == 0 {
+                        break;
+                    }
+                    units.push(u);
+                }
+                return (
+                    seq,
+                    VaultClipboardRead::Text {
+                        raw: String::from_utf16_lossy(&units),
+                        owner_app,
+                    },
+                );
+            }
+        }
+
+        (seq, VaultClipboardRead::Empty)
+    }
+
+    /// 자동 붙여넣기(토글 ON) 시 활성 창에 `Ctrl+V` 1회 입력을 보낸다.
+    pub fn send_paste_ctrl_v() -> Result<bool, String> {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_KEYBOARD, KEYEVENTF_KEYUP, VK_CONTROL,
+        };
+
+        const VK_V: u16 = 0x56;
+        let make_key = |vk: u16, up: bool| -> INPUT {
+            // SAFETY: 공용체 zeroed 후 키보드 입력 필드만 설정.
+            let mut input: INPUT = unsafe { std::mem::zeroed() };
+            input.r#type = INPUT_KEYBOARD;
+            input.Anonymous.ki.wVk = vk;
+            input.Anonymous.ki.dwFlags = if up { KEYEVENTF_KEYUP } else { 0 };
+            input
+        };
+        let inputs = [
+            make_key(VK_CONTROL, false),
+            make_key(VK_V, false),
+            make_key(VK_V, true),
+            make_key(VK_CONTROL, true),
+        ];
+        // SAFETY: 고정 길이 INPUT 배열을 전송한다.
+        let sent = unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+        if sent as usize != inputs.len() {
+            return Err("SendInput paste failed".into());
+        }
+        Ok(true)
+    }
+
+    /// 숨김 메시지 전용 창(`HWND_MESSAGE`)으로 `WM_CLIPBOARDUPDATE`를 수신한다(60ms 디바운스).
+    pub struct WindowsClipboardWatcher {
+        hwnd: std::sync::Arc<std::sync::atomic::AtomicIsize>,
+        active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        join: Option<std::thread::JoinHandle<()>>,
+    }
+
+    struct WatcherContext {
+        active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        tx: std::sync::mpsc::Sender<u32>,
+        listener_registered: std::sync::atomic::AtomicBool,
+    }
+
+    impl WindowsClipboardWatcher {
+        pub fn start(
+            active: bool,
+            on_change: impl Fn(u32) + Send + 'static,
+        ) -> Result<Self, String> {
+            use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+            use std::sync::{mpsc, Arc};
+            use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+            use windows_sys::Win32::System::DataExchange::{
+                AddClipboardFormatListener, RemoveClipboardFormatListener,
+            };
+            const WM_CLIPBOARDUPDATE: u32 = 0x031D;
+            use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+                GetWindowLongPtrW, IsWindow, PostQuitMessage, RegisterClassW, SetWindowLongPtrW,
+                TranslateMessage, GWLP_USERDATA, HWND_MESSAGE, MSG, WM_CLOSE, WM_DESTROY,
+                WNDCLASSW,
+            };
+
+            unsafe fn detach_listener(hwnd: HWND) {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WatcherContext;
+                if !ptr.is_null() {
+                    let ctx = &*ptr;
+                    if ctx.listener_registered.swap(false, Ordering::AcqRel) {
+                        let _ = RemoveClipboardFormatListener(hwnd);
+                    }
+                }
+            }
+
+            unsafe extern "system" fn wndproc(
+                hwnd: HWND,
+                msg: u32,
+                wparam: WPARAM,
+                lparam: LPARAM,
+            ) -> LRESULT {
+                if msg == WM_CLIPBOARDUPDATE {
+                    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WatcherContext;
+                    if !ptr.is_null() {
+                        let ctx = &*ptr;
+                        if ctx.active.load(Ordering::Acquire) {
+                            let seq = GetClipboardSequenceNumber();
+                            let _ = ctx.tx.send(seq);
+                        }
+                    }
+                    return 0;
+                }
+                if msg == WM_CLOSE {
+                    detach_listener(hwnd);
+                    DestroyWindow(hwnd);
+                    return 0;
+                }
+                if msg == WM_DESTROY {
+                    detach_listener(hwnd);
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                    PostQuitMessage(0);
+                    return 0;
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+
+            let hwnd_atom = Arc::new(AtomicIsize::new(0));
+            let active_atom = Arc::new(AtomicBool::new(active));
+            let (tx, rx) = mpsc::channel::<u32>();
+
+            // 60ms 디바운스 후 콜백 전달 워커
+            let active_disp = active_atom.clone();
+            std::thread::Builder::new()
+                .name("ink-win-clip-debounce".into())
+                .spawn(move || {
+                    while let Ok(mut seq) = rx.recv() {
+                        std::thread::sleep(std::time::Duration::from_millis(60));
+                        while let Ok(newer) = rx.try_recv() {
+                            seq = newer;
+                        }
+                        if active_disp.load(Ordering::Acquire) {
+                            on_change(seq);
+                        }
+                    }
+                })
+                .map_err(|e| format!("spawn clipboard debounce: {e}"))?;
+
+            let hwnd_out = hwnd_atom.clone();
+            let active_ctx = active_atom.clone();
+            let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+
+            let join = std::thread::Builder::new()
+                .name("ink-win-clip-watcher".into())
+                .spawn(move || {
+                    let ctx = Box::new(WatcherContext {
+                        active: active_ctx,
+                        tx,
+                        listener_registered: AtomicBool::new(false),
+                    });
+                    let ctx_ptr = Box::into_raw(ctx);
+                    // SAFETY: 메시지 전용 창과 루프는 이 스레드에서만 소유한다.
+                    unsafe {
+                        let inst = GetModuleHandleW(std::ptr::null());
+                        let class_name: Vec<u16> =
+                            "ScreenInkClipboardWatcher\0".encode_utf16().collect();
+                        let wc = WNDCLASSW {
+                            lpfnWndProc: Some(wndproc),
+                            hInstance: inst,
+                            lpszClassName: class_name.as_ptr(),
+                            ..std::mem::zeroed()
+                        };
+                        RegisterClassW(&wc);
+                        let hwnd = CreateWindowExW(
+                            0,
+                            class_name.as_ptr(),
+                            class_name.as_ptr(),
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            HWND_MESSAGE,
+                            std::ptr::null_mut(),
+                            inst,
+                            std::ptr::null(),
+                        );
+                        if hwnd.is_null() {
+                            drop(Box::from_raw(ctx_ptr));
+                            let _ = ready_tx.send(Err("CreateWindowExW failed".into()));
+                            return;
+                        }
+                        SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx_ptr as isize);
+                        if AddClipboardFormatListener(hwnd) != 0 {
+                            (*ctx_ptr).listener_registered.store(true, Ordering::Release);
+                        }
+                        hwnd_out.store(hwnd as isize, Ordering::Release);
+                        let _ = ready_tx.send(Ok(()));
+
+                        let mut msg: MSG = std::mem::zeroed();
+                        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                            TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                        hwnd_out.store(0, Ordering::Release);
+                        if IsWindow(hwnd) != 0 {
+                            detach_listener(hwnd);
+                            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                            let _ = DestroyWindow(hwnd);
+                        }
+                        drop(Box::from_raw(ctx_ptr));
+                    }
+                })
+                .map_err(|e| format!("spawn clipboard watcher: {e}"))?;
+
+            match ready_rx.recv_timeout(std::time::Duration::from_secs(2)) {
+                Ok(Ok(())) => Ok(Self {
+                    hwnd: hwnd_atom,
+                    active: active_atom,
+                    join: Some(join),
+                }),
+                Ok(Err(e)) => {
+                    let _ = join.join();
+                    Err(e)
+                }
+                Err(_) => Err("clipboard watcher init timed out".into()),
+            }
+        }
+
+        pub fn set_active(&self, active: bool) {
+            self.active.store(active, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    impl Drop for WindowsClipboardWatcher {
+        fn drop(&mut self) {
+            use std::sync::atomic::Ordering;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+
+            let raw = self.hwnd.swap(0, Ordering::AcqRel);
+            if raw != 0 {
+                // SAFETY: 워커 스레드의 숨김 메시지 창에 종료 메시지를 보낸다.
+                unsafe {
+                    let _ = PostMessageW(raw as HWND, WM_CLOSE, 0, 0);
+                }
+            }
+            if let Some(join) = self.join.take() {
+                let _ = join.join();
+            }
+        }
     }
 }
 
@@ -802,6 +1323,27 @@ mod tests {
         assert!(matches!(decode_dib(&bad), Err(DibError::Invalid(_))));
     }
 
+    #[test]
+    fn windows_비밀_클립보드_마커에_clipboard_viewer_ignore와_기록제외가_포함된다() {
+        assert!(is_vault_concealed_windows(
+            |name| name == "ExcludeClipboardContentFromMonitorProcessing",
+            |_| None,
+        ));
+        assert!(is_vault_concealed_windows(
+            |name| name == "Clipboard Viewer Ignore",
+            |_| None,
+        ));
+        assert!(is_vault_concealed_windows(
+            |name| name == "CanIncludeInClipboardHistory",
+            |_| Some(0u32.to_le_bytes().to_vec()),
+        ));
+        assert!(!is_vault_concealed_windows(
+            |name| name == "CanIncludeInClipboardHistory",
+            |_| Some(1u32.to_le_bytes().to_vec()),
+        ));
+        assert!(!is_vault_concealed_windows(|_| false, |_| None));
+    }
+
     #[cfg(windows)]
     #[test]
     fn dib는_아래에서_위로_줄_맞춤() {
@@ -829,5 +1371,38 @@ mod tests {
         assert_eq!(extract_masked(0, 0x8000_0001), 0);
         assert_eq!(extract_masked(0x8000_0001, 0x8000_0001), 255);
         assert_eq!(extract_masked(0x8000_0000, 0x8000_0001), 170);
+    }
+
+    #[test]
+    fn 클립보드_열기_재시도는_5회_연속_잠김_뒤_성공하고_점진_대기를_쓴다() {
+        let mut attempts = 0usize;
+        let mut waits = Vec::new();
+        let ok = retry_open_clipboard(
+            || {
+                attempts += 1;
+                attempts > 5
+            },
+            |ms| waits.push(ms),
+        );
+        assert!(ok);
+        assert_eq!(attempts, 6);
+        assert_eq!(waits, vec![20, 40, 60, 80, 100]);
+    }
+
+    #[test]
+    fn 클립보드_열기가_모두_실패하면_예정된_백오프를_소진하고_false를_돌려준다() {
+        let mut attempts = 0usize;
+        let mut waits = Vec::new();
+        let ok = retry_open_clipboard(
+            || {
+                attempts += 1;
+                false
+            },
+            |ms| waits.push(ms),
+        );
+        assert!(!ok);
+        assert_eq!(attempts, CLIPBOARD_OPEN_RETRY_DELAYS_MS.len() + 1);
+        assert_eq!(waits, CLIPBOARD_OPEN_RETRY_DELAYS_MS);
+        assert!(waits.iter().sum::<u64>() >= 500);
     }
 }

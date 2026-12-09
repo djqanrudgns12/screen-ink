@@ -36,6 +36,9 @@ tauri-plugin-dialog = "2"
 png = "0.18"
 jpeg-encoder = "0.6.1"
 webp = { version = "0.3.1", default-features = false }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+crc32fast = "1"
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 ink-platform-windows.workspace = true
@@ -53,6 +56,7 @@ rfd = { version = "0.17", default-features = false }
 tauri-plugin = { version = "2", features = ["build"] }
 
 [dev-dependencies]
+regex = "1"
 # OS 효과 맞추기 시험이 가짜 플랫폼 위의 서비스로 명령 순서를 재현한다(모든 OS).
 ink-app = { workspace = true, features = ["test-util"] }
 ink-platform-fake = { path = "../ink-platform-fake" }

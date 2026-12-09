@@ -25,7 +25,7 @@ import {
 test('도구 막대 묶음 구성과 활성 도구 매핑', () => {
   assert.deepEqual(
     DRAW_TOOLBAR_TOOLS.map((t) => t.id),
-    ['pen', 'marker', 'eraser', 'line', 'rect', 'ellipse', 'arrow', 'text'],
+    ['pen', 'marker', 'eraser', 'line', 'rect', 'ellipse', 'arrow', 'text', 'element'],
   );
   assert.deepEqual(
     DRAW_TOOLBAR_HISTORY.map((h) => h.id),

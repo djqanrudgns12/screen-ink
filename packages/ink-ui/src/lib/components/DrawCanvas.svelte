@@ -13,7 +13,11 @@
     sameIdSet,
   } from '../ink/canvasRender.js';
   import { BoardSurfaceCache, requestBoardAssets } from '../ink/boardSurface.js';
+  import { pickSmartInkColor } from '../ink/boardContrast.js';
   import { DEFAULT_BOARD_ID, isLightBoard, normalizeBoardTemplateId } from '../ink/boardTemplates.js';
+  import { defaultElementAssetCache } from '../ink/elementAssetCache.js';
+  import { collectDocumentAttributions } from '../ink/elementParametric.js';
+  import { trackUi } from '../models/telemetryUi.js';
   import {
     DEFAULT_FONT_FAMILY,
     DEFAULT_FONT_WEIGHT,
@@ -51,6 +55,8 @@
   import BoardPickerPanel from './BoardPickerPanel.svelte';
   import ColorWidthPanel from './ColorWidthPanel.svelte';
   import DrawToolbar from './DrawToolbar.svelte';
+  import ElementMiniBar from './ElementMiniBar.svelte';
+  import ElementPanel from './ElementPanel.svelte';
   import SaveMenu from './SaveMenu.svelte';
   import TextOverlayControl from './TextOverlayControl.svelte';
 
@@ -59,6 +65,7 @@
    * - 3층 canvas(0 배경 · 1 굳힌 그리기 · 2 지금 획) + DOM 층(글자 입력 상자 · 펜 고리)
    * - 아래 가운데 유리 알약 도구 막대(DrawToolbar) + 색·굵기 패널(ColorWidthPanel) + 화면 색 따기(스포이트)
    * @type {{
+   *   client?: import('@screen-ink/client').InkClient | null,
    *   engine: import('../ink/inkEngine.js').InkEngine,
    *   backgroundImage?: any,
    *   bgFailed?: boolean,
@@ -95,6 +102,7 @@
    * }}
    */
   let {
+    client = null,
     engine,
     backgroundImage = null,
     bgFailed = false,
@@ -151,9 +159,11 @@
   let editing = $state.raw(null);
   /** @type {import('../ink/inkEngine.js').TextItem | null} */
   let selectedText = $state.raw(null);
+  /** @type {any} */
+  let selectedElement = $state.raw(null);
   /** @type {import('../ink/inkEngine.js').Rect | null} */
   let selectionBox = $state.raw(null);
-  /** @type {'nwse-resize' | 'nesw-resize' | 'move' | 'grabbing' | null} */
+  /** @type {'nwse-resize' | 'nesw-resize' | 'ew-resize' | 'ns-resize' | 'move' | 'grabbing' | null} */
   let hoverCursor = $state(null);
   /** @type {string | null} */
   let gestureKind = $state(null);
@@ -192,6 +202,16 @@
   let overPanel = $state(false);
   let nearToolbar = $state(false);
   let panelOpen = $state(false);
+  let elementPanelOpen = $state(false);
+  let overElementPanel = $state(false);
+  let overElementBar = $state(false);
+  let elementSearchFocused = $state(false);
+  let elementMiniTextFocused = $state(false);
+  /** @type {'none' | 'number' | 'check'} */
+  let stampMode = $state('none');
+  let stampCounter = $state(1);
+  /** @type {(() => void) | null} */
+  let elementDragCleanup = null;
   let boardPickerOpen = $state(false);
   let overBoardPicker = $state(false);
   let saveMenuOpen = $state(false);
@@ -463,6 +483,7 @@
       imageScale: typeof imageW === 'number' && imageW > 0 ? imageW / e.doc.docSize.w : 1,
       imageScaleX: typeof imageW === 'number' && imageW > 0 ? imageW / e.doc.docSize.w : 1,
       imageScaleY: typeof imageH === 'number' && imageH > 0 ? imageH / e.doc.docSize.h : 1,
+      interacting: Boolean(e.gesture),
       createCanvas: createMosaicScratch,
     };
     if (viewChanged || bgChanged || bgReadyChanged || bgFailedChanged || imageChanged) {
@@ -614,6 +635,7 @@
           selectionBox: e.selectionBox(),
           hoverBox: e.hoverBox(),
           handles: e.selection.length === 1,
+          eightWay: e.isSingleElementSelected(),
         },
         { ...base, activeCanvas: activeEl, createTailCanvas },
         activeDirty,
@@ -650,7 +672,8 @@
   function syncDom() {
     const e = engine;
     const nextSelText = e.selectedTextItem();
-    const nextSelBox = nextSelText ? e.selectionBox() : null;
+    const nextSelEl = e.selectedElementItem?.() ?? null;
+    const nextSelBox = (nextSelText || nextSelEl) ? e.selectionBox() : null;
     const nextHoverCursor = e.hoverCursor();
     const nextGestureKind = e.gesture?.kind ?? null;
     const nextResizingFontPx =
@@ -670,6 +693,7 @@
       e.revs.hidden === lastDomHiddenRev &&
       e.editing === editing &&
       nextSelText === selectedText &&
+      nextSelEl === selectedElement &&
       selBoxSame &&
       nextHoverCursor === hoverCursor &&
       nextGestureKind === gestureKind &&
@@ -681,7 +705,9 @@
       e.background === bgState &&
       e.config.autoInkColor === autoInkColorState &&
       e.doc.activePage === pageIndex &&
-      e.doc.pages.length === pageCount
+      e.doc.pages.length === pageCount &&
+      (e.stampMode ?? 'none') === stampMode &&
+      (e.stampCounter ?? 1) === stampCounter
     ) {
       return;
     }
@@ -690,7 +716,10 @@
     lastDomHiddenRev = e.revs.hidden;
     if (e.editing !== editing) editing = e.editing;
     if (nextSelText !== selectedText) selectedText = nextSelText;
+    if (nextSelEl !== selectedElement) selectedElement = nextSelEl;
     if (!selBoxSame) selectionBox = nextSelBox;
+    stampMode = e.stampMode ?? 'none';
+    stampCounter = e.stampCounter ?? 1;
     if (nextHoverCursor !== hoverCursor) hoverCursor = nextHoverCursor;
     if (nextGestureKind !== gestureKind) gestureKind = nextGestureKind;
     if (nextResizingFontPx !== resizingFontPx) resizingFontPx = nextResizingFontPx;
@@ -807,7 +836,7 @@
 
   /** @param {EventTarget | null} target */
   function isUiTarget(target) {
-    return typeof Element === 'function' && target instanceof Element && Boolean(target.closest('.ink-draw-ui'));
+    return typeof Element === 'function' && target instanceof Element && Boolean(target.closest('.ink-draw-ui, .ink-el-panel, .ink-el-minibar'));
   }
 
   /** @param {ReadonlyArray<import('../ink/inkEngine.js').InkEffect>} effects */
@@ -1222,9 +1251,23 @@
   /** @param {KeyboardEvent} ev */
   function handleKeyDown(ev) {
     if (disabled || !keyboard) return;
+    if (elementSearchFocused || elementMiniTextFocused) return;
+    if (
+      ev.target instanceof Element &&
+      ev.target.closest('.ink-el-panel input, .ink-el-panel select, .ink-el-minibar input')
+    ) {
+      return;
+    }
     if ((ev.isComposing || ev.keyCode === 229) && (ev.code === 'Escape' || ev.key === 'Escape')) return;
     if (toolbar && !ev.isComposing && ev.keyCode !== 229) {
       const esc = ev.code === 'Escape' || ev.key === 'Escape';
+      if (elementPanelOpen && esc && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey) {
+        ev.preventDefault();
+        elementPanelOpen = false;
+        overElementPanel = false;
+        resetToolbarIdle();
+        return;
+      }
       if (saveMenuOpen && esc && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey) {
         ev.preventDefault();
         closeSaveMenu({ restoreFocus: true });
@@ -1286,6 +1329,8 @@
         if (toolbar) handleBoardPickerToggle();
       } else if (fx.type === 'toggleToolbar') {
         if (toolbar) toggleToolbarHidden();
+      } else if (fx.type === 'toggleElements') {
+        handleElementsToggle();
       } else if (fx.type === 'toolChanged') {
         const uiId = activeDrawToolId(engine.tool, engine.shapeTool);
         const pId = panelToolIdForDraw(uiId);
@@ -1335,11 +1380,107 @@
 
   // ── 도구 막대 · 색·굵기 패널 동작 ──
 
+  function handleElementsToggle() {
+    elementPanelOpen = !elementPanelOpen;
+    if (elementPanelOpen) {
+      panelOpen = false;
+      overPanel = false;
+      boardPickerOpen = false;
+      overBoardPicker = false;
+      saveMenuOpen = false;
+      overSaveMenu = false;
+      eyedropperActive = false;
+      engine.setTool('select');
+      engine.notify();
+      barTick += 1;
+    } else {
+      overElementPanel = false;
+    }
+    resetToolbarIdle();
+  }
+
+  /** @param {any} spec @param {{ x: number, y: number }} docPoint */
+  function placeElementInDraw(spec, docPoint) {
+    let finalSpec = spec;
+    if (spec?.recolorable && bgState !== 'frame') {
+      const smart = pickSmartInkColor({
+        background: bgState,
+        tool: 'pen',
+        drawColor: engine.color,
+        autoInkColor: autoInkColorState,
+      });
+      finalSpec = { ...spec, color: smart.color };
+    }
+    engine.placeElement(finalSpec, { docPoint });
+    if (client) {
+      trackUi(client, 'element_placed', {
+        pack_kind: spec?.assetKind === 'parametric' ? 'parametric' : (spec?.sourceId || 'pack'),
+        mode: engine.doc.mode,
+      });
+    }
+    if (spec?.requiresUserAttribution) {
+      const info = collectDocumentAttributions(engine.items);
+      if (info.count > 0) {
+        onEffect?.({ type: 'notice', text: t('elements.ccby.islandNotice', { n: info.count }) });
+      }
+    }
+    resetToolbarIdle();
+  }
+
+  /** @param {any} spec */
+  function handleDrawElementPlace(spec) {
+    const c = viewToDoc((cssW || viewportW || 1280) / 2, (cssH || viewportH || 720) / 2, engine.view);
+    placeElementInDraw(spec, { x: c.dx, y: c.dy });
+  }
+
+  /** @param {any} spec @param {PointerEvent} ev */
+  function handleDrawElementDragStart(spec, ev) {
+    if (typeof window === 'undefined') return;
+    elementDragCleanup?.();
+    let done = false;
+    const cleanup = () => {
+      if (done) return;
+      done = true;
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', cleanup, true);
+      if (elementDragCleanup === cleanup) elementDragCleanup = null;
+    };
+    /** @param {PointerEvent} up */
+    const onUp = (up) => {
+      cleanup();
+      const el = up.target instanceof Element ? up.target : null;
+      if (el?.closest('.ink-el-panel')) return;
+      const sx = up.clientX - rootRect.left;
+      const sy = up.clientY - rootRect.top;
+      const d = viewToDoc(sx, sy, engine.view);
+      placeElementInDraw(spec, { x: d.dx, y: d.dy });
+    };
+    void ev;
+    elementDragCleanup = cleanup;
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', cleanup, true);
+  }
+
+  /** @param {'none' | 'number' | 'check'} mode @param {{ resetCounter?: number }} [opts] */
+  function handleDrawSetStampMode(mode, opts = {}) {
+    if (typeof opts?.resetCounter === 'number') {
+      engine.resetStampCounter(opts.resetCounter);
+    }
+    engine.setStampConfig({ mode });
+    resetToolbarIdle();
+  }
+
   /** @param {any} toolItem */
   function handleToolbarTool(toolItem) {
+    if (toolItem.id === 'element') {
+      handleElementsToggle();
+      return;
+    }
     eyedropperActive = false;
     saveMenuOpen = false;
     overSaveMenu = false;
+    elementPanelOpen = false;
+    overElementPanel = false;
     if (toolItem.kind === 'shape' && toolItem.shape) {
       if (engine.tool === 'pen' && engine.shapeTool === toolItem.shape) {
         engine.setShapeTool(null);
@@ -1536,8 +1677,25 @@
     overBoardPicker = false;
     saveMenuOpen = false;
     overSaveMenu = false;
+    elementPanelOpen = false;
+    overElementPanel = false;
     eyedropperActive = false;
     emit([{ type: 'exit', reason: 'esc' }]);
+  }
+
+  export function openElementsPanel() {
+    elementPanelOpen = true;
+    panelOpen = false;
+    overPanel = false;
+    boardPickerOpen = false;
+    overBoardPicker = false;
+    saveMenuOpen = false;
+    overSaveMenu = false;
+    eyedropperActive = false;
+    engine.setTool('select');
+    engine.notify();
+    barTick += 1;
+    resetToolbarIdle();
   }
 
   /**
@@ -1579,6 +1737,13 @@
         domDirty = true;
       }
       schedule();
+    });
+    const unsubAssets = defaultElementAssetCache.subscribe(() => {
+      if (engine.items.some((it) => it.kind === 'element' && it.assetKind !== 'parametric')) {
+        drawn.doc = -1;
+        drawn.active = -1;
+        schedule();
+      }
     });
     syncDom();
     const root = rootEl;
@@ -1626,6 +1791,9 @@
         uiPerf = null;
       }
       unsubscribe();
+      unsubAssets();
+      elementDragCleanup?.();
+      elementDragCleanup = null;
       root.removeEventListener('wheel', handleWheel);
       ro?.disconnect();
       dprQuery?.removeEventListener('change', onDpr);
@@ -1773,12 +1941,13 @@
     }),
   );
   let ringAllowed = $derived(
-    Boolean(cursorRing && ring && !overToolbar && !overPanel && !overBoardPicker && !overSaveMenu && !overTextBar && !eyedropperActive && !hoverCursor),
+    Boolean(cursorRing && ring && !overToolbar && !overPanel && !overBoardPicker && !overSaveMenu && !overTextBar && !overElementPanel && !overElementBar && !eyedropperActive && !hoverCursor),
   );
   let activeRingCursor = $derived(ringAllowed ? ringCursor(ring) : null);
   let showDomRing = $derived(Boolean(activeRingCursor?.dom && ringVisible && hasRingPos));
 
   let activeUiTool = $derived(activeDrawToolId(toolState, shapeToolState));
+  let toolbarActiveTool = $derived(elementPanelOpen || activeUiTool === 'select' ? 'element' : activeUiTool);
   let panelToolId = $derived(panelToolIdForDraw(activeUiTool));
   let panelSpec = $derived(getToolSizeSpec(panelToolId));
   let activeToolSize = $derived(engineWidthToDrawToolSize(panelToolId, widthPx));
@@ -1812,8 +1981,8 @@
       hidden: toolbarHidden,
       drawing: toolbarDrawing,
       idleDim: toolbarIdleDim,
-      hovering: overToolbar || overPanel || overBoardPicker || overSaveMenu || overTextBar,
-      panelOpen: panelOpen || boardPickerOpen || saveMenuOpen,
+      hovering: overToolbar || overPanel || overBoardPicker || overSaveMenu || overTextBar || overElementPanel || overElementBar,
+      panelOpen: panelOpen || boardPickerOpen || saveMenuOpen || elementPanelOpen,
       nearToolbar,
     }),
   );
@@ -1946,6 +2115,26 @@
     }}
   />
 
+  {#if selectedElement && !editing && !eyedropperActive && !boardPickerOpen && !saveMenuOpen}
+    <ElementMiniBar
+      {engine}
+      item={selectedElement}
+      {selectionBox}
+      view={viewState}
+      viewport={{ w: viewportW, h: viewportH }}
+      background={bgState}
+      autoInkColor={autoInkColorState}
+      attribution={selectedElement.attribution ?? null}
+      onTextFocusChange={(f) => (elementMiniTextFocused = f)}
+      onHover={(v) => {
+        overElementBar = v;
+        if (v) ringVisible = false;
+        resetToolbarIdle();
+      }}
+      onCopyAttribution={() => onEffect?.({ type: 'notice', text: t('elements.ccby.copied') })}
+    />
+  {/if}
+
   {#if showDomRing && ring}
     <div
       bind:this={ringEl}
@@ -1977,7 +2166,7 @@
     {#if toolbarVis.visible}
       <DrawToolbar
         bind:this={toolbarRef}
-        activeTool={activeUiTool}
+        activeTool={toolbarActiveTool}
         color={toolbarColor}
         sizeValue={toolbarSize}
         sizeUnit={panelSpec.unit}
@@ -2160,6 +2349,32 @@
       </div>
     {/if}
   {/if}
+
+  {#if elementPanelOpen}
+    <ElementPanel
+      {client}
+      open={true}
+      viewport={{ w: viewportW || 1280, h: viewportH || 720 }}
+      initialX={Math.max(12, (viewportW || 1280) - 532)}
+      initialY={84}
+      {stampMode}
+      {stampCounter}
+      focusDetail="draw-elements"
+      onClose={() => {
+        elementPanelOpen = false;
+        overElementPanel = false;
+      }}
+      onPlace={handleDrawElementPlace}
+      onDragStartElement={handleDrawElementDragStart}
+      onSetStampMode={handleDrawSetStampMode}
+      onSearchFocusChange={(f) => (elementSearchFocused = f)}
+      onHover={(v) => {
+        overElementPanel = v;
+        if (v) ringVisible = false;
+        resetToolbarIdle();
+      }}
+    />
+  {/if}
 </div>
 
 <style>
@@ -2215,6 +2430,14 @@
 
   .ink-draw[data-hover-cursor='nesw-resize'] {
     cursor: nesw-resize;
+  }
+
+  .ink-draw[data-hover-cursor='ew-resize'] {
+    cursor: ew-resize;
+  }
+
+  .ink-draw[data-hover-cursor='ns-resize'] {
+    cursor: ns-resize;
   }
 
   .ink-draw-layer {

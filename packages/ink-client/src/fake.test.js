@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import { createFakeClient } from './fake.js';
 import { keycaps } from './index.js';
 
-test('확정본 74칸이 행으로 나오고 Snipaste 겹침 3개를 요약한다', async () => {
+test('확정본 76칸이 행으로 나오고 Snipaste 겹침 3개를 요약한다', async () => {
   const c = createFakeClient();
   const s = await c.getState();
-  assert.equal(s.shortcuts.length, 74);
+  assert.equal(s.shortcuts.length, 76);
+  assert.ok(s.shortcuts.some((r) => r.id === 'clipboardVault'));
+  assert.ok(s.shortcuts.some((r) => r.id === 'd-element'));
   assert.equal(s.conflicts.count, 3);
   assert.equal(s.conflicts.app, '다른 캡처 앱');
   assert.equal(s.settings['board.defaultTemplate'], 'white-dot');
@@ -15,7 +17,7 @@ test('확정본 74칸이 행으로 나오고 Snipaste 겹침 3개를 요약한�
 
 test('맥에서는 창 항상 위 칸이 빠진다', async () => {
   const s = await createFakeClient({ platform: 'macos' }).getState();
-  assert.equal(s.shortcuts.length, 73);
+  assert.equal(s.shortcuts.length, 75);
   assert.ok(!s.shortcuts.some((r) => r.id === 'topmost'));
 });
 
@@ -524,8 +526,8 @@ test('이동형 업데이트 팝업: 상태 조회 · 설치 진행 이벤트 ·
   assert.equal(initial.revision, 1);
   assert.equal(initial.actionKind, 'install');
   assert.ok(initial.offerId);
-  assert.equal(initial.currentVersion, '1.9.9');
-  assert.equal(initial.nextVersion, '1.9.9');
+  assert.equal(initial.currentVersion, '2.0.5');
+  assert.equal(initial.nextVersion, '2.0.5');
   assert.equal(initial.notes.highlights.length, 2);
 
   const checkFinished = [];
@@ -854,4 +856,68 @@ test('지연 캡처 카운트다운 섬 진행(3→2→1→region)과 재호출 
   await c.run('capture.delay');
   assert.equal(events.at(-1).island.kind, 'info');
   assert.equal(events.at(-1).island.text, '지연 캡처를 취소했어요');
+});
+
+test('Windows 기본 창 캡처는 Ctrl+F1(macOS는 F2)이며 1회 전환 알림 액션을 지원한다', async () => {
+  const winDefault = await createFakeClient({ platform: 'windows' }).getState();
+  const macDefault = await createFakeClient({ platform: 'macos' }).getState();
+  assert.equal(winDefault.shortcuts.find((r) => r.id === 'window')?.combo, 'Ctrl+F1');
+  assert.equal(macDefault.shortcuts.find((r) => r.id === 'window')?.combo, 'F2');
+  assert.equal(winDefault.windowKeyNotice, null);
+
+  // [Ctrl+F1으로 바꾸기] 전환 성공 + 배너 해제
+  const notice = { currentCombo: 'F2', recommendedCombo: 'Ctrl+F1', conflictBlocked: false };
+  const cSwitch = createFakeClient({ platform: 'windows', windowKeyNotice: notice });
+  await cSwitch.setShortcut('window', 'F2');
+  assert.equal((await cSwitch.getState()).windowKeyNotice?.recommendedCombo, 'Ctrl+F1');
+  await cSwitch.run('shortcut.windowNotice.switch');
+  const afterSwitch = await cSwitch.getState();
+  assert.equal(afterSwitch.shortcuts.find((r) => r.id === 'window')?.combo, 'Ctrl+F1');
+  assert.equal(afterSwitch.windowKeyNotice, null);
+
+  // [F2 그대로 쓰기] 유지 + 결과 섬
+  const cKeep = createFakeClient({ platform: 'windows', windowKeyNotice: notice });
+  await cKeep.setShortcut('window', 'F2');
+  const keepEvents = [];
+  cKeep.subscribe((e) => keepEvents.push(e));
+  await cKeep.run('shortcut.windowNotice.keep');
+  const afterKeep = await cKeep.getState();
+  assert.equal(afterKeep.shortcuts.find((r) => r.id === 'window')?.combo, 'F2');
+  assert.equal(afterKeep.windowKeyNotice, null);
+  assert.equal(keepEvents.at(-1).island.text, '빠른 캡처는 F2로 유지할게요');
+
+  await cKeep.run('settings.openShortcuts');
+});
+
+test('클립보드 보관함 가짜 클라이언트 명령(list·copy·pin·delete·pause·clear·openSettings)이 동작한다', async () => {
+  const c = createFakeClient();
+  const events = [];
+  c.subscribe((e) => events.push(e));
+
+  const init = await c.vaultList();
+  assert.equal(init.entries.length, 14);
+  const target = init.entries.find((e) => !e.pinned);
+  assert.ok(target);
+
+  await c.vaultCopy(target.id, true);
+  const pinned = await c.vaultTogglePin(target.id);
+  assert.equal(pinned.entries.find((e) => e.id === target.id)?.pinned, true);
+
+  const paused = await c.vaultPause('15m');
+  assert.equal(paused.paused, true);
+  const resumed = await c.vaultPause('resume');
+  assert.equal(resumed.paused, false);
+
+  const deleted = await c.vaultDelete(target.id);
+  assert.equal(deleted.entries.some((e) => e.id === target.id), false);
+
+  const clearedUnpinned = await c.vaultClear(false);
+  assert.ok(clearedUnpinned.entries.length >= 1);
+  assert.ok(clearedUnpinned.entries.every((e) => e.pinned));
+
+  const clearedAll = await c.vaultClear(true);
+  assert.equal(clearedAll.entries.length, 0);
+
+  await c.vaultOpenSettings();
+  assert.ok(events.some((e) => e.type === 'settingsTab' && e.tab === 'clipboard'));
 });

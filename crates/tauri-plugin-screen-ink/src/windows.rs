@@ -12,6 +12,29 @@ use tauri::PhysicalPosition;
 use tauri::{AppHandle, Emitter, Manager, Rect, Runtime, WebviewUrl, WindowEvent};
 
 static POPOVER_OPEN: AtomicBool = AtomicBool::new(false);
+static POPOVER_RECORDING_EXCLUDED: AtomicBool = AtomicBool::new(false);
+static POPOVER_APPLIED_EXCLUDE: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn resolve_popover_recording_exclude(recording_active: bool, qa_capturable: bool) -> bool {
+    recording_active && !qa_capturable
+}
+
+/// 맥: 녹화 필터(`excludingWindows`)에 둘 팝오버 창 번호. 녹화 여부와 상관없이 창이 있으면 늘 넣는다.
+/// 녹화를 시작하거나 녹화 중 메뉴를 열 때 목록이 바뀌면 도는 `SCStream`의 필터를 갈아 끼우게 되고,
+/// 그 순간 마이크 오디오 쓰기가 -11800으로 깨져 녹화 파일이 마무리되지 않는다(2026-12-09 맥 실기).
+/// 이 목록은 녹화 필터에만 쓰이므로 평소 캡처에는 영향이 없다. QA 캡처 모드에서는 넣지 않는다.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn popover_recorder_exclude_id(qa_capturable: bool, window_number: Option<u32>) -> Option<u32> {
+    if qa_capturable {
+        None
+    } else {
+        window_number
+    }
+}
+
+pub(crate) fn is_popover_recording_excluded() -> bool {
+    POPOVER_RECORDING_EXCLUDED.load(Ordering::Acquire)
+}
 
 pub(crate) fn is_popover_open() -> bool {
     POPOVER_OPEN.load(Ordering::Acquire)
@@ -21,11 +44,82 @@ pub(crate) fn set_popover_open(open: bool) {
     POPOVER_OPEN.store(open, Ordering::Release);
 }
 
-pub(crate) fn hide_popover<R: Runtime>(app: &AppHandle<R>) {
-    set_popover_open(false);
+#[cfg(target_os = "macos")]
+fn sync_macos_popover_surfaces_now<R: Runtime>(app: &AppHandle<R>) {
+    if ink_platform_macos::freeze::on_main_thread() {
+        crate::surfaces::sync_macos_app_surfaces(app);
+    } else {
+        let h = app.clone();
+        let _ = app.run_on_main_thread(move || crate::surfaces::sync_macos_app_surfaces(&h));
+    }
+}
+
+/// Windows: 팝오버의 캡처 제외(표시 친화도)를 지금 바꿔도 되는지.
+/// 숨긴 창의 표시 친화도를 바꾸면 DWM이 빈 표면을 캡처 합성에 남겨, 녹화를 끝낸 뒤 모든 캡처의
+/// 팝오버 자리에 흰 사각형이 찍혔다(2026-12-09 실기). 보이는 창만 바꾸고, 숨긴 창은 띄우기 직전(`force`)에
+/// 녹화 제외를 켜는 경우만 허용한다(첫 프레임이 녹화에 새지 않게). 해제는 띄운 뒤 다시 맞춘다.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn should_apply_popover_affinity_now(force: bool, visible: bool, exclude: bool) -> bool {
+    visible || (force && exclude)
+}
+
+fn sync_popover_recording_exclusion_inner<R: Runtime>(app: &AppHandle<R>, recording_active: bool, force: bool) {
+    let target = resolve_popover_recording_exclude(recording_active, crate::qa_capturable());
+    POPOVER_RECORDING_EXCLUDED.store(target, Ordering::Release);
+    let prev = POPOVER_APPLIED_EXCLUDE.load(Ordering::Acquire);
+    if !force && prev == target {
+        return;
+    }
+    #[cfg(not(windows))]
+    POPOVER_APPLIED_EXCLUDE.store(target, Ordering::Release);
     if let Some(w) = app.get_webview_window(POPOVER) {
+        #[cfg(windows)]
+        if let Ok(h) = w.hwnd() {
+            if should_apply_popover_affinity_now(force, w.is_visible().unwrap_or(false), target) {
+                ink_platform_windows::events::exclude_from_capture(h.0 as isize, target);
+                POPOVER_APPLIED_EXCLUDE.store(target, Ordering::Release);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let Ok(ns) = w.ns_window() {
+            ink_platform_macos::window::set_capture_excluded(ns, target);
+            ink_platform_macos::recorder::set_popover_recorder_exclude_window(popover_recorder_exclude_id(
+                crate::qa_capturable(),
+                ink_platform_macos::window::window_number(ns),
+            ));
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        let _ = w;
+    } else {
+        #[cfg(target_os = "macos")]
+        ink_platform_macos::recorder::set_popover_recorder_exclude_window(None);
+    }
+    #[cfg(target_os = "macos")]
+    sync_macos_popover_surfaces_now(app);
+}
+
+/// 녹화 진행 여부에 맞춰 트레이 팝오버의 일시 캡처 제외를 동기화한다(`Ink::lock()` 밖 메인 스레드 전용).
+pub(crate) fn sync_popover_recording_exclusion<R: Runtime>(app: &AppHandle<R>, recording_active: bool) {
+    sync_popover_recording_exclusion_inner(app, recording_active, false);
+}
+
+/// 트레이 팝오버를 닫고, 호출 시점에 현재 Space에 실제로 보이고 있었는지 반환한다.
+pub(crate) fn hide_popover<R: Runtime>(app: &AppHandle<R>) -> bool {
+    set_popover_open(false);
+    let mut was_visible = false;
+    if let Some(w) = app.get_webview_window(POPOVER) {
+        was_visible = w.is_visible().unwrap_or(false);
+        #[cfg(target_os = "macos")]
+        {
+            was_visible = was_visible
+                && (!ink_platform_macos::freeze::on_main_thread()
+                    || w.ns_window().is_ok_and(ink_platform_macos::window::on_active_space));
+        }
         let _ = w.hide();
     }
+    #[cfg(target_os = "macos")]
+    sync_macos_popover_surfaces_now(app);
+    was_visible
 }
 
 /// 팝오버가 포커스를 잃어 막 닫혔는지(트레이 아이콘 클릭이 곧바로 다시 여는 것 막기).
@@ -102,13 +196,13 @@ pub(crate) fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Res
                     }
                 }
                 if let WindowEvent::Focused(false) = e {
-                    set_popover_open(false);
-                    if let Some(w) = handle.get_webview_window(POPOVER) {
-                        let _ = w.hide();
-                    }
+                    let _ = hide_popover(&handle);
                     *handle.state::<PopoverClock>().0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
                 } else if matches!(e, WindowEvent::Destroyed) {
                     set_popover_open(false);
+                    if let Some(sls) = handle.try_state::<crate::surfaces::SelfLayoutStore>() {
+                        sls.remove_label(POPOVER);
+                    }
                 }
             });
         }
@@ -185,6 +279,9 @@ pub(crate) fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Res
     if let Err(e) = rec_frame::build(app) {
         log::error!("rec frame window build failed (isolated): {e}");
     }
+    if let Err(e) = crate::clipboard_vault::build_window(app) {
+        log::error!("clipboard vault window build failed (isolated): {e}");
+    }
     Ok(())
 }
 
@@ -221,8 +318,7 @@ pub(crate) fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
     let on_space = true;
     if visible && on_space {
         log::info!("tray click: hide (visible on this space)");
-        set_popover_open(false);
-        let _ = w.hide();
+        let _ = hide_popover(app);
         return;
     }
     let just_closed = app.state::<PopoverClock>().0.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < Duration::from_millis(250));
@@ -264,17 +360,19 @@ pub(crate) fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
         let before = saved.before_click.take();
         saved.opened = target.or(before).or(pending);
     }
-    let dark = {
+    let (dark, recording_active) = {
         let ink = app.state::<Ink>();
         let s = ink.lock();
         // 지금 가진 값으로 바로 그리고, 탐지 일꾼이 다시 읽어 바뀌었으면 상태를 한 번 더 보낸다.
         s.request_env_refresh(ink_app::EnvRefresh::Full);
         let st = s.state();
         let dark = chrome::resolve_dark(&st.theme);
+        let recording_active = st.recording.active;
         let _ = app.emit_to(POPOVER, EVT_STATE, &st);
-        dark
+        (dark, recording_active)
     };
     chrome::apply_class_a(&w, true, dark);
+    sync_popover_recording_exclusion_inner(app, recording_active, true);
     // 맥: 활성화하지 않는 패널을 지금 Space(전체 화면 앱 포함)에 올리고 키 창으로만 — 앱을 활성화하면 Space가 넘어간다.
     // Tauri `show()`는 부르지 않는다(층·순서를 다시 써 전체 화면 창 뒤로 갈 수 있다 — R2-BUG-TRAY-4). 창 보임은 NSWindow가 판단한다.
     // 클릭마다 판단 근거를 한 줄 남긴다(R2-BUG-TRAY-1 — 숫자·참거짓만): 재발하면 이 줄로 가설을 가린다.
@@ -285,6 +383,11 @@ pub(crate) fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
         let active_before = mw::app_active();
         mw::order_front(ns);
         mw::make_key(ns);
+        ink_platform_macos::recorder::set_popover_recorder_exclude_window(popover_recorder_exclude_id(
+            crate::qa_capturable(),
+            mw::window_number(ns),
+        ));
+        crate::surfaces::sync_macos_app_surfaces(app);
         log::info!(
             "tray click: show (was visible {visible}, on space {on_space}, app active {active_before}->{}, key {}, on space now {}, level {})",
             mw::app_active(),
@@ -301,6 +404,8 @@ pub(crate) fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
     }
     #[cfg(windows)]
     if shown.is_ok() {
+        // 숨긴 창에서 미뤄 둔 녹화 제외 해제를 보이는 지금 맞춘다.
+        sync_popover_recording_exclusion_inner(app, recording_active, true);
         // 표시 직후 유효해진 DWMWA_EXTENDED_FRAME_BOUNDS 기준으로 보이는 테두리(V)를 최종 수렴시킨다.
         place_popover_near(&w, tray_rect);
         log::info!("트레이 팝오버 표시 [{:.1} ms]", clicked.elapsed().as_secs_f64() * 1000.0);
@@ -378,5 +483,41 @@ pub(crate) fn place_popover_near<R: Runtime>(w: &tauri::WebviewWindow<R>, tray_r
             return;
         }
         let _ = w.set_position(PhysicalPosition::new(ideal_x, ideal_y));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{popover_recorder_exclude_id, resolve_popover_recording_exclude, should_apply_popover_affinity_now};
+
+    #[test]
+    fn 팝오버_녹화_제외_번호는_녹화_여부와_상관없이_고정된다() {
+        // 녹화 시작·중 메뉴 열기로 목록이 바뀌면 도는 스트림 필터를 갈아 끼워 맥 오디오가 깨진다.
+        assert_eq!(popover_recorder_exclude_id(false, Some(42)), Some(42));
+        assert_eq!(popover_recorder_exclude_id(true, Some(42)), None);
+        assert_eq!(popover_recorder_exclude_id(false, None), None);
+    }
+
+    #[test]
+    fn 숨긴_팝오버는_녹화_제외를_해제하지_않고_띄울_때_맞춘다() {
+        // 녹화 종료 시 숨긴 팝오버: 해제하지 않는다(흰 잔상 방지).
+        assert!(!should_apply_popover_affinity_now(false, false, false));
+        // 녹화 시작 시 숨긴 팝오버: 바꾸지 않는다(띄울 때 맞춘다).
+        assert!(!should_apply_popover_affinity_now(false, false, true));
+        // 녹화 중 띄우기 직전: 제외를 먼저 켠다.
+        assert!(should_apply_popover_affinity_now(true, false, true));
+        // 녹화 아닐 때 띄우기 직전: 해제는 띄운 뒤로 미룬다.
+        assert!(!should_apply_popover_affinity_now(true, false, false));
+        // 보이는 창은 언제든 맞춘다.
+        assert!(should_apply_popover_affinity_now(false, true, false));
+        assert!(should_apply_popover_affinity_now(true, true, false));
+    }
+
+    #[test]
+    fn 팝오버_녹화_제외는_녹화중이면서_qa모드가_아닐때만_켜진다() {
+        assert!(!resolve_popover_recording_exclude(false, false));
+        assert!(!resolve_popover_recording_exclude(false, true));
+        assert!(resolve_popover_recording_exclude(true, false));
+        assert!(!resolve_popover_recording_exclude(true, true));
     }
 }

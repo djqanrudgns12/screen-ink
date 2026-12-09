@@ -12,6 +12,17 @@ const SNIPASTE = new Set(['F1', 'F3', 'Shift+F1']);
 const SUGGEST_WIN = ['Ctrl+Alt+1', 'Ctrl+Alt+2', 'Ctrl+Alt+3', 'Alt+Shift+2', 'Alt+Shift+3', 'Ctrl+Shift+F1', 'Alt+Shift+F1', 'Ctrl+Alt+Q'];
 const SUGGEST_MAC = ['Cmd+Option+1', 'Cmd+Option+2', 'Cmd+Option+3', 'Option+Shift+2', 'Option+Shift+3', 'Cmd+Shift+F1', 'Option+Shift+F1', 'Cmd+Option+Q'];
 
+const FAKE_ELEMENTS = [
+  { id: 'shookshok-signature:sig-cloud-sky', pak: 'shookshok-signature', assetKind: 'svg', w: 160, h: 110, recolorable: false, classroomSafe: true, quality: 92, category: 'watercolor', style: 'watercolor', conceptId: null, koName: '수채화 하늘 구름', enName: 'watercolor sky cloud', tags: ['수채화', '구름', '하늘'], sourceId: 'shookshok-signature', attribution: { spdx: 'MIT', author: 'ShookShok Contributors', sourceUrl: 'https://github.com/djqanrudgns12/screen-ink', requiresUserAttribution: false, modifiedNote: 'Original' }, variants: [] },
+  { id: 'shookshok-signature:sig-stamp-goodjob', pak: 'shookshok-signature', assetKind: 'webp', w: 256, h: 256, recolorable: false, classroomSafe: true, quality: 95, category: 'stamps', style: 'stamp', conceptId: null, koName: '참 잘했어요 도장', enName: 'good job stamp', tags: ['도장', '스탬프', '칭찬'], sourceId: 'shookshok-signature', attribution: { spdx: 'MIT', author: 'ShookShok Contributors', sourceUrl: 'https://github.com/djqanrudgns12/screen-ink', requiresUserAttribution: false, modifiedNote: 'Original' }, variants: [] },
+  { id: 'fluent-emoji-3d:star', pak: 'fluent-emoji-3d', assetKind: 'webp', w: 192, h: 192, recolorable: false, classroomSafe: true, quality: 94, category: 'emoji', style: '3d', conceptId: 'emoji:2b50', koName: '별', enName: 'star', tags: ['별', '중요', '핵심', 'star'], sourceId: 'fluent-emoji-3d', attribution: { spdx: 'MIT', author: 'Microsoft Corporation', sourceUrl: 'https://github.com/microsoft/fluentui-emoji', requiresUserAttribution: false, modifiedNote: 'Resized WebP' }, variants: [{ id: 'fluent-emoji-3d:star', style: '3d', assetKind: 'webp' }, { id: 'fluent-emoji-color:star', style: 'color', assetKind: 'svg' }, { id: 'fluent-emoji-flat:star', style: 'flat', assetKind: 'svg' }] },
+  { id: 'fluent-emoji-3d:rocket', pak: 'fluent-emoji-3d', assetKind: 'webp', w: 192, h: 192, recolorable: false, classroomSafe: true, quality: 94, category: 'emoji', style: '3d', conceptId: 'emoji:1f680', koName: '로켓', enName: 'rocket', tags: ['로켓', '우주', 'rocket'], sourceId: 'fluent-emoji-3d', attribution: { spdx: 'MIT', author: 'Microsoft Corporation', sourceUrl: 'https://github.com/microsoft/fluentui-emoji', requiresUserAttribution: false, modifiedNote: 'Resized WebP' }, variants: [] },
+  { id: 'shookshok-signature:sig-brush-arrow-curve', pak: 'shookshok-signature', assetKind: 'svg', w: 128, h: 128, recolorable: true, classroomSafe: true, quality: 90, category: 'arrows', style: 'hand-drawn', conceptId: null, koName: '곡선 손그림 화살표', enName: 'curved hand arrow', tags: ['화살표', '손그림', 'arrow'], sourceId: 'shookshok-signature', attribution: { spdx: 'MIT', author: 'ShookShok Contributors', sourceUrl: 'https://github.com/djqanrudgns12/screen-ink', requiresUserAttribution: false, modifiedNote: 'Original' }, variants: [] },
+  { id: 'dicebear-open-peeps:open-peeps-mina', pak: 'dicebear-open-peeps', assetKind: 'svg', w: 128, h: 128, recolorable: false, classroomSafe: true, quality: 88, category: 'characters', style: 'open-peeps', conceptId: 'char:mina', koName: '캐릭터 미나', enName: 'open peeps character mina', tags: ['캐릭터', '사람', 'character'], sourceId: 'dicebear-open-peeps', attribution: { spdx: 'CC0-1.0', author: 'Pablo Stanley', sourceUrl: 'https://github.com/dicebear/dicebear', requiresUserAttribution: false, modifiedNote: 'Pre-generated SVG' }, variants: [] },
+  { id: 'lets-icons:star-duotone', pak: 'lets-icons', assetKind: 'svg', w: 24, h: 24, recolorable: false, classroomSafe: true, quality: 82, category: 'icons', style: 'duotone', conceptId: null, koName: '별 배지', enName: 'star duotone', tags: ['별', '배지', 'star'], sourceId: 'lets-icons', attribution: { spdx: 'CC-BY-4.0', author: 'Leonid Tsvetkov', sourceUrl: 'https://www.figma.com/community/file/886554014393250663', requiresUserAttribution: true, modifiedNote: 'Sanitized SVG' }, variants: [] },
+  { id: 'lucide:sparkles', pak: 'lucide', assetKind: 'svg', w: 24, h: 24, recolorable: true, classroomSafe: true, quality: 86, category: 'icons', style: 'line', conceptId: null, koName: '반짝이', enName: 'sparkles', tags: ['반짝', '별', 'sparkles'], sourceId: 'lucide', attribution: { spdx: 'ISC', author: 'Lucide Contributors', sourceUrl: 'https://github.com/lucide-icons/lucide', requiresUserAttribution: false, modifiedNote: 'Sanitized SVG' }, variants: [] },
+];
+
 function defaultSettingsFor(platform, lang = 'ko') {
   const isMac = platform === 'macos';
   return {
@@ -56,12 +67,212 @@ function defaultSettingsFor(platform, lang = 'ko') {
     'timer.endSound': 'winning-chimes',
     'timer.swissStepMode': false,
     'timer.excludeFromCapture': false,
+    'clipboard.enabled': true,
+    'clipboard.maxItems': 20,
+    'clipboard.maxBytes': 262_144_000,
+    'clipboard.retention': 'session',
+    'clipboard.autoPaste': false,
+    'clipboard.ignoreConcealed': true,
+    'clipboard.excludedApps': [],
+    'clipboard.clearOsOnPurge': false,
   };
+}
+
+function makeFakeThumbSvg(bgA, bgB, title, subtitle) {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bgA}"/><stop offset="100%" stop-color="${bgB}"/></linearGradient></defs><rect width="320" height="200" rx="14" fill="url(#g)"/><rect x="20" y="22" width="280" height="156" rx="10" fill="rgba(255,255,255,0.16)" stroke="rgba(255,255,255,0.28)"/><rect x="36" y="42" width="84" height="10" rx="5" fill="rgba(255,255,255,0.85)"/><rect x="36" y="64" width="210" height="8" rx="4" fill="rgba(255,255,255,0.52)"/><rect x="36" y="80" width="160" height="8" rx="4" fill="rgba(255,255,255,0.42)"/><text x="36" y="132" fill="#FFFFFF" font-family="system-ui, sans-serif" font-size="16" font-weight="600">${title}</text><text x="36" y="156" fill="rgba(255,255,255,0.82)" font-family="monospace" font-size="11">${subtitle}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+function makeFakeVaultEntries(nowMs) {
+  const m = (mins) => nowMs - mins * 60_000;
+  const img1 = makeFakeThumbSvg('#1E293B', '#334155', 'Studio Deck Overview', '1920 x 1080 · WebP');
+  const img2 = makeFakeThumbSvg('#7C2D12', '#EA580C', 'Annotation Architecture', '1280 x 800 · PNG');
+  const img3 = makeFakeThumbSvg('#0F766E', '#14B8A6', 'Layout Grid Guidelines', '1440 x 900 · WebP');
+  return [
+    {
+      id: 'v_demo_1',
+      kind: 'text',
+      createdAt: m(3),
+      updatedAt: m(2),
+      pinned: true,
+      bytes: 112,
+      preview: '2교시 과학 실험: 물체의 상태 변화 관찰 보고서 핵심 요약 3줄 정리',
+      text: '2교시 과학 실험: 물체의 상태 변화 관찰 보고서 핵심 요약 3줄 정리\n1. 가열 전후 질량 변화 없음\n2. 온도가 일정하게 유지되는 구간 확인\n3. 결과 표는 4모둠과 교차 비교',
+      truncated: false,
+      color: null,
+      image: null,
+    },
+    {
+      id: 'v_demo_2',
+      kind: 'image',
+      createdAt: m(7),
+      updatedAt: m(5),
+      pinned: true,
+      bytes: 1_840_000,
+      preview: '1920×1080',
+      truncated: false,
+      color: null,
+      image: { width: 1920, height: 1080, format: 'webp', hasAlpha: false, thumbUrl: img1, blobUrl: img1 },
+    },
+    {
+      id: 'v_demo_3',
+      kind: 'url',
+      createdAt: m(12),
+      updatedAt: m(9),
+      pinned: false,
+      bytes: 46,
+      preview: 'https://shookshok.kr/docs/shortcuts-guide',
+      text: 'https://shookshok.kr/docs/shortcuts-guide',
+      truncated: false,
+      color: null,
+      image: null,
+    },
+    {
+      id: 'v_demo_4',
+      kind: 'color',
+      createdAt: m(18),
+      updatedAt: m(14),
+      pinned: false,
+      bytes: 7,
+      preview: '#FF6B2B',
+      text: '#FF6B2B',
+      truncated: false,
+      color: { hex: '#FF6B2B', rgb: 'rgb(255, 107, 43)', r: 255, g: 107, b: 43, a: 255 },
+      image: null,
+    },
+    {
+      id: 'v_demo_5',
+      kind: 'text',
+      createdAt: m(24),
+      updatedAt: m(20),
+      pinned: false,
+      bytes: 164,
+      preview: '수업 자료 업로드 체크리스트: PDF 내보내기 → 화질 Balanced 확인 → 공유 폴더 백업',
+      text: '수업 자료 업로드 체크리스트: PDF 내보내기 → 화질 Balanced 확인 → 공유 폴더 백업\n발표 시작 5분 전 타이머 어퍼처 모드 실행',
+      truncated: false,
+      color: null,
+      image: null,
+    },
+    {
+      id: 'v_demo_6',
+      kind: 'image',
+      createdAt: m(31),
+      updatedAt: m(26),
+      pinned: false,
+      bytes: 940_000,
+      preview: '1280×800',
+      truncated: false,
+      color: null,
+      image: { width: 1280, height: 800, format: 'png', hasAlpha: true, thumbUrl: img2, blobUrl: img2 },
+    },
+    {
+      id: 'v_demo_7',
+      kind: 'color',
+      createdAt: m(39),
+      updatedAt: m(33),
+      pinned: false,
+      bytes: 7,
+      preview: '#1F6FEB',
+      text: '#1F6FEB',
+      truncated: false,
+      color: { hex: '#1F6FEB', rgb: 'rgb(31, 111, 235)', r: 31, g: 111, b: 235, a: 255 },
+      image: null,
+    },
+    {
+      id: 'v_demo_8',
+      kind: 'text',
+      createdAt: m(47),
+      updatedAt: m(42),
+      pinned: false,
+      bytes: 78,
+      preview: 'npm run shortcuts:check && node scripts/check-contrast.mjs',
+      text: 'npm run shortcuts:check && node scripts/check-contrast.mjs',
+      truncated: false,
+      color: null,
+      image: null,
+    },
+    {
+      id: 'v_demo_9',
+      kind: 'url',
+      createdAt: m(58),
+      updatedAt: m(50),
+      pinned: false,
+      bytes: 34,
+      preview: 'https://developer.mozilla.org/',
+      text: 'https://developer.mozilla.org/',
+      truncated: false,
+      color: null,
+      image: null,
+    },
+    {
+      id: 'v_demo_10',
+      kind: 'image',
+      createdAt: m(72),
+      updatedAt: m(64),
+      pinned: false,
+      bytes: 1_220_000,
+      preview: '1440×900',
+      truncated: false,
+      color: null,
+      image: { width: 1440, height: 900, format: 'webp', hasAlpha: false, thumbUrl: img3, blobUrl: img3 },
+    },
+    {
+      id: 'v_demo_11',
+      kind: 'color',
+      createdAt: m(85),
+      updatedAt: m(78),
+      pinned: false,
+      bytes: 7,
+      preview: '#188038',
+      text: '#188038',
+      truncated: false,
+      color: { hex: '#188038', rgb: 'rgb(24, 128, 56)', r: 24, g: 128, b: 56, a: 255 },
+      image: null,
+    },
+    {
+      id: 'v_demo_12',
+      kind: 'text',
+      createdAt: m(98),
+      updatedAt: m(91),
+      pinned: false,
+      bytes: 94,
+      preview: '다음 주 학급 회의 안건: 모둠 배치 개편, 도서 반납함 위치 이동, 교실 타이머 알림음 통일',
+      text: '다음 주 학급 회의 안건: 모둠 배치 개편, 도서 반납함 위치 이동, 교실 타이머 알림음 통일',
+      truncated: false,
+      color: null,
+      image: null,
+    },
+    {
+      id: 'v_demo_13',
+      kind: 'text',
+      createdAt: m(120),
+      updatedAt: m(110),
+      pinned: false,
+      bytes: 66,
+      preview: 'tabular-nums font-variant-numeric monospace alignment sample 2026-12',
+      text: 'tabular-nums font-variant-numeric monospace alignment sample 2026-12',
+      truncated: false,
+      color: null,
+      image: null,
+    },
+    {
+      id: 'v_demo_14',
+      kind: 'color',
+      createdAt: m(145),
+      updatedAt: m(130),
+      pinned: false,
+      bytes: 7,
+      preview: '#B45309',
+      text: '#B45309',
+      truncated: false,
+      color: { hex: '#B45309', rgb: 'rgb(180, 83, 9)', r: 180, g: 83, b: 9, a: 255 },
+      image: null,
+    },
+  ];
 }
 
 const CAPTURE_ISLAND = {
   region: { text: '범위 캡처', variant: 'region', hints: [{ key: '휠', label: '넓히기·좁히기' }, { key: 'Tab', label: '창' }, { key: 'Enter', label: '복사' }, { key: 'Esc', label: '취소' }] },
-  window: { text: '창 캡처', variant: 'window', hints: [{ key: '클릭', label: '찍기' }, { key: 'F2', label: '활성 창' }, { key: 'Esc', label: '취소' }] },
   record: { text: '녹화 범위', variant: 'region', hints: [{ key: '드래그', label: '범위' }, { key: '클릭', label: '모니터' }, { key: 'Esc', label: '취소' }] },
 };
 const CAPTURE_ACTION = {
@@ -105,10 +316,11 @@ const inkItems = (doc) => {
 };
 
 /**
- * @param {{platform?: 'windows'|'macos', snipasteRunning?: boolean, frameUrl?: string, fakeMonitors?: number, channel?: 'unpackaged'|'msix-store'|'msix-direct', autostartNotice?: string, permissions?: {screen?: boolean, accessibility?: boolean, screenRevoked?: boolean, accessibilityRevoked?: boolean}, keyboard?: Partial<import('./index.js').KeyboardState>, lang?: 'ko'|'en', screenNeedsRelaunch?: boolean, nowMs?: () => number}} [opts]
+ * @param {{platform?: 'windows'|'macos', snipasteRunning?: boolean, frameUrl?: string, fakeMonitors?: number, channel?: 'unpackaged'|'msix-store'|'msix-direct', autostartNotice?: string, permissions?: {screen?: boolean, accessibility?: boolean, screenRevoked?: boolean, accessibilityRevoked?: boolean}, keyboard?: Partial<import('./index.js').KeyboardState>, windowKeyNotice?: import('./index.js').WindowKeyNotice | null, lang?: 'ko'|'en', screenNeedsRelaunch?: boolean, nowMs?: () => number}} [opts]
  *   frameUrl = 미리보기에서 오버레이 바탕으로 쓸 정지 이미지(없으면 오버레이가 빈 바탕)
  */
-export function createFakeClient({ platform = 'windows', snipasteRunning = true, frameUrl = undefined, fakeMonitors = Number(new URLSearchParams(globalThis.location?.search).get('fakeMonitors')), channel = 'unpackaged', autostartNotice = undefined, permissions = undefined, keyboard = undefined, lang = 'ko', screenNeedsRelaunch = false, adminStatsDemo = false, nowMs = () => performance.now() } = {}) {
+export function createFakeClient({ platform = 'windows', snipasteRunning = true, frameUrl = undefined, fakeMonitors = Number(new URLSearchParams(globalThis.location?.search).get('fakeMonitors')), channel = 'unpackaged', autostartNotice = undefined, permissions = undefined, keyboard = undefined, windowKeyNotice = null, pendingSettingsTab = null, lang = 'ko', screenNeedsRelaunch = false, adminStatsDemo = false, nowMs = () => performance.now() } = {}) {
+  let pendingTab = pendingSettingsTab;
   const screenBounds = { x: 0, y: 0, w: 1920, h: 1080 };
   const captureMonitors = [{ id: 0, bounds: screenBounds, work: { ...screenBounds, h: 1040 }, scale: 1, primary: true, frameUrl }];
   if (fakeMonitors === 2) {
@@ -131,6 +343,67 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   let lastEndSoundAt = 0;
   /** @type {import('./index.js').TelemetryPreviewItem[]} */
   const telemetryItems = [];
+  let vaultEntries = makeFakeVaultEntries(Date.now());
+  let vaultPausedUntil = /** @type {number | null} */ (null);
+  let vaultPauseIndefinite = false;
+  let vaultAccessDenied = false;
+  /** @type {Array<{ id: string, action: string }>} */
+  const vaultActionsLog = [];
+
+  function sortVaultEntries() {
+    vaultEntries.sort((a, b) => {
+      if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+      if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
+      return b.createdAt - a.createdAt;
+    });
+  }
+
+  function vaultSnapshot() {
+    const now = Date.now();
+    if (vaultPausedUntil !== null && now >= vaultPausedUntil) {
+      vaultPausedUntil = null;
+    }
+    const maxItems = Number(settings['clipboard.maxItems'] ?? 20);
+    const maxBytes = Number(settings['clipboard.maxBytes'] ?? 262_144_000);
+    const totalBytes = vaultEntries.reduce((acc, e) => acc + Number(e.bytes || 0), 0);
+    const pinnedCount = vaultEntries.filter((e) => e.pinned).length;
+    return {
+      enabled: Boolean(settings['clipboard.enabled'] ?? true),
+      paused: Boolean(vaultPauseIndefinite || (vaultPausedUntil !== null && now < vaultPausedUntil)),
+      pausedUntil: vaultPausedUntil,
+      pauseIndefinite: vaultPauseIndefinite,
+      accessDenied: vaultAccessDenied,
+      totalBytes,
+      maxBytes,
+      maxItems,
+      pinnedCount,
+      autoPaste: Boolean(settings['clipboard.autoPaste']),
+      retention: /** @type {'session'|'24h'|'7d'|'manual'} */ (settings['clipboard.retention'] ?? 'session'),
+      entries: structuredClone(vaultEntries),
+    };
+  }
+
+  function emitVault() {
+    emit({ type: 'vault', vault: vaultSnapshot() });
+  }
+
+  function syncVaultFromSettings() {
+    const maxItems = Math.max(5, Number(settings['clipboard.maxItems'] ?? 20));
+    const maxBytes = Math.max(104_857_600, Number(settings['clipboard.maxBytes'] ?? 262_144_000));
+    const dropUnpinnedOldest = () => {
+      const idx = [...vaultEntries]
+        .map((e, i) => ({ e, i }))
+        .filter((x) => !x.e.pinned)
+        .sort((a, b) => a.e.updatedAt - b.e.updatedAt)[0]?.i;
+      if (idx === undefined) return false;
+      vaultEntries.splice(idx, 1);
+      return true;
+    };
+    while (vaultEntries.length > maxItems && dropUnpinnedOldest()) {}
+    while (vaultEntries.reduce((acc, e) => acc + Number(e.bytes || 0), 0) > maxBytes && dropUnpinnedOldest()) {}
+    sortVaultEntries();
+    emitVault();
+  }
   /** 관리자 통계: 기본은 키 파일 없음(탭이 보이지 않음) */
   /** @type {{ status: import('./index.js').AdminStatsStatus, query: null | ((sql: string, force: boolean) => Promise<any>), saveReport?: null | ((fileName: string, data: Uint8Array | ArrayBuffer | string) => Promise<import('./index.js').AdminStatsSavedReport>) }} */
   let adminStatsFake = adminStatsDemo
@@ -165,6 +438,11 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         fingerprint: 'win|fn=u|dev=builtin',
       };
   let kb = { ...defaultKb, ...(keyboard ?? {}) };
+  let noticeState = windowKeyNotice ? { ...windowKeyNotice } : null;
+  const captureIslandFor = (kind) =>
+    kind === 'window'
+      ? { text: '창 캡처', variant: 'window', hints: [{ key: '클릭', label: '찍기' }, { key: combos.window || (isMac ? 'F2' : 'Ctrl+F1'), label: '활성 창' }, { key: 'Esc', label: '취소' }] }
+      : CAPTURE_ISLAND[kind];
   const initialFkeyStatus = kb.fkeyStatus;
   /** @type {{ screen: boolean, accessibility: boolean, screenRevoked: boolean, accessibilityRevoked: boolean } | undefined} */
   let perms = permissions
@@ -505,7 +783,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       platform, theme: settings['general.theme'], hotkeysEnabled, pinnedCount: 2, pins: pins.size, hiddenPins, recording: { active: false, elapsedMs: 0, micSupported: isMac },
       recentCaptures: recent.filter((entry) => Date.now() - entry.at < recentTtl)
         .map(({ id, at, thumbUrl }) => ({ id, capturedAt: Math.floor(at / 1000), thumbUrl })),
-      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.9.9',
+      settings: { ...settings }, settingsRevision, shortcuts: r, version: '2.0.5',
       conflicts: { count: bad.length, app: owners.length === 1 && owners[0] !== '슉쇽' ? owners[0] : undefined, combos: bad.map((x) => x.combo) },
       readonly: false,
       location: {
@@ -524,6 +802,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       // 녹화 마이크 권한(두 OS) — 미리보기 기본은 허용됨
       microphone: 'granted',
       keyboard: { ...kb },
+      windowKeyNotice: noticeState ? { ...noticeState } : null,
     };
   };
   // 가져오기 장면: 다른 PC/Mac에서 내보낸 파일(3개가 다름)
@@ -664,16 +943,16 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   /** @type {import('./index.js').UpdateState} */
   let updateState = {
     revision: 1,
-    offerId: `fake:1:1.9.9:${defaultUpdateChannel}`,
+    offerId: `fake:1:2.0.5:${defaultUpdateChannel}`,
     actionKind: defaultUpdateChannel === 'win-portable' ? 'downloadPortable' : 'install',
     status: 'available',
     channel: defaultUpdateChannel,
-    currentVersion: '1.9.9',
-    nextVersion: '1.9.9',
+    currentVersion: '2.0.5',
+    nextVersion: '2.0.5',
     releaseDate: '2026-12-04',
     sizeBytes: defaultTotalBytes,
     signatureState: 'trusted',
-    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.9.9',
+    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v2.0.5',
     notes: {
       highlights: [
         '첫 실행 마법사와 설정 창이 응답 없음으로 멈추던 문제를 고쳤어요',
@@ -1002,6 +1281,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       }
       changed();
       if (path.startsWith('pin.')) syncPinStyles();
+      if (path.startsWith('clipboard.')) syncVaultFromSettings();
       if (mode.mode === 'liveZoom' && (path === 'zoom.cursorStyle' || path === 'zoom.minimap')) {
         emit({ type: 'zoom', zoom: zoomView() });
       }
@@ -1019,12 +1299,14 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         return { ok: false, status: 'conflict', reason: j.reason, suggestions: suggestPool.filter((c) => !used.has(c) && !SNIPASTE.has(c)).slice(0, 3) };
       }
       history.push({ kind: 'shortcut', id, prev });
+      if (id === 'window' && combo !== 'F2') noticeState = null;
       changed();
       island({ kind: 'result', text: combo ? `${combo.replaceAll('+', ' ')}로 바꿨어요` : '비웠어요 · 트레이 메뉴로 시작할 수 있어요', button: { label: '되돌리기', action: 'undo' } });
       return { ok: true, status: j.status };
     },
     async resetShortcutGroup(group) {
       for (const s of catalog.slots.filter((x) => x.group === group)) combos[s.id] = (platform === 'macos' ? defaults.slots[s.id].mac : defaults.slots[s.id].win) || '';
+      if (combos.window !== 'F2') noticeState = null;
       changed(); return state();
     },
     async undo() {
@@ -1036,6 +1318,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       settingsRevision += 1;
       changed();
       syncPinStyles();
+      syncVaultFromSettings();
       if (mode.mode === 'liveZoom') emit({ type: 'zoom', zoom: zoomView() });
       return { ok: true, state: state() };
     },
@@ -1056,6 +1339,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       for (const [path, after] of Object.entries(IMPORT_FILE)) {
         if (path.startsWith('shortcuts.')) combos[path.slice(10)] = after; else settings[path] = after;
       }
+      if (combos.window !== 'F2') noticeState = null;
       settingsRevision += 1;
       changed();
       if (mode.mode === 'liveZoom') emit({ type: 'zoom', zoom: zoomView() });
@@ -1065,6 +1349,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     async resetAll() {
       Object.assign(settings, defaultSettingsFor(platform, 'ko'));
       for (const id of Object.keys(combos)) combos[id] = (isMac ? defaults.slots[id].mac : defaults.slots[id].win) || '';
+      if (combos.window !== 'F2') noticeState = null;
       kb = { ...kb, fkeyStatus: initialFkeyStatus, verified: false };
       history.length = 0;
       if (settings['telemetry.enabled'] === false) {
@@ -1073,6 +1358,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       settingsRevision += 1;
       changed();
       syncPinStyles();
+      syncVaultFromSettings();
       if (mode.mode === 'liveZoom') emit({ type: 'zoom', zoom: zoomView() });
       island({ kind: 'result', text: '처음 상태로 되돌렸어요' });
       return state();
@@ -1689,6 +1975,27 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       const copied = text && text.length > 0 ? text : (p?.text ?? '');
       island({ kind: 'result', variant: 'result', text: `${copied ? '텍스트' : '핀'}를 복사했어요` });
     },
+    async pinFullText(id) {
+      const p = pins.get(id);
+      if (!p || p.kind !== 'text') return null;
+      return p.fullText ?? p.text ?? '';
+    },
+    async pinUpdateText(id, text) {
+      const p = pins.get(id);
+      const normalized = String(text ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+      if (p && p.kind === 'text') {
+        p.fullText = normalized;
+        p.text = normalized;
+        p.truncatedLines = 0;
+        p.truncatedChars = false;
+      }
+      return {
+        text: normalized,
+        truncatedLines: 0,
+        truncatedChars: false,
+        trimmedBytes: false,
+      };
+    },
     async pinToolbarOpen(pinId, payload) {
       sessionSeq += 1;
       const seq = sessionSeq;
@@ -2120,7 +2427,32 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         emitCaptureToast({ kind: settings['capture.quickResult'] || 'copy', source: 'quickScreen', rect: r });
         return;
       }
-      if (action === 'settings.reveal' || action === 'settings.open' || action === 'settings.close' || action === 'popover.close' || action === 'snipaste.howto' || action === 'firstRun.open' || action === 'firstRun.closed' || action === 'wizard.open' || action === 'wizard.close' || action === 'wizard.openSettings' || action === 'wizard.relaunchForPerm') return;
+      if (action === 'settings.reveal' || action === 'settings.open' || action === 'settings.openShortcuts' || action === 'settings.close' || action === 'popover.close' || action === 'snipaste.howto' || action === 'firstRun.open' || action === 'firstRun.closed' || action === 'wizard.open' || action === 'wizard.close' || action === 'wizard.openSettings' || action === 'wizard.relaunchForPerm') return;
+      if (action === 'shortcut.windowNotice.switch') {
+        if (!noticeState) return;
+        const target = noticeState.recommendedCombo;
+        if (combos.window !== 'F2') {
+          noticeState = null;
+          changed();
+          return;
+        }
+        const res = await this.setShortcut('window', target);
+        if (!res.ok) {
+          island({
+            kind: 'problem',
+            text: res.reason || '다른 앱이 이미 쓰고 있는 키예요',
+            detail: res.suggestions?.[0] ? `추천 키: ${res.suggestions[0]}` : undefined,
+            button: { label: '단축키 설정', action: 'settings.openShortcuts' },
+          });
+        }
+        return;
+      }
+      if (action === 'shortcut.windowNotice.keep') {
+        noticeState = null;
+        changed();
+        island({ kind: 'result', text: '빠른 캡처는 F2로 유지할게요' });
+        return;
+      }
       if (action === 'pin.releaseAll') {
         if (pinnedCount > 0) {
           pinnedCount = 0;
@@ -2424,7 +2756,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         changed();
         island({
           kind: 'mode', mode: kind,
-          ...(CAPTURE_ISLAND[kind] ?? { variant: 'region', text: {
+          ...(captureIslandFor(kind) ?? { variant: 'region', text: {
             fixed: '고정 영역을 클릭하세요', freehand: '캡처할 모양을 그리세요', scroll: '스크롤할 내용만 드래그하세요',
           }[kind] }),
         });
@@ -2464,7 +2796,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           },
         });
         changed();
-        island({ kind: 'mode', mode: d.kind, ...CAPTURE_ISLAND[d.kind] });
+        island({ kind: 'mode', mode: d.kind, ...captureIslandFor(d.kind) });
         emit({
           type: 'capture',
           view: { session: sessionSeq, phase: 'confirmed', rect: d.rect, path: [], level: -1, guides: [], magnet: true, cursorIncluded: false, help: false },
@@ -2601,7 +2933,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       };
     },
     async timerSetCaptureExclude(exclude) {
-      return { requested: Boolean(exclude), effective: true };
+      return { requested: Boolean(exclude), effective: Boolean(exclude) };
     },
     async timerOtherRects() {
       return [];
@@ -2609,6 +2941,33 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     async timerSetActive() {},
     async timerForceCloseAll() {
       emit({ type: 'timerCloseAll', promptOwner: null, force: true });
+    },
+    async timerSetWindowMode(mode, opts) {
+      const tb = opts?.targetBounds;
+      const width = mode === 'maximized' ? 1440 : mode === 'fullscreen' ? 1440 : Number(tb?.width) || 560;
+      const height = mode === 'maximized' ? 875 : mode === 'fullscreen' ? 900 : Number(tb?.height) || 380;
+      const payload = {
+        mode,
+        preExpandMode: mode === 'widget' ? 'widget' : 'normal',
+        x: Number(tb?.x ?? 120),
+        y: Number(tb?.y ?? 80),
+        width,
+        height,
+        alwaysOnTop: Boolean(opts?.alwaysOnTop),
+      };
+      emit({ type: 'timerModeChanged', payload });
+      return payload;
+    },
+    async timerSetAlwaysOnTop(alwaysOnTop) {
+      return Boolean(alwaysOnTop);
+    },
+    async timerDragStart() {},
+    async timerDragEnd() {
+      emit({ type: 'timerDragEnd', bounds: { x: 120, y: 80, width: 560, height: 380 } });
+    },
+    async timerResizeStart() {},
+    async timerResizeEnd() {
+      emit({ type: 'timerResizeEnd', bounds: { x: 120, y: 80, width: 560, height: 380 } });
     },
     async timerClaimAudio(kind) {
       const myLabel = 'ink-timer-1';
@@ -2651,7 +3010,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       if (telemetryItems.length >= 20) telemetryItems.shift();
       telemetryItems.push({
         event: String(event),
-        toolId: null,
+        distinct_id: 'preview-demo',
         timestamp: new Date().toISOString(),
         properties: payload && typeof payload === 'object' ? { ...payload } : {},
       });
@@ -2701,6 +3060,166 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       emitUpdate();
       return structuredClone(updateState);
     },
+    /** 클립보드 보관함: 전체 스냅샷 조회 */
+    async vaultList() {
+      return vaultSnapshot();
+    },
+    /** 클립보드 보관함: 항목 복사 */
+    async vaultCopy(id, fromWidget = false) {
+      const found = vaultEntries.find((e) => e.id === id);
+      if (!found) throw new Error('vault entry not found');
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText && found.kind !== 'image') {
+        void navigator.clipboard.writeText(found.text ?? found.preview ?? '').catch(() => {});
+      }
+      const autoPasted = Boolean(fromWidget && settings['clipboard.autoPaste']);
+      if (fromWidget) {
+        island({ kind: 'info', text: '복사했어요' });
+      }
+      return { ok: true, autoPasted };
+    },
+    /** 클립보드 보관함: 상단 고정(잠금) 토글 (최대 10개) */
+    async vaultTogglePin(id) {
+      const target = vaultEntries.find((e) => e.id === id);
+      if (!target) return vaultSnapshot();
+      if (!target.pinned) {
+        const pinnedCount = vaultEntries.filter((e) => e.pinned).length;
+        if (pinnedCount >= 10) {
+          island({ kind: 'info', text: '고정 항목은 최대 10개까지 설정돼요' });
+          return vaultSnapshot();
+        }
+      }
+      target.pinned = !target.pinned;
+      target.updatedAt = Date.now();
+      sortVaultEntries();
+      emitVault();
+      return vaultSnapshot();
+    },
+    /** 클립보드 보관함: 항목 삭제 */
+    async vaultDelete(id) {
+      vaultEntries = vaultEntries.filter((e) => e.id !== id);
+      emitVault();
+      return vaultSnapshot();
+    },
+    /** 클립보드 보관함: 비우기 */
+    async vaultClear(includePinned = false) {
+      vaultEntries = includePinned ? [] : vaultEntries.filter((e) => e.pinned);
+      emitVault();
+      return vaultSnapshot();
+    },
+    /** 클립보드 보관함: 시크릿 일시정지 전환 */
+    async vaultPause(modeArg) {
+      if (modeArg === '15m') {
+        vaultPauseIndefinite = false;
+        vaultPausedUntil = Date.now() + 15 * 60_000;
+      } else if (modeArg === 'indefinite') {
+        vaultPauseIndefinite = true;
+        vaultPausedUntil = null;
+      } else {
+        vaultPauseIndefinite = false;
+        vaultPausedUntil = null;
+        vaultAccessDenied = false;
+      }
+      emitVault();
+      return vaultSnapshot();
+    },
+    /** 클립보드 보관함: 우클릭 슉쇽 연동 */
+    async vaultAction(id, action) {
+      vaultActionsLog.push({ id: String(id), action: String(action) });
+      if (action === 'saveFile') {
+        island({ kind: 'result', text: '클립보드 이미지를 저장했어요' });
+      }
+    },
+    /** 클립보드 보관함: 설정창 보관함 탭 열기 */
+    async vaultOpenSettings() {
+      emit({ type: 'settingsTab', tab: 'clipboard' });
+    },
+    async takePendingSettingsTab() {
+      const next = pendingTab;
+      pendingTab = null;
+      return next;
+    },
+    /** 클립보드 보관함: 빠른 위젯 닫기 */
+    async vaultClose() {
+      vaultActionsLog.push({ id: '', action: 'close' });
+    },
+    /** 클립보드 보관함: 우클릭 메뉴 블러 가드 */
+    async vaultSetBlurGuard(active) {
+      vaultActionsLog.push({ id: '', action: `blurGuard:${Boolean(active)}` });
+    },
+    /** 시험·미리보기용: 보관함 상태 주입 */
+    setVaultState(patch) {
+      if (Array.isArray(patch?.entries)) {
+        vaultEntries = structuredClone(patch.entries);
+        sortVaultEntries();
+      }
+      if ('accessDenied' in (patch ?? {})) vaultAccessDenied = Boolean(patch.accessDenied);
+      if ('pausedUntil' in (patch ?? {})) vaultPausedUntil = patch.pausedUntil;
+      if ('pauseIndefinite' in (patch ?? {})) vaultPauseIndefinite = Boolean(patch.pauseIndefinite);
+      emitVault();
+      return vaultSnapshot();
+    },
+    get vaultActionsLog() { return [...vaultActionsLog]; },
+    async elementsStatus() {
+      return {
+        ready: true,
+        degraded: false,
+        degradedReason: null,
+        totalCount: FAKE_ELEMENTS.length,
+        assetBaseUrl: 'ink://localhost',
+        categories: ['emoji', 'watercolor', 'stamps', 'shapes', 'arrows', 'characters', 'education', 'icons'],
+        styles: ['3d', 'color', 'flat', 'watercolor', 'stamp', 'hand-drawn', 'line', 'open-peeps', 'duotone'],
+        packs: [
+          { kind: 'emoji-3d', count: 2, sha256: 'fake', compatible: true },
+          { kind: 'emoji-vec', count: 2, sha256: 'fake', compatible: true },
+          { kind: 'graphics', count: 6, sha256: 'fake', compatible: true },
+          { kind: 'illust', count: 4, sha256: 'fake', compatible: true },
+          { kind: 'icons', count: 4, sha256: 'fake', compatible: true },
+        ],
+      };
+    },
+    async elementsSearch(query = {}) {
+      const q = String(query.q ?? query.query ?? '').trim().toLowerCase();
+      const cat = query.category && query.category !== 'all' ? String(query.category).toLowerCase() : null;
+      const sty = query.style && query.style !== 'all' ? String(query.style).toLowerCase() : null;
+      const noAttr = Boolean(query.onlyNoAttribution ?? query.attributionFreeOnly);
+      const safeOnly = Boolean(query.classroomSafe ?? query.classroomSafeOnly);
+      const filtered = FAKE_ELEMENTS.filter((it) => {
+        if (noAttr && it.attribution?.requiresUserAttribution) return false;
+        if (safeOnly && !it.classroomSafe) return false;
+        if (cat && it.category !== cat) return false;
+        if (sty && it.style !== sty) return false;
+        if (!q) return true;
+        const hay = `${it.koName} ${it.enName} ${(it.tags || []).join(' ')} ${it.category} ${it.style}`.toLowerCase();
+        return hay.includes(q);
+      });
+      const offset = Number(query.offset || 0);
+      const limit = Number(query.limit || 36);
+      const items = filtered.slice(offset, offset + limit);
+      return {
+        total: filtered.length,
+        offset,
+        limit,
+        hasMore: offset + items.length < filtered.length,
+        degradedReason: null,
+        items,
+      };
+    },
+    async elementsMeta(id) {
+      return FAKE_ELEMENTS.find((it) => it.id === id) || null;
+    },
+    async elementsBlobPut(_bytes, _mime) {
+      return { assetRef: 'sha256:0000', url: 'ink://localhost/blob/0000' };
+    },
+    async elementsNotices() {
+      return [
+        'ShookShok (screen-ink) - Third-Party Software, Font & Asset Notices',
+        '',
+        '1. Fonts: Freesentation · Paperlogy · IBM Plex Mono · Pretendard (SIL OFL 1.1)',
+        '2. Unicode CLDR (Unicode License v3) · Emojibase (MIT)',
+        '3. Elements Library: CC0-1.0 / MIT / Apache-2.0 / ISC / CC-BY-3.0 / CC-BY-4.0',
+      ].join('\n');
+    },
+    async elementsTouchIdle() {},
     subscribe(handler) { subs.add(handler); return () => subs.delete(handler); },
   };
 }

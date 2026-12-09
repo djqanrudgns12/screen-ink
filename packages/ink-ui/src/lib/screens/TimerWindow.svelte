@@ -23,14 +23,14 @@
   import { createFlipQueue } from '../models/timer/flipQueue.js';
   import { createDisplaySyncController, fromRustSettings } from '../models/timer/timerDisplayPreferences.js';
   import { classifyTimerSurface } from '../models/timer/smartLayout.js';
+  import { isEditableTarget } from '../models/timer/timeInput.js';
   import {
     DEFAULT_NORMAL_BOUNDS,
     PROGRAMMATIC_MOVE_LOCK_MS,
-    SNAP_DEBOUNCE_MS,
     WIDGET_FORM_PRESETS,
     createWindowModeTracker,
-    snapWindowPosition,
   } from '../models/timer/windowBounds.js';
+  import { TIMER_DRAG_END_EVENT } from '../models/timer/timerDrag.js';
   import TimerShell from '../components/timer/TimerShell.svelte';
   import { attachSelfLayoutReporter } from '../models/selfLayoutReporter.js';
 
@@ -56,14 +56,18 @@
   let platform = $state('macos');
   let isDark = $state(false);
 
-  let winW = $state(typeof window !== 'undefined' ? window.innerWidth || 920 : 920);
-  let winH = $state(typeof window !== 'undefined' ? window.innerHeight || 620 : 620);
+  let winW = $state(typeof window !== 'undefined' ? window.innerWidth || DEFAULT_NORMAL_BOUNDS.width : DEFAULT_NORMAL_BOUNDS.width);
+  let winH = $state(typeof window !== 'undefined' ? window.innerHeight || DEFAULT_NORMAL_BOUNDS.height : DEFAULT_NORMAL_BOUNDS.height);
 
   let settingsOpen = $state(false);
+  let timeInputOpen = $state(false);
   let widgetPreset = $state('compact');
-  let widgetMode = $state(false);
-  let fullscreen = $state(false);
+  let windowMode = $state(/** @type {'normal'|'widget'|'maximized'|'fullscreen'} */ ('normal'));
+  let widgetMode = $derived(windowMode === 'widget');
+  let maximized = $derived(windowMode === 'maximized');
+  let fullscreen = $derived(windowMode === 'fullscreen');
   let alwaysOnTop = $state(false);
+  let resizingDir = $state(/** @type {string | null} */ (null));
 
   let audioError = $state(null);
   let readonlyNotice = $state(null);
@@ -84,10 +88,11 @@
   let modeTracker = createWindowModeTracker();
   let tauriWindow = null;
   let programmaticMoveLock = false;
+  let draggingActive = false;
+  let resizeSeq = 0;
   let moveLockTimer = null;
-  let snapDebounceTimer = null;
   let boundsRefreshTimer = null;
-  let reducedMotion = false;
+  let lastForm = /** @type {'strip'|'tile'|'tall'|'card'|undefined} */ (undefined);
   let syncActiveLoops = () => {};
   let completionClaiming = false;
   let completedTrackedForRun = false;
@@ -137,7 +142,11 @@
   });
 
   let evalState = $derived(evaluateTimer(snap, nowMs));
-  let surface = $derived(classifyTimerSurface(winW, winH));
+  let surface = $derived.by(() => {
+    const next = classifyTimerSurface(winW, winH, lastForm);
+    lastForm = next.form;
+    return next;
+  });
 
   $effect(() => {
     void client.timerSetActive?.(evalState.hasActiveSession)?.catch?.(() => {});
@@ -186,26 +195,6 @@
     }, PROGRAMMATIC_MOVE_LOCK_MS);
   }
 
-  async function applyBoundsTwoPass(rect) {
-    if (!tauriWindow || !rect) return;
-    armProgrammaticLock();
-    try {
-      const { LogicalPosition, LogicalSize, PhysicalPosition } = await import('@tauri-apps/api/window');
-      if (platform === 'windows' && Number.isFinite(rect.physX) && Number.isFinite(rect.physY)) {
-        await tauriWindow
-          .setPosition(new PhysicalPosition(Math.round(rect.physX), Math.round(rect.physY)))
-          .catch(() => {});
-      } else {
-        await tauriWindow.setPosition(new LogicalPosition(rect.x, rect.y)).catch(() => {});
-      }
-      await tauriWindow.setSize(new LogicalSize(rect.width, rect.height)).catch(() => {});
-      // DPI 다른 모니터 경계 교차 시 OS 스케일 보정용 2-pass 크기 재적용
-      await tauriWindow.setSize(new LogicalSize(rect.width, rect.height)).catch(() => {});
-    } finally {
-      armProgrammaticLock();
-    }
-  }
-
   async function refreshCurrentBounds(isSnugNow = false) {
     if (!tauriWindow) return;
     try {
@@ -245,93 +234,43 @@
     ]);
   }
 
-  function scheduleSnapAfterMove() {
-    if (!tauriWindow || programmaticMoveLock || modeTracker.state.fullscreen) return;
-    if (snapDebounceTimer) clearTimeout(snapDebounceTimer);
-    snapDebounceTimer = setTimeout(async () => {
-      if (!tauriWindow || programmaticMoveLock || modeTracker.state.fullscreen) return;
-      try {
-        const [{ currentMonitor }, otherRects] = await Promise.all([
-          import('@tauri-apps/api/window'),
-          client.timerOtherRects?.() ?? [],
-        ]);
-        const mon = await currentMonitor().catch(() => null);
-        const scale = Math.max(0.5, await tauriWindow.scaleFactor());
-        const pos = await tauriWindow.outerPosition();
-        const size = await tauriWindow.outerSize();
-        const current = {
-          x: pos.x / scale,
-          y: pos.y / scale,
-          width: size.width / scale,
-          height: size.height / scale,
-        };
-        const wa = mon?.workArea
-          ? {
-              x: mon.workArea.position.x / mon.scaleFactor,
-              y: mon.workArea.position.y / mon.scaleFactor,
-              width: mon.workArea.size.width / mon.scaleFactor,
-              height: mon.workArea.size.height / mon.scaleFactor,
-            }
-          : { x: 0, y: 0, width: window.screen?.availWidth || 1440, height: window.screen?.availHeight || 900 };
-        if (platform === 'windows') {
-          const { PhysicalPosition } = await import('@tauri-apps/api/window');
-          const currentPhys = {
-            x: pos.x,
-            y: pos.y,
-            width: size.width,
-            height: size.height,
-          };
-          const waPhys = mon?.workArea
-            ? {
-                x: mon.workArea.position.x,
-                y: mon.workArea.position.y,
-                width: mon.workArea.size.width,
-                height: mon.workArea.size.height,
-              }
-            : {
-                x: Math.round(wa.x * scale),
-                y: Math.round(wa.y * scale),
-                width: Math.round(wa.width * scale),
-                height: Math.round(wa.height * scale),
-              };
-          const otherPhys = (otherRects || []).map((r) => ({
-            label: r.label,
-            x: Number.isFinite(r.physX) ? r.physX : r.x * scale,
-            y: Number.isFinite(r.physY) ? r.physY : r.y * scale,
-            width: Number.isFinite(r.physW) ? r.physW : r.width * scale,
-            height: Number.isFinite(r.physH) ? r.physH : r.height * scale,
-          }));
-          const snappedPhys = snapWindowPosition(currentPhys, waPhys, otherPhys, Math.max(8, Math.round(12 * scale)));
-          if (Math.abs(snappedPhys.x - currentPhys.x) > 1 || Math.abs(snappedPhys.y - currentPhys.y) > 1) {
-            armProgrammaticLock();
-            try {
-              await tauriWindow.setPosition(new PhysicalPosition(snappedPhys.x, snappedPhys.y)).catch(() => {});
-            } finally {
-              armProgrammaticLock();
-            }
-          }
-          modeTracker.recordBounds(
-            {
-              x: snappedPhys.x / scale,
-              y: snappedPhys.y / scale,
-              width: snappedPhys.width / scale,
-              height: snappedPhys.height / scale,
-              physX: snappedPhys.x,
-              physY: snappedPhys.y,
-            },
-            surface.snugWidget || widgetMode,
-          );
-          return;
+  function syncModePayload(payload) {
+    if (!payload) return;
+    modeTracker.applyNativeMode(payload);
+    if (
+      payload.mode === 'normal' ||
+      payload.mode === 'widget' ||
+      payload.mode === 'maximized' ||
+      payload.mode === 'fullscreen'
+    ) {
+      windowMode = payload.mode;
+    }
+    if (typeof payload.alwaysOnTop === 'boolean') {
+      alwaysOnTop = payload.alwaysOnTop;
+    }
+    if (!tauriWindow && Number.isFinite(payload.width) && Number.isFinite(payload.height)) {
+      winW = payload.width;
+      winH = payload.height;
+    }
+  }
+
+  async function applyNativeWindowMode(mode, opts = {}) {
+    armProgrammaticLock();
+    try {
+      if (typeof client.timerSetWindowMode === 'function') {
+        const res = await client.timerSetWindowMode(mode, opts).catch(() => null);
+        if (res) syncModePayload(res);
+      } else {
+        windowMode = mode;
+        if (typeof opts?.alwaysOnTop === 'boolean') alwaysOnTop = opts.alwaysOnTop;
+        if (opts?.targetBounds) {
+          winW = opts.targetBounds.width;
+          winH = opts.targetBounds.height;
         }
-        const snapped = snapWindowPosition(current, wa, otherRects);
-        if (Math.abs(snapped.x - current.x) > 1 || Math.abs(snapped.y - current.y) > 1) {
-          await applyBoundsTwoPass(snapped);
-        }
-        modeTracker.recordBounds(snapped, surface.snugWidget || widgetMode);
-      } catch {
-        // ignore
       }
-    }, SNAP_DEBOUNCE_MS);
+    } finally {
+      armProgrammaticLock();
+    }
   }
 
   async function syncAudioOwnershipOnStart() {
@@ -441,6 +380,40 @@
     syncActiveLoops();
   }
 
+  function handleOpenTimeInput() {
+    if (snap.mode !== TIMER_MODES.COUNTDOWN) return;
+    timeInputOpen = true;
+  }
+
+  function handleApplyDirectTime(sec, autoStart = false) {
+    const t = performance.now();
+    nowMs = t;
+    const wasRunning = Boolean(snap.running);
+    audio.cancelPending(true);
+    completionClaiming = false;
+    completedTrackedForRun = false;
+    startedAtWallMs = null;
+    let next = setCountdownDurationSec(snap, sec);
+    if (autoStart || wasRunning) {
+      startedAtWallMs = Date.now();
+      next = startTimer(next, t);
+    }
+    snap = next;
+    const ev = evaluateTimer(snap, t);
+    flipQueue.cancelAll(ev.parts.digits);
+    flipSlots = flipQueue.snapshot();
+    syncActiveLoops();
+
+    if (autoStart || wasRunning) {
+      void (async () => {
+        await audio.unlock();
+        preloadSelectedAudio();
+        audio.resetDedupeKeys();
+        await syncAudioOwnershipOnStart();
+      })();
+    }
+  }
+
   function handleAdjustSeconds(deltaSec) {
     const t = performance.now();
     nowMs = t;
@@ -452,7 +425,7 @@
     }
     const ev = evaluateTimer(next, t);
     if (snap.face === 'flip') {
-      if (flipQueue.updateDigits(ev.parts.digits, t, { immediate: reducedMotion })) {
+      if (flipQueue.updateDigits(ev.parts.digits, t, { immediate: false })) {
         flipSlots = flipQueue.snapshot();
         syncActiveLoops();
       }
@@ -495,105 +468,141 @@
     const next = !alwaysOnTop;
     alwaysOnTop = next;
     modeTracker.setAlwaysOnTop(next);
-    if (tauriWindow) {
-      await tauriWindow.setAlwaysOnTop(next).catch(() => {});
-    }
+    await client.timerSetAlwaysOnTop?.(next)?.catch?.(() => {});
   }
 
   async function handleToggleWidget(presetId = undefined) {
-    if (!presetId && widgetMode) {
+    if (!presetId && windowMode === 'widget') {
       const exit = modeTracker.exitWidget();
-      widgetMode = false;
-      alwaysOnTop = exit?.setAlwaysOnTop ?? false;
-      if (tauriWindow && exit) {
-        await tauriWindow.setAlwaysOnTop(alwaysOnTop).catch(() => {});
-        await applyBoundsTwoPass(exit.target);
-      } else {
-        winW = DEFAULT_NORMAL_BOUNDS.width;
-        winH = DEFAULT_NORMAL_BOUNDS.height;
+      const target = exit?.target ?? DEFAULT_NORMAL_BOUNDS;
+      const nextAot = exit?.setAlwaysOnTop ?? false;
+      alwaysOnTop = nextAot;
+      // 복원은 Rust saved_normal_frame 물리 좌표를 기준으로 삼고, 프론트는 논리 targetBounds를 넘기지 않는다
+      await applyNativeWindowMode('normal', { alwaysOnTop: nextAot });
+      if (typeof client.timerSetWindowMode !== 'function') {
+        winW = target.width;
+        winH = target.height;
       }
       return;
     }
 
     await refreshCurrentBounds(surface.snugWidget || widgetMode);
-    if (widgetMode && presetId) {
-      // 이미 위젯 모드에서 다른 프리셋 선택
+    if (windowMode === 'widget' && presetId) {
       const dim = WIDGET_FORM_PRESETS[presetId] ?? WIDGET_FORM_PRESETS.compact;
       widgetPreset = dim.id;
-      const target = { ...modeTracker.state.widgetBounds, width: dim.width, height: dim.height };
-      modeTracker.recordBounds(target, true);
-      if (tauriWindow) await applyBoundsTwoPass(target);
-      else { winW = dim.width; winH = dim.height; }
+      await applyNativeWindowMode('widget', {
+        targetBounds: { x: null, y: null, width: dim.width, height: dim.height },
+        alwaysOnTop,
+      });
       return;
     }
 
-    const enter = modeTracker.enterWidget(presetId ?? widgetPreset);
-    if (!enter) return;
-    widgetMode = true;
-    widgetPreset = modeTracker.state.widgetPreset;
+    modeTracker.enterWidget(presetId ?? widgetPreset);
+    const dim = WIDGET_FORM_PRESETS[presetId ?? widgetPreset] ?? WIDGET_FORM_PRESETS.compact;
+    widgetPreset = dim.id;
     settingsOpen = false;
     alwaysOnTop = true;
-    if (tauriWindow) {
-      await tauriWindow.setAlwaysOnTop(true).catch(() => {});
-      await applyBoundsTwoPass(enter.target);
-    } else {
-      winW = enter.target.width;
-      winH = enter.target.height;
+    await applyNativeWindowMode('widget', {
+      targetBounds: {
+        x: null,
+        y: null,
+        width: dim.width,
+        height: dim.height,
+      },
+      alwaysOnTop: true,
+    });
+  }
+
+  async function handleToggleMaximize() {
+    if (windowMode === 'maximized' || windowMode === 'fullscreen') {
+      const targetMode = modeTracker.state.preExpandMode === 'widget' ? 'widget' : 'normal';
+      modeTracker.exitMaximized();
+      await applyNativeWindowMode(targetMode);
+      return;
     }
+    await refreshCurrentBounds(surface.snugWidget || widgetMode);
+    modeTracker.enterMaximized({ settingsOpen });
+    await applyNativeWindowMode('maximized');
   }
 
   async function handleToggleFullscreen() {
-    if (!fullscreen) {
+    if (windowMode !== 'fullscreen') {
       await refreshCurrentBounds(surface.snugWidget || widgetMode);
       modeTracker.enterFullscreen({ settingsOpen, isShrunkSnug: !widgetMode && surface.snugWidget });
-      fullscreen = true;
-      if (tauriWindow) {
-        await tauriWindow.setFullscreen(true).catch(() => {});
-      }
+      settingsOpen = false;
+      timeInputOpen = false;
+      await applyNativeWindowMode('fullscreen');
     } else {
       const exit = modeTracker.exitFullscreen();
-      fullscreen = false;
-      if (tauriWindow) {
-        await tauriWindow.setFullscreen(false).catch(() => {});
-      }
-      if (exit) {
-        settingsOpen = exit.restoreSettings;
-        widgetMode = modeTracker.state.widgetMode;
-        alwaysOnTop = exit.restoreAlwaysOnTop;
-        if (tauriWindow) {
-          await tauriWindow.setAlwaysOnTop(alwaysOnTop).catch(() => {});
-          await applyBoundsTwoPass(exit.target);
-        }
-      }
+      settingsOpen = exit?.restoreSettings ?? false;
+      const targetMode = exit?.targetMode ?? (modeTracker.state.preExpandMode === 'widget' ? 'widget' : 'normal');
+      await applyNativeWindowMode(targetMode);
     }
   }
 
   async function handleDoubleTapRestore() {
-    if (fullscreen) {
+    if (windowMode === 'fullscreen') {
       await handleToggleFullscreen();
       return;
     }
-    if (widgetMode) {
+    if (windowMode === 'maximized') {
+      await handleToggleMaximize();
+      return;
+    }
+    if (windowMode === 'widget') {
       await handleToggleWidget();
       return;
     }
-    if (tauriWindow) {
-      const target = {
-        ...modeTracker.state.normalBounds,
+    await applyNativeWindowMode('normal', {
+      targetBounds: {
+        x: null,
+        y: null,
         width: DEFAULT_NORMAL_BOUNDS.width,
         height: DEFAULT_NORMAL_BOUNDS.height,
-      };
-      await applyBoundsTwoPass(target);
+      },
+    });
+  }
+
+  function dispatchLocalDragEnd() {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(TIMER_DRAG_END_EVENT));
     }
   }
 
-  async function handleResizeStart(dir) {
-    if (!tauriWindow || fullscreen) return;
+  async function handleDragStart(opts) {
+    draggingActive = true;
     try {
-      await tauriWindow.startResizeDragging(dir);
+      await client.timerDragStart?.(opts);
     } catch {
-      // ignore
+      draggingActive = false;
+      dispatchLocalDragEnd();
     }
+  }
+
+  function handleDragEnd() {
+    if (!draggingActive) return;
+    draggingActive = false;
+    void client.timerDragEnd?.().catch?.(() => {});
+  }
+
+  async function handleResizeStart(dir) {
+    if (windowMode === 'maximized' || windowMode === 'fullscreen') return;
+    const seq = ++resizeSeq;
+    resizingDir = dir;
+    try {
+      await client.timerResizeStart?.(dir);
+      if (resizingDir === null || seq !== resizeSeq) {
+        void client.timerResizeEnd?.().catch?.(() => {});
+      }
+    } catch {
+      if (seq === resizeSeq) resizingDir = null;
+    }
+  }
+
+  function handleResizeEnd() {
+    if (resizingDir === null) return;
+    resizingDir = null;
+    void client.timerResizeEnd?.().catch?.(() => {});
   }
 
   async function handleMinimize() {
@@ -675,30 +684,47 @@
     const onMedia = () => { isDark = readDarkThemeFromDom(); };
     media?.addEventListener?.('change', onMedia);
 
-    const motionMedia = typeof window !== 'undefined' && window.matchMedia
-      ? window.matchMedia('(prefers-reduced-motion: reduce)')
-      : null;
-    const syncReducedMotion = () => {
-      reducedMotion = Boolean(motionMedia?.matches);
-    };
-    syncReducedMotion();
-    motionMedia?.addEventListener?.('change', syncReducedMotion);
-
     const onResizeWin = () => {
-      winW = window.innerWidth || 920;
-      winH = window.innerHeight || 620;
+      winW = window.innerWidth || DEFAULT_NORMAL_BOUNDS.width;
+      winH = window.innerHeight || DEFAULT_NORMAL_BOUNDS.height;
       scheduleRefreshBounds(surface.snugWidget || widgetMode);
     };
     window.addEventListener('resize', onResizeWin);
 
     const onKeyGlobal = (e) => {
       if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
-      const tag = e.target?.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
+      if (e.key === 'Escape') {
+        if (timeInputOpen) {
+          e.preventDefault();
+          timeInputOpen = false;
+          return;
+        }
+        if (settingsOpen && !isEditableTarget(e.target)) {
+          e.preventDefault();
+          settingsOpen = false;
+          return;
+        }
+        if (windowMode === 'fullscreen' && !isEditableTarget(e.target)) {
+          e.preventDefault();
+          void handleToggleFullscreen();
+          return;
+        }
+      }
+      if (isEditableTarget(e.target)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.code === 'Space') {
         e.preventDefault();
         void handleStartPause();
-      } else if (e.key === 'Escape' && fullscreen) {
+      } else if (e.code === 'KeyT' && snap.mode === TIMER_MODES.COUNTDOWN) {
+        e.preventDefault();
+        handleOpenTimeInput();
+      } else if (e.code === 'KeyR') {
+        e.preventDefault();
+        handleReset();
+      } else if (e.code === 'KeyW') {
+        e.preventDefault();
+        void handleToggleWidget();
+      } else if (e.key === 'F11') {
         e.preventDefault();
         void handleToggleFullscreen();
       }
@@ -729,7 +755,9 @@
           }
           unsubResize = offResize;
           const offMove = await tauriWindow.onMoved(() => {
-            if (alive) scheduleSnapAfterMove();
+            if (alive && !programmaticMoveLock && !draggingActive && resizingDir === null) {
+              scheduleRefreshBounds(surface.snugWidget || widgetMode);
+            }
           });
           if (!alive) {
             offMove();
@@ -787,6 +815,16 @@
         const isOwner = !ev.owner || ev.owner === windowLabel;
         audioMutedByOther = !isOwner;
         audio.setAudioOwnerAllowed(isOwner);
+      } else if (ev.type === 'timerDragEnd') {
+        draggingActive = false;
+        dispatchLocalDragEnd();
+        if (ev.bounds) modeTracker.recordBounds(ev.bounds, surface.snugWidget || widgetMode);
+      } else if (ev.type === 'timerResizeEnd') {
+        resizingDir = null;
+        if (ev.bounds) modeTracker.recordBounds(ev.bounds, surface.snugWidget || widgetMode);
+      } else if (ev.type === 'timerModeChanged') {
+        resizingDir = null;
+        syncModePayload(ev.payload);
       } else if (ev.type === 'systemPower' && ev.kind === 'resume') {
         void handleSystemResume(performance.now());
       } else if (ev.type === 'timerCloseAll') {
@@ -887,7 +925,7 @@
       nowMs = tNow;
       const curEval = evaluateTimer(snap, tNow);
       if (snap.face === 'flip') {
-        const changed = flipQueue.updateDigits(curEval.parts.digits, tNow, { immediate: reducedMotion });
+        const changed = flipQueue.updateDigits(curEval.parts.digits, tNow, { immediate: false });
         const settled = flipQueue.tick(tNow);
         if (changed || settled) {
           flipSlots = flipQueue.snapshot();
@@ -921,10 +959,9 @@
       if (audioTimer !== null) clearInterval(audioTimer);
       if (boundsRefreshTimer) clearTimeout(boundsRefreshTimer);
       if (moveLockTimer) clearTimeout(moveLockTimer);
-      if (snapDebounceTimer) clearTimeout(snapDebounceTimer);
+      if (resizingDir !== null) handleResizeEnd();
       domObs?.disconnect();
       media?.removeEventListener?.('change', onMedia);
-      motionMedia?.removeEventListener?.('change', syncReducedMotion);
       window.removeEventListener('resize', onResizeWin);
       window.removeEventListener('keydown', onKeyGlobal);
       window.removeEventListener('beforeunload', onBeforeUnload);
@@ -959,11 +996,15 @@
     {winH}
     {isDark}
     {platform}
+    {windowMode}
     {settingsOpen}
+    {timeInputOpen}
     {widgetMode}
     {widgetPreset}
+    {maximized}
     {fullscreen}
     {alwaysOnTop}
+    {resizingDir}
     warningActive={activePlan.warningWindowActive}
     {audioError}
     {readonlyNotice}
@@ -977,6 +1018,9 @@
     onLap={handleLap}
     onSelectDurationSec={handleSelectDurationSec}
     onAdjustSeconds={handleAdjustSeconds}
+    onApplyDirectTime={handleApplyDirectTime}
+    onOpenTimeInput={handleOpenTimeInput}
+    onCloseTimeInput={() => { timeInputOpen = false; }}
     onUpdateTitle={(title) => { snap = { ...snap, title }; }}
     onUpdateNote={(note) => { snap = { ...snap, note }; }}
     onUpdatePref={handleUpdatePref}
@@ -985,11 +1029,15 @@
     onNewWindow={() => client.run('timer.new')}
     onTogglePinTop={handleTogglePinTop}
     onToggleWidget={handleToggleWidget}
+    onToggleMaximize={handleToggleMaximize}
     onToggleFullscreen={handleToggleFullscreen}
     onToggleSettings={() => { settingsOpen = !settingsOpen; }}
     onMinimize={handleMinimize}
     onCloseWindow={() => { void closeSelfCleanly(); }}
+    onDragStart={handleDragStart}
+    onDragEnd={handleDragEnd}
     onResizeStart={handleResizeStart}
+    onResizeEnd={handleResizeEnd}
     onDoubleTapRestore={() => { void handleDoubleTapRestore(); }}
     onConfirmCloseAll={handleConfirmCloseAll}
   />

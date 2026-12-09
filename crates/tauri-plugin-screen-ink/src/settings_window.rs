@@ -1,5 +1,6 @@
 use crate::{
-    app_window, chrome, surfaces, tr, update, Ink, EVT_WIZARD_REPLAY, SETTINGS, WIZARD,
+    app_window, chrome, surfaces, tr, update, Ink, EVT_SETTINGS_TAB, EVT_WIZARD_REPLAY, SETTINGS,
+    WIZARD,
 };
 use ink_app::{service::WizardOpenRequest, WindowLayoutSave};
 #[cfg(windows)]
@@ -245,7 +246,11 @@ pub(crate) struct SettingsTrackerState {
     pub(crate) closing: bool,
     pub(crate) building: bool,
     pub(crate) pending_open_first_run: Option<bool>,
+    pub(crate) pending_open_tab: Option<String>,
+    pub(crate) ui_ready: bool,
+    pub(crate) deferred_tab: Option<String>,
     pub(crate) reopen_on_destroy: Option<bool>,
+    pub(crate) reopen_tab: Option<String>,
     pub(crate) pending_display_reconcile: bool,
     pub(crate) last_normal: Option<SettingsWindowLayout>,
     pub(crate) pending: Option<SettingsWindowLayout>,
@@ -582,6 +587,22 @@ pub(crate) fn reconcile_settings_window_on_display_change<R: Runtime>(app: &AppH
 /// 설정 창(S02~S05). 이미 있으면 앞으로(05 §11-1 단일 창).
 pub fn open_settings<R: Runtime>(app: &AppHandle<R>) {
     open_settings_with(app, false);
+}
+
+/// 설정 창을 열고 지정한 탭으로 전환한다(이미 열려 있으면 앞으로 가져온 뒤 탭 전환 이벤트를 보낸다).
+pub fn open_settings_tab<R: Runtime>(app: &AppHandle<R>, tab: &str) {
+    let clean: String = tab
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    if clean.is_empty() {
+        open_settings(app);
+        return;
+    }
+    let app_main = app.clone();
+    if let Err(e) = app.run_on_main_thread(move || open_settings_on_main_with(&app_main, false, Some(&clean))) {
+        log::error!("settings window main-thread dispatch failed: {e}");
+    }
 }
 
 /// 단일 인스턴스 중복 실행 콜백: 실행 중인 채널(Store vs 일반)과 다른 채널이 켜지려 하면 공존 안내 후 설정 창을 연다.
@@ -1093,6 +1114,19 @@ fn finish_wizard_build_on_main<R: Runtime>(
     }
 }
 
+/// `settings` 창 웹뷰 URL(`view=settings`, 선택적 `first=1`·`tab=...`)을 조립한다.
+pub(crate) fn settings_webview_url(first_run: bool, initial_tab: Option<&str>) -> String {
+    let mut url = String::from("index.html?view=settings");
+    if first_run {
+        url.push_str("&first=1");
+    }
+    if let Some(tab) = initial_tab.filter(|t| !t.is_empty()) {
+        url.push_str("&tab=");
+        url.push_str(tab);
+    }
+    url
+}
+
 /// `first_run`이면 첫 실행 시트(S06)를 위에 띄운다.
 /// - 이미 열린 설정 창 포커스 전환과 상태 점검은 메인 스레드에서 처리한다.
 /// - 새 `ink-settings` 창을 만들어야 할 때 macOS는 메인 스레드(AppKit 규약)에서 `build()`하고,
@@ -1100,23 +1134,62 @@ fn finish_wizard_build_on_main<R: Runtime>(
 ///   `run_on_main_thread`로 이벤트·배치·표시를 마무리한다.
 pub(crate) fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
     let app_main = app.clone();
-    if let Err(e) = app.run_on_main_thread(move || open_settings_on_main(&app_main, first_run)) {
+    if let Err(e) = app.run_on_main_thread(move || open_settings_on_main_with(&app_main, first_run, None)) {
         log::error!("settings window main-thread dispatch failed: {e}");
     }
 }
 
+#[cfg(test)]
 fn try_claim_settings_build(st: &mut SettingsTrackerState, first_run: bool) -> bool {
+    try_claim_settings_build_with_tab(st, first_run, None)
+}
+
+fn try_claim_settings_build_with_tab(
+    st: &mut SettingsTrackerState,
+    first_run: bool,
+    initial_tab: Option<&str>,
+) -> bool {
     if st.closing {
         st.reopen_on_destroy = Some(st.reopen_on_destroy.unwrap_or(false) || first_run);
+        if let Some(tab) = initial_tab.filter(|t| !t.is_empty()) {
+            st.reopen_tab = Some(tab.to_string());
+        }
         return false;
     }
     if st.building {
         st.pending_open_first_run = Some(st.pending_open_first_run.unwrap_or(false) || first_run);
+        if let Some(tab) = initial_tab.filter(|t| !t.is_empty()) {
+            st.pending_open_tab = Some(tab.to_string());
+        }
         return false;
     }
     st.building = true;
     st.pending_open_first_run = None;
+    st.pending_open_tab = None;
+    st.ui_ready = false;
+    st.deferred_tab = None;
     true
+}
+
+/// 이미 존재하는 설정 창에 탭 전환 요청이 왔을 때 즉시 이벤트 발송 가능 여부를 반환한다.
+/// UI가 아직 준비(`take_pending_settings_tab`) 전이면 `deferred_tab`에 보관하고 `false`를 반환한다.
+pub(crate) fn record_settings_tab_request(st: &mut SettingsTrackerState, tab: &str) -> bool {
+    let trimmed = tab.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if st.ui_ready {
+        true
+    } else {
+        st.deferred_tab = Some(trimmed.to_string());
+        false
+    }
+}
+
+/// 설정 창 UI가 이벤트 구독을 마친 뒤 준비 완료를 표시하고 대기 중이던 탭을 한 번 꺼낸다.
+pub(crate) fn mark_settings_ui_ready_and_take_tab(st: &mut SettingsTrackerState) -> Option<String> {
+    st.ui_ready = true;
+    st.deferred_tab.take()
 }
 
 fn build_settings_webview<R: Runtime>(
@@ -1124,8 +1197,9 @@ fn build_settings_webview<R: Runtime>(
     title: &str,
     placement: &window_layout::ResolvedPlacement,
     first_run: bool,
+    initial_tab: Option<&str>,
 ) -> tauri::Result<tauri::WebviewWindow<R>> {
-    let url = if first_run { "index.html?view=settings&first=1" } else { "index.html?view=settings" };
+    let url = settings_webview_url(first_run, initial_tab);
     let mut builder = app_window(app, SETTINGS, WebviewUrl::App(url.into()))
         .title(title)
         .inner_size(placement.inner_w_logical, placement.inner_h_logical)
@@ -1151,6 +1225,10 @@ fn build_settings_webview<R: Runtime>(
 }
 
 fn open_settings_on_main<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
+    open_settings_on_main_with(app, first_run, None);
+}
+
+fn open_settings_on_main_with<R: Runtime>(app: &AppHandle<R>, first_run: bool, initial_tab: Option<&str>) {
     crate::windows::hide_popover(app);
     let dark = chrome::is_dark_for_app(app);
     if let Some(w) = app.get_webview_window(SETTINGS) {
@@ -1158,6 +1236,9 @@ fn open_settings_on_main<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
             let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
             if st.closing {
                 st.reopen_on_destroy = Some(st.reopen_on_destroy.unwrap_or(false) || first_run);
+                if let Some(tab) = initial_tab.filter(|t| !t.is_empty()) {
+                    st.reopen_tab = Some(tab.to_string());
+                }
                 true
             } else {
                 false
@@ -1172,6 +1253,17 @@ fn open_settings_on_main<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+        if let Some(tab) = initial_tab.filter(|t| !t.is_empty()) {
+            let emit_now = if let Some(tracker) = app.try_state::<SettingsTracker>() {
+                let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+                record_settings_tab_request(&mut st, tab)
+            } else {
+                true
+            };
+            if emit_now {
+                let _ = app.emit_to(SETTINGS, EVT_SETTINGS_TAB, tab);
+            }
+        }
         let need_reconcile = if let Some(tracker) = app.try_state::<SettingsTracker>() {
             tracker.inner.lock().unwrap_or_else(|e| e.into_inner()).pending_display_reconcile
         } else {
@@ -1187,7 +1279,7 @@ fn open_settings_on_main<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
 
     let insets = if let Some(tracker) = app.try_state::<SettingsTracker>() {
         let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if !try_claim_settings_build(&mut st, first_run) {
+        if !try_claim_settings_build_with_tab(&mut st, first_run, initial_tab) {
             return;
         }
         st.frame_insets_phys
@@ -1205,22 +1297,24 @@ fn open_settings_on_main<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
     let saved_mac = saved.clone();
     let placement_mac = placement.clone();
     let title_mac = title.clone();
+    let initial_tab_mac = initial_tab.map(str::to_string);
+    let initial_tab_bg = initial_tab.map(str::to_string);
     dispatch_open_settings_with(
         cfg!(target_os = "macos"),
         move || {
-            let built = build_settings_webview(&app_mac, &title_mac, &placement_mac, first_run);
-            finish_settings_build_on_main(&app_mac, built, saved_mac, placement_mac, first_run, dark);
+            let built = build_settings_webview(&app_mac, &title_mac, &placement_mac, first_run, initial_tab_mac.as_deref());
+            finish_settings_build_on_main(&app_mac, built, saved_mac, placement_mac, first_run, initial_tab_mac.as_deref(), dark);
         },
         move || {
             let app_fallback = app_bg.clone();
             if std::thread::Builder::new()
                 .name("shookshok-settings-open".into())
                 .spawn(move || {
-                    let built = build_settings_webview(&app_bg, &title, &placement, first_run);
+                    let built = build_settings_webview(&app_bg, &title, &placement, first_run, initial_tab_bg.as_deref());
                     let app_done = app_bg.clone();
                     if app_bg
                         .run_on_main_thread(move || {
-                            finish_settings_build_on_main(&app_done, built, saved, placement, first_run, dark);
+                            finish_settings_build_on_main(&app_done, built, saved, placement, first_run, initial_tab_bg.as_deref(), dark);
                         })
                         .is_err()
                     {
@@ -1228,6 +1322,7 @@ fn open_settings_on_main<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
                             let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
                             st.building = false;
                             st.pending_open_first_run = None;
+                            st.pending_open_tab = None;
                         }
                     }
                 })
@@ -1237,6 +1332,7 @@ fn open_settings_on_main<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
                     let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
                     st.building = false;
                     st.pending_open_first_run = None;
+                    st.pending_open_tab = None;
                 }
             }
         },
@@ -1249,14 +1345,17 @@ fn finish_settings_build_on_main<R: Runtime>(
     saved: Option<SettingsWindowLayout>,
     placement: window_layout::ResolvedPlacement,
     first_run: bool,
+    initial_tab: Option<&str>,
     dark: bool,
 ) {
-    let effective_first_run = if let Some(tracker) = app.try_state::<SettingsTracker>() {
+    let (effective_first_run, deferred_tab) = if let Some(tracker) = app.try_state::<SettingsTracker>() {
         let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
         st.building = false;
-        first_run || st.pending_open_first_run.take().unwrap_or(false)
+        let fr = first_run || st.pending_open_first_run.take().unwrap_or(false);
+        let deferred = st.pending_open_tab.take().filter(|t| Some(t.as_str()) != initial_tab);
+        (fr, deferred)
     } else {
-        first_run
+        (first_run, None)
     };
 
     match built {
@@ -1270,7 +1369,10 @@ fn finish_settings_build_on_main<R: Runtime>(
                 st.debounce_seq = st.debounce_seq.wrapping_add(1);
                 st.restoring = true;
                 st.closing = false;
+                st.ui_ready = false;
+                st.deferred_tab = deferred_tab;
                 st.reopen_on_destroy = None;
+                st.reopen_tab = None;
                 st.pending_display_reconcile = false;
                 st.last_normal = init_normal;
                 st.last_persisted = saved;
@@ -1352,22 +1454,25 @@ fn finish_settings_build_on_main<R: Runtime>(
                         crate::surfaces::sync_macos_app_surfaces(&h);
                     }
                     WindowEvent::Destroyed => {
-                        let (reopen, clear_onboarding) = if let Some(tracker) = h.try_state::<SettingsTracker>() {
+                        let (reopen, reopen_tab, clear_onboarding) = if let Some(tracker) = h.try_state::<SettingsTracker>() {
                             let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
                             if st.generation == gen {
                                 st.closing = false;
                                 st.restoring = false;
+                                st.ui_ready = false;
+                                st.deferred_tab = None;
                             }
                             let reopen = st.reopen_on_destroy.take();
+                            let reopen_tab = st.reopen_tab.take();
                             let clear = if st.onboarding_gen == Some(gen) && reopen != Some(true) {
                                 st.onboarding_gen = None;
                                 true
                             } else {
                                 false
                             };
-                            (reopen, clear)
+                            (reopen, reopen_tab, clear)
                         } else {
-                            (None, false)
+                            (None, None, false)
                         };
                         if let Some(sls) = h.try_state::<surfaces::SelfLayoutStore>() {
                             sls.remove_label(SETTINGS);
@@ -1376,7 +1481,7 @@ fn finish_settings_build_on_main<R: Runtime>(
                         crate::surfaces::sync_macos_app_surfaces(&h);
                         if let Some(fr) = reopen {
                             let h_reopen = h.clone();
-                            let _ = h.run_on_main_thread(move || open_settings_with(&h_reopen, fr));
+                            let _ = h.run_on_main_thread(move || open_settings_on_main_with(&h_reopen, fr, reopen_tab.as_deref()));
                         } else if clear_onboarding && h.get_webview_window(WIZARD).is_none() {
                             update::set_onboarding_open(&h, false);
                         }
@@ -1464,6 +1569,8 @@ fn finish_settings_build_on_main<R: Runtime>(
             if let Some(tracker) = app.try_state::<SettingsTracker>() {
                 let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
                 st.closing = false;
+                st.ui_ready = false;
+                st.deferred_tab = None;
                 if effective_first_run {
                     st.onboarding_gen = None;
                 }
@@ -1547,6 +1654,40 @@ mod tests {
         st.closing = true;
         assert!(!try_claim_settings_build(&mut st, true));
         assert_eq!(st.reopen_on_destroy, Some(true));
+
+        let mut tab_st = SettingsTrackerState::default();
+        assert!(try_claim_settings_build_with_tab(&mut tab_st, false, None));
+        assert!(!try_claim_settings_build_with_tab(&mut tab_st, false, Some("shortcuts")));
+        assert_eq!(tab_st.pending_open_tab.as_deref(), Some("shortcuts"));
+        tab_st.building = false;
+        tab_st.closing = true;
+        assert!(!try_claim_settings_build_with_tab(&mut tab_st, false, Some("shortcuts")));
+        assert_eq!(tab_st.reopen_tab.as_deref(), Some("shortcuts"));
+    }
+
+    #[test]
+    fn 설정_ui_준비_전_대기_탭은_pull로_한번만_소비되고_준비_후에는_즉시_전달된다() {
+        let mut st = SettingsTrackerState::default();
+        assert!(!st.ui_ready);
+
+        // UI가 준비되기 전 요청은 즉시 emit하지 않고 deferred_tab에 최신 값만 보관한다
+        assert!(!record_settings_tab_request(&mut st, "shortcuts"));
+        assert!(!record_settings_tab_request(&mut st, "clipboard"));
+        assert_eq!(st.deferred_tab.as_deref(), Some("clipboard"));
+
+        // UI가 준비되면 대기 탭을 한 번만 꺼내 주고, 재조회 시에는 None이다
+        assert_eq!(mark_settings_ui_ready_and_take_tab(&mut st).as_deref(), Some("clipboard"));
+        assert!(st.ui_ready);
+        assert_eq!(mark_settings_ui_ready_and_take_tab(&mut st), None);
+
+        // UI 준비 이후 요청은 즉시 emit 대상(true)으로 판정한다
+        assert!(record_settings_tab_request(&mut st, "general"));
+        assert_eq!(st.deferred_tab, None);
+
+        // 새 창 빌드가 시작되면 다시 미준비 상태로 초기화된다
+        assert!(try_claim_settings_build_with_tab(&mut st, false, Some("capture")));
+        assert!(!st.ui_ready);
+        assert_eq!(st.deferred_tab, None);
     }
 
     #[test]

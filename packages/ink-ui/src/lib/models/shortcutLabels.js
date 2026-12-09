@@ -17,6 +17,7 @@ export const SLOT_I18N_KEYS = {
   pin: 'shortcuts.slot.pin',
   pinToggle: 'shortcuts.slot.pinToggle',
   timer: 'shortcuts.slot.timer',
+  clipboardVault: 'shortcuts.slot.clipboardVault',
   'c-detect': 'shortcuts.slot.cDetect',
   'c-copy': 'shortcuts.slot.cCopy',
   'c-save': 'shortcuts.slot.cSave',

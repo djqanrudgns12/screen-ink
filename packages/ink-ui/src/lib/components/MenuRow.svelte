@@ -63,6 +63,7 @@
   data-state={isSelected ? 'selected' : visualState}
   data-muted={muted ? 'true' : undefined}
   data-menu-label={label}
+  data-self-role="interactiveControl"
   {onclick}
   class="ink-menu-row {className}"
 >

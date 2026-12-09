@@ -366,7 +366,7 @@ pub fn slot_activation_mask(slot: &SlotDef) -> u8 {
             _ => ACT_CAPTURE_HOVER | ACT_CAPTURE_CONFIRMED | ACT_CAPTURE_ANNOT,
         },
         "draw" => match slot.id.as_str() {
-            "d-line" | "d-rect" | "d-ellipse" | "d-arrow" | "d-mosaic" | "d-pen" | "d-marker" | "d-text" | "d-eraser" | "d-style" | "d-undo" | "d-redo" | "d-clear" => {
+            "d-line" | "d-rect" | "d-ellipse" | "d-arrow" | "d-mosaic" | "d-element" | "d-select" | "d-check" | "d-number" | "d-pen" | "d-marker" | "d-text" | "d-eraser" | "d-style" | "d-undo" | "d-redo" | "d-clear" => {
                 ACT_CAPTURE_CONFIRMED | ACT_CAPTURE_ANNOT | ACT_DRAW
             }
             "d-red" | "d-yellow" | "d-green" | "d-orange" | "d-blue" | "d-lime" | "d-color-white" | "d-color-black" | "d-wup" | "d-wdown" => {
@@ -1037,13 +1037,13 @@ mod tests {
     }
 
     #[test]
-    fn 카탈로그와_기본값이_74칸으로_맞는다() {
+    fn 카탈로그와_기본값이_76칸으로_맞는다() {
         let c = catalog();
-        assert_eq!(c.slots().len(), 74);
+        assert_eq!(c.slots().len(), 76);
         let scopes = |s: &str| c.slots().iter().filter(|x| x.scope == s).count();
-        assert_eq!((scopes("global"), scopes("capture"), scopes("draw"), scopes("zoom")), (21, 13, 39, 1));
-        assert_eq!(c.defaults(Platform::Win).len(), 74);
-        assert_eq!(c.defaults(Platform::Mac).len(), 73, "맥은 창 항상 위 칸이 없다");
+        assert_eq!((scopes("global"), scopes("capture"), scopes("draw"), scopes("zoom")), (22, 13, 40, 1));
+        assert_eq!(c.defaults(Platform::Win).len(), 76);
+        assert_eq!(c.defaults(Platform::Mac).len(), 75, "맥은 창 항상 위 칸이 없다");
         assert_eq!(c.default_combo("region", Platform::Win), "F1");
         assert_eq!(c.default_combo("pause", Platform::Win), "Alt+`");
         assert_eq!(c.default_combo("c-pin", Platform::Win), "Ctrl+V");
@@ -1174,14 +1174,20 @@ mod tests {
         let mut env = env_default();
         env.keep.insert("snipaste".into(), true);
         let assigned = c.defaults(Platform::Win);
+        assert_eq!(assigned.get("window").map(String::as_str), Some("Ctrl+F1"));
         let region = c.analyze(c.slot("region").unwrap(), Platform::Win, "F1", &assigned, &env);
         assert_eq!(region.level, Level::Block);
         assert_eq!(region.reason().as_deref(), Some("Snipaste에서 먼저 쓰고 있어요"));
-        let window = c.analyze(c.slot("window").unwrap(), Platform::Win, "F2", &assigned, &env);
-        assert!(window.level < Level::Block);
+        let window_ctrl_f1 = c.analyze(c.slot("window").unwrap(), Platform::Win, "Ctrl+F1", &assigned, &env);
+        assert_eq!(window_ctrl_f1.level, Level::Block);
+        assert_eq!(window_ctrl_f1.reason().as_deref(), Some("Snipaste에서 먼저 쓰고 있어요"));
+        let window_f2 = c.analyze(c.slot("window").unwrap(), Platform::Win, "F2", &assigned, &env);
+        assert!(window_f2.level < Level::Block);
         // 끄면(대체) 막힘이 아니다
         let off = c.analyze(c.slot("region").unwrap(), Platform::Win, "F1", &assigned, &env_default());
         assert!(off.level < Level::Block);
+        let off_win = c.analyze(c.slot("window").unwrap(), Platform::Win, "Ctrl+F1", &assigned, &env_default());
+        assert!(off_win.level < Level::Block);
     }
 
     #[test]

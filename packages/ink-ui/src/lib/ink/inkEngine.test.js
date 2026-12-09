@@ -12,6 +12,7 @@ import {
 } from './inkEngine.js';
 import { withBBox } from './hitTest.js';
 import { DRAW_KEY_IDS, defaultDrawCombo } from './drawKeys.js';
+import { collectDocumentAttributions } from './elementParametric.js';
 
 const DOC = { w: 1920, h: 1080 };
 
@@ -1074,7 +1075,7 @@ function comboEvent(combo, platform) {
   };
 }
 
-test('판서_키_38칸_엔진_동작표_윈도우_맥', () => {
+test('판서_키_40칸_엔진_동작표_윈도우_맥', () => {
   /** @type {Record<string, { setup?: (e: InkEngine) => void, check: (e: InkEngine, effects: any[]) => void }>} */
   const table = {
     'd-pen': { setup: (e) => e.setTool('marker'), check: (e) => assert.equal(e.tool, 'pen') },
@@ -1131,12 +1132,13 @@ test('판서_키_38칸_엔진_동작표_윈도우_맥', () => {
     'd-wdown': { check: (e) => assert.equal(e.widthPx, 3) },
     'd-help': { check: (e, fx) => assert.deepEqual([e.helpOpen, fx], [true, [{ type: 'help', open: true }]]) },
     'd-exit': { check: (_e, fx) => assert.deepEqual(fx, [{ type: 'exit', reason: 'esc' }]) },
-    // 후속(R-DRAW-7): 키는 먹지만(다른 앱으로 새지 않게) 아무 일 없음
+    'd-element': { check: (_e, fx) => assert.deepEqual(fx, [{ type: 'toggleElements' }]) },
+    // 후속(R-DRAW-7): d-spot은 키는 먹지만 아무 일 없음; d-check/d-number는 스탬프 모드 활성화
     'd-spot': { check: (e, fx) => assert.deepEqual([fx, e.undoStack.length, e.tool], [[], 0, 'pen']) },
-    'd-check': { check: (e, fx) => assert.deepEqual([fx, e.undoStack.length], [[], 0]) },
-    'd-number': { check: (e, fx) => assert.deepEqual([fx, e.undoStack.length], [[], 0]) },
+    'd-check': { check: (e, fx) => assert.deepEqual([fx, e.stampMode, e.tool], [[], 'check', 'select']) },
+    'd-number': { check: (e, fx) => assert.deepEqual([fx, e.stampMode, e.tool], [[], 'number', 'select']) },
   };
-  assert.deepEqual(Object.keys(table).sort(), [...DRAW_KEY_IDS].sort(), '38칸 모두');
+  assert.deepEqual(Object.keys(table).sort(), [...DRAW_KEY_IDS].sort(), '40칸 모두');
   for (const platform of /** @type {const} */ (['windows', 'macos'])) {
     for (const id of DRAW_KEY_IDS) {
       const e = engine({ platform });
@@ -2112,4 +2114,144 @@ test('exportResumeState와 hydrateResumeState는 확대·도구·색·굵기·�
   assert.equal(e2.items.length, 2);
   assert.equal(e2.undo(), true);
   assert.equal(e2.items.length, 1);
+});
+
+test('ElementItem 배치(4x 줌)·8방향 리사이즈(모서리 비율고정/Shift자유·변 자유신축)·scaleItem·번호스탬프를 처리한다', async () => {
+  const mod = await import('./inkEngine.js');
+  const e = engine();
+  e.setView({ s: 4, tx: 0, ty: 0 });
+  const item = e.placeElement({
+    elementId: 'fluent-emoji-3d:1f680',
+    assetKind: 'webp',
+    defaultSizePx: 80,
+    aspectRatio: 2,
+    recolorable: false,
+  }, { x: 400, y: 400 });
+
+  assert.equal(item.kind, 'element');
+  // 4x 확대 중이면 문서상 크기 = 80 / 4 = 20, h = 10 (center 100,100)
+  assert.ok(Math.abs(item.w - 20) < 1e-6);
+  assert.ok(Math.abs(item.h - 10) < 1e-6);
+  assert.equal(e.tool, 'select');
+  assert.deepEqual(e.selection, [item.id]);
+
+  // 1x 뷰에서 새로 배치해 8방향 신축 테스트
+  const e2 = engine();
+  const el = e2.placeElement({
+    elementId: 'parametric:badge-num',
+    assetKind: 'parametric',
+    defaultSizePx: 100,
+    aspectRatio: 1,
+    recolorable: true,
+    params: { tpl: 'badge-num', text: '1' },
+  }, { x: 250, y: 250 });
+  // (200, 200) ~ (300, 300)
+  assert.equal(el.x, 200);
+  assert.equal(el.y, 200);
+
+  // 모서리 se 드래그 (shift=false): 대각은 aspectRatio(1) 고정
+  drag(e2, [[300, 300], [400, 340]]);
+  let updated = /** @type {any} */ (e2.items[0]);
+  assert.equal(updated.w, updated.h, '모서리 기본 드래그는 원본 비율 유지');
+
+  // 변 e(오른쪽 변 중앙) 드래그: 비율 깨며 가로만 늘리기
+  const midY = updated.y + updated.h / 2;
+  e2.pointerMove({ x: updated.x + updated.w, y: midY, t: 100 });
+  assert.equal(e2.hoverCursor(), 'ew-resize');
+  drag(e2, [[updated.x + updated.w, midY], [updated.x + updated.w + 80, midY]], { t0: 110 });
+  updated = /** @type {any} */ (e2.items[0]);
+  assert.ok(updated.w > updated.h + 50, '변 드래그는 가로·세로 비율 깨며 신축');
+
+  // scaleItem: blockSize: NaN 추가 금지
+  const scaled = /** @type {any} */ (mod.scaleItem(updated, 2));
+  assert.equal('blockSize' in scaled, false);
+  assert.equal(scaled.w, updated.w * 2);
+
+  // 드래그 중 Shift 누르면 모서리 자유 비율
+  const boxBeforeShift = { x: updated.x, y: updated.y, w: updated.w, h: updated.h };
+  e2.pointerDown({ x: boxBeforeShift.x + boxBeforeShift.w, y: boxBeforeShift.y + boxBeforeShift.h, t: 200, button: 0, shiftKey: false });
+  e2.keyDown({ code: 'ShiftLeft', shiftKey: true, t: 204 });
+  e2.pointerMove({ x: boxBeforeShift.x + 250, y: boxBeforeShift.y + 120, t: 208, shiftKey: true });
+  e2.pointerUp({ x: boxBeforeShift.x + 250, y: boxBeforeShift.y + 120, t: 212, button: 0, shiftKey: true });
+  e2.keyUp({ code: 'ShiftLeft', shiftKey: false, t: 216 });
+  updated = /** @type {any} */ (e2.items[0]);
+  assert.ok(Math.abs(updated.w - 250) < 1e-6 && Math.abs(updated.h - 120) < 1e-6, '드래그 중 Shift 시 모서리 자유 비율');
+
+  // 자동 증가 번호 스탬프 + d-number/d-check 키 토글 + Esc 해제
+  e2.resetStampCounter(5);
+  const st1 = e2.stampNextNumber({ x: 500, y: 500 });
+  const st2 = e2.stampNextNumber({ x: 600, y: 500 });
+  assert.equal(st1.params.text, '5');
+  assert.equal(st2.params.text, '6');
+  assert.equal(e2.stampMode, 'number');
+  e2.setTool('pen');
+  assert.equal(e2.stampMode, 'none');
+  const kr = e2.keyDown({ code: 'F7', t: 300 });
+  assert.equal(kr.handled, true);
+  assert.equal(e2.stampMode, 'number');
+  const krOff = e2.keyDown({ code: 'F7', t: 310 });
+  assert.equal(krOff.handled, true);
+  assert.equal(e2.stampMode, 'none');
+  // 체크 스탬프 켜고 Esc 1회로 해제
+  e2.keyDown({ code: 'F6', t: 320 });
+  assert.equal(e2.stampMode, 'check');
+  e2.escape();
+  assert.equal(e2.stampMode, 'none');
+
+  // updateElementProps Undo/Redo 및 CC-BY attribution 보존·집계 검증
+  const e3 = engine();
+  const ccItem = e3.placeElement({
+    elementId: 'lets-icons:star-duotone',
+    assetKind: 'svg',
+    defaultSizePx: 96,
+    aspectRatio: 1,
+    recolorable: true,
+    requiresUserAttribution: true,
+    attribution: {
+      spdx: 'CC-BY-4.0',
+      author: 'Leonid Tsvetkov',
+      sourceUrl: 'https://example.com/lets-icons',
+      requiresUserAttribution: true,
+      modifiedNote: 'svg',
+    },
+    params: { tpl: 'badge-num', text: '1', style: 'filled' },
+  }, { x: 120, y: 120 });
+  assert.equal(ccItem.requiresAttribution, true);
+  assert.equal(ccItem.attribution?.author, 'Leonid Tsvetkov');
+
+  const agg = collectDocumentAttributions(e3.items);
+  assert.equal(agg.count, 1);
+  assert.ok(agg.summary.includes('Leonid Tsvetkov'));
+  assert.ok(agg.summary.includes('CC-BY-4.0'));
+
+  assert.equal(e3.updateElementProps(ccItem.id, { color: 'B', opacity: 0.5 }), true);
+  assert.equal(/** @type {any} */ (e3.items[0]).color, 'B');
+  assert.equal(/** @type {any} */ (e3.items[0]).opacity, 0.5);
+  assert.equal(e3.undo(), true);
+  assert.equal(/** @type {any} */ (e3.items[0]).color, 'R');
+  assert.equal(/** @type {any} */ (e3.items[0]).opacity, 1);
+  assert.equal(e3.redo(), true);
+  assert.equal(/** @type {any} */ (e3.items[0]).color, 'B');
+  assert.equal(/** @type {any} */ (e3.items[0]).opacity, 0.5);
+
+  assert.equal(e3.updateElementProps(ccItem.id, { opacity: 0 }), true);
+  assert.equal(/** @type {any} */ (e3.items[0]).opacity, 0.1, 'opacity=0은 1이 아니라 최솟값 0.1로 보정');
+
+  // 변 드래그 후 대각 모서리 드래그 시 변경된 종횡비(2:1) 유지 검증
+  const e4 = engine();
+  const rEl = e4.placeElement({
+    elementId: 'parametric:badge-num',
+    assetKind: 'parametric',
+    defaultSizePx: 100,
+    aspectRatio: 1,
+    recolorable: true,
+    params: { tpl: 'badge-num', text: '1' },
+  }, { x: 250, y: 250 });
+  const rMidY = rEl.y + rEl.h / 2;
+  drag(e4, [[rEl.x + rEl.w, rMidY], [rEl.x + rEl.w + 100, rMidY]], { t0: 400 });
+  const afterEdge = /** @type {any} */ (e4.items[0]);
+  assert.ok(Math.abs(afterEdge.w - 200) < 1e-6 && Math.abs(afterEdge.h - 100) < 1e-6);
+  drag(e4, [[afterEdge.x + afterEdge.w, afterEdge.y + afterEdge.h], [afterEdge.x + 300, afterEdge.y + 120]], { t0: 420 });
+  const afterCorner = /** @type {any} */ (e4.items[0]);
+  assert.ok(Math.abs(afterCorner.w / afterCorner.h - 2) < 1e-6, '변 신축 후 대각 드래그는 현재 2:1 비율 유지');
 });

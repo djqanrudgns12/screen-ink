@@ -76,5 +76,8 @@
   "icon.refreshCw": "업데이트 확인",
   "icon.chevronDown": "펼치기",
   "icon.bookOpen": "사용 안내서",
-  "icon.fileText": "문서 및 약관"
+  "icon.fileText": "문서 및 약관",
+  "icon.clipboard": "클립보드 보관함",
+  "icon.select": "선택",
+  "icon.element": "요소"
 }

@@ -17,6 +17,24 @@ pub fn get_state(ink: State<'_, Ink>) -> InkState {
     ink.lock().state()
 }
 
+/// 설정 창 UI가 이벤트 구독을 마친 뒤 대기 중이던 초기 탭을 가져오고 준비 완료를 알린다.
+#[tauri::command]
+pub fn take_pending_settings_tab<R: Runtime>(
+    window: tauri::WebviewWindow<R>,
+    app: AppHandle<R>,
+) -> Result<Option<String>, String> {
+    if window.label() != crate::SETTINGS {
+        return Err("unauthorized window".into());
+    }
+    let tab = app
+        .try_state::<crate::settings_window::SettingsTracker>()
+        .and_then(|tracker| {
+            let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+            crate::settings_window::mark_settings_ui_ready_and_take_tab(&mut st)
+        });
+    Ok(tab)
+}
+
 static LAST_PREVIEWED_IMPORT_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 fn normalize_import_path(p: &Path) -> PathBuf {
@@ -106,10 +124,9 @@ pub fn preview_shortcut(ink: State<'_, Ink>, id: String, combo: String) -> Previ
     ink.lock().preview_shortcut(&id, &combo)
 }
 
-#[tauri::command]
-pub async fn set_shortcut<R: Runtime>(app: AppHandle<R>, id: String, combo: String) -> Result<SetShortcutResult, String> {
+pub(crate) async fn set_shortcut_async<R: Runtime>(app: &AppHandle<R>, id: String, combo: String) -> Result<SetShortcutResult, String> {
     let (tx, rx) = tauri::async_runtime::channel(1);
-    let step = on_main_thread(&app, move |h| {
+    let step = on_main_thread(app, move |h| {
         h.state::<Ink>().lock().begin_set_shortcut_with_ack(&id, &combo, Box::new(move |res| {
             let _ = tx.try_send(res);
         }))
@@ -119,9 +136,14 @@ pub async fn set_shortcut<R: Runtime>(app: AppHandle<R>, id: String, combo: Stri
         SetShortcutStep::Done(r) => Ok(r),
         SetShortcutStep::Pending(pending) => {
             let write_res = wait_store_ack(rx).await;
-            on_main_thread(&app, move |h| h.state::<Ink>().lock().finish_set_shortcut(pending, write_res)).await
+            on_main_thread(app, move |h| h.state::<Ink>().lock().finish_set_shortcut(pending, write_res)).await
         }
     }
+}
+
+#[tauri::command]
+pub async fn set_shortcut<R: Runtime>(app: AppHandle<R>, id: String, combo: String) -> Result<SetShortcutResult, String> {
+    set_shortcut_async(&app, id, combo).await
 }
 
 #[tauri::command]
@@ -466,5 +488,33 @@ mod tests {
 
         let _ = std::fs::remove_file(&allowed);
         let _ = std::fs::remove_file(&denied);
+    }
+
+    #[test]
+    fn 대기_탭_수신은_설정_창만_허용하고_한_번만_소비한다() {
+        let app = tauri::test::mock_app();
+        let tracker = crate::settings_window::SettingsTracker::default();
+        {
+            let mut st = tracker.inner.lock().unwrap();
+            st.deferred_tab = Some("clipboard".into());
+        }
+        app.manage(tracker);
+
+        let other = tauri::WebviewWindowBuilder::new(&app, crate::ISLAND, Default::default())
+            .build()
+            .unwrap();
+        assert!(take_pending_settings_tab(other, app.handle().clone()).is_err());
+
+        let settings = tauri::WebviewWindowBuilder::new(&app, crate::SETTINGS, Default::default())
+            .build()
+            .unwrap();
+        assert_eq!(
+            take_pending_settings_tab(settings.clone(), app.handle().clone()).unwrap().as_deref(),
+            Some("clipboard")
+        );
+        assert_eq!(
+            take_pending_settings_tab(settings, app.handle().clone()).unwrap(),
+            None
+        );
     }
 }

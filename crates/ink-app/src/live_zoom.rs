@@ -516,6 +516,15 @@ impl InkService {
 
     /// `LiveZoom` 좌클릭 또는 `Alt+1`: 돋보기 파이프라인을 웜 일시 정지하고 `ZoomDraw`(`zoom_linked = true`)로 진입한다.
     pub(crate) fn pause_zoom_for_draw(&mut self, pressed: Instant, cursor: Option<PhysPoint>) {
+        self.pause_zoom_for_draw_with_action(pressed, cursor, None);
+    }
+
+    pub(crate) fn pause_zoom_for_draw_with_action(
+        &mut self,
+        pressed: Instant,
+        cursor: Option<PhysPoint>,
+        initial_action: Option<String>,
+    ) {
         if self.zoom.exiting {
             self.zoom.magnifier.cancel_transition();
             return;
@@ -576,6 +585,7 @@ impl InkService {
             view: DrawViewTransform { s, tx, ty },
             source: DrawSource::Zoom { hide_ms, reused: false },
             zoom_linked: true,
+            initial_action,
             ..Default::default()
         };
         self.begin_draw_with(DrawKind::Draw, pressed, start);
@@ -1480,6 +1490,13 @@ impl InkService {
             ZoomInput::Key { slot } => {
                 if slot == zoom::ZOOM_EXIT_SLOT {
                     self.begin_exit_zoom();
+                } else if matches!(slot.as_str(), "d-element" | "d-number" | "d-check") {
+                    let act = match slot.as_str() {
+                        "d-element" => "element",
+                        "d-number" => "number",
+                        _ => "check",
+                    };
+                    self.pause_zoom_for_draw_with_action(Instant::now(), None, Some(act.to_string()));
                 }
             }
             ZoomInput::Exit { session } => {
@@ -1688,7 +1705,7 @@ impl InkService {
         self.zoom.last_sent_key = Some(key);
     }
 
-    /// 확대 안 키(Esc 하나)를 잠시 잡는다. 비운 칸·전역 칸과 같은 키·운영체제가 거절한 키는 건너뛴다(로그만).
+    /// 확대 안 키(Esc)를 잠시 잡는다. 비운 칸·전역 칸과 같은 키·운영체제가 거절한 키는 건너뛴다(로그만).
     fn register_zoom_keys(&mut self) {
         for id in ZOOM_KEYS {
             let combo = self.settings.shortcut(id).to_string();
@@ -1711,6 +1728,149 @@ impl InkService {
     fn unregister_zoom_keys(&mut self) {
         for (_, accel) in std::mem::take(&mut self.zoom.keys) {
             self.ports.hotkeys.unregister(&accel);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::*;
+    use crate::service::InkService;
+    use crate::state::{DrawSession, InkState};
+    use ink_domain::geometry::{Monitor, MonitorLayout, PhysPoint, PhysRect};
+    use ink_domain::naming::NameContext;
+    use ink_domain::shortcuts::Platform;
+    use ink_domain::snapshot::RawWindow;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct TestCap {
+        draw_sessions: Arc<Mutex<Vec<DrawSession>>>,
+    }
+
+    struct StubPort {
+        cap: TestCap,
+    }
+
+    impl HotkeyRegistry for StubPort {
+        fn register(&mut self, _s: &str, _a: &str) -> Result<(), HotkeyError> { Ok(()) }
+        fn unregister(&mut self, _a: &str) {}
+    }
+    impl SystemProbe for StubPort {
+        fn running_apps(&self) -> Vec<String> { vec![] }
+        fn live_bindings(&self) -> Option<Vec<ink_domain::shortcuts::LiveBinding>> { Some(vec![]) }
+    }
+    impl SettingsStore for StubPort {
+        fn load(&mut self) -> Loaded { Loaded::default() }
+        fn save_section(&mut self, _n: &str, _d: &serde_json::Value) -> Result<(), StoreError> { Ok(()) }
+        fn location(&self) -> StoreLocation { StoreLocation::default() }
+    }
+    impl Notifier for StubPort {
+        fn state(&self, _s: &InkState) {}
+        fn island(&self, _e: &IslandEvent) {}
+        fn draw(&self, session: &DrawSession) {
+            self.cap.draw_sessions.lock().unwrap().push(session.clone());
+        }
+    }
+    impl ScreenSource for StubPort {
+        fn capture(&mut self, layout: &MonitorLayout) -> Result<Vec<Frame>, String> {
+            Ok(layout.monitors.iter().map(|m| Frame {
+                monitor_id: m.id,
+                width: m.bounds.w as u32,
+                height: m.bounds.h as u32,
+                bgra: Arc::new(vec![0; (m.bounds.w * m.bounds.h * 4) as usize]),
+            }).collect())
+        }
+    }
+    impl WindowCatalog for StubPort {
+        fn windows(&self) -> Vec<RawWindow> { vec![] }
+    }
+    impl MonitorProbe for StubPort {
+        fn layout(&self) -> MonitorLayout {
+            MonitorLayout::new(vec![Monitor { id: 0, bounds: PhysRect::new(0, 0, 1280, 720), work: PhysRect::new(0, 0, 1280, 720), scale: 1.0, primary: true }])
+        }
+        fn cursor(&self) -> PhysPoint { PhysPoint { x: 640, y: 360 } }
+    }
+    impl OverlayHost for StubPort {
+        fn prepare(&mut self, _layout: &MonitorLayout) {}
+        fn show(&mut self, _session: &crate::state::OverlaySession, _frames: Vec<Frame>) -> Result<Option<Instant>, String> { Ok(None) }
+        fn highlight(&mut self, _session: u64, _rect: Option<PhysRect>) {}
+        fn hide(&mut self, _session: u64) {}
+        fn show_draw(&mut self, _session: &DrawSession, _frame: Option<Frame>) -> Result<Option<String>, String> {
+            Ok(Some("ink://localhost/frame/1".into()))
+        }
+    }
+    impl ElementSource for StubPort {
+        fn request(&self, _w: u64, _e: &str) {}
+        fn elements_at(&self, _w: u64, _p: PhysPoint) -> Vec<ink_domain::recog::ElementCand> { vec![] }
+        fn clear(&self) {}
+    }
+    impl Clipboard for StubPort {
+        fn set_image(&mut self, _w: u32, _h: u32, _bgra: &[u8]) -> Result<(), String> { Ok(()) }
+        fn set_text(&mut self, _t: &str) -> Result<(), String> { Ok(()) }
+    }
+    impl FileSink for StubPort {
+        fn save_png(&mut self, _f: &str, stem: &str, _w: u32, _h: u32, _bgra: &[u8]) -> Result<SavedFile, String> {
+            Ok(SavedFile { name: format!("{stem}.png"), path: format!("{stem}.png"), fell_back: false, bytes: 0 })
+        }
+    }
+    impl Clock for StubPort {
+        fn local(&self) -> NameContext { NameContext { year: 2026, month: 12, day: 8, hour: 10, minute: 0, second: 0, app: None, n: 0 } }
+        fn unix(&self) -> u64 { 0 }
+    }
+
+    struct StubMag;
+    impl Magnifier for StubMag {
+        fn start(&mut self, _m: PhysRect, _s: PhysRect, _sc: f64) -> Result<(), String> { Ok(()) }
+        fn update(&mut self, _s: PhysRect, _sc: f64) -> Result<(), String> { Ok(()) }
+        fn stop(&mut self) {}
+        fn pause(&mut self) -> Result<PauseOutcome, String> { Ok(PauseOutcome::HiddenWarm) }
+        fn original_frame(&self) -> Option<Frame> {
+            Some(Frame { monitor_id: 0, width: 1280, height: 720, bgra: Arc::new(vec![0; 1280 * 720 * 4]) })
+        }
+    }
+
+    fn mk_zoom_svc(cap: TestCap) -> InkService {
+        let mk = || StubPort { cap: cap.clone() };
+        let ports = Ports {
+            hotkeys: Box::new(mk()),
+            probe: Box::new(mk()),
+            store: Box::new(mk()),
+            notifier: Box::new(mk()),
+            screen: Box::new(mk()),
+            windows: Box::new(mk()),
+            monitors: Box::new(mk()),
+            overlay: Box::new(mk()),
+            elements: Box::new(mk()),
+            vision: Box::new(NoVision),
+            clipboard: Box::new(mk()),
+            files: Box::new(mk()),
+            pins: Box::new(NoPins),
+            clock: Box::new(mk()),
+        };
+        let mut svc = InkService::new(ports, Platform::Win, "test");
+        svc.set_magnifier(Box::new(StubMag));
+        svc
+    }
+
+    #[test]
+    fn 확대중_요소와_스탬프_키가_zoom_draw로_초기동작을_전달한다() {
+        for (slot, expect_action) in [("d-element", "element"), ("d-number", "number"), ("d-check", "check")] {
+            let cap = TestCap::default();
+            let mut svc = mk_zoom_svc(cap.clone());
+            svc.start_zoom();
+            assert!(matches!(svc.mode(), ink_domain::mode::Mode::LiveZoom { .. }));
+            svc.zoom_input(ZoomInput::Key { slot: slot.to_string() });
+            assert!(
+                matches!(svc.mode(), ink_domain::mode::Mode::Draw { zoom_linked: true, .. }),
+                "slot={slot} should enter zoomed Draw mode, got {:?}",
+                svc.mode()
+            );
+            let sessions = cap.draw_sessions.lock().unwrap();
+            let last = sessions.last().expect("DrawSession emitted");
+            assert!(last.zoom_linked);
+            assert_eq!(last.initial_action.as_deref(), Some(expect_action));
         }
     }
 }

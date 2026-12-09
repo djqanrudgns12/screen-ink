@@ -66,6 +66,12 @@
  * @property {Permissions} [permissions]  맥 화면 기록·손쉬운 사용 권한(M10). Windows는 없음
  * @property {'granted'|'notDetermined'|'denied'|'unsupported'} [microphone]
  * @property {KeyboardState} [keyboard]  키보드·기능 키(F1~F12) 동작 상태 및 제조사 힌트
+ * @property {WindowKeyNotice | null} [windowKeyNotice]  Windows F2→Ctrl+F1 1회 전환 배너 표시 상태
+ *
+ * @typedef {Object} WindowKeyNotice
+ * @property {string} currentCombo
+ * @property {string} recommendedCombo
+ * @property {boolean} conflictBlocked
  *
  * @typedef {Object} Permissions
  * @property {boolean} screen          화면 기록(켠 뒤에는 다시 시작해야 true)
@@ -109,6 +115,7 @@
  *   |'update.check'|'update.open'|'update.install'|'update.relaunch'|'update.retry'|'update.cancel'|'update.snooze'|'update.hide'|'update.openReleaseNotes'
  *   |'pdf.open'|'diag.openFolder'
  *   |'timer.open'|'timer.new'|'timer.closeAll'
+ *   |'settings.openShortcuts'|'shortcut.windowNotice.switch'|'shortcut.windowNotice.keep'
  *   |'fkey.verify'|'fkey.reset'|'fkey.openSettings'|'fkey.openLogi'} InkAction
  *   perm.screen·perm.accessibility = 맥 권한 요청 + 정확한 설정 칸 열기(M10) · app.relaunch = 다시 시작(화면 기록 반영)
  *   draw.acceptSuggestion·draw.undo = 판서 섬 단추([바꾸기]·[되돌리기]) → Rust가 'drawCommand' 이벤트로 오버레이 엔진에
@@ -357,6 +364,7 @@
  * @property {string} [boardTemplate]        칠판 기본 템플릿 ID('white-dot' 등 10종)
  * @property {boolean} [autoInkColor]        칠판 자동 색 추천 사용 여부
  * @property {string} [initialDrawColor]     일반 판서 기본 색 코드('R' 등)
+ * @property {string} [initialAction]        실시간 확대 중 단축키로 전환된 초기 액션('element'|'number'|'check')
  *
  * @typedef {Object} KeptInk  보관 판서(메모리 한 장, 디스크에 쓰지 않음) — 모니터·지문·크기·배율은 Rust가 세션에서 채움
  * @property {number} monitorId
@@ -399,6 +407,7 @@
  * @property {number} [session]      있으면 지금 세션일 때만 받음
  * @property {'rgba'|'bgra'} [format] 기본 rgba(캔버스 getImageData 그대로)
  * @property {number} [ticket]       입력 시점 `drawExportReserve`로 예약한 순번 티켓
+ * @property {string} [attribution]  CC-BY 요소 출처 표기 문자열(PNG XMP 기록용)
  *
  * @typedef {Object} DrawIslandPatch  판서 섬 한 줄(보낸 것만 바뀜)
  * @property {number} [session]
@@ -485,7 +494,7 @@
  *
  * @typedef {Object} TelemetryPreviewItem
  * @property {string} event
- * @property {string | null} [toolId]
+ * @property {string} distinct_id
  * @property {string} timestamp
  * @property {Record<string, any>} properties
  *
@@ -516,8 +525,60 @@
  * @property {any} [error]
  * @property {any} [query_status]
  *
+ * @typedef {Object} PinTextUpdateResult
+ * @property {string} text
+ * @property {number} truncatedLines
+ * @property {boolean} truncatedChars
+ * @property {boolean} trimmedBytes
+ *
+ * @typedef {Object} VaultColorMeta
+ * @property {string} hex
+ * @property {string} rgb
+ * @property {number} r
+ * @property {number} g
+ * @property {number} b
+ * @property {number} a
+ *
+ * @typedef {Object} VaultImageMeta
+ * @property {number} width
+ * @property {number} height
+ * @property {'webp'|'png'} format
+ * @property {boolean} hasAlpha
+ * @property {string} thumbUrl
+ * @property {string} blobUrl
+ *
+ * @typedef {Object} VaultEntry
+ * @property {string} id
+ * @property {'text'|'url'|'color'|'image'} kind
+ * @property {number} createdAt
+ * @property {number} updatedAt
+ * @property {boolean} pinned
+ * @property {number} bytes
+ * @property {string} preview
+ * @property {string} [text]
+ * @property {boolean} truncated
+ * @property {VaultColorMeta | null} [color]
+ * @property {VaultImageMeta | null} [image]
+ *
+ * @typedef {Object} VaultSnapshot
+ * @property {boolean} enabled
+ * @property {boolean} paused
+ * @property {number | null} [pausedUntil]
+ * @property {boolean} pauseIndefinite
+ * @property {boolean} accessDenied
+ * @property {number} totalBytes
+ * @property {number} maxBytes
+ * @property {number} maxItems
+ * @property {number} pinnedCount
+ * @property {boolean} autoPaste
+ * @property {'session'|'24h'|'7d'|'manual'} retention
+ * @property {VaultEntry[]} entries
+ *
+ * @typedef {{ ok: boolean, autoPasted: boolean }} VaultCopyResult
+ *
  * @typedef {Object} InkClient
  * @property {() => Promise<InkState>} getState
+ * @property {() => Promise<string | null>} [takePendingSettingsTab]  설정 창 UI 마운트 후 대기 중이던 초기 탭을 가져오고 준비 완료를 알림
  * @property {() => Promise<StorageStats>} [getStorageStats]  저장 폴더 내 저장된 캡처 이미지 개수 조회
  * @property {(path: string, value: any) => Promise<{ok: boolean, error?: string, state: InkState}>} updateSetting
  * @property {(id: string, combo: string) => Promise<SetShortcutResult>} setShortcut
@@ -541,7 +602,7 @@
  * @property {(session: number, ui?: {monitorId?: number, epoch?: number, loadMs?: number, paintMs?: number}) => Promise<void>} overlayReady  오버레이가 정지 이미지를 **그린 뒤**(load + 다음 프레임) — 진입 계측 M1. ui = 모니터·세대·세션 알림→load, load→그림(선택)
  * @property {(monitorId: number, handler: (ev: CaptureStreamEvent) => void) => Promise<() => void>} [subscribeCaptureChannel]  고빈도 캡처 동기화 채널(Tauri Channel) 구독
  * @property {(id: number) => Promise<PinView | null>} pinInfo  캡처 핀(R-CAP-29) · 클립보드 붙이기 창이 처음 묻는 것
- * @property {(id: number, action: 'close'|'closeAll'|'hideAll'|'copy'|'copyRgb'|'save'|'drag'|'dragEnd'|'menu') => Promise<void>} pinAction  핀 동작(drag = 끌어 옮기기 시작, dragEnd = 놓기, menu = 오른쪽 클릭 메뉴)
+ * @property {(id: number, action: 'close'|'closeAll'|'hideAll'|'copy'|'copyRgb'|'save'|'drag'|'dragEnd'|'menu'|'focus') => Promise<void>} pinAction  핀 동작(drag = 끌어 옮기기 시작, dragEnd = 놓기, menu = 오른쪽 클릭 메뉴, focus = 편집 포커스 획득)
  * @property {(id: number, dy: -1|1, fx: number, fy: number) => Promise<number | null>} pinZoom  휠 한 칸 확대(-1)·축소(1), 커서 자리 = 창 안 비율 → 새 배율(%)
  * @property {(id: number, width: number, height: number) => Promise<void>} [pinFit]  텍스트 핀 WebView 실측 크기 반영(1회 배치·표시)
  * @property {(id: number, layoutRev: number, width: number, height: number) => Promise<void>} [pinReflow]  테마·프레임 변경 후 텍스트 핀 제자리 실측 크기 반영
@@ -550,6 +611,8 @@
  * @property {(id: number) => Promise<{w: number, h: number, zoom: number} | null>} [pinResizeEnd]
  * @property {(id: number) => Promise<{w: number, h: number, zoom: number} | null>} [pinResetSize]
  * @property {(id: number, text: string) => Promise<void>} [pinCopyText]
+ * @property {(id: number) => Promise<string | null>} [pinFullText]  잘린 텍스트 핀 편집 진입 시 전체 원문 조회
+ * @property {(id: number, text: string) => Promise<PinTextUpdateResult>} [pinUpdateText]  텍스트 핀 본문 편집 동기화
  * @property {(pinId: number, payload: any) => Promise<number>} [pinToolbarOpen]
  * @property {(pinId: number, payload: any) => Promise<void>} [pinToolbarSync]
  * @property {(pinId?: number) => Promise<void>} [pinToolbarClose]
@@ -591,8 +654,30 @@
  * @property {(kind: 'tick'|'tick_check'|'end') => Promise<{allowed: boolean, owner: string | null}>} [timerClaimAudio]  다중 창 틱 소유권·동시 종료음 중복 방지
  * @property {(active: boolean) => Promise<void>} [timerSetActive]  타이머 창 활성 세션 여부 보고
  * @property {() => Promise<void>} [timerForceCloseAll]  열린 모든 타이머 창 강제 일괄 닫기
+ * @property {() => Promise<VaultSnapshot>} [vaultList]  클립보드 보관함 스냅샷 조회
+ * @property {(id: string, fromWidget?: boolean) => Promise<VaultCopyResult>} [vaultCopy]  보관함 항목을 OS 클립보드에 즉시 복사(선택 시 자동 붙여넣기)
+ * @property {(id: string) => Promise<VaultSnapshot>} [vaultTogglePin]  항목 상단 고정(잠금) 토글
+ * @property {(id: string) => Promise<VaultSnapshot>} [vaultDelete]  단일 항목 삭제
+ * @property {(includePinned?: boolean) => Promise<VaultSnapshot>} [vaultClear]  보관함 비우기
+ * @property {(mode: '15m'|'indefinite'|'resume') => Promise<VaultSnapshot>} [vaultPause]  시크릿 일시정지 전환
+ * @property {(id: string, action: 'pinToScreen'|'openDraw'|'saveFile'|'openUrl') => Promise<void>} [vaultAction]  우클릭 슉쇽 연동
+ * @property {() => Promise<void>} [vaultOpenSettings]  보관함 설정 탭 열기
+ * @property {() => Promise<void>} [vaultClose]  보관함 빠른 위젯 닫기
+ * @property {(active: boolean) => Promise<void>} [vaultSetBlurGuard]  컨텍스트 메뉴 열림 중 블러 숨김 가드
+ * @property {(mode: 'normal'|'widget'|'maximized'|'fullscreen', opts?: { targetBounds?: { x?: number|null, y?: number|null, width: number, height: number } | null, alwaysOnTop?: boolean|null }) => Promise<{ mode: string, preExpandMode: string, x: number, y: number, width: number, height: number, alwaysOnTop: boolean }>} [timerSetWindowMode]  타이머 창 4상태 보더리스 모드 전환
+ * @property {(alwaysOnTop: boolean) => Promise<boolean>} [timerSetAlwaysOnTop]  타이머 창 항상 위 고정 동기화
+ * @property {(opts?: { unmaximizeRatioX?: number|null, unmaximizeRatioY?: number|null }) => Promise<void>} [timerDragStart]  타이머 창 120Hz 드래그 시작
+ * @property {() => Promise<void>} [timerDragEnd]  타이머 창 드래그 종료
+ * @property {(dir: string) => Promise<void>} [timerResizeStart]  타이머 창 120Hz 8방향 리사이즈 시작
+ * @property {() => Promise<void>} [timerResizeEnd]  타이머 창 리사이즈 종료
  * @property {(payload: {label?: string, boxes: Array<{x: number, y: number, w: number, h: number, role: string, interactive?: boolean, splitAxis?: number | null, depth?: number, stableId?: number}>, rev?: number, scale?: number}) => Promise<void>} [reportSelfLayout]  자체 창 비식별 DOM 레이아웃 보고(v3)
- * @property {(handler: (e: {type: 'state', state: InkState} | {type: 'island', island: IslandEvent} | {type: 'captureToast', toast: CaptureToastEvent | null} | {type: 'captureToastDialog', open: boolean} | {type: 'overlay', overlay: OverlaySession} | {type: 'capture', view: CaptureView} | {type: 'afterimage', afterimage: AfterimageEvent} | {type: 'zoom', zoom: LiveZoomState | null} | {type: 'draw', draw: DrawSession} | ({type: 'drawCommand'} & DrawCommand) | ({type: 'drawCaptureRequest'} & DrawCaptureRequest) | ({type: 'captureCommand'} & CaptureCommand) | {type: 'captureCommit', request: CaptureCommitRequest} | {type: 'update', update: {revision: number, snapshot: UpdateState | null} | UpdateState | null} | {type: 'updateCheckFinished', result: UpdateCheckFinished | null} | {type: 'systemPower', kind?: string} | {type: 'timerAudioOwner', owner: string | null} | {type: 'timerCloseAll', promptOwner: string | null, force?: boolean} | {type: 'pinStyle', id: number, themeId: PinThemeId, imageFrame: PinImageFrame, layoutRev: number} | {type: 'pinImageReady', id: number, url: string, rev: number} | {type: 'pinToolbarOpen', payload: any} | {type: 'pinToolbarSync', payload: any} | {type: 'pinToolbarHide', sessionSeq?: number} | {type: 'pinToolbarCmd', sessionSeq: number, pinId: number, cmd: any} | {type: 'pinToolbarState', sessionSeq: number, pinId: number, open: boolean, mode: string, focusBorrowed: boolean, subOpen: boolean}) => void) => () => void} subscribe
+ * @property {() => Promise<{ ready: boolean, degraded?: boolean, degradedReason: string | null, totalCount: number, assetBaseUrl?: string, categories?: string[], styles?: string[], packs: Array<{ kind: string, count: number, sha256?: string, compatible: boolean, reason?: string | null }> }>} [elementsStatus]
+ * @property {(query: { q?: string, query?: string, category?: string, style?: string, pack?: string, onlyNoAttribution?: boolean, attributionFreeOnly?: boolean, classroomSafe?: boolean, classroomSafeOnly?: boolean, groupVariants?: boolean, offset?: number, limit?: number, recentIds?: string[], favoriteIds?: string[] }) => Promise<{ total: number, offset?: number, limit?: number, hasMore?: boolean, correctedQuery?: string | null, degradedReason?: string | null, hiddenUnsafe?: number, items: Array<Record<string, any>> }>} [elementsSearch]
+ * @property {(id: string) => Promise<Record<string, any> | null>} [elementsMeta]
+ * @property {(bytes: Uint8Array | ArrayBuffer, mime?: string) => Promise<{ assetRef: string, url: string }>} [elementsBlobPut]
+ * @property {() => Promise<string>} [elementsNotices]
+ * @property {(open: boolean) => Promise<void>} [elementsTouchIdle]
+ * @property {(handler: (e: {type: 'state', state: InkState} | {type: 'vault', vault: VaultSnapshot | null} | {type: 'settingsTab', tab: string | null} | {type: 'island', island: IslandEvent} | {type: 'captureToast', toast: CaptureToastEvent | null} | {type: 'captureToastDialog', open: boolean} | {type: 'overlay', overlay: OverlaySession} | {type: 'capture', view: CaptureView} | {type: 'afterimage', afterimage: AfterimageEvent} | {type: 'zoom', zoom: LiveZoomState | null} | {type: 'draw', draw: DrawSession} | ({type: 'drawCommand'} & DrawCommand) | ({type: 'drawCaptureRequest'} & DrawCaptureRequest) | ({type: 'captureCommand'} & CaptureCommand) | {type: 'captureCommit', request: CaptureCommitRequest} | {type: 'update', update: {revision: number, snapshot: UpdateState | null} | UpdateState | null} | {type: 'updateCheckFinished', result: UpdateCheckFinished | null} | {type: 'systemPower', kind?: string} | {type: 'timerAudioOwner', owner: string | null} | {type: 'timerCloseAll', promptOwner: string | null, force?: boolean} | {type: 'timerDragEnd', bounds: {x: number, y: number, width: number, height: number} | null} | {type: 'timerResizeEnd', bounds: {x: number, y: number, width: number, height: number} | null} | {type: 'timerModeChanged', payload: {mode: string, preExpandMode: string, x: number, y: number, width: number, height: number, alwaysOnTop: boolean} | null} | {type: 'pinStyle', id: number, themeId: PinThemeId, imageFrame: PinImageFrame, layoutRev: number} | {type: 'pinImageReady', id: number, url: string, rev: number} | {type: 'pinToolbarOpen', payload: any} | {type: 'pinToolbarSync', payload: any} | {type: 'pinToolbarHide', sessionSeq?: number} | {type: 'pinToolbarCmd', sessionSeq: number, pinId: number, cmd: any} | {type: 'pinToolbarState', sessionSeq: number, pinId: number, open: boolean, mode: string, focusBorrowed: boolean, subOpen: boolean}) => void) => () => void} subscribe
  */
 
 /**

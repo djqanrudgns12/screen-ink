@@ -45,6 +45,7 @@ export const DRAW_TOOLBAR_TOOLS = Object.freeze([
   Object.freeze({ id: 'ellipse', icon: 'ellipse', labelKey: 'draw.tool.ellipse', kind: 'shape', shape: 'ellipse', slot: 'd-ellipse', modKey: 'Tab' }),
   Object.freeze({ id: 'arrow', icon: 'arrow', labelKey: 'draw.tool.arrow', kind: 'shape', shape: 'arrow', slot: 'd-arrow', modKey: 'primaryShift' }),
   Object.freeze({ id: 'text', icon: 'text', labelKey: 'draw.tool.text', kind: 'tool', tool: 'text', slot: 'd-text' }),
+  Object.freeze({ id: 'element', icon: 'element', labelKey: 'draw.tool.element', kind: 'tool', tool: 'element', slot: 'd-element' }),
 ]);
 
 /**

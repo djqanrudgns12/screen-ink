@@ -17,7 +17,7 @@ use crate::windows::PopoverAnchorWin;
 use crate::windows::PopoverAnchor;
 use crate::{
     adapters, chrome, overlay, pin_toolbar, pins, surfaces, telemetry, timer, update, zoom_hud,
-    Ink, APP_DIR, CAPTURE_TOAST, ISLAND, LEGACY_DIR, POPOVER, TRAY_ID,
+    Ink, APP_DIR, CAPTURE_TOAST, ISLAND, LEGACY_DIR, TRAY_ID,
 };
 use ink_app::ports::PresentationState;
 use ink_app::{
@@ -180,7 +180,9 @@ pub(crate) fn qa_capturable() -> bool {
     std::env::var("SCREEN_INK_QA_CAPTURABLE").is_ok_and(|v| v == "1")
 }
 
-/// 섬·팝오버는 캡처·녹화에 안 찍힌다(R-UI-5, S11).
+const CAPTURE_EXCLUDED_AUX_WINDOWS: &[&str] = &[ISLAND, CAPTURE_TOAST, pin_toolbar::PIN_TOOLBAR, crate::clipboard_vault::CLIPBOARD];
+
+/// 섬·캡처 토스트·핀 툴바 같은 보조 창은 캡처·녹화에 안 찍힌다.
 pub(crate) fn exclude_from_capture<R: Runtime>(app: &AppHandle<R>, label: &str) {
     if qa_capturable() {
         log::warn!("QA: {label} stays capturable (SCREEN_INK_QA_CAPTURABLE=1)");
@@ -589,6 +591,7 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     let channel = pkg_runtime.channel();
     let (dir, portable) = ink_store::resolve_dir(&exe_dir, &user_dir, channel);
     let telemetry_dir = dir.clone();
+    let vault_dir = dir.clone();
     app.manage(crate::admin_stats::AdminStatsState::new(&dir));
     let probe_arc = presentation_probe();
     let presentation_blocked = probe_arc.probe() == PresentationState::Blocked;
@@ -655,6 +658,7 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
         app.package_info().version.to_string(),
         startup_ctx,
     );
+    service.set_presentation_probe(probe_arc);
     #[cfg(windows)]
     {
         service.set_window_pinner(Box::new(ink_platform_windows::topmost::WinWindowPinner::default()));
@@ -791,7 +795,10 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     log::info!("ShookShok ready: {} hotkey(s) not registered", failed);
     app.manage(overlay::CaptureChannels::default());
     app.manage(overlay::LastOutsideCursor::default());
+    app.manage(std::sync::Arc::new(crate::elements::ElementBlobStore::default()));
+    app.manage(std::sync::Arc::new(crate::elements::ElementService::new(resolve_elements_dir(app))));
     app.manage(Ink(Mutex::new(service)));
+    crate::clipboard_vault::init_on_setup(app, &vault_dir);
     // 시작 때 건너뛴 마이크 권한을 채운다(반영은 이벤트 루프가 돌기 시작한 뒤).
     env_probe.request(ink_app::EnvRefresh::Full);
     // MSIX판 바탕화면 바로가기: 첫 실행이면 만들고, 있는지 상태에 싣는다(작업 스레드).
@@ -812,6 +819,31 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
         }
     });
     Ok(())
+}
+
+fn resolve_elements_dir<R: Runtime>(app: &AppHandle<R>) -> std::path::PathBuf {
+    let mut candidates = Vec::new();
+    if let Ok(res_dir) = app.path().resource_dir() {
+        candidates.push(res_dir.join("elements"));
+        candidates.push(res_dir.join("resources").join("elements"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent.join("elements"));
+        }
+    }
+    #[cfg(debug_assertions)]
+    {
+        let dev_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/screen-ink/src-tauri/resources/elements");
+        candidates.push(dev_dir);
+    }
+    for c in &candidates {
+        if c.join("elements-manifest.json").exists() || c.join("THIRD-PARTY-NOTICES.txt").exists() {
+            return c.clone();
+        }
+    }
+    candidates.into_iter().next().unwrap_or_else(|| std::path::PathBuf::from("elements"))
 }
 
 fn is_autostart_launch() -> bool {
@@ -997,7 +1029,9 @@ fn finish_setup<R: Runtime>(
             let ink_state = app.state::<Ink>();
             let mut ink = ink_state.lock();
             ink.startup_permission_check();
-            let _ = ink.emit_startup_onboarding_nudge(blocked);
+            if !ink.emit_startup_onboarding_nudge(blocked) && !crate::desktop_shortcut::is_startup_announce_active() {
+                let _ = ink.emit_window_key_notice_island(blocked, true);
+            }
         });
     });
     if let Err(e) = zoom_hud::build(app) {
@@ -1011,24 +1045,32 @@ fn finish_setup<R: Runtime>(
             (ISLAND, Role::Island),
             (CAPTURE_TOAST, Role::Island),
             (pin_toolbar::PIN_TOOLBAR, Role::PinToolbar),
-            (POPOVER, Role::Popover),
+            (crate::POPOVER, Role::Popover),
         ] {
             if let Some(w) = app.get_webview_window(label) {
                 if let Ok(ns) = w.ns_window() {
                     configure(ns, role);
                 }
-                if label == POPOVER {
+                if label == crate::POPOVER {
                     chrome::apply_class_a(&w, true, dark);
+                    // 녹화 필터의 팝오버 제외는 시작부터 걸어 둔다(녹화 중 필터 교체가 마이크 오디오를 깨므로).
+                    if let Ok(ns) = w.ns_window() {
+                        ink_platform_macos::recorder::set_popover_recorder_exclude_window(
+                            crate::windows::popover_recorder_exclude_id(
+                                crate::qa_capturable(),
+                                ink_platform_macos::window::window_number(ns),
+                            ),
+                        );
+                    }
                 } else {
                     chrome::apply_class_b(&w, true);
                 }
             }
         }
     }
-    exclude_from_capture(app, ISLAND);
-    exclude_from_capture(app, CAPTURE_TOAST);
-    exclude_from_capture(app, pin_toolbar::PIN_TOOLBAR);
-    exclude_from_capture(app, POPOVER);
+    for label in CAPTURE_EXCLUDED_AUX_WINDOWS {
+        exclude_from_capture(app, label);
+    }
     listen_system_events(app);
     start_ticker(app);
     #[cfg(feature = "perf-trace")]
@@ -1267,6 +1309,13 @@ fn listen_system_events<R: Runtime>(app: &AppHandle<R>) {
 mod ticker_tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn 보관함_위젯은_시작할_때_네이티브_캡처_제외를_적용한다() {
+        assert!(CAPTURE_EXCLUDED_AUX_WINDOWS.contains(&crate::clipboard_vault::CLIPBOARD));
+        assert!(!CAPTURE_EXCLUDED_AUX_WINDOWS.contains(&crate::SETTINGS));
+        assert!(!CAPTURE_EXCLUDED_AUX_WINDOWS.contains(&crate::POPOVER));
+    }
 
     #[test]
     fn 메인_정지_10초에_틱은_하나만_대기하고_드롭하면_다시_요청한다() {

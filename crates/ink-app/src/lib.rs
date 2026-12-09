@@ -36,7 +36,7 @@ pub use ports::{EnvRefresh, EnvRefresher, EnvSnapshot, NoEnvRefresher};
 pub use ports::{MicAccess, NoRecorder, RecStartOpts, RecStats, Recorder, WindowShot, REC_ENCODER_FAILED, REC_MEDIA_FEATURE_PACK_MISSING, REC_UNSUPPORTED, REC_WINDOW_CLOSED, WINDOW_PROTECTED};
 pub use quick::Delay;
 pub use recent::RecentThumbStore;
-pub use capture::{CaptureInput, ImageSaveTicket, PendingSaveAs, SaveSeqSpec, SaveTicketKind};
+pub use capture::{CaptureInput, ImageSaveTicket, PendingSaveAs, PinTextUpdate, SaveSeqSpec, SaveTicketKind};
 pub use draw::{
     prepare_draw_export, DrawCaptureKind, DrawCaptureReply, DrawCaptureReplyHeader, DrawCaptureRequest, DrawExportMeta, DrawExportReservation, DrawExportTicket,
     DrawExported, DrawFinish, DrawFinishAction, DrawIslandPatch, DrawRestoreResult, DrawSaveAsRequest, DrawSaveTarget, ExportAction, KeptInk, KeptPayload, PenSample,
@@ -49,11 +49,11 @@ pub use service::{
     ApplyImportStep, HotkeyOutcome, ImportPreview, InkService, OnboardingReason, PendingApplyImport, PendingResetAll, PendingResetShortcutGroup, PendingSetShortcut, PendingSettingUpdate,
     PendingUndo, ResetAllStep, ResetShortcutGroupStep, ScreenScrollPort, SetShortcutStep, SettingUpdateStep, StartupContext, StartupWizardDecision, StartupWizardTrigger, UndoStep, WindowLayoutSave,
     WizardAttemptResult, ACTION_FKEY_OPEN_LOGI, ACTION_FKEY_OPEN_SETTINGS, ACTION_FKEY_RESET, ACTION_FKEY_VERIFY, ACTION_PERM_AX, ACTION_PERM_MIC, ACTION_PERM_REFRESH, ACTION_PERM_SCREEN,
-    DELAY_CANCEL_SLOT, MAX_WIZARD_ATTEMPTS, PAUSE_SLOT,
+    ACTION_SETTINGS_OPEN_SHORTCUTS, ACTION_WINDOW_NOTICE_KEEP, ACTION_WINDOW_NOTICE_SWITCH, DELAY_CANCEL_SLOT, MAX_WIZARD_ATTEMPTS, PAUSE_SLOT, WINDOW_KEY_NOTICE_ISLAND_MS,
 };
 pub use state::{
     CaptureToastEvent, CaptureToastKind, CaptureToastSource, CaptureView, ConflictSummary, DrawSession, DrawViewTransform, InkState, IslandButton, IslandEvent, IslandHint, IslandKind,
-    IslandStage, KeptCompat, KeyboardState, OverlayMonitor, OverlaySession, PreviewResult, RowStatus, SetShortcutResult, ShortcutRow, UpdateResult,
+    IslandStage, KeptCompat, KeyboardState, OverlayMonitor, OverlaySession, PreviewResult, RowStatus, SetShortcutResult, ShortcutRow, UpdateResult, WindowKeyNoticeView,
 };
 pub use live_zoom::{ZoomHandoff, ZoomInput};
 pub use ports::{

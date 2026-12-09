@@ -262,10 +262,36 @@ impl<R: Runtime> TauriClipboard<R> {
     }
 }
 
+pub(crate) fn encode_clipboard_png(
+    w: u32,
+    h: u32,
+    bgra: &[u8],
+    preserve_alpha: bool,
+    xmp_attribution: Option<&str>,
+) -> Option<Vec<u8>> {
+    let mut png = if preserve_alpha {
+        encode_png_with(w, h, bgra, png::Compression::Fast, true).ok()?
+    } else {
+        encode_png(w, h, bgra).ok()?
+    };
+    if let Some(attr) = xmp_attribution {
+        png = crate::elements::xmp::inject_png_xmp(&png, attr);
+    }
+    Some(png)
+}
+
 impl<R: Runtime> Clipboard for TauriClipboard<R> {
     fn set_image(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
-        ink_app::lock_guard::assert_no_ink_lock("TauriClipboard::set_image");
-        let png = encode_png(w, h, bgra).ok();
+        self.set_image_with_xmp(w, h, bgra, None)
+    }
+
+    fn set_image_preserving_alpha(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
+        self.set_image_preserving_alpha_with_xmp(w, h, bgra, None)
+    }
+
+    fn set_image_with_xmp(&mut self, w: u32, h: u32, bgra: &[u8], attribution: Option<&str>) -> Result<(), String> {
+        ink_app::lock_guard::assert_no_ink_lock("TauriClipboard::set_image_with_xmp");
+        let png = encode_clipboard_png(w, h, bgra, false, attribution);
         #[cfg(windows)]
         {
             ink_platform_windows::clipboard::set_image(self.owner(), w, h, bgra, png.as_deref())
@@ -281,9 +307,15 @@ impl<R: Runtime> Clipboard for TauriClipboard<R> {
         }
     }
 
-    fn set_image_preserving_alpha(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
-        ink_app::lock_guard::assert_no_ink_lock("TauriClipboard::set_image_preserving_alpha");
-        let png = encode_png_with(w, h, bgra, png::Compression::Fast, true).ok();
+    fn set_image_preserving_alpha_with_xmp(
+        &mut self,
+        w: u32,
+        h: u32,
+        bgra: &[u8],
+        attribution: Option<&str>,
+    ) -> Result<(), String> {
+        ink_app::lock_guard::assert_no_ink_lock("TauriClipboard::set_image_preserving_alpha_with_xmp");
+        let png = encode_clipboard_png(w, h, bgra, true, attribution);
         #[cfg(windows)]
         {
             ink_platform_windows::clipboard::set_image(self.owner(), w, h, bgra, png.as_deref())
@@ -440,6 +472,17 @@ fn write_unique(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> std::io::Res
 
 /// 일회성 Save As 경로 결정 + 인코딩 + 원자적 저장(`B-09`, `B-10`).
 pub fn save_image_to_path_direct(path: &str, w: u32, h: u32, bgra: &[u8], opts: &SaveImageOpts) -> Result<SavedFile, String> {
+    save_image_to_path_direct_with_xmp(path, w, h, bgra, opts, None)
+}
+
+pub fn save_image_to_path_direct_with_xmp(
+    path: &str,
+    w: u32,
+    h: u32,
+    bgra: &[u8],
+    opts: &SaveImageOpts,
+    xmp_attribution: Option<&str>,
+) -> Result<SavedFile, String> {
     let detected = Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
@@ -455,7 +498,12 @@ pub fn save_image_to_path_direct(path: &str, w: u32, h: u32, bgra: &[u8], opts: 
     let mut effective_opts = opts.clone();
     effective_opts.format = effective_format;
     // Save As에서는 확장자와 실제 인코딩 포맷이 불일치하지 않도록 묵시적 PNG 폴백을 금지한다(`B-10`).
-    let encoded = encode_image(w, h, bgra, &effective_opts, false)?;
+    let mut encoded = encode_image(w, h, bgra, &effective_opts, false)?;
+    if encoded.format == ImageFormat::Png {
+        if let Some(attr) = xmp_attribution {
+            encoded.bytes = crate::elements::xmp::inject_png_xmp(&encoded.bytes, attr);
+        }
+    }
     write_save_as_target(&target, &encoded.bytes)?;
     let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     Ok(SavedFile {
@@ -511,7 +559,12 @@ fn write_direct(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// 자동 저장 티켓(`seq`)이면 서비스 잠금 밖인 여기서 같은 이름 파일을 건너뛰어 `ticket.stem`을 정한다.
 pub(crate) fn run_image_save_blocking(pictures: &Path, ticket: &mut ImageSaveTicket) -> Result<SavedFile, String> {
     let t = Instant::now();
-    let encoded = encode_image(ticket.w, ticket.h, &ticket.bgra, &ticket.opts, true)?;
+    let mut encoded = encode_image(ticket.w, ticket.h, &ticket.bgra, &ticket.opts, true)?;
+    if encoded.format == ImageFormat::Png {
+        if let Some(attr) = ticket.attribution.as_deref() {
+            encoded.bytes = crate::elements::xmp::inject_png_xmp(&encoded.bytes, attr);
+        }
+    }
     let _name_guard = SAVE_NAME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(spec) = ticket.seq.as_mut() {
         spec.ext = encoded.format.ext().to_string();
@@ -540,6 +593,7 @@ pub(crate) fn run_image_save_blocking(pictures: &Path, ticket: &mut ImageSaveTic
 }
 
 /// 백그라운드 작업자: 판서 내보내기 이미지를 인코딩하고 서비스 잠금 밖에서 같은 이름 파일을 건너뛴 뒤 저장한다.
+#[cfg(test)]
 pub(crate) fn save_draw_export_blocking(
     pictures: &Path,
     target: &mut ink_app::DrawSaveTarget,
@@ -547,7 +601,23 @@ pub(crate) fn save_draw_export_blocking(
     h: u32,
     bgra: &[u8],
 ) -> Result<SavedFile, String> {
-    let encoded = encode_image(w, h, bgra, &target.opts, true)?;
+    save_draw_export_blocking_with_xmp(pictures, target, w, h, bgra, None)
+}
+
+pub(crate) fn save_draw_export_blocking_with_xmp(
+    pictures: &Path,
+    target: &mut ink_app::DrawSaveTarget,
+    w: u32,
+    h: u32,
+    bgra: &[u8],
+    xmp_attribution: Option<&str>,
+) -> Result<SavedFile, String> {
+    let mut encoded = encode_image(w, h, bgra, &target.opts, true)?;
+    if encoded.format == ImageFormat::Png {
+        if let Some(attr) = xmp_attribution {
+            encoded.bytes = crate::elements::xmp::inject_png_xmp(&encoded.bytes, attr);
+        }
+    }
     let _name_guard = SAVE_NAME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(spec) = target.seq.as_mut() {
         spec.ext = encoded.format.ext().to_string();
@@ -568,7 +638,7 @@ pub(crate) fn save_draw_export_blocking(
 /// 백그라운드 워커: Save As 티켓 경로 직접 저장.
 pub(crate) fn run_image_save_to_path_blocking(path: &str, ticket: &ImageSaveTicket) -> Result<SavedFile, String> {
     let t = Instant::now();
-    let saved = save_image_to_path_direct(path, ticket.w, ticket.h, &ticket.bgra, &ticket.opts)?;
+    let saved = save_image_to_path_direct_with_xmp(path, ticket.w, ticket.h, &ticket.bgra, &ticket.opts, ticket.attribution.as_deref())?;
     log::info!(
         "saved-as {} {} bytes in {:.0} ms",
         ticket.opts.quality.as_str(),
@@ -600,7 +670,27 @@ impl<R: Runtime> FileSink for TauriFiles<R> {
         opts: &SaveImageOpts,
         date_dir: Option<&str>,
     ) -> Result<SavedFile, String> {
-        let encoded = encode_image(w, h, bgra, opts, true)?;
+        self.save_image_with_xmp(folder, stem, w, h, bgra, opts, date_dir, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn save_image_with_xmp(
+        &mut self,
+        folder: &str,
+        stem: &str,
+        w: u32,
+        h: u32,
+        bgra: &[u8],
+        opts: &SaveImageOpts,
+        date_dir: Option<&str>,
+        attribution: Option<&str>,
+    ) -> Result<SavedFile, String> {
+        let mut encoded = encode_image(w, h, bgra, opts, true)?;
+        if encoded.format == ImageFormat::Png {
+            if let Some(attr) = attribution {
+                encoded.bytes = crate::elements::xmp::inject_png_xmp(&encoded.bytes, attr);
+            }
+        }
         save_image_bytes(&self.pictures(), folder, stem, encoded.format.ext(), date_dir, &encoded.bytes)
     }
 
@@ -617,6 +707,18 @@ impl<R: Runtime> FileSink for TauriFiles<R> {
         opts: &SaveImageOpts,
     ) -> Result<SavedFile, String> {
         save_image_to_path_direct(path, w, h, bgra, opts)
+    }
+
+    fn save_image_to_path_with_xmp(
+        &mut self,
+        path: &str,
+        w: u32,
+        h: u32,
+        bgra: &[u8],
+        opts: &SaveImageOpts,
+        attribution: Option<&str>,
+    ) -> Result<SavedFile, String> {
+        save_image_to_path_direct_with_xmp(path, w, h, bgra, opts, attribution)
     }
 
     fn write_case(&mut self, dir: &str, case: &ink_app::case::Case, frames: &[ink_app::Frame]) -> Result<String, String> {
@@ -1444,6 +1546,69 @@ mod tests {
         assert_eq!(target.seq.as_ref().map(|s| s.start_n), Some(4));
         assert!(pictures.join("shot-4.png").is_file());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn run_image_save_blocking은_티켓별_ccby_출처가_있을때만_png_xmp를_삽입한다() {
+        let base = std::env::temp_dir().join(format!("screen-ink-cap-xmp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let bgra = vec![255u8; 4 * 4 * 4];
+        let mut ticket_with_attr = ImageSaveTicket {
+            req_seq: 1,
+            capture_id: 1,
+            pin_id: None,
+            kind: ink_app::SaveTicketKind::InitialCapture,
+            folder: base.to_string_lossy().into_owned(),
+            stem: "with-xmp".into(),
+            date_dir: None,
+            w: 4,
+            h: 4,
+            bgra: std::sync::Arc::new(bgra.clone()),
+            app: None,
+            hex: None,
+            thumb_url: None,
+            occluded_included: false,
+            monitor_id: None,
+            opts: SaveImageOpts::default(),
+            source: ink_app::CaptureToastSource::Region,
+            target_folder: base.to_string_lossy().into_owned(),
+            can_draw: false,
+            copied: false,
+            is_toast_trigger: false,
+            expected_toast_id: None,
+            seq: None,
+            attribution: Some("Creator (CC-BY 4.0)".into()),
+        };
+        let saved_xmp = run_image_save_blocking(&base, &mut ticket_with_attr).unwrap();
+        let bytes_xmp = std::fs::read(&saved_xmp.path).unwrap();
+        assert!(bytes_xmp.windows(b"XML:com.adobe.xmp".len()).any(|w| w == b"XML:com.adobe.xmp"));
+        assert!(bytes_xmp.windows(b"Creator (CC-BY 4.0)".len()).any(|w| w == b"Creator (CC-BY 4.0)"));
+
+        let mut ticket_plain = ticket_with_attr.clone();
+        ticket_plain.stem = "plain-no-xmp".into();
+        ticket_plain.attribution = None;
+        let saved_plain = run_image_save_blocking(&base, &mut ticket_plain).unwrap();
+        let bytes_plain = std::fs::read(&saved_plain.path).unwrap();
+        assert!(!bytes_plain.windows(b"XML:com.adobe.xmp".len()).any(|w| w == b"XML:com.adobe.xmp"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn 클립보드_png_인코딩_시_cc_by_요소_출처가_있으면_xmp_청크를_삽입한다() {
+        let bgra = vec![120u8; 4 * 4 * 4];
+        let png_opaque = encode_clipboard_png(4, 4, &bgra, false, Some("Clip Creator (CC-BY 4.0)"))
+            .expect("png encoded");
+        assert!(png_opaque.windows(b"XML:com.adobe.xmp".len()).any(|w| w == b"XML:com.adobe.xmp"));
+        assert!(png_opaque.windows(b"Clip Creator (CC-BY 4.0)".len()).any(|w| w == b"Clip Creator (CC-BY 4.0)"));
+
+        let png_alpha = encode_clipboard_png(4, 4, &bgra, true, Some("Alpha Author (CC-BY 4.0)"))
+            .expect("alpha png encoded");
+        assert!(png_alpha.windows(b"XML:com.adobe.xmp".len()).any(|w| w == b"XML:com.adobe.xmp"));
+        assert!(png_alpha.windows(b"Alpha Author (CC-BY 4.0)".len()).any(|w| w == b"Alpha Author (CC-BY 4.0)"));
+
+        let png_plain = encode_clipboard_png(4, 4, &bgra, false, None).expect("plain png encoded");
+        assert!(!png_plain.windows(b"XML:com.adobe.xmp".len()).any(|w| w == b"XML:com.adobe.xmp"));
     }
 
 }

@@ -11,6 +11,7 @@
    *   onPrimary?: () => void,
    *   secondaryLabel?: string,
    *   onSecondary?: () => void,
+   *   wrap?: boolean,
    *   class?: string,
    * }}
    */
@@ -22,12 +23,13 @@
     onPrimary = undefined,
     secondaryLabel = '',
     onSecondary = undefined,
+    wrap = false,
     class: className = '',
   } = $props();
 </script>
 
 <div class="ink-banner-host {className}">
-<div role="status" class="ink-banner" data-kind={kind}>
+<div role="status" class="ink-banner" data-kind={kind} data-wrap={wrap ? 'true' : undefined}>
   <span class="ink-banner-icon">
     <Icon name={kind === 'info' ? 'info' : 'warning'} size={16} />
   </span>
@@ -98,6 +100,13 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .ink-banner[data-wrap='true'] .ink-banner-text {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    line-height: 1.4;
   }
 
   .ink-banner-text strong {

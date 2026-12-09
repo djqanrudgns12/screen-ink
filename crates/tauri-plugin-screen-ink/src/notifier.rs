@@ -1,8 +1,8 @@
 use crate::actions::{release_capture_frame_later, release_discarded_capture_later, ACTION_TO_DRAW};
 use crate::island::{
-    hide_capture_toast_at, island_placement, monitor_island_placement,
+    hide_capture_toast_at, island_fallback_duration, island_placement, monitor_island_placement,
     resolve_capture_toast_placement, set_island_dock, should_schedule_island_fallback,
-    show_capture_toast, show_island, CaptureToastState, IslandGen,
+    show_capture_toast, show_island, CaptureToastState, IslandGen, ISLAND_FALLBACK,
 };
 use crate::tray::{light_taskbar, refresh_window_titles, set_tray_icon, tooltip};
 use crate::tray_art::TrayMode;
@@ -343,10 +343,11 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
                 timer::sync_theme(app, dark);
             });
         }
-        // 녹화 범위 꺾쇠 창(단계 6.4) — `Ink::lock()` 바깥 메인 스레드에서 동기화(macOS dispatch_sync 교착 방지)
+        // 녹화 범위 꺾쇠 창(단계 6.4) + 팝오버 녹화 일시 제외 — `Ink::lock()` 바깥 메인 스레드에서 동기화(macOS dispatch_sync 교착 방지)
         let rec_snapshot = state.recording.clone();
         overlay::defer(&self.app, move |app| {
             rec_frame::sync(app, &rec_snapshot);
+            crate::windows::sync_popover_recording_exclusion(app, rec_snapshot.active);
         });
         let mode = if state.recording.active {
             TrayMode::Recording
@@ -454,7 +455,7 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
                     }
                     let target = placement.map(|(r, _)| r);
                     *self.capture_island_rect.lock().unwrap_or_else(|e| e.into_inner()) = target.filter(|_| capture_mode);
-                    show_island(&self.app, target, keep_open);
+                    show_island(&self.app, target, keep_open, island_fallback_duration(event.duration_ms));
                 },
             );
             #[cfg(windows)]
@@ -501,7 +502,7 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
                 set_island_dock(&self.app, dock);
                 let previous = self.capture_island_rect.lock().unwrap_or_else(|e| e.into_inner()).replace(next);
                 if previous != Some(next) {
-                    show_island(&self.app, Some(next), true);
+                    show_island(&self.app, Some(next), true, ISLAND_FALLBACK);
                 }
             }
         }

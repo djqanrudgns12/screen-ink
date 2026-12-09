@@ -91,3 +91,135 @@ test('AboutPage는 언마운트 뒤 도착한 updateCheckFinished 이벤트를 �
     }
   }).not.toThrow();
 });
+
+test('AboutPage는 개인정보·연결 관리 시트에서 익명 통계 토글과 최근 보낸 항목을 관리한다', async () => {
+  const base = createFakeClient({ state: { channel: 'direct', version: '1.9.9' } });
+  /** @type {Array<{ path: string, value: any }>} */
+  const updates = [];
+  let previewCalls = 0;
+  const sentEvent = {
+    event: 'capture_completed',
+    distinct_id: 'eph-2026-12-08-test',
+    timestamp: '2026-12-08T10:00:00Z',
+    properties: { kind: 'region' },
+  };
+  const client = {
+    ...base,
+    async updateSetting(path, value) {
+      updates.push({ path, value });
+      return base.updateSetting(path, value);
+    },
+    async getTelemetryPreview() {
+      previewCalls += 1;
+      const cur = await base.getState();
+      return {
+        enabled: cur.settings?.['telemetry.enabled'] ?? true,
+        channel: 'win-nsis',
+        environment: 'production',
+        endpoint: 'https://telemetry.ssamuniverse.com/v1/batch',
+        items: [sentEvent],
+      };
+    },
+  };
+
+  const { container, getByRole, queryByRole, unmount } = renderWithClient(AboutPage, { client });
+  await flushClientState();
+
+  expect(container.querySelector('[data-setting-id="telemetry.enabled"]')).toBeTruthy();
+  expect(queryByRole('switch')).toBeNull();
+
+  await fireEvent.click(getByRole('button', { name: '관리' }));
+  await flushClientState();
+
+  expect(previewCalls).toBeGreaterThanOrEqual(1);
+  expect(JSON.parse(document.querySelector('.ink-tel-json')?.textContent ?? 'null')).toEqual(sentEvent);
+
+  const sw = getByRole('switch');
+  expect(sw.getAttribute('aria-checked')).toBe('true');
+
+  await fireEvent.click(sw);
+  await flushClientState();
+
+  expect(updates).toEqual([{ path: 'telemetry.enabled', value: false }]);
+  unmount();
+});
+
+test('AboutPage는 readonly일 때 관리 시트의 익명 통계 토글이 비활성화된다', async () => {
+  const base = createFakeClient({ state: { channel: 'direct', version: '1.9.9' } });
+  let updateCalls = 0;
+  const client = {
+    ...base,
+    async getState() {
+      const s = await base.getState();
+      return { ...s, readonly: true };
+    },
+    async updateSetting(path, value) {
+      updateCalls += 1;
+      return base.updateSetting(path, value);
+    },
+  };
+
+  const { getByRole, unmount } = renderWithClient(AboutPage, { client });
+  await flushClientState();
+
+  await fireEvent.click(getByRole('button', { name: '관리' }));
+  await flushClientState();
+
+  const sw = getByRole('switch');
+  expect(sw.hasAttribute('disabled') || sw.getAttribute('aria-disabled') === 'true').toBe(true);
+  await fireEvent.click(sw);
+  await flushClientState();
+
+  expect(updateCalls).toBe(0);
+  unmount();
+});
+
+test('AboutPage는 전체 라이선스·요소 고지 모달을 열고 닫는다', async () => {
+  const base = createFakeClient({ state: { channel: 'direct', version: '1.9.9' } });
+  const { getByRole, findByText, queryByRole, unmount } = renderWithClient(AboutPage, { client: base });
+  await flushClientState();
+
+  const btn = getByRole('button', { name: '전체 라이선스·요소 고지 보기' });
+  await fireEvent.click(btn);
+  await findByText(/Unicode CLDR/);
+
+  expect(getByRole('dialog', { name: '오픈소스 · 글꼴 · 요소 라이선스 고지' })).toBeTruthy();
+  const closeBtn = getByRole('button', { name: '닫기' });
+  await fireEvent.click(closeBtn);
+  expect(queryByRole('dialog')).toBeNull();
+  unmount();
+});
+
+test('AboutPage handleTelemetryToggle은 stale 응답이면 서버 상태로 되돌린다', async () => {
+  const base = createFakeClient({ state: { channel: 'direct', version: '1.10.0' } });
+  const client = {
+    ...base,
+    async updateSetting(path, _value) {
+      const cur = await base.getState();
+      return {
+        ok: true,
+        stale: true,
+        error: null,
+        state: {
+          ...cur,
+          settings: { ...cur.settings, [path]: true },
+        },
+      };
+    },
+  };
+
+  const { getByRole, unmount } = renderWithClient(AboutPage, { client });
+  await flushClientState();
+
+  await fireEvent.click(getByRole('button', { name: '관리' }));
+  await flushClientState();
+
+  const sw = getByRole('switch');
+  expect(sw.getAttribute('aria-checked')).toBe('true');
+
+  await fireEvent.click(sw);
+  await flushClientState();
+
+  expect(sw.getAttribute('aria-checked')).toBe('true');
+  unmount();
+});

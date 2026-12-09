@@ -245,3 +245,12 @@ test('GeneralPage는 Windows에서 마이크 권한이 미확인(null)이어도 
   expect(checkupSection?.textContent).toContain('확인 중');
   expect(checkupSection?.textContent).not.toContain('모든 항목 정상');
 });
+
+test('GeneralPage에는 익명 통계 섹션이 노출되지 않는다', async () => {
+  const client = createFakeClient();
+  const { container } = renderWithClient(GeneralPage, { client });
+  await flushClientState();
+
+  expect(container.querySelector('[data-setting-id="general.telemetry"]')).toBeNull();
+  expect(container.querySelector('[data-setting-id="telemetry.enabled"]')).toBeNull();
+});

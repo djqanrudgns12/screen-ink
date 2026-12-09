@@ -11,6 +11,7 @@
   import DrawBoardPage from './DrawBoardPage.svelte';
   import ZoomPage from './ZoomPage.svelte';
   import PinPage from './PinPage.svelte';
+  import ClipboardPage from './ClipboardPage.svelte';
   import TimerPage from './TimerPage.svelte';
   import StoragePage from './StoragePage.svelte';
   import GeneralPage from './GeneralPage.svelte';
@@ -31,7 +32,8 @@
    * 설정 창 안 Undo / Find 단축키 지원.
    * @type {{
    *   client: import('@screen-ink/client').InkClient,
-   *   initialTab?: 'capture' | 'recording' | 'draw' | 'zoom' | 'pin' | 'timer' | 'storage' | 'shortcuts' | 'general' | 'help' | 'info' | 'guide' | 'about' | 'stats',
+   *   initialTab?: 'capture' | 'recording' | 'draw' | 'zoom' | 'pin' | 'clipboard' | 'timer' | 'storage' | 'shortcuts' | 'general' | 'help' | 'info' | 'guide' | 'about' | 'stats',
+   *   tabNonce?: number,
    *   firstRun?: boolean,
    *   firstRunNonce?: number,
    *   initialHelpGuide?: string | null,
@@ -47,6 +49,7 @@
   let {
     client,
     initialTab = 'capture',
+    tabNonce = 0,
     firstRun = false,
     firstRunNonce = 0,
     initialHelpGuide = null,
@@ -65,6 +68,7 @@
     { id: 'draw', key: 'settings.tab.draw', icon: 'draw' },
     { id: 'zoom', key: 'settings.tab.zoom', icon: 'zoom' },
     { id: 'pin', key: 'settings.tab.pin', icon: 'pin' },
+    { id: 'clipboard', key: 'settings.tab.clipboard', icon: 'clipboard' },
     { id: 'timer', key: 'settings.tab.timer', icon: 'timer' },
   ];
 
@@ -248,8 +252,18 @@
     if (flashTimer) clearTimeout(flashTimer);
   });
 
+  let lastTabNonce = untrack(() => tabNonce);
   $effect(() => {
-    activeTab = normalizeTabId(initialTab);
+    const target = initialTab;
+    const nonce = tabNonce;
+    untrack(() => {
+      if (nonce !== lastTabNonce) {
+        lastTabNonce = nonce;
+        switchTab(target);
+      } else {
+        activeTab = normalizeTabId(target);
+      }
+    });
   });
 
   $effect(() => {
@@ -282,8 +296,20 @@
       if (e.type === 'state') {
         state = e.state;
         syncLang(e.state);
+      } else if (e.type === 'settingsTab' && e.tab) {
+        switchTab(e.tab);
       }
     });
+    if (typeof client.takePendingSettingsTab === 'function') {
+      Promise.resolve(client.whenEventsReady?.())
+        .then(() => (alive ? client.takePendingSettingsTab?.() : null))
+        .then((tab) => {
+          if (alive && typeof tab === 'string' && tab) {
+            switchTab(tab);
+          }
+        })
+        .catch((err) => logUiError(client, 'settings.takePendingSettingsTab', err));
+    }
     return () => {
       alive = false;
       off();
@@ -317,6 +343,8 @@
       ? state.notices.join(' · ')
       : '',
   );
+  let windowKeyNotice = $derived(!state?.readonly ? (state?.windowKeyNotice ?? null) : null);
+  let windowKeyNoticeLabel = $derived(windowKeyNotice?.recommendedCombo ?? '');
 
   function switchTab(tabId) {
     const target = normalizeTabId(tabId);
@@ -595,7 +623,7 @@
       </span>
       <div class="ink-brand-meta" data-tauri-drag-region="deep">
         <p class="ink-brand-name" data-tauri-drag-region="deep">{t('settings.brand')}</p>
-        <p class="ink-brand-ver ink-mono" data-tauri-drag-region="deep">{state?.version ?? '1.9.9'}</p>
+        <p class="ink-brand-ver ink-mono" data-tauri-drag-region="deep">{state?.version ?? '2.0.5'}</p>
       </div>
     </div>
 
@@ -803,7 +831,7 @@
       </button>
     </div>
 
-    {#if state?.readonly || noticeText}
+    {#if state?.readonly || noticeText || windowKeyNotice}
       <div class="ink-top-banners">
         {#if state?.readonly}
           <Banner
@@ -819,6 +847,24 @@
             onSecondary={() => (noticesDismissed = true)}
           />
         {/if}
+        {#if windowKeyNotice}
+          <Banner
+            kind={windowKeyNotice.conflictBlocked ? 'conflict' : 'info'}
+            wrap={true}
+            lead={t('banner.windowKeyNotice.lead')}
+            message={t(windowKeyNotice.conflictBlocked ? 'banner.windowKeyNotice.conflictMessage' : 'banner.windowKeyNotice.message', { new: windowKeyNoticeLabel })}
+            primaryLabel={windowKeyNotice.conflictBlocked ? t('banner.windowKeyNotice.settingsBtn') : t('banner.windowKeyNotice.switchBtn', { new: windowKeyNoticeLabel })}
+            onPrimary={() => {
+              if (windowKeyNotice.conflictBlocked) {
+                switchTab('shortcuts');
+              } else {
+                fireAndLog(client, 'settings.windowKeyNotice.switch', () => client.run('shortcut.windowNotice.switch'));
+              }
+            }}
+            secondaryLabel={t('banner.windowKeyNotice.keepBtn')}
+            onSecondary={() => fireAndLog(client, 'settings.windowKeyNotice.keep', () => client.run('shortcut.windowNotice.keep'))}
+          />
+        {/if}
       </div>
     {/if}
 
@@ -832,6 +878,8 @@
       <ZoomPage {client} onShortcutRecordingChange={(v) => (isRecordingShortcut = v)} />
     {:else if activeTab === 'pin'}
       <PinPage {client} onShortcutRecordingChange={(v) => (isRecordingShortcut = v)} />
+    {:else if activeTab === 'clipboard'}
+      <ClipboardPage {client} onShortcutRecordingChange={(v) => (isRecordingShortcut = v)} />
     {:else if activeTab === 'timer'}
       <TimerPage {client} onShortcutRecordingChange={(v) => (isRecordingShortcut = v)} />
     {:else if activeTab === 'storage'}
@@ -867,7 +915,7 @@
     {:else if activeTab === 'stats'}
       <AdminStatsPage {client} status={adminStatus} />
     {:else}
-      <AboutPage {client} onNavigateTab={(tabId) => switchTab(tabId)} />
+      <AboutPage {client} />
     {/if}
   </main>
 </div>

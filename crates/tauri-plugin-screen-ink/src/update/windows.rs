@@ -460,6 +460,9 @@ pub(super) fn apply_ready_on_main<R: Runtime>(app: &AppHandle<R>, offered: Arc<O
                 Ok(()) => {
                     // 실행 성공 뒤에만 핀을 해제해 실패 시 핀이 사라지지 않게 보장한다.
                     app.state::<Ink>().lock().unpin_all(false);
+                    // app.exit(0)이 텔레메트리 flush_shutdown을 바로 트리거하므로 종료 직전에 먼저 기록한다.
+                    super::coordinator::record_update_action(app, "install_succeeded", false, "win-nsis", None);
+                    crate::clipboard_vault::mark_update_handoff(app);
                     app.exit(0);
                     ApplyOutcome::LaunchedExit
                 }

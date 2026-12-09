@@ -9,7 +9,7 @@ pub const FEED_SIG_URL: &str = "https://github.com/djqanrudgns12/screen-ink/rele
 pub const ASSETS_PREFIX: &str = "https://github.com/djqanrudgns12/screen-ink/releases/download/";
 pub const RELEASES_PAGE_URL: &str = "https://github.com/djqanrudgns12/screen-ink/releases/latest";
 pub const MAX_FEED_BYTES: usize = 256 * 1024;
-pub const MAX_ASSET_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_ASSET_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
@@ -450,4 +450,28 @@ pub fn parse_and_verify_feed(
         allow_local_urls,
     )
     .map(|v| v.offer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_asset(size: u64) -> FeedAsset {
+        FeedAsset {
+            filename: "Shookshok_2.0.5_x64-setup.exe".into(),
+            url: format!("{ASSETS_PREFIX}v2.0.5/Shookshok_2.0.5_x64-setup.exe"),
+            size,
+            sha256: "a".repeat(64),
+            signature: "untrusted comment: sig\nsigbody\n".into(),
+        }
+    }
+
+    #[test]
+    fn 자산_크기_상한은_128mib로_허용되고_초과나_0은_거부한다() {
+        assert_eq!(MAX_ASSET_BYTES, 128 * 1024 * 1024);
+        assert!(validate_asset(&sample_asset(0), "2.0.5", ".exe", false).is_err());
+        assert!(validate_asset(&sample_asset(64 * 1024 * 1024 + 1), "2.0.5", ".exe", false).is_ok());
+        assert!(validate_asset(&sample_asset(MAX_ASSET_BYTES), "2.0.5", ".exe", false).is_ok());
+        assert!(validate_asset(&sample_asset(MAX_ASSET_BYTES + 1), "2.0.5", ".exe", false).is_err());
+    }
 }

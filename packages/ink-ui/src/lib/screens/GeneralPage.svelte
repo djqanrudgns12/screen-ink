@@ -51,23 +51,6 @@
   let fkeyPanelOpen = $state(false);
   let fkeyStartNonce = $state(0);
   let fkeyCancelNonce = $state(0);
-  let telemetrySheetOpen = $state(false);
-  /** @type {import('@screen-ink/client').TelemetryPreviewSnapshot | null} */
-  let telemetryPreview = $state(null);
-  let loadingTelemetryPreview = $state(false);
-
-  async function openTelemetryPreview() {
-    telemetrySheetOpen = true;
-    if (typeof client?.getTelemetryPreview !== 'function') return;
-    loadingTelemetryPreview = true;
-    try {
-      telemetryPreview = await client.getTelemetryPreview();
-    } catch {
-      telemetryPreview = null;
-    } finally {
-      loadingTelemetryPreview = false;
-    }
-  }
 
   async function handleExportDiagnostics() {
     if (bundlingDiag || typeof client?.exportDiagnostics !== 'function') return;
@@ -752,35 +735,6 @@
       </Group>
     </section>
 
-    <section class="ink-section" data-setting-id="general.telemetry">
-      <SectionLabel icon="shield-check" title={t('general.telemetry.title')} />
-      <Group>
-        <Row
-          settingId="telemetry.enabled"
-          label={t('general.telemetry.label')}
-          sub={t('general.telemetry.sub')}
-          stackOnNarrow={true}
-        >
-          <div class="ink-inline-actions">
-            <button
-              type="button"
-              class="ink-btn is-sm ink-focus"
-              disabled={typeof client?.getTelemetryPreview !== 'function'}
-              onclick={openTelemetryPreview}
-            >
-              {t('general.telemetry.previewBtn')}
-            </button>
-            <Switch
-              checked={settings['telemetry.enabled'] ?? true}
-              label={t('general.telemetry.label')}
-              disabled={readonly}
-              onCheckedChange={(v) => setSetting('telemetry.enabled', v)}
-            />
-          </div>
-        </Row>
-      </Group>
-    </section>
-
     <section class="ink-section" data-setting-id="general.update">
       <SectionLabel icon="refresh-cw" title={t('updateUi.sectionTitle')} />
       <Group>
@@ -789,7 +743,7 @@
             settingId="update.storeManaged"
             label={t('updateUi.versionLabel')}
             subLead={t('update.storeManaged')}
-            subCode={`v${state?.version ?? '1.9.9'}`}
+            subCode={`v${state?.version ?? '2.0.5'}`}
             stackOnNarrow={true}
           />
         {:else}
@@ -809,9 +763,9 @@
             settingId="update.check"
             label={t('updateUi.versionLabel')}
             subLead={hasPendingUpdate
-              ? t('update.available', { v: updateState?.nextVersion || state?.version || '1.9.9' })
+              ? t('update.available', { v: updateState?.nextVersion || state?.version || '2.0.5' })
               : (checkNotice || t('updateUi.checkSub'))}
-            subCode={`v${state?.version ?? '1.9.9'}`}
+            subCode={`v${state?.version ?? '2.0.5'}`}
             stackOnNarrow={true}
           >
             <div class="ink-upd-actions">
@@ -903,46 +857,6 @@
   dangerDelaySeconds={3}
   onConfirm={handleResetAll}
 />
-
-<Sheet
-  bind:open={telemetrySheetOpen}
-  width="md"
-  title={t('general.telemetry.sheetTitle')}
-  description={t('general.telemetry.sheetDesc')}
-  confirmLabel=""
-  cancelLabel={t('general.telemetry.sheetClose')}
->
-  {#if telemetryPreview}
-    <p class="ink-tel-meta ink-mono">
-      {t('general.telemetry.sheetMeta', {
-        channel: telemetryPreview.channel,
-        env: telemetryPreview.environment,
-        endpoint: telemetryPreview.endpoint,
-      })}
-    </p>
-    {#if !telemetryPreview.enabled}
-      <p class="ink-tel-empty">{t('general.telemetry.sheetOff')}</p>
-    {:else if telemetryPreview.items.length === 0}
-      <p class="ink-tel-empty">{t('general.telemetry.sheetEmpty')}</p>
-    {:else}
-      <div class="ink-tel-list ink-scroll">
-        {#each telemetryPreview.items as item, idx (`${item.timestamp}-${item.event}-${idx}`)}
-          <div class="ink-tel-card">
-            <div class="ink-tel-card-head">
-              <span class="ink-tel-ev ink-mono">{item.event}</span>
-              <span class="ink-tel-ts ink-mono">{item.timestamp}</span>
-            </div>
-            <pre class="ink-tel-json ink-mono">{JSON.stringify(item.properties)}</pre>
-          </div>
-        {/each}
-      </div>
-    {/if}
-  {:else if !loadingTelemetryPreview}
-    <p class="ink-tel-empty">
-      {(settings['telemetry.enabled'] ?? true) ? t('general.telemetry.sheetEmpty') : t('general.telemetry.sheetOff')}
-    </p>
-  {/if}
-</Sheet>
 
 <ConflictHowtoModal
   bind:open={howtoOpen}
@@ -1067,60 +981,5 @@
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
-  }
-
-  .ink-tel-meta {
-    margin: 0 0 8px;
-    font-size: 11px;
-    color: var(--ink-muted);
-    overflow-wrap: anywhere;
-  }
-
-  .ink-tel-empty {
-    margin: 6px 0 0;
-    font-size: 12.5px;
-    color: var(--ink-sub);
-  }
-
-  .ink-tel-list {
-    max-height: 280px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .ink-tel-card {
-    padding: 8px 10px;
-    border-radius: 8px;
-    border: 1px solid var(--ink-line);
-    background: var(--ink-surface-2, var(--ink-surface));
-  }
-
-  .ink-tel-card-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 4px;
-  }
-
-  .ink-tel-ev {
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--ink-text);
-  }
-
-  .ink-tel-ts {
-    font-size: 11px;
-    color: var(--ink-muted);
-  }
-
-  .ink-tel-json {
-    margin: 0;
-    font-size: 11px;
-    line-height: 1.4;
-    color: var(--ink-text-2);
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
   }
 </style>

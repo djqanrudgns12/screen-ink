@@ -237,11 +237,12 @@ export function comboMap(rows) {
  *   labelKey: string,
  *   slot: string,
  *   modKey?: 'Shift' | 'primary' | 'Tab' | 'primaryShift',
- *   tool: 'shape' | 'pen' | 'marker' | 'mosaic' | 'text' | 'eraser',
+ *   tool: 'select' | 'shape' | 'pen' | 'marker' | 'mosaic' | 'text' | 'element' | 'eraser',
  *   shape?: 'line' | 'rect' | 'ellipse' | 'arrow',
  * }>}
  */
 export const TOOLBAR_ANNOTATE_TOOLS = Object.freeze([
+  { id: 'select', icon: 'select', label: '선택·크기조절', labelKey: 'capture.tool.select', slot: 'd-select', tool: 'select' },
   { id: 'line', icon: 'line', label: '직선', labelKey: 'capture.tool.line', slot: 'd-line', modKey: 'Shift', tool: 'shape', shape: 'line' },
   { id: 'rect', icon: 'rect', label: '사각형', labelKey: 'capture.tool.rect', slot: 'd-rect', modKey: 'primary', tool: 'shape', shape: 'rect' },
   { id: 'ellipse', icon: 'ellipse', label: '타원', labelKey: 'capture.tool.ellipse', slot: 'd-ellipse', modKey: 'Tab', tool: 'shape', shape: 'ellipse' },
@@ -250,6 +251,7 @@ export const TOOLBAR_ANNOTATE_TOOLS = Object.freeze([
   { id: 'marker', icon: 'marker', label: '형광펜', labelKey: 'capture.tool.marker', slot: 'd-marker', tool: 'marker' },
   { id: 'mosaic', icon: 'mosaic', label: '모자이크', labelKey: 'capture.tool.mosaic', slot: 'd-mosaic', tool: 'mosaic' },
   { id: 'text', icon: 'text', label: '글자', labelKey: 'capture.tool.text', slot: 'd-text', tool: 'text' },
+  { id: 'element', icon: 'element', label: '요소·스티커', labelKey: 'capture.tool.element', slot: 'd-element', tool: 'element' },
   { id: 'eraser', icon: 'eraser', label: '지우개', labelKey: 'capture.tool.eraser', slot: 'd-eraser', tool: 'eraser' },
 ]);
 
@@ -318,7 +320,7 @@ export function toggleAnnotTool(current, id) {
  * @returns {'stroke' | 'marker' | 'text' | 'mosaic' | 'eraser' | 'none'}
  */
 export function annotOptionsKind(toolId) {
-  if (!toolId) return 'none';
+  if (!toolId || toolId === 'select' || toolId === 'element') return 'none';
   if (toolId === 'marker' || toolId === 'text' || toolId === 'mosaic' || toolId === 'eraser') return toolId;
   if (TOOLBAR_ANNOTATE_TOOLS.some((t) => t.id === toolId)) return 'stroke';
   return 'none';

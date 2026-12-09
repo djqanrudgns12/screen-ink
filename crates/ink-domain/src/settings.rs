@@ -16,6 +16,7 @@ pub const SCHEMA_VERSION: u32 = 3;
 pub const MAX_EXCLUDED_APPS: usize = 64;
 pub const MAX_RECENT_BOARDS: usize = 4;
 pub const ONBOARDING_STATES: &[&str] = &["pending", "shown", "completed", "dismissed", "legacy"];
+pub const WINDOW_KEY_NOTICE_STATES: &[&str] = &["none", "pending", "asked", "kept", "switched"];
 
 /// 원본(`from_data_for` 기본값 적용 전) 설정 데이터에서 `onboarding.state`의 원시 형태를 판별한다.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,6 +82,8 @@ enum Rule {
     ExcludedApps,
     /// 자유 글(장치 ID 등) — 제어 문자 없이 `max`자까지
     Text(usize),
+    /// 문자열 목록 — 최대 개수·길이·제어 문자 검사
+    StringList { max_items: usize, max_len: usize },
 }
 
 struct Field {
@@ -197,6 +200,8 @@ fn fields() -> &'static [Field] {
             f("mac.hadAxPerm", Bool, json!(false)),
             // 기능 키(F1~F12) 실기 검증을 통과한 키보드 구성 지문(숨은 값)
             f("keyboard.fkeyVerified", Text(128), json!("")),
+            // Windows 빠른 캡처 기본 키(F2 → Ctrl+F1) 1회 안내 상태(숨은 값)
+            f("keyboard.windowKeyNotice", Choice(WINDOW_KEY_NOTICE_STATES), json!("none")),
             // ── 타이머 4종 고도화 (PRD-타이머-고도화 §7.3, 제목·설명·남은 시간·랩·좌표는 R-LOG-1 비영속) ──
             f("timer.defaultFace", Choice(&["aperture", "flip", "vernier", "swiss"]), json!("aperture")),
             f("timer.defaultDurationSec", IntRange(1, 3600), json!(300)),
@@ -231,6 +236,35 @@ fn fields() -> &'static [Field] {
                 json!({ "text": "butter-note", "image": "studio-window", "color": pin::DEFAULT_PIN_THEME }),
             ),
             f("pin.imageFrame", Choice(&pin::PIN_IMAGE_FRAMES), json!("auto")),
+
+            // ── 클립보드 보관함 (PRD v2.0) ──
+            f("clipboard.enabled", Bool, json!(true)),
+            f(
+                "clipboard.maxItems",
+                IntSet(crate::vault::ALLOWED_MAX_ITEMS),
+                json!(20),
+            ),
+            f(
+                "clipboard.maxBytes",
+                IntSet(crate::vault::ALLOWED_MAX_BYTES),
+                json!(262_144_000_i64),
+            ),
+            f(
+                "clipboard.retention",
+                Choice(&["session", "24h", "7d", "manual"]),
+                json!("session"),
+            ),
+            f("clipboard.autoPaste", Bool, json!(false)),
+            f("clipboard.ignoreConcealed", Bool, json!(true)),
+            f(
+                "clipboard.excludedApps",
+                StringList {
+                    max_items: crate::vault::MAX_EXCLUDED_APPS,
+                    max_len: 128,
+                },
+                json!([]),
+            ),
+            f("clipboard.clearOsOnPurge", Bool, json!(false)),
         ]
     })
 }
@@ -385,7 +419,59 @@ pub fn validate_for(path: &str, value: &Value, p: Platform, lang: Lang) -> Resul
             Some(s) if s.chars().count() <= *max && !s.chars().any(char::is_control) => Ok(json!(s)),
             _ => Err(invalid(path, trf(lang, "error.settings.maxChars", &[("max", max)]))),
         },
+        Rule::StringList { max_items, max_len } => {
+            validate_string_list(path, value, *max_items, *max_len, lang)
+        }
     }
+}
+
+fn validate_string_list(
+    path: &str,
+    value: &Value,
+    max_items: usize,
+    max_len: usize,
+    lang: Lang,
+) -> Result<Value, SettingError> {
+    let Some(arr) = value.as_array() else {
+        let msg = match lang {
+            Lang::Ko => format!("최대 {max_items}개 문자열 목록이어야 합니다"),
+            Lang::En => format!("Expected a list of up to {max_items} strings"),
+        };
+        return Err(invalid(path, msg));
+    };
+    if arr.len() > max_items {
+        let msg = match lang {
+            Lang::Ko => format!("최대 {max_items}개까지만 지정할 수 있습니다"),
+            Lang::En => format!("Up to {max_items} entries are allowed"),
+        };
+        return Err(invalid(path, msg));
+    }
+    let mut cleaned: Vec<Value> = Vec::with_capacity(arr.len());
+    let mut seen = std::collections::HashSet::new();
+    for item in arr {
+        let Some(raw) = item.as_str() else {
+            let msg = match lang {
+                Lang::Ko => "문자열 항목만 입력할 수 있습니다".to_string(),
+                Lang::En => "Only string entries are allowed".to_string(),
+            };
+            return Err(invalid(path, msg));
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.chars().count() > max_len
+            || trimmed.chars().any(char::is_control)
+        {
+            return Err(invalid(
+                path,
+                trf(lang, "error.settings.maxChars", &[("max", &max_len)]),
+            ));
+        }
+        let key = trimmed.to_ascii_lowercase();
+        if seen.insert(key) {
+            cleaned.push(json!(trimmed));
+        }
+    }
+    Ok(Value::Array(cleaned))
 }
 
 /// 사용자 설정 내보내기·가져오기·되돌리기(`Undo::Whole`)·일반 `update_setting` IPC에서 제외할 내부 운영 키.
@@ -402,6 +488,7 @@ pub const INTERNAL_RUNTIME_KEYS: &[&str] = &[
     "onboarding.completedAtVersion",
     "onboarding.resumeOnceStep",
     "zoom.shareCompatDefaultV2",
+    "keyboard.windowKeyNotice",
     // 이 기기 경로라 내보내기·가져오기·되돌리기에서 뺀다
     "capture.saveAsFolder",
     "capture.saveAsBase",
@@ -411,10 +498,19 @@ pub fn is_internal_runtime_key(path: &str) -> bool {
     INTERNAL_RUNTIME_KEYS.contains(&path)
 }
 
-/// 내보내기 파일(05 §1 R): 사용자 설정만, 기록·로그·내부 업데이트 운영 키 제외.
+/// 기기별 개인정보 보호를 위해 설정 내보내기·가져오기에서만 제외하는 사용자 키(일반 설정 변경 IPC와 로컬 저장은 허용).
+pub const EXPORT_EXCLUDED_KEYS: &[&str] = &[
+    "clipboard.excludedApps",
+];
+
+pub fn is_export_excluded_key(path: &str) -> bool {
+    EXPORT_EXCLUDED_KEYS.contains(&path)
+}
+
+/// 내보내기 파일(05 §1 R): 사용자 설정만, 기록·로그·내부 업데이트 운영 키·기기 전용 제외 앱 목록 제외.
 pub fn export_file(s: &Settings) -> Value {
     let mut values = s.values.clone();
-    for key in INTERNAL_RUNTIME_KEYS {
+    for key in INTERNAL_RUNTIME_KEYS.iter().chain(EXPORT_EXCLUDED_KEYS.iter()) {
         values.remove(*key);
     }
     json!({ "schemaVersion": SCHEMA_VERSION, "app": "shookshok", "settings": { "values": values, "shortcuts": s.shortcuts } })
@@ -644,8 +740,11 @@ impl Settings {
             if path.starts_with("shortcuts.") || field(path).is_none() {
                 continue;
             }
-            if path == "onboarding.state" {
-                // 미래 버전에서 도입한 알 수 없는 온보딩 상태값은 다운그레이드 시에도 경고 없이 그대로 보존한다.
+            if strict_global && is_export_excluded_key(path) {
+                continue;
+            }
+            if path == "onboarding.state" || path == "keyboard.windowKeyNotice" {
+                // 미래 버전에서 도입한 알 수 없는 내부 상태값은 다운그레이드 시에도 경고 없이 그대로 보존한다.
                 if let Some(raw_state) = v.as_str() {
                     if !raw_state.is_empty() && raw_state.chars().count() <= 32 && !raw_state.chars().any(char::is_control) {
                         s.values.insert(path.clone(), json!(raw_state));
@@ -771,7 +870,7 @@ impl Settings {
     fn diff_filtered(&self, other: &Settings, skip_internal: bool) -> Vec<Change> {
         let mut out = Vec::new();
         for (path, before) in &self.values {
-            if skip_internal && is_internal_runtime_key(path) {
+            if skip_internal && (is_internal_runtime_key(path) || is_export_excluded_key(path)) {
                 continue;
             }
             let after = other.values.get(path).cloned().unwrap_or(Value::Null);
@@ -791,6 +890,15 @@ impl Settings {
     /// `source`의 내부 업데이트 운영 키(`INTERNAL_RUNTIME_KEYS`)를 현재 설정 위로 보존한다.
     pub fn preserve_internal_runtime_from(&mut self, source: &Settings) {
         for key in INTERNAL_RUNTIME_KEYS {
+            if let Some(val) = source.get(key) {
+                self.values.insert((*key).to_string(), val.clone());
+            }
+        }
+    }
+
+    /// 가져오기 적용 시 기기 전용 제외 키(`EXPORT_EXCLUDED_KEYS`)를 현재 설정 위로 보존한다.
+    pub fn preserve_export_excluded_from(&mut self, source: &Settings) {
+        for key in EXPORT_EXCLUDED_KEYS {
             if let Some(val) = source.get(key) {
                 self.values.insert((*key).to_string(), val.clone());
             }
@@ -870,6 +978,29 @@ pub fn migrate_share_compat_default_v2(raw_data: &Value, s: &mut Settings, platf
     true
 }
 
+/// Windows 기존 설치(`window == "F2"`)에 새 기본 키(`Ctrl+F1`) 전환 안내를 최초 1회 띄우기 위해
+/// 원본 `settings.json`에 `keyboard.windowKeyNotice` 키가 없고 현재 `window == "F2"`이며
+/// 저장 가능한 상태(`!readonly`)일 때만 메모리 상태를 `pending`으로 올린다.
+/// 신규 설치·macOS·커스텀/비움 키·이미 마커가 기록된 파일은 건드리지 않는다.
+pub fn init_window_key_notice(raw_data: &Value, s: &mut Settings, platform: Platform, readonly: bool, lang: Lang) -> bool {
+    if platform != Platform::Win || readonly {
+        return false;
+    }
+    let Some(obj) = raw_data.as_object() else {
+        return false;
+    };
+    let mut flat = Map::new();
+    let values = obj.get("values").unwrap_or(raw_data);
+    flatten("", values, &mut flat);
+    if flat.contains_key("keyboard.windowKeyNotice") {
+        return false;
+    }
+    if s.shortcut("window") != "F2" {
+        return false;
+    }
+    s.set_for("keyboard.windowKeyNotice", &Value::String("pending".into()), platform, lang).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -880,8 +1011,8 @@ mod tests {
             assert_eq!(validate(f.path, &f.default).as_ref(), Ok(&f.default), "{}", f.path);
         }
         let s = Settings::defaults(Platform::Win);
-        assert_eq!(s.shortcuts.len(), 74);
-        assert_eq!(Settings::defaults(Platform::Mac).shortcuts.len(), 73);
+        assert_eq!(s.shortcuts.len(), 76);
+        assert_eq!(Settings::defaults(Platform::Mac).shortcuts.len(), 75);
     }
 
     #[test]
@@ -1588,5 +1719,211 @@ mod tests {
         assert!(settings_section_malformed(&json!({ "sections": { "settings": { "data": { "values": {}, "shortcuts": "x" } } } })));
         assert!(!settings_section_malformed(&json!({ "sections": { "settings": { "data": { "values": {}, "shortcuts": {} } } } })));
         assert!(!settings_section_malformed(&json!({ "sections": { "history": { "data": {} } } })));
+    }
+
+    #[test]
+    fn windows_빠른캡처_1회안내_판정과_마커_격리를_검증한다() {
+        // 1) 구 설정 파일(Windows, window == "F2", 마커 없음, !readonly) → pending 진입
+        let old_f2 = json!({ "values": {}, "shortcuts": { "window": "F2" } });
+        let (mut s_old, _) = Settings::from_data_for(&old_f2, Platform::Win, Lang::Ko);
+        assert_eq!(s_old.str("keyboard.windowKeyNotice"), "none", "from_data_for만으로는 기본값 none");
+        assert!(init_window_key_notice(&old_f2, &mut s_old, Platform::Win, false, Lang::Ko));
+        assert_eq!(s_old.str("keyboard.windowKeyNotice"), "pending");
+
+        // 2) readonly / macOS / 커스텀 키 / 빈 키 → none 유지
+        let (mut s_ro, _) = Settings::from_data_for(&old_f2, Platform::Win, Lang::Ko);
+        assert!(!init_window_key_notice(&old_f2, &mut s_ro, Platform::Win, true, Lang::Ko));
+        assert_eq!(s_ro.str("keyboard.windowKeyNotice"), "none");
+
+        let (mut s_mac, _) = Settings::from_data_for(&old_f2, Platform::Mac, Lang::Ko);
+        assert!(!init_window_key_notice(&old_f2, &mut s_mac, Platform::Mac, false, Lang::Ko));
+        assert_eq!(s_mac.str("keyboard.windowKeyNotice"), "none");
+
+        for custom in ["Alt+W", ""] {
+            let raw = json!({ "values": {}, "shortcuts": { "window": custom } });
+            let (mut s_c, _) = Settings::from_data_for(&raw, Platform::Win, Lang::Ko);
+            assert!(!init_window_key_notice(&raw, &mut s_c, Platform::Win, false, Lang::Ko));
+            assert_eq!(s_c.str("keyboard.windowKeyNotice"), "none");
+        }
+
+        // 3) 구 파일이라도 window 슬롯이 빠져 있었거나 shortcuts 객체가 없으면 새 기본값(Ctrl+F1)이 채워져 대상 아님
+        let no_window = json!({ "values": {}, "shortcuts": { "region": "F1" } });
+        let (mut s_nw, _) = Settings::from_data_for(&no_window, Platform::Win, Lang::Ko);
+        assert_eq!(s_nw.shortcut("window"), "Ctrl+F1");
+        assert!(!init_window_key_notice(&no_window, &mut s_nw, Platform::Win, false, Lang::Ko));
+        assert_eq!(s_nw.str("keyboard.windowKeyNotice"), "none");
+
+        // 4) 이미 마커가 있는 파일(예: 신규 설치 후 사용자가 직접 F2로 바꾼 뒤 재기동) → 마커 보존
+        for state in ["none", "asked", "kept", "switched"] {
+            let marked = json!({
+                "values": { "keyboard.windowKeyNotice": state },
+                "shortcuts": { "window": "F2" }
+            });
+            let (mut s_m, _) = Settings::from_data_for(&marked, Platform::Win, Lang::Ko);
+            assert!(!init_window_key_notice(&marked, &mut s_m, Platform::Win, false, Lang::Ko));
+            assert_eq!(s_m.str("keyboard.windowKeyNotice"), state);
+        }
+
+        // 5) 중첩 형태 values 내 마커도 flat 인식으로 보존
+        let nested_marked = json!({
+            "keyboard": { "windowKeyNotice": "kept" },
+            "shortcuts": { "window": "F2" }
+        });
+        let (mut s_nm, _) = Settings::from_data_for(&nested_marked, Platform::Win, Lang::Ko);
+        assert!(!init_window_key_notice(&nested_marked, &mut s_nm, Platform::Win, false, Lang::Ko));
+        assert_eq!(s_nm.str("keyboard.windowKeyNotice"), "kept");
+
+        // 6) 내보내기·diff·보존 격리 확인
+        let exported = export_file(&s_old);
+        assert!(!exported["settings"]["values"].as_object().unwrap().contains_key("keyboard.windowKeyNotice"));
+        let diff = s_old.diff_user_settings(&Settings::defaults(Platform::Win));
+        assert!(diff.iter().all(|c| c.path != "keyboard.windowKeyNotice"));
+
+        let mut target = Settings::defaults(Platform::Win);
+        target.preserve_internal_runtime_from(&s_old);
+        assert_eq!(target.str("keyboard.windowKeyNotice"), "pending");
+
+        // 7) 미래 판 알 수 없는 값 또는 비정상 타입도 사용자 경고 배너(warnings)를 만들지 않는다
+        let future = json!({
+            "values": { "keyboard.windowKeyNotice": "v2_snoozed" },
+            "shortcuts": { "window": "F2" }
+        });
+        let (mut s_f, w_f) = Settings::from_data_for(&future, Platform::Win, Lang::Ko);
+        assert!(w_f.is_empty());
+        assert_eq!(s_f.str("keyboard.windowKeyNotice"), "v2_snoozed");
+        assert!(!init_window_key_notice(&future, &mut s_f, Platform::Win, false, Lang::Ko));
+
+        let bad_type = json!({
+            "values": { "keyboard.windowKeyNotice": 99 },
+            "shortcuts": { "window": "F2" }
+        });
+        let (s_bt, w_bt) = Settings::from_data_for(&bad_type, Platform::Win, Lang::Ko);
+        assert!(w_bt.is_empty());
+        assert_eq!(s_bt.str("keyboard.windowKeyNotice"), "none");
+    }
+
+    #[test]
+    fn 클립보드_보관함_설정은_유효값과_제외앱목록과_구버전폴백을_검증한다() {
+        let mut s = Settings::defaults(Platform::Win);
+        assert!(s.bool("clipboard.enabled"));
+        assert_eq!(s.get("clipboard.maxItems"), Some(&json!(20)));
+        assert_eq!(s.get("clipboard.maxBytes"), Some(&json!(262_144_000_i64)));
+        assert_eq!(s.str("clipboard.retention"), "session");
+        assert!(!s.bool("clipboard.autoPaste"));
+        assert!(s.bool("clipboard.ignoreConcealed"));
+        assert_eq!(s.get("clipboard.excludedApps"), Some(&json!([])));
+        assert!(!s.bool("clipboard.clearOsOnPurge"));
+
+        for n in [5, 10, 20, 30, 50] {
+            assert!(s.set("clipboard.maxItems", &json!(n)).is_ok(), "{n}");
+        }
+        assert!(s.set("clipboard.maxItems", &json!(15)).is_err());
+
+        for b in [104_857_600_i64, 262_144_000, 524_288_000] {
+            assert!(s.set("clipboard.maxBytes", &json!(b)).is_ok(), "{b}");
+        }
+        assert!(s.set("clipboard.maxBytes", &json!(1024)).is_err());
+
+        for r in ["session", "24h", "7d", "manual"] {
+            assert!(s.set("clipboard.retention", &json!(r)).is_ok(), "{r}");
+        }
+        assert!(s.set("clipboard.retention", &json!("1h")).is_err());
+
+        // 대소문자 중복 제거 및 공백 정리
+        let prev_apps = s
+            .set(
+                "clipboard.excludedApps",
+                &json!([" 1Password ", "1password", "KeePass.exe"]),
+            )
+            .unwrap();
+        assert_eq!(prev_apps, json!([]));
+        assert_eq!(
+            s.get("clipboard.excludedApps"),
+            Some(&json!(["1Password", "KeePass.exe"]))
+        );
+
+        // 제어문자·64개 초과 거부
+        assert!(s
+            .set("clipboard.excludedApps", &json!(["bad\napp"]))
+            .is_err());
+        let too_many: Vec<String> = (0..65).map(|i| format!("app-{i}")).collect();
+        assert!(s.set("clipboard.excludedApps", &json!(too_many)).is_err());
+
+        // 로컬 디스크 저장(to_data → from_data)은 보존하고, 내보내기(export_file)에서는 제외된다
+        let (reloaded, warnings) = Settings::from_data(&s.to_data(), Platform::Mac);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            reloaded.get("clipboard.excludedApps"),
+            Some(&json!(["1Password", "KeePass.exe"]))
+        );
+        let exported = export_file(&s);
+        assert!(exported.pointer("/settings/values/clipboard.excludedApps").is_none());
+
+        // 구버전 파일(clipboard.* 누락) 로드 시 안전 기본값 폴백
+        let legacy = json!({
+            "schemaVersion": 3,
+            "settings": { "values": { "output.format": "png" }, "shortcuts": {} }
+        });
+        let (from_legacy, warnings) = Settings::from_data(&migrate(&legacy).unwrap(), Platform::Mac);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(from_legacy.bool("clipboard.enabled"));
+        assert_eq!(from_legacy.get("clipboard.maxItems"), Some(&json!(20)));
+        assert_eq!(from_legacy.str("clipboard.retention"), "session");
+        assert!(from_legacy.bool("clipboard.ignoreConcealed"));
+    }
+
+    #[test]
+    fn 설정_내보내기에서_제외앱목록을_빼고_가져오기에서도_무시한다() {
+        let mut s = Settings::defaults(Platform::Win);
+        s.set("clipboard.excludedApps", &json!(["PassVault", "KeySafe.exe"]))
+            .unwrap();
+        s.set("clipboard.maxItems", &json!(30)).unwrap();
+
+        // 1) export_file 결과에는 clipboard.excludedApps 키와 앱 이름이 포함되지 않아야 한다
+        let exported = export_file(&s);
+        let serialized = serde_json::to_string(&exported).unwrap();
+        assert!(
+            exported.pointer("/settings/values/clipboard.excludedApps").is_none(),
+            "내보내기 JSON에 clipboard.excludedApps가 포함되면 안 된다"
+        );
+        assert!(!serialized.contains("PassVault"));
+        assert!(!serialized.contains("KeySafe.exe"));
+
+        // 2) 수동으로 clipboard.excludedApps를 넣은 가져오기 파일도 가져오기에서 무시해야 한다
+        let crafted = json!({
+            "schemaVersion": SCHEMA_VERSION,
+            "app": "shookshok",
+            "settings": {
+                "values": {
+                    "clipboard.maxItems": 50,
+                    "clipboard.excludedApps": ["SecretApp", "OtherPass.exe"]
+                },
+                "shortcuts": {}
+            }
+        });
+        let data = migrate(&crafted).unwrap();
+        let (imported, warnings) = Settings::from_import_data_for(&data, Platform::Win, Lang::Ko);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(imported.get("clipboard.maxItems"), Some(&json!(50)));
+        assert_eq!(
+            imported.get("clipboard.excludedApps"),
+            Some(&json!([])),
+            "가져오기에서는 clipboard.excludedApps를 무시해야 한다"
+        );
+
+        // 3) diff_user_settings도 clipboard.excludedApps 차이를 변경으로 표시하지 않아야 한다
+        let diff = s.diff_user_settings(&imported);
+        assert!(
+            diff.iter().all(|c| c.path != "clipboard.excludedApps"),
+            "가져오기 미리보기 diff에 clipboard.excludedApps가 나오면 안 된다: {diff:?}"
+        );
+
+        // 4) 반면 디스크 영속 로드(from_data)는 로컬 기기의 제외 앱 목록을 정상 보존해야 한다
+        let (loaded, load_warnings) = Settings::from_data(&s.to_data(), Platform::Win);
+        assert!(load_warnings.is_empty(), "{load_warnings:?}");
+        assert_eq!(
+            loaded.get("clipboard.excludedApps"),
+            Some(&json!(["PassVault", "KeySafe.exe"]))
+        );
     }
 }

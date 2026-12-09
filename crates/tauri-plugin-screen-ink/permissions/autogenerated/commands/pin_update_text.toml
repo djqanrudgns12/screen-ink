@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-pin-update-text"
+description = "Enables the pin_update_text command without any pre-configured scope."
+commands.allow = ["pin_update_text"]
+
+[[permission]]
+identifier = "deny-pin-update-text"
+description = "Denies the pin_update_text command without any pre-configured scope."
+commands.deny = ["pin_update_text"]

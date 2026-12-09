@@ -313,7 +313,7 @@ pub enum CaptureInput {
 
 fn normalize_annot_tool(tool: Option<String>) -> Option<String> {
     match tool.as_deref() {
-        Some("line" | "rect" | "ellipse" | "arrow" | "pen" | "marker" | "mosaic" | "text" | "eraser") => tool,
+        Some("line" | "rect" | "ellipse" | "arrow" | "pen" | "marker" | "mosaic" | "text" | "eraser" | "select" | "element") => tool,
         _ => None,
     }
 }
@@ -412,6 +412,8 @@ pub struct ImageSaveTicket {
     /// 자동 저장이면 일련번호 사양 — 저장 워커가 잠금 밖에서 같은 이름 파일을 건너뛰어 `stem`을 정한다.
     /// [다른 위치…] 저장처럼 이름이 정해진 티켓은 `None`.
     pub seq: Option<SaveSeqSpec>,
+    /// CC-BY 요소가 포함된 경우 PNG `iTXt` XMP에 기록할 출처 요약(일반 캡처는 `None`).
+    pub attribution: Option<String>,
 }
 
 impl ImageSaveTicket {
@@ -498,6 +500,7 @@ pub(crate) struct LastCapture {
     pub source_scale: f64,
     pub scale_known: bool,
     pub spans_mixed_dpi: bool,
+    pub attribution: Option<String>,
 }
 
 /// 결과 섬 [판서로]가 정지 프레임을 쥐고 있는 시간(B §2.3·§5 — M3 대기 메모리). 지나면 프레임만 놓고,
@@ -536,11 +539,20 @@ pub(crate) struct CaptureHandoff {
     pub at: Instant,
 }
 
+/// 텍스트 핀 본문 편집 동기화 결과(표시 본문·절단 상태).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinTextUpdate {
+    pub display: String,
+    pub truncated_lines: u32,
+    pub truncated_chars: bool,
+    pub trimmed_bytes: bool,
+}
+
 /// 열린 핀 하나의 서비스 측 원본 레코드(SSOT).
 #[derive(Clone)]
 pub(crate) enum PinContent {
     Image {
-        capture: LastCapture,
+        capture: Box<LastCapture>,
         has_alpha: bool,
     },
     Color(pin_math::ParsedColor),
@@ -686,6 +698,7 @@ enum ClipboardContent {
         h: u32,
         pixels: Arc<Vec<u8>>,
         alpha: Option<bool>,
+        attribution: Option<String>,
     },
     Text(String),
 }
@@ -700,6 +713,7 @@ impl ClipboardContent {
             h: last.h,
             pixels: last.bgra.clone(),
             alpha,
+            attribution: last.attribution.clone(),
         }
     }
 }
@@ -712,11 +726,11 @@ pub struct ClipboardJob {
 impl ClipboardJob {
     pub fn execute(self, clipboard: &mut dyn crate::Clipboard) -> (ClipboardCompletion, Result<(), String>) {
         let result = match self.content {
-            ClipboardContent::Image { w, h, pixels, alpha } => {
+            ClipboardContent::Image { w, h, pixels, alpha, attribution } => {
                 if alpha.unwrap_or_else(|| image::has_any_transparency(&pixels)) {
-                    clipboard.set_image_preserving_alpha(w, h, &pixels)
+                    clipboard.set_image_preserving_alpha_with_xmp(w, h, &pixels, attribution.as_deref())
                 } else {
-                    clipboard.set_image(w, h, &pixels)
+                    clipboard.set_image_with_xmp(w, h, &pixels, attribution.as_deref())
                 }
             }
             ClipboardContent::Text(text) => clipboard.set_text(&text),
@@ -1028,10 +1042,30 @@ impl InkService {
     }
 
     fn copy_error(&self, area: &'static str, error: &str) {
-        log::warn!("클립보드 쓰기 실패: {error}");
-        self.track_error(area, "copy_failed");
+        let code = copy_error_code(error);
+        log::warn!("클립보드 쓰기 실패({area}/{code}): {error}");
+        self.track_error(area, code);
         self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
     }
+}
+
+/// 클립보드 복사 실패 원인을 집계 가능한 고정 오류 코드로 분류한다.
+pub(crate) fn copy_error_code(error: &str) -> &'static str {
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("busy") {
+        "copy_busy"
+    } else if lower.contains("worker") || lower.contains("panicked") {
+        "copy_worker"
+    } else if lower.contains("empty") || lower.contains("short image") || lower.contains("overflow") || lower.contains("too large") {
+        "copy_invalid"
+    } else if lower.contains("setclipboarddata") || lower.contains("globalalloc") || lower.contains("pasteboard refused") {
+        "copy_os_failed"
+    } else {
+        "copy_failed"
+    }
+}
+
+impl InkService {
 
     /// 근거 준비 시작(배경): 커서 아래 창 UIA 색인·자식창 캐시(자기 창 제외 0회) + V 전처리. 정지 화면을 띄우기 **전에** 부른다.
     pub(crate) fn warm_evidence(&mut self, snap: &Snapshot, frames: &[Frame], cursor: PhysPoint) {
@@ -2307,6 +2341,7 @@ impl InkService {
         let bgra = Arc::new(px);
         self.cap.capture_seq += 1;
         let cap_id = self.cap.capture_seq;
+        let attribution = self.cap.annot.layer.as_ref().and_then(|l| l.attribution.clone());
         let mut capture = LastCapture {
             id: cap_id,
             w,
@@ -2332,6 +2367,7 @@ impl InkService {
             source_scale,
             scale_known,
             spans_mixed_dpi,
+            attribution,
         };
         let thumb_url = self.remember_prepared_capture(&capture, previews);
         capture.thumb_url = Some(thumb_url);
@@ -2423,6 +2459,7 @@ impl InkService {
                 is_toast_trigger: false,
                 expected_toast_id: None,
                 seq: Some(seq),
+                attribution: last.attribution.clone(),
             }
         });
         let content = ClipboardContent::image(&last);
@@ -2436,6 +2473,7 @@ impl InkService {
             }
             if let Err(e) = &result {
                 if latest {
+                    s.window_notice_jit_armed = false;
                     s.copy_error("capture", e);
                 }
             }
@@ -2451,6 +2489,9 @@ impl InkService {
             } else if latest && copied {
                 let ev = s.make_toast_event(CaptureToastKind::Copy, &last, false, false, can_draw);
                 s.emit_capture_toast(ev);
+                if std::mem::take(&mut s.window_notice_jit_armed) {
+                    s.maybe_emit_window_key_notice_jit();
+                }
             }
         };
         if copy {
@@ -2591,6 +2632,7 @@ impl InkService {
         source_scale: f64,
         scale_known: bool,
         spans_mixed_dpi: bool,
+        attribution: Option<String>,
     ) -> LastCapture {
         self.cap.capture_seq += 1;
         LastCapture {
@@ -2618,6 +2660,7 @@ impl InkService {
             source_scale,
             scale_known,
             spans_mixed_dpi,
+            attribution,
         }
     }
 
@@ -2685,6 +2728,33 @@ impl InkService {
         }
 
         let live_zoom = matches!(self.mode, Mode::LiveZoom { .. });
+        self.create_pin_from_read(
+            ticket.cursor,
+            Some(ticket.target_monitor_id),
+            result,
+            live_zoom,
+            "clipboard",
+        )
+    }
+
+    /// 클립보드 보관함 우클릭 [화면에 고정]에서 선택한 항목으로 즉시 핀 창을 만든다.
+    pub fn pin_from_vault(&mut self, result: ClipboardPinRead) -> bool {
+        if matches!(self.mode, Mode::Capture { .. } | Mode::Draw { .. }) {
+            return false;
+        }
+        let cursor = self.ports.monitors.cursor();
+        let live_zoom = matches!(self.mode, Mode::LiveZoom { .. });
+        self.create_pin_from_read(cursor, None, result, live_zoom, "clipboard_vault")
+    }
+
+    fn create_pin_from_read(
+        &mut self,
+        cursor: PhysPoint,
+        target_monitor_id: Option<u32>,
+        result: ClipboardPinRead,
+        live_zoom: bool,
+        telemetry_source: &str,
+    ) -> bool {
         let notify_info = |svc: &Self, key: &str| {
             if !live_zoom {
                 svc.island(IslandEvent::new(IslandKind::Info, svc.t(key)).variant("pin"));
@@ -2748,12 +2818,9 @@ impl InkService {
         }
 
         let layout = self.ports.monitors.layout();
-        let Some(monitor) = layout
-            .monitors
-            .iter()
-            .find(|m| m.id == ticket.target_monitor_id)
-            .cloned()
-            .or_else(|| self.pin_monitor_for(&layout, ticket.cursor))
+        let Some(monitor) = target_monitor_id
+            .and_then(|id| layout.monitors.iter().find(|m| m.id == id).cloned())
+            .or_else(|| self.pin_monitor_for(&layout, cursor))
         else {
             notify_problem(self, "island.capture.pinError");
             return false;
@@ -2767,7 +2834,7 @@ impl InkService {
         };
         let work_origin = monitor.to_local_logical(PhysPoint { x: monitor.work.x, y: monitor.work.y });
         let work_local = LogicalRect { x: work_origin.x, y: work_origin.y, w: work_logical.w, h: work_logical.h };
-        let cursor_local = monitor.to_local_logical(ticket.cursor);
+        let cursor_local = monitor.to_local_logical(cursor);
         let existing_origins = self.visible_pin_logical_origins(&monitor);
 
         let content_kind = match &result {
@@ -2805,10 +2872,11 @@ impl InkService {
                     monitor.scale,
                     true,
                     false,
+                    None,
                 );
                 (
                     "image",
-                    PinContent::Image { capture, has_alpha },
+                    PinContent::Image { capture: Box::new(capture), has_alpha },
                     base_logical,
                     zoom,
                     !live_zoom,
@@ -2851,7 +2919,7 @@ impl InkService {
             show_immediately,
             target_monitor_id: monitor.id,
             target_scale: monitor.scale,
-            anchor_cursor: ticket.cursor,
+            anchor_cursor: cursor,
             theme_id: theme_id.clone(),
             image_frame: image_frame.clone(),
             layout_rev,
@@ -2860,13 +2928,13 @@ impl InkService {
         match self.ports.pins.open(id, spec) {
             Ok(()) => {
                 log::info!(
-                    "pin open #{id} kind={kind_tag} theme={theme_id} logical={:.0}x{:.0} zoom={zoom} immediate={show_immediately}",
+                    "pin open #{id} source={telemetry_source} kind={kind_tag} theme={theme_id} logical={:.0}x{:.0} zoom={zoom} immediate={show_immediately}",
                     base_logical.0,
                     base_logical.1
                 );
                 self.track(
                     crate::ports::TelemetryEvent::activity("pin_created", Some("pin"))
-                        .prop("source", "clipboard")
+                        .prop("source", telemetry_source)
                         .prop("kind", kind_tag)
                         .prop("theme", theme_id.clone())
                         .prop("frame", image_frame.clone()),
@@ -2879,7 +2947,7 @@ impl InkService {
                         deferred_show: live_zoom,
                         natural_logical: base_logical,
                         base_logical,
-                        anchor_cursor: ticket.cursor,
+                        anchor_cursor: cursor,
                         target_monitor_id: monitor.id,
                         fit_stage,
                         theme_id,
@@ -3134,6 +3202,38 @@ impl InkService {
         self.pin_copy_request(id, false, Some(text.to_owned()), |_| {})
     }
 
+    /// 텍스트 핀의 전체 원문(최대 64 KiB)을 조회한다(표시 상한으로 잘린 핀 편집 시 원문 유실 방지).
+    pub fn pin_full_text(&self, id: u64) -> Option<String> {
+        match &self.cap.pins.get(&id)?.content {
+            PinContent::Text { full } => Some(full.clone()),
+            _ => None,
+        }
+    }
+
+    /// 텍스트 핀 본문을 수정해 서비스 원본(`full`)과 호스트 표시 저장소를 동기화한다.
+    pub fn pin_update_text(&mut self, id: u64, raw: &str) -> Result<PinTextUpdate, String> {
+        let Some(rec) = self.cap.pins.get_mut(&id) else {
+            return Err("pin not found".into());
+        };
+        let PinContent::Text { full } = &mut rec.content else {
+            return Err("pin is not text".into());
+        };
+        let normalized = pin_math::normalize_pin_text_edit(raw);
+        *full = normalized.full;
+        self.ports.pins.update_text(
+            id,
+            normalized.display.clone(),
+            normalized.truncated_lines,
+            normalized.truncated_chars,
+        );
+        Ok(PinTextUpdate {
+            display: normalized.display,
+            truncated_lines: normalized.truncated_lines,
+            truncated_chars: normalized.truncated_chars,
+            trimmed_bytes: normalized.trimmed_bytes,
+        })
+    }
+
     /// 테마·프레임 변경 후 텍스트 핀이 새 레이아웃을 재측정해 제자리 크기만 갱신한다(위치·배율 유지).
     pub fn pin_reflow(&mut self, id: u64, layout_rev: u64, css_w: f64, css_h: f64) {
         let Some(existing) = self.cap.pins.get(&id).cloned() else { return };
@@ -3194,6 +3294,7 @@ impl InkService {
         let Some((w, h, px, app)) = self.render_rect(rect) else { return };
         let was_annotated = self.annotated();
         let mosaic_used = self.cap.annot.layer.as_ref().is_some_and(|l| !l.mosaics.is_empty());
+        let attribution = self.cap.annot.layer.as_ref().and_then(|l| l.attribution.clone());
         let is_delay_capture = self.cap.delay_capture;
         let pin_layout = self.snapshot.as_ref().map(|s| s.layout.clone()).unwrap_or_else(|| self.ports.monitors.layout());
         let (source_scale, scale_known, spans_mixed_dpi) = Self::capture_scale_for_rect(rect, &pin_layout);
@@ -3259,6 +3360,7 @@ impl InkService {
                     source_scale,
                     scale_known,
                     spans_mixed_dpi,
+                    attribution,
                 );
                 self.remember_capture(&capture);
                 self.emit_capture_completed(is_delay_capture, "pin", "png", false, false, was_annotated, mosaic_used);
@@ -3272,7 +3374,7 @@ impl InkService {
                 self.cap.pins.insert(
                     id,
                     PinRecord {
-                        content: PinContent::Image { capture, has_alpha },
+                        content: PinContent::Image { capture: Box::new(capture), has_alpha },
                         visible: true,
                         deferred_show: false,
                         natural_logical: base_logical,
@@ -3360,7 +3462,8 @@ impl InkService {
                 return Ok(());
             }
             PinContent::Text { full } => (full, false),
-            PinContent::Image { capture: mut p, has_alpha } => {
+            PinContent::Image { capture: p, has_alpha } => {
+                let mut p = *p;
                 p.has_alpha |= has_alpha;
                 self.cap.capture_seq += 1;
                 p.id = self.cap.capture_seq;
@@ -3417,7 +3520,8 @@ impl InkService {
     /// 핀 메뉴·웹뷰 [저장] / 단축키 ⌘S — 백그라운드 워커 비동기 저장 및 늦은 핀 저장의 최신 캡처 덮어쓰기 차단(`B-08`).
     pub fn pin_save(&mut self, id: u64) {
         let Some(rec) = self.cap.pins.get(&id).cloned() else { return };
-        let PinContent::Image { capture: mut p, has_alpha } = rec.content else { return };
+        let PinContent::Image { capture: p, has_alpha } = rec.content else { return };
+        let mut p = *p;
         let folder = self.resolve_capture_folder(false);
         p.target_folder = folder.clone();
         let fallback = self.ports.overlay.recent_thumbnail_url(id);
@@ -3452,6 +3556,7 @@ impl InkService {
             is_toast_trigger: false,
             expected_toast_id: None,
             seq: Some(seq),
+            attribution: p.attribution.clone(),
         };
         self.track(crate::ports::TelemetryEvent::activity("pin_action", Some("pin")).prop("action", "save"));
         self.dispatch_image_save(ticket);
@@ -3527,6 +3632,7 @@ impl InkService {
             is_toast_trigger: true,
             expected_toast_id,
             seq: Some(seq),
+            attribution: last.attribution.clone(),
         };
         self.dispatch_image_save(ticket);
     }
@@ -3541,7 +3647,7 @@ impl InkService {
             let files = &self.ports.files;
             ticket.resolve_seq(|name| files.file_exists(&folder, date_dir.as_deref(), name));
         }
-        let res = self.ports.files.save_image(
+        let res = self.ports.files.save_image_with_xmp(
             &ticket.folder,
             &ticket.stem,
             ticket.w,
@@ -3549,6 +3655,7 @@ impl InkService {
             &ticket.bgra,
             &ticket.opts,
             ticket.date_dir.as_deref(),
+            ticket.attribution.as_deref(),
         );
         self.complete_image_save(ticket, res);
     }
@@ -3607,6 +3714,7 @@ impl InkService {
                         source_scale: ticket.opts.source_scale,
                         scale_known: ticket.opts.scale_known,
                         spans_mixed_dpi: ticket.opts.spans_mixed_dpi,
+                        attribution: ticket.attribution,
                     };
                     self.cap.handoff = None;
                     self.cap.last = Some(pin_last.clone());
@@ -3684,11 +3792,15 @@ impl InkService {
                 let can_draw = if ticket.is_toast_trigger { self.cap.handoff.is_some() } else { ticket.can_draw };
                 let ev = self.make_toast_event(kind, &snapshot, saved.fell_back, ticket.is_toast_trigger, can_draw);
                 self.emit_capture_toast(ev);
+                if ticket.kind == SaveTicketKind::InitialCapture && std::mem::take(&mut self.window_notice_jit_armed) {
+                    self.maybe_emit_window_key_notice_jit();
+                }
                 if ticket.kind == SaveTicketKind::SaveAs {
                     self.resume_deferred_return_for_save_as(ticket.capture_id);
                 }
             }
             Err(e) => {
+                self.window_notice_jit_armed = false;
                 log::warn!("save failed: {e}");
                 let denied = e.starts_with(crate::ports::SAVE_ERR_PERMISSION);
                 let key = match (denied, self.platform) {
@@ -3828,6 +3940,7 @@ impl InkService {
             is_toast_trigger,
             expected_toast_id,
             seq: Some(spec),
+            attribution: last.attribution.clone(),
         };
         SaveAsRequest { ticket, file_name, candidates }
     }
@@ -3930,8 +4043,9 @@ impl InkService {
             is_toast_trigger: true,
             expected_toast_id: self.cap.last_toast.as_ref().map(|t| t.id),
             seq: None,
+            attribution: last.attribution.clone(),
         };
-        let res = self.ports.files.save_image_to_path(path, ticket.w, ticket.h, &ticket.bgra, &opts);
+        let res = self.ports.files.save_image_to_path_with_xmp(path, ticket.w, ticket.h, &ticket.bgra, &opts, ticket.attribution.as_deref());
         self.complete_image_save(ticket, res);
     }
 
@@ -3942,7 +4056,7 @@ impl InkService {
             return;
         };
         ticket.seq = None;
-        let res = self.ports.files.save_image_to_path(path, ticket.w, ticket.h, &ticket.bgra, &ticket.opts);
+        let res = self.ports.files.save_image_to_path_with_xmp(path, ticket.w, ticket.h, &ticket.bgra, &ticket.opts, ticket.attribution.as_deref());
         self.complete_image_save(ticket, res);
     }
 
@@ -4180,6 +4294,9 @@ pub struct CommitMeta {
     /// 프런트엔드 커밋 준비 실패/무효 응답 표시(`CAP-02`/`NEW-05` — 즉시 pending 해제용).
     #[serde(default)]
     pub failed: bool,
+    /// CC-BY 요소 포함 시 PNG XMP에 넣을 출처 요약.
+    #[serde(default)]
+    pub attribution: Option<String>,
 }
 
 /// 원본 바이트 IPC 본문을 푼 것.
@@ -4214,6 +4331,7 @@ impl AnnotatedCommit {
 pub(crate) struct AnnotLayer {
     mosaics: Vec<image::MosaicRect>,
     overlays: Vec<Vec<u8>>,
+    attribution: Option<String>,
 }
 
 impl AnnotLayer {
@@ -4233,6 +4351,7 @@ struct CommitPart {
     monitor_id: Option<u32>,
     mosaics: Vec<image::MosaicRect>,
     overlay: Vec<u8>,
+    attribution: Option<String>,
 }
 
 pub(crate) fn parent_folder_of(path: &str) -> Option<String> {
@@ -4691,14 +4810,22 @@ impl InkService {
         p.parts.sort_by_key(|part| (part.order, part.monitor_id.unwrap_or(u32::MAX)));
         let mut mosaics = Vec::new();
         let mut overlays = Vec::new();
+        let mut attrs: Vec<String> = Vec::new();
         for part in p.parts {
             mosaics.extend(part.mosaics);
             if !part.overlay.is_empty() {
                 overlays.push(part.overlay);
             }
+            if let Some(a) = part.attribution {
+                let t = a.trim();
+                if !t.is_empty() && !attrs.iter().any(|x| x == t) {
+                    attrs.push(t.to_string());
+                }
+            }
         }
         mosaics.truncate(MAX_COMMIT_MOSAICS);
-        self.cap.annot.layer = Some(AnnotLayer { mosaics, overlays });
+        let attribution = if attrs.is_empty() { None } else { Some(attrs.join(" | ")) };
+        self.cap.annot.layer = Some(AnnotLayer { mosaics, overlays, attribution });
         self.commit_plain_with_opts(p.request.action, p.request.rect, p.save_opts);
         self.cap.annot.layer = None;
     }
@@ -4778,7 +4905,13 @@ impl InkService {
             return;
         }
         let order_key = self.cap.annot.order.get(&mid).copied().unwrap_or(u64::MAX);
-        pending.parts.push(CommitPart { order: order_key, monitor_id: Some(mid), mosaics: meta.mosaics, overlay });
+        pending.parts.push(CommitPart {
+            order: order_key,
+            monitor_id: Some(mid),
+            mosaics: meta.mosaics,
+            overlay,
+            attribution: meta.attribution,
+        });
         if pending.expected.is_subset(&pending.received) {
             self.finish_pending_commit();
         }
@@ -5557,5 +5690,152 @@ mod tests {
         assert_eq!((saved[0].1, saved[0].2), (60, 40));
         assert!(saved[0].3.chunks_exact(4).all(|px| px[0] == 17 && px[1] == 17 && px[2] == 17 && px[3] == 255));
         assert_eq!(svc.cap.last.as_ref().unwrap().w, 30);
+    }
+
+    #[test]
+    fn 클립보드_복사_실패는_원인별_오류_코드를_구분해_기록한다() {
+        use crate::*;
+        use ink_domain::geometry::{Monitor, MonitorLayout};
+        use ink_domain::naming::NameContext;
+        use ink_domain::shortcuts::Platform;
+        use ink_domain::snapshot::CaptureKind;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct ErrorSpy(Arc<Mutex<Vec<(String, String)>>>);
+        impl TelemetrySink for ErrorSpy {
+            fn record(&self, event: TelemetryEvent) {
+                if event.name == "app_error" {
+                    let area = event.props.get("area").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let code = event.props.get("code").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    self.0.lock().unwrap().push((area, code));
+                }
+            }
+        }
+
+        struct ErrClip(Arc<Mutex<String>>);
+        impl Clipboard for ErrClip {
+            fn set_image(&mut self, _w: u32, _h: u32, _bgra: &[u8]) -> Result<(), String> {
+                Err(self.0.lock().unwrap().clone())
+            }
+            fn set_text(&mut self, _t: &str) -> Result<(), String> {
+                Err(self.0.lock().unwrap().clone())
+            }
+        }
+
+        struct Stub;
+        impl Notifier for Stub {
+            fn state(&self, _s: &InkState) {}
+            fn island(&self, _e: &IslandEvent) {}
+        }
+        impl ScreenSource for Stub {
+            fn capture(&mut self, layout: &MonitorLayout) -> Result<Vec<Frame>, String> {
+                Ok(layout
+                    .monitors
+                    .iter()
+                    .map(|m| Frame { monitor_id: m.id, width: m.bounds.w as u32, height: m.bounds.h as u32, bgra: Arc::new(vec![200u8; (m.bounds.w * m.bounds.h * 4) as usize]) })
+                    .collect())
+            }
+        }
+        impl OverlayHost for Stub {
+            fn prepare(&mut self, _layout: &MonitorLayout) {}
+            fn show(&mut self, _session: &OverlaySession, _frames: Vec<Frame>) -> Result<Option<Instant>, String> { Ok(None) }
+            fn highlight(&mut self, _session: u64, _rect: Option<PhysRect>) {}
+            fn hide(&mut self, _session: u64) {}
+        }
+        impl FileSink for Stub {
+            fn save_png(&mut self, _f: &str, stem: &str, _w: u32, _h: u32, _p: &[u8]) -> Result<SavedFile, String> {
+                Ok(SavedFile { name: format!("{stem}.png"), path: format!("{stem}.png"), fell_back: false, bytes: 0 })
+            }
+        }
+        impl HotkeyRegistry for Stub {
+            fn register(&mut self, _s: &str, _a: &str) -> Result<(), HotkeyError> { Ok(()) }
+            fn unregister(&mut self, _a: &str) {}
+        }
+        impl SystemProbe for Stub {
+            fn foreground_window(&self) -> Option<u64> { Some(1) }
+            fn running_apps(&self) -> Vec<String> { vec![] }
+            fn live_bindings(&self) -> Option<Vec<ink_domain::shortcuts::LiveBinding>> { Some(vec![]) }
+        }
+        impl SettingsStore for Stub {
+            fn load(&mut self) -> Loaded { Loaded::default() }
+            fn save_section(&mut self, _n: &str, _d: &serde_json::Value) -> Result<(), StoreError> { Ok(()) }
+            fn location(&self) -> StoreLocation { StoreLocation::default() }
+        }
+        impl WindowCatalog for Stub {
+            fn windows(&self) -> Vec<RawWindow> { vec![] }
+        }
+        impl MonitorProbe for Stub {
+            fn layout(&self) -> MonitorLayout {
+                MonitorLayout::new(vec![Monitor { id: 0, bounds: PhysRect::new(0, 0, 100, 100), work: PhysRect::new(0, 0, 100, 100), scale: 1.0, primary: true }])
+            }
+            fn cursor(&self) -> PhysPoint { PhysPoint { x: 10, y: 10 } }
+        }
+        impl ElementSource for Stub {
+            fn request(&self, _w: u64, _e: &str) {}
+            fn elements_at(&self, _w: u64, _p: PhysPoint) -> Vec<ink_domain::recog::ElementCand> { vec![] }
+            fn clear(&self) {}
+        }
+        impl Clock for Stub {
+            fn local(&self) -> NameContext { NameContext { year: 2026, month: 12, day: 9, hour: 5, minute: 0, second: 0, app: None, n: 0 } }
+            fn unix(&self) -> u64 { 0 }
+        }
+
+        let err_msg = Arc::new(Mutex::new("clipboard busy".to_string()));
+        let spy = ErrorSpy::default();
+        let ports = Ports {
+            hotkeys: Box::new(Stub),
+            probe: Box::new(Stub),
+            store: Box::new(Stub),
+            notifier: Box::new(Stub),
+            screen: Box::new(Stub),
+            windows: Box::new(Stub),
+            monitors: Box::new(Stub),
+            overlay: Box::new(Stub),
+            elements: Box::new(Stub),
+            vision: Box::new(NoVision),
+            clipboard: Box::new(ErrClip(err_msg.clone())),
+            files: Box::new(Stub),
+            pins: Box::new(NoPins),
+            clock: Box::new(Stub),
+        };
+        let mut svc = InkService::new(ports, Platform::Win, "test");
+        svc.set_telemetry(Arc::new(spy.clone()));
+
+        // 1) 캡처 복사: busy
+        svc.start_capture(CaptureKind::Region);
+        svc.capture_input(CaptureInput::Down { x: 0, y: 0, button: 0 });
+        svc.capture_input(CaptureInput::Move { x: 40, y: 40 });
+        svc.capture_input(CaptureInput::Up { x: 40, y: 40, button: 0 });
+        svc.capture_input(CaptureInput::Command { name: "copy".into() });
+
+        // 2) 프리뷰 재복사: OS 쓰기 거부
+        *err_msg.lock().unwrap() = "SetClipboardData failed".into();
+        svc.copy_last();
+
+        // 3) 프리뷰 재복사: 워커 대기열 포화/중단
+        svc.set_clipboard_writer(Err);
+        svc.copy_last();
+
+        // 4) 판서 내보내기 복사: busy
+        let ticket = DrawExportTicket {
+            session: 1,
+            seq: 1,
+            meta: DrawExportMeta { action: ExportAction::Copy, w: 40, h: 40, session: Some(1), bgra: false, ticket: None },
+            save_target: None,
+            monitor_id: 0,
+            scale: 1.0,
+        };
+        let _ = svc.complete_draw_export_copy(&ticket, (1, 1, vec![0; 4]), Err("clipboard busy".into()));
+
+        assert_eq!(
+            *spy.0.lock().unwrap(),
+            vec![
+                ("capture".to_string(), "copy_busy".to_string()),
+                ("capture".to_string(), "copy_os_failed".to_string()),
+                ("capture".to_string(), "copy_worker".to_string()),
+                ("draw".to_string(), "copy_busy".to_string()),
+            ]
+        );
     }
 }

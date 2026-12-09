@@ -249,3 +249,61 @@ test('subscribe state 이벤트로 최신 revision을 본 뒤 도착한 구 revi
   assert.equal(resOld.state.settings['draw.width'], 10);
   unsub();
 });
+
+test('pinFullText·pinUpdateText 커맨드 전달과 pin 뷰의 pin-edit 이벤트 구독을 지원한다', async () => {
+  /** @type {Array<{ cmd: string, args: any }>} */
+  const calls = [];
+  /** @type {Record<string, (e: { payload: any }) => void>} */
+  const listeners = {};
+  const client = createTauriClient({
+    view: 'pin',
+    _invoke: async (cmd, args) => {
+      calls.push({ cmd, args });
+      if (cmd === 'plugin:screen-ink|pin_full_text') return '전체 원문';
+      if (cmd === 'plugin:screen-ink|pin_update_text') {
+        return { text: args.text, truncatedLines: 0, truncatedChars: false, trimmedBytes: false };
+      }
+      return undefined;
+    },
+    _listen: async (name, cb) => {
+      listeners[name] = cb;
+      return () => {};
+    },
+    _emitTo: async () => {},
+  });
+
+  const received = [];
+  const unsub = client.subscribe((ev) => received.push(ev));
+
+  assert.equal(await client.pinFullText(7), '전체 원문');
+  const updated = await client.pinUpdateText(7, '다듬은 문구');
+  assert.equal(updated.text, '다듬은 문구');
+  assert.equal(calls[0].cmd, 'plugin:screen-ink|pin_full_text');
+  assert.deepEqual(calls[0].args, { id: 7 });
+  assert.equal(calls[1].cmd, 'plugin:screen-ink|pin_update_text');
+  assert.deepEqual(calls[1].args, { id: 7, text: '다듬은 문구' });
+
+  assert.equal(typeof listeners['screen-ink://pin-edit'], 'function');
+  listeners['screen-ink://pin-edit']({ payload: { id: 7 } });
+  assert.deepEqual(received, [{ type: 'pinEdit', id: 7 }]);
+  unsub();
+});
+
+test('takePendingSettingsTab은 take_pending_settings_tab 명령을 호출해 대기 탭을 반환한다', async () => {
+  /** @type {Array<{ cmd: string, args: any }>} */
+  const calls = [];
+  const client = createTauriClient({
+    view: 'settings',
+    _invoke: async (cmd, args) => {
+      calls.push({ cmd, args });
+      return 'clipboard';
+    },
+    _listen: async () => () => {},
+    _emitTo: async () => {},
+  });
+
+  const tab = await client.takePendingSettingsTab();
+  assert.equal(tab, 'clipboard');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cmd, 'plugin:screen-ink|take_pending_settings_tab');
+});

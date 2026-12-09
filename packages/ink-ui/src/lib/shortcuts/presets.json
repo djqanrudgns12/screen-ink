@@ -9,7 +9,7 @@
       "badgeKey": "common.recommended",
       "win": {
         "region": "F1",
-        "window": "F2",
+        "window": "Ctrl+F1",
         "record": "F3",
         "draw": "Alt+1",
         "zoom": "Alt+2",

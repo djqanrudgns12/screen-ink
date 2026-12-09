@@ -16,6 +16,9 @@
   "timer.action.pinTop": "항상 위 고정",
   "timer.action.widget": "위젯 크기",
   "timer.action.exitWidget": "일반 크기",
+  "timer.action.maximize": "최대화",
+  "timer.action.restore": "이전 크기",
+  "timer.action.editTime": "시간 입력",
   "timer.action.fullscreen": "전체 화면",
   "timer.action.exitFullscreen": "전체 화면 나가기",
   "timer.action.settings": "설정",
@@ -39,6 +42,7 @@
   "timer.laps.fastest": "최고",
   "timer.laps.slowest": "최저",
   "timer.settings.title": "타이머 설정",
+  "timer.settings.section.duration": "시간 직접 설정",
   "timer.settings.section.typography": "제목 · 설명 · 글꼴",
   "timer.settings.font": "숫자 글꼴",
   "timer.settings.titleScale": "제목 크기",
@@ -107,5 +111,13 @@
   "timer.widgetPreset.square": "정사각 다이얼",
   "timer.error.readonlyTemp": "설정이 읽기 전용이라 이 창에만 임시 적용됩니다.",
   "timer.error.saveFailed": "설정을 저장하지 못했습니다.",
-  "timer.error.saveNetwork": "설정 저장 중 통신 오류가 발생했습니다."
+  "timer.error.saveNetwork": "설정 저장 중 통신 오류가 발생했습니다.",
+  "timer.timeInput.title": "시간 직접 설정",
+  "timer.timeInput.minutes": "분",
+  "timer.timeInput.seconds": "초",
+  "timer.timeInput.apply": "적용",
+  "timer.timeInput.applyAndStart": "적용 후 시작",
+  "timer.timeInput.cancel": "취소",
+  "timer.timeInput.hint": "00:01 ~ 60:00 · Enter 적용 · Shift+Enter 바로 시작",
+  "timer.timeInput.rangeHint": "1초 ~ 60분 범위로 자동 보정됩니다"
 }

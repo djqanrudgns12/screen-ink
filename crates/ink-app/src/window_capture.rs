@@ -49,7 +49,10 @@ impl InkService {
             Input::Move(p) | Input::MoveWithAlt { point: p, .. } | Input::MoveWithMods { point: p, .. } => self.hover_window(p, false),
             Input::Down(_, Button::Right)
             | Input::DownWithAlt { button: Button::Right, .. }
-            | Input::DownWithMods { button: Button::Right, .. } => self.end_capture(),
+            | Input::DownWithMods { button: Button::Right, .. } => {
+                self.window_notice_jit_armed = false;
+                self.end_capture();
+            }
             Input::Up(p, Button::Left)
             | Input::UpWithAlt { point: p, button: Button::Left, .. }
             | Input::UpWithMods { point: p, button: Button::Left, .. } => {
@@ -58,6 +61,7 @@ impl InkService {
             }
             Input::Key(k) => {
                 if modekeys::matches(&keys.cancel, &k) {
+                    self.window_notice_jit_armed = false;
                     self.end_capture();
                 } else if modekeys::matches(&keys.copy, &k) {
                     self.shoot_hovered(false);
@@ -65,7 +69,10 @@ impl InkService {
                     self.shoot_hovered(true);
                 }
             }
-            Input::Command(Command::Cancel) => self.end_capture(),
+            Input::Command(Command::Cancel) => {
+                self.window_notice_jit_armed = false;
+                self.end_capture();
+            }
             Input::Command(Command::Save | Command::QuickSave) => self.shoot_hovered(true),
             Input::Command(Command::Copy) => self.shoot_hovered(false),
             Input::Command(Command::Pin) => {}
@@ -86,7 +93,10 @@ impl InkService {
             return;
         }
         if force || handle != self.rec.hovered {
-            self.ports.screen.prepare_window(handle);
+            let prepare_target = hit
+                .filter(|w| w.surface_role != Some(ink_domain::snapshot::SurfaceRole::TransientMenu))
+                .map(|w| w.handle);
+            self.ports.screen.prepare_window(prepare_target);
         }
         let prev_rect = self.cap.prev_broadcast_rect;
         let target_monitors = self.affected_monitor_ids(prev_rect, rect, p);
@@ -143,9 +153,11 @@ impl InkService {
     pub fn capture_active_window_with(&mut self, fallback_handle: Option<u64>, quick_policy: bool) {
         self.cancel_delay_quiet();
         if self.secure_blocked() {
+            self.window_notice_jit_armed = false;
             return;
         }
         if !self.prepare_zoom_for_capture() {
+            self.window_notice_jit_armed = false;
             return;
         }
         self.end_capture();
@@ -163,6 +175,7 @@ impl InkService {
             .and_then(|h| windows.iter().find(|w| w.handle == h).cloned())
             .or_else(|| fallback_handle.and_then(|h| windows.iter().find(|w| w.handle == h).cloned()));
         let Some(w) = chosen else {
+            self.window_notice_jit_armed = false;
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.window.noActive")));
             return;
         };
@@ -180,6 +193,7 @@ impl InkService {
                 self.deliver_window(&w, grab.w, grab.h, grab.bgra, grab.method, grab.has_alpha, grab.effective_scale, save, quick_policy, source);
             }
             Err(GrabError::NoScreenPermission) => {
+                self.window_notice_jit_armed = false;
                 log::warn!("window shot failed: screen recording permission missing");
                 self.track_error("capture", "no_permission");
                 self.end_capture();
@@ -187,6 +201,7 @@ impl InkService {
                 self.island(self.no_screen_permission_island());
             }
             Err(GrabError::ProtectedOrBlank) => {
+                self.window_notice_jit_armed = false;
                 log::info!("window shot refused: protected or blank");
                 let quick_mode = if source == CaptureToastSource::ActiveWindow { "active" } else { "pick" };
                 self.track(
@@ -216,27 +231,32 @@ struct GrabbedWindow {
 impl InkService {
     /// WGC → 정지 스냅숏(F2) 또는 지금 화면(Shift+F2) 자르기.
     fn grab_window(&mut self, w: &WindowInfo) -> Result<GrabbedWindow, GrabError> {
-        match self.ports.screen.capture_window(w.handle, w.rect) {
-            Ok(mut s) if s.width > 0 && s.height > 0 && image::blankness(&s.bgra) == Blankness::Content => {
-                // 사용자 결정: 귀만 투명 — 창 안 반투명(아크릴 등)은 불투명으로, 둥근 모서리 바깥만 알파 0
-                image::make_opaque(&mut s.bgra);
-                let has_alpha = s.corner_radius > 0;
-                if has_alpha {
-                    image::mask_round_corners(&mut s.bgra, s.width, s.height, s.corner_radius);
+        // 포커스를 잃으면 이미 숨겨지는 임시 메뉴 창은 단독 캡처 대기(150~300 ms) 없이 정지 프레임에서 즉시 자른다.
+        let skip_live_window_capture =
+            w.surface_role == Some(ink_domain::snapshot::SurfaceRole::TransientMenu) && !self.cap.frames.is_empty();
+        if !skip_live_window_capture {
+            match self.ports.screen.capture_window(w.handle, w.rect) {
+                Ok(mut s) if s.width > 0 && s.height > 0 && image::blankness(&s.bgra) == Blankness::Content => {
+                    // 사용자 결정: 귀만 투명 — 창 안 반투명(아크릴 등)은 불투명으로, 둥근 모서리 바깥만 알파 0
+                    image::make_opaque(&mut s.bgra);
+                    let has_alpha = s.corner_radius > 0;
+                    if has_alpha {
+                        image::mask_round_corners(&mut s.bgra, s.width, s.height, s.corner_radius);
+                    }
+                    return Ok(GrabbedWindow {
+                        w: s.width,
+                        h: s.height,
+                        bgra: s.bgra,
+                        method: s.method,
+                        has_alpha,
+                        effective_scale: s.effective_scale,
+                    });
                 }
-                return Ok(GrabbedWindow {
-                    w: s.width,
-                    h: s.height,
-                    bgra: s.bgra,
-                    method: s.method,
-                    has_alpha,
-                    effective_scale: s.effective_scale,
-                });
+                Err(e) if e.starts_with(WINDOW_PROTECTED) => return Err(GrabError::ProtectedOrBlank),
+                Err(e) if e.starts_with(NO_SCREEN_PERMISSION) && self.cap.frames.is_empty() => return Err(GrabError::NoScreenPermission),
+                Ok(s) => log::info!("window capture {} gave a blank frame, cropping the snapshot", s.method),
+                Err(e) => log::info!("window capture unavailable ({e}), cropping the snapshot"),
             }
-            Err(e) if e.starts_with(WINDOW_PROTECTED) => return Err(GrabError::ProtectedOrBlank),
-            Err(e) if e.starts_with(NO_SCREEN_PERMISSION) && self.cap.frames.is_empty() => return Err(GrabError::NoScreenPermission),
-            Ok(s) => log::info!("window capture {} gave a blank frame, cropping the snapshot", s.method),
-            Err(e) => log::info!("window capture unavailable ({e}), cropping the snapshot"),
         }
         let layout = self.snapshot.as_ref().map(|s| s.layout.clone()).unwrap_or_else(|| self.ports.monitors.layout());
         let fresh: Vec<Frame>;
@@ -348,6 +368,7 @@ impl InkService {
             source_scale,
             scale_known,
             spans_mixed_dpi,
+            attribution: None,
         };
         self.cap.repeat = Some(if source == CaptureToastSource::ActiveWindow {
             crate::capture_extra::RepeatTarget::ActiveWindow { quick_policy }

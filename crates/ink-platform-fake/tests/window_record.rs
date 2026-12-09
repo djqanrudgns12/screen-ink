@@ -2583,6 +2583,36 @@ fn starting_중_start_성공후_중지_종료는_저장하고_명시적_버리�
 }
 
 #[test]
+fn 패닉_전에_이미_수락한_후속_작업도_종료_대기자를_붙잡지_않는다() {
+    use ink_platform_fake::RecGateGuard;
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
+
+    let w = FakeWorld::new();
+    let layout = w.screen.0.lock().unwrap().layout.clone();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    {
+        let mut book = w.recorder.0.lock().unwrap();
+        book.stop_gate = Some(gate.clone());
+        book.panic_on_stop = true;
+        book.leftovers.push(Leftover { path: "T:/tmp/shookshok/rec-prev.mp4".into(), bytes: 2048, playable: true });
+    }
+    let mut s = service(&w);
+    let gate = RecGateGuard(gate);
+    s.set_record_async(true);
+    s.start_recording(RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) }, &layout);
+    wait_record_async_idle(&mut s);
+    s.stop_recording();
+    s.recover_leftovers(true);
+    let waiter = s.begin_shutdown().expect("종료와 복구 작업이 대기 중");
+    gate.release();
+    assert!(waiter.wait_timeout(Duration::from_secs(3)), "패닉으로 사라진 복구 작업까지 기다리면 안 된다");
+    wait_record_async_idle(&mut s);
+    assert!(s.record_waiter().is_none());
+    assert!(w.recorder.0.lock().unwrap().kept.is_empty());
+}
+
+#[test]
 fn 교체_워커_초기화_패닉후_재송신_실패시_대기_카운터가_정산되고_종료가_보류되지_않는다() {
     use ink_domain::recording::{RecPhase, RecTarget};
     use ink_platform_fake::FAKE_TEMP_DIR;

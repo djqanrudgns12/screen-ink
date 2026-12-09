@@ -820,6 +820,7 @@ pub(crate) struct DrawStart {
     pub keep_source_label: Option<&'static str>,
     pub keep_look: Option<Look>,
     pub was_restored: bool,
+    pub initial_action: Option<String>,
 }
 
 impl Default for DrawStart {
@@ -836,6 +837,7 @@ impl Default for DrawStart {
             keep_source_label: None,
             keep_look: None,
             was_restored: false,
+            initial_action: None,
         }
     }
 }
@@ -1138,6 +1140,84 @@ impl InkService {
         self.begin_draw_with(DrawKind::Draw, Instant::now(), DrawStart { source: DrawSource::Recent { id }, ..Default::default() });
     }
 
+    /// 클립보드 보관함 이미지를 커서 모니터 가운데에 맞춰 배치하고 판서 모드로 연다.
+    pub fn start_draw_with_image(&mut self, w: u32, h: u32, bgra: Vec<u8>) -> bool {
+        let Some(need) = (w as usize).checked_mul(h as usize).and_then(|px| px.checked_mul(4)) else {
+            return false;
+        };
+        if w == 0 || h == 0 || bgra.len() < need {
+            return false;
+        }
+        if !self.end_for_switch() {
+            return false;
+        }
+        let layout = self.ports.monitors.layout();
+        let cursor = self.ports.monitors.cursor();
+        let Some(mon) = layout.nearest(cursor).cloned() else {
+            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
+            return false;
+        };
+        let (mw, mh) = (mon.bounds.w.max(1) as u32, mon.bounds.h.max(1) as u32);
+        let (frame, rect) = if (w, h) == (mw, mh) {
+            (
+                Frame {
+                    monitor_id: mon.id,
+                    width: mw,
+                    height: mh,
+                    bgra: std::sync::Arc::new(bgra),
+                },
+                mon.bounds,
+            )
+        } else {
+            let scaled;
+            let (rw, rh, pixels) = if w > mw || h > mh {
+                let (tw, th, p) = image::thumbnail(w, h, &bgra, mw, mh);
+                scaled = p;
+                (tw, th, scaled.as_slice())
+            } else {
+                (w, h, bgra.as_slice())
+            };
+            let rect = ink_domain::geometry::PhysRect::new(
+                mon.bounds.x + (mon.bounds.w - rw as i32) / 2,
+                mon.bounds.y + (mon.bounds.h - rh as i32) / 2,
+                rw as i32,
+                rh as i32,
+            );
+            let (_, _, canvas) = image::crop(
+                &[image::FrameRef {
+                    bounds: rect,
+                    w: rw,
+                    h: rh,
+                    bgra: pixels,
+                }],
+                mon.bounds,
+            );
+            (
+                Frame {
+                    monitor_id: mon.id,
+                    width: mw,
+                    height: mh,
+                    bgra: std::sync::Arc::new(canvas),
+                },
+                rect,
+            )
+        };
+        let (s, tx, ty) = ink_domain::zoom::fit_rect_view(mon.bounds, mon.scale, rect);
+        self.begin_draw_with(
+            DrawKind::Draw,
+            Instant::now(),
+            DrawStart {
+                monitor_id: Some(mon.id),
+                frame: Some(frame),
+                view: DrawViewTransform { s, tx, ty },
+                source: DrawSource::Capture { reused: true },
+                keep_source_label: Some("clipboard_vault"),
+                ..Default::default()
+            },
+        );
+        matches!(self.mode, Mode::Draw { .. })
+    }
+
     // ───────────── 진입 ─────────────
 
     fn begin_draw(&mut self, kind: DrawKind, pressed: Instant) {
@@ -1186,6 +1266,7 @@ impl InkService {
             keep_source_label,
             keep_look,
             was_restored,
+            initial_action,
         } = start;
         let wanted = monitor_id.and_then(|id| layout.monitors.iter().find(|m| m.id == id)).cloned();
         if let (Some(id), None) = (monitor_id, wanted.as_ref()) {
@@ -1266,6 +1347,7 @@ impl InkService {
         } else if let Some(f) = reuse {
             Some(f)
         } else {
+            let _ = self.ports.windows.surfaces();
             match self.ports.screen.capture(&MonitorLayout::new(vec![mon.clone()])) {
                 Ok(frames) => match frames.into_iter().find(|f| f.monitor_id == mon.id) {
                     Some(f) => Some(f),
@@ -1338,6 +1420,7 @@ impl InkService {
             board_template,
             auto_ink_color,
             initial_draw_color,
+            initial_action,
         };
 
         self.draw.active_frame = frame.clone();
@@ -1795,6 +1878,7 @@ impl InkService {
                 keep_source_label: Some(sus.source_label),
                 keep_look: Some(sus.look),
                 was_restored: sus.was_restored,
+                initial_action: None,
             },
         );
     }
@@ -1993,8 +2077,9 @@ impl InkService {
                 DrawExported { ok: true, name: None, error: None }
             }
             Err(e) => {
-                log::warn!("clipboard: {e}");
-                self.track_error("draw", "copy_failed");
+                let code = crate::capture::copy_error_code(&e);
+                log::warn!("clipboard({code}): {e}");
+                self.track_error("draw", code);
                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
                 DrawExported::fail("clipboard")
             }
@@ -2356,6 +2441,7 @@ mod tests {
             board_template: "green-chalk".into(),
             auto_ink_color: true,
             initial_draw_color: "R".into(),
+            initial_action: None,
         };
         let v = serde_json::to_value(&ds).unwrap();
         assert_eq!(v["layoutFingerprint"], "0,0,1920,1080@100");

@@ -1,3 +1,4 @@
+use super::store::QueuedEvent;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -24,21 +25,12 @@ pub const ALL_TOOL_IDS: &[&str] = &[
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TelemetryPreviewItem {
-    pub event: String,
-    pub tool_id: Option<String>,
-    pub timestamp: String,
-    pub properties: Map<String, Value>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct TelemetryPreviewSnapshot {
     pub enabled: bool,
     pub channel: String,
     pub environment: String,
     pub endpoint: String,
-    pub items: Vec<TelemetryPreviewItem>,
+    pub items: Vec<QueuedEvent>,
 }
 
 pub fn resolve_endpoint() -> String {
@@ -186,6 +178,7 @@ pub fn allowed_props_for(event: &str) -> Option<&'static [&'static str]> {
         "onboarding_step" => &["step"],
         "ui_surface_opened" => &["surface", "key"],
         "update_action" => &["action", "channel", "update_channel", "error_code"],
+        "element_placed" => &["pack_kind", "mode"],
 
         _ => return None,
     })

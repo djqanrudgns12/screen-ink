@@ -35,6 +35,7 @@ mod perf;
 mod qa;
 mod adapters;
 mod chrome;
+mod clipboard_vault;
 mod island_hit;
 mod overlay;
 mod pin_drag;
@@ -44,6 +45,8 @@ mod pins;
 mod rec_frame;
 mod surfaces;
 mod timer;
+mod timer_drag;
+mod timer_resize;
 mod tray_art;
 mod zoom_hud;
 mod update;
@@ -52,6 +55,7 @@ mod admin_stats;
 mod actions;
 mod commands;
 mod desktop_shortcut;
+mod elements;
 mod env_probe;
 mod export;
 mod island;
@@ -62,7 +66,7 @@ mod setup;
 mod tray;
 mod windows;
 
-pub use settings_window::{handle_second_instance, open_settings};
+pub use settings_window::{handle_second_instance, open_settings, open_settings_tab};
 #[allow(unused_imports)]
 pub(crate) use commands::pin::dispatch_pin_menu_action;
 #[allow(unused_imports)]
@@ -84,11 +88,12 @@ use crate::{
         drive_prepared_copy, export_meta, resolve_worker_export_outcome, run_copy_attempt_on_main,
     },
     island::{
-        capture_toast_fallback_ms, capture_toast_placement, island_body_top_y, island_placement,
-        island_window_rect, resolve_island_hidden_cas, should_schedule_island_fallback,
-        CAPTURE_TOAST_CARD_SIZE, CAPTURE_TOAST_SIZE, ISLAND_BODY_MAX_SIZE, ISLAND_SHADOW_PAD_BOTTOM,
-        ISLAND_SHADOW_PAD_TOP, ISLAND_SIZE,
+        capture_toast_fallback_ms, capture_toast_placement, island_body_top_y,
+        island_fallback_duration, island_placement, island_window_rect, resolve_island_hidden_cas,
+        should_schedule_island_fallback, CAPTURE_TOAST_CARD_SIZE, CAPTURE_TOAST_SIZE,
+        ISLAND_BODY_MAX_SIZE, ISLAND_SHADOW_PAD_BOTTOM, ISLAND_SHADOW_PAD_TOP, ISLAND_SIZE,
     },
+    settings_window::settings_webview_url,
     setup::TrackedWindowRectQueue,
     tray::{
         tooltip_for, TrayClickAction, TrayClickState, TRAY_DOUBLE_CLICK_WINDOW,
@@ -171,6 +176,8 @@ pub(crate) const EVT_DRAW_COMMAND: &str = "screen-ink://draw-command";
 pub(crate) const EVT_DRAW_CAPTURE_REQUEST: &str = "screen-ink://draw-capture-request";
 /// 이미 열린 시작 마법사 창(`ink-wizard`)으로 단계·다시 보기 상태를 전달한다
 pub(crate) const EVT_WIZARD_REPLAY: &str = "screen-ink://wizard-replay";
+/// 이미 열린 설정 창(`ink-settings`)으로 지정 탭 전환을 전달한다
+pub(crate) const EVT_SETTINGS_TAB: &str = "screen-ink://settings-tab";
 
 /// 관리 상태: 서비스 하나.
 pub struct Ink(pub(crate) Mutex<InkService>);
@@ -357,6 +364,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
     PluginBuilder::new("screen-ink")
         .invoke_handler(tauri::generate_handler![
             commands::settings::get_state,
+            commands::settings::take_pending_settings_tab,
             commands::settings::get_storage_stats,
             commands::update::get_update_state,
             commands::update::get_update_check_result,
@@ -388,6 +396,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::pin::pin_resize_end,
             commands::pin::pin_reset_size,
             commands::pin::pin_copy_text,
+            commands::pin::pin_full_text,
+            commands::pin::pin_update_text,
             commands::pin::pin_toolbar_open,
             commands::pin::pin_toolbar_sync,
             commands::pin::pin_toolbar_close,
@@ -417,6 +427,12 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             timer::timer_claim_audio,
             timer::timer_set_active,
             timer::timer_force_close_all,
+            timer::timer_set_window_mode,
+            timer::timer_set_always_on_top,
+            timer_drag::timer_drag_start,
+            timer_drag::timer_drag_end,
+            timer_resize::timer_resize_start,
+            timer_resize::timer_resize_end,
             commands::capture::save_last_with,
             commands::capture::set_capture_toast_focusable,
             commands::capture::report_self_layout,
@@ -425,7 +441,23 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             admin_stats::admin_stats_status,
             admin_stats::admin_stats_query,
             admin_stats::admin_stats_save_report,
-            admin_stats::admin_stats_open_link
+            admin_stats::admin_stats_open_link,
+            commands::vault::vault_list,
+            commands::vault::vault_copy,
+            commands::vault::vault_toggle_pin,
+            commands::vault::vault_delete,
+            commands::vault::vault_clear,
+            commands::vault::vault_pause,
+            commands::vault::vault_action,
+            commands::vault::vault_open_settings,
+            commands::vault::vault_close,
+            commands::vault::vault_set_blur_guard,
+            commands::elements::elements_status,
+            commands::elements::elements_search,
+            commands::elements::elements_meta,
+            commands::elements::elements_blob_put,
+            commands::elements::elements_notices,
+            commands::elements::elements_touch_idle
         ])
         .register_asynchronous_uri_scheme_protocol(overlay::SCHEME, |ctx, req, responder| {
             let app = ctx.app_handle().clone();
@@ -461,6 +493,9 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
                 if let Some(ink) = _app.try_state::<Ink>() { ink.lock().unpin_all(false); }
             }
             if matches!(event, RunEvent::Exit) {
+                // 로그아웃·Cmd+Q처럼 [끝내기] 밖에서 온 종료도 세션 보관 항목을 디스크에서 지운다.
+                // 업데이트·다시 시작은 프로세스에 저장한 종료 사유로 항목을 남긴다(두 번 불러도 안전).
+                clipboard_vault::on_exit(_app);
                 // OS·업데이터가 직접 시작한 종료에서도 자동 실행 마지막 요청이 끝난 뒤 저장 워커를 합류한다.
                 setup::drain_autostart(_app);
                 // 마지막: 업데이트 종료 처리까지 끝난 뒤 남은 쓰기를 마치고 저장 워커를 멈춘다.
@@ -540,6 +575,7 @@ mod tests {
             "plugin.pinMenu.close",
             "plugin.pinMenu.closeAll",
             "plugin.pinMenu.copy",
+            "plugin.pinMenu.editText",
             "plugin.pinMenu.save",
             "plugin.settings.exportFailed",
             "plugin.settings.exported",
@@ -754,7 +790,7 @@ mod tests {
                     ))
                 }
             },
-            || {
+            |_wait| {
                 sleeps_ref.fetch_add(1, Ordering::SeqCst);
                 async {}
             },
@@ -791,7 +827,7 @@ mod tests {
                     ))
                 }
             },
-            || {
+            |_wait| {
                 sleeps_ref.fetch_add(1, Ordering::SeqCst);
                 async {}
             },
@@ -802,12 +838,12 @@ mod tests {
         assert_eq!(sleeps.load(Ordering::SeqCst), 2);
         assert_eq!(*completed.lock().unwrap(), vec![Ok(())]);
 
-        // 3. Busy 4회 소진: on_main 4회, sleep 3회 후 오류 완료.
+        // 3. Busy 전체 소진: on_main 8회, 점진 백오프 sleep 7회 후 오류 완료.
         let main_calls = AtomicUsize::new(0);
-        let sleeps = AtomicUsize::new(0);
+        let wait_ms = Mutex::new(Vec::<u64>::new());
         let completed = Mutex::new(Vec::<Result<(), String>>::new());
         let main_ref = &main_calls;
-        let sleeps_ref = &sleeps;
+        let wait_ref = &wait_ms;
         let completed_ref = &completed;
         let res = tauri::async_runtime::block_on(drive_prepared_copy(
             7u8,
@@ -828,15 +864,15 @@ mod tests {
                     ))
                 }
             },
-            || {
-                sleeps_ref.fetch_add(1, Ordering::SeqCst);
+            |wait| {
+                wait_ref.lock().unwrap().push(wait.as_millis() as u64);
                 async {}
             },
         ))
         .unwrap();
         assert!(!res.ok);
-        assert_eq!(main_calls.load(Ordering::SeqCst), 4);
-        assert_eq!(sleeps.load(Ordering::SeqCst), 3);
+        assert_eq!(main_calls.load(Ordering::SeqCst), crate::export::PREPARED_COPY_RETRY_DELAYS_MS.len() + 1);
+        assert_eq!(*wait_ms.lock().unwrap(), crate::export::PREPARED_COPY_RETRY_DELAYS_MS);
         assert_eq!(*completed.lock().unwrap(), vec![Err("clipboard busy".to_string())]);
 
         // 4. 비-Busy 실패는 재시도 없이 같은 on_main에서 즉시 오류 완료.
@@ -865,7 +901,7 @@ mod tests {
                     ))
                 }
             },
-            || {
+            |_wait| {
                 sleeps_ref.fetch_add(1, Ordering::SeqCst);
                 async {}
             },
@@ -905,7 +941,7 @@ mod tests {
                     ))
                 }
             },
-            || async {},
+            |_wait| async {},
         ))
         .unwrap();
         assert!(!res.ok);
@@ -913,6 +949,49 @@ mod tests {
         assert_eq!(main_calls.load(Ordering::SeqCst), 1);
         assert_eq!(put_calls.load(Ordering::SeqCst), 0);
         assert_eq!(complete_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn 판서_클립보드_복사는_5회_연속_점유_뒤_성공하면_복사를_완료한다() {
+        use crate::export::{drive_prepared_copy, run_copy_attempt_on_main};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Mutex;
+
+        let main_calls = AtomicUsize::new(0);
+        let waits = Mutex::new(Vec::<u64>::new());
+        let completed = Mutex::new(Vec::<Result<(), String>>::new());
+        let main_ref = &main_calls;
+        let waits_ref = &waits;
+        let completed_ref = &completed;
+        let res = tauri::async_runtime::block_on(drive_prepared_copy(
+            7u8,
+            (1, 1, vec![0; 4]),
+            |attempt, prepared, thumb| {
+                let n = main_ref.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    Ok(run_copy_attempt_on_main(
+                        attempt,
+                        Ok(()),
+                        prepared,
+                        thumb,
+                        |_| if n < 5 { Err(adapters::ClipboardPutError::Busy) } else { Ok(()) },
+                        |_thumb, outcome| {
+                            completed_ref.lock().unwrap().push(outcome);
+                            ink_app::DrawExported { ok: true, name: None, error: None }
+                        },
+                    ))
+                }
+            },
+            |wait| {
+                waits_ref.lock().unwrap().push(wait.as_millis() as u64);
+                async {}
+            },
+        ))
+        .unwrap();
+        assert!(res.ok);
+        assert_eq!(main_calls.load(Ordering::SeqCst), 6);
+        assert_eq!(*waits.lock().unwrap(), vec![20, 40, 60, 80, 100]);
+        assert_eq!(*completed.lock().unwrap(), vec![Ok(())]);
     }
 
     #[test]
@@ -1054,6 +1133,24 @@ mod tests {
     }
 
     #[test]
+    fn 긴_지속시간_섬은_ui_타이머에_여유를_더해_안전_숨김을_잡는다() {
+        assert_eq!(island_fallback_duration(None), Duration::from_secs(8));
+        assert_eq!(island_fallback_duration(Some(1200)), Duration::from_secs(8));
+        assert_eq!(island_fallback_duration(Some(15_000)), Duration::from_secs(19));
+    }
+
+    #[test]
+    fn 설정창_초기_url에_첫실행과_초기_탭을_함께_싣는다() {
+        assert_eq!(settings_webview_url(false, None), "index.html?view=settings");
+        assert_eq!(settings_webview_url(true, None), "index.html?view=settings&first=1");
+        assert_eq!(settings_webview_url(false, Some("shortcuts")), "index.html?view=settings&tab=shortcuts");
+        assert_eq!(
+            settings_webview_url(true, Some("shortcuts")),
+            "index.html?view=settings&first=1&tab=shortcuts"
+        );
+    }
+
+    #[test]
     fn 진단_내보내기에_설정창_배치_좌표와_모니터_식별자가_유출되지_않는다() {
         use ink_app::SettingsStore;
         use ink_domain::settings::{self, Settings};
@@ -1118,6 +1215,32 @@ mod tests {
         assert!(!serialized.contains("workXPhys"));
         assert!(!serialized.contains("777"));
         assert!(!serialized.contains("1024"));
+
+        // clipboard.excludedApps는 설정 내보내기에서 제외되며, 수동 포함된 JSON도 진단 ZIP에서 가려져야 한다.
+        let mut s_excl = Settings::defaults(Platform::Win);
+        s_excl
+            .set(
+                "clipboard.excludedApps",
+                &serde_json::json!(["PassVault", "keysafe.exe"]),
+            )
+            .unwrap();
+        let exported_excl = settings::export_file(&s_excl);
+        let ser_exported = serde_json::to_string(&exported_excl).unwrap();
+        assert!(exported_excl.pointer("/settings/values/clipboard.excludedApps").is_none());
+        assert!(!ser_exported.contains("PassVault"));
+        assert!(!ser_exported.contains("keysafe.exe"));
+
+        let mut manual_with_excl = exported_excl.clone();
+        manual_with_excl["settings"]["values"]["clipboard.excludedApps"] =
+            serde_json::json!(["PassVault", "keysafe.exe"]);
+        let san_excl = diag::sanitize_settings_for_diag(&manual_with_excl, true);
+        let ser_excl = serde_json::to_string(&san_excl).unwrap();
+        assert!(!ser_excl.contains("PassVault"));
+        assert!(!ser_excl.contains("keysafe.exe"));
+        assert_eq!(
+            san_excl["settings"]["values"]["clipboard.excludedAppsCount"],
+            serde_json::json!(2)
+        );
     }
 
     #[test]

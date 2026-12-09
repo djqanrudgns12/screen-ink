@@ -12,10 +12,12 @@
     resolveInkColor,
     sameIdSet,
   } from '../ink/canvasRender.js';
+  import { defaultElementAssetCache } from '../ink/elementAssetCache.js';
   import { annotTarget, computeContentBakedRect, computeLiveClipInset, layerView, mosaicItem } from '../models/captureAnnotate.js';
   import { ringCursor } from '../models/drawUi.js';
   import { DEFAULT_FONT_FAMILY, DEFAULT_FONT_WEIGHT, formatCanvasFont, normalizeFontWeight } from '../models/fontPicker.js';
   import TextOverlayControl from './TextOverlayControl.svelte';
+  import ElementMiniBar from './ElementMiniBar.svelte';
 
   /**
    * 캡처 주석 층(4.9, R-CAP-28) — 판서 엔진(InkEngine)·렌더러(canvasRender)를 그대로 쓰는 얇은 부품.
@@ -40,6 +42,8 @@
    *   liveClip?: boolean,
    *   onFontFallback?: (family: string) => void,
    *   onRightClick?: () => void,
+   *   onElementTextFocusChange?: (focused: boolean) => void,
+   *   onCopyAttribution?: (creditText: string) => void,
    *   class?: string,
    * }}
    */
@@ -59,6 +63,8 @@
     liveClip = false,
     onFontFallback = undefined,
     onRightClick = () => {},
+    onElementTextFocusChange = () => {},
+    onCopyAttribution = () => {},
     class: className = '',
   } = $props();
 
@@ -75,9 +81,11 @@
   let editing = $state.raw(null);
   /** @type {import('../ink/inkEngine.js').TextItem | null} */
   let selectedText = $state.raw(null);
+  /** @type {any} */
+  let selectedElement = $state.raw(null);
   /** @type {import('../ink/inkEngine.js').Rect | null} */
   let selectionBox = $state.raw(null);
-  /** @type {'nwse-resize' | 'nesw-resize' | 'move' | 'grabbing' | null} */
+  /** @type {'nwse-resize' | 'nesw-resize' | 'ew-resize' | 'ns-resize' | 'move' | 'grabbing' | null} */
   let hoverCursor = $state(null);
   /** @type {string | null} */
   let gestureKind = $state(null);
@@ -228,6 +236,7 @@
       imageScale: scale,
       imageOriginX: mosaicOriginX,
       imageOriginY: mosaicOriginY,
+      interacting: Boolean(e.gesture),
       createCanvas: createMosaicScratch,
     };
     const layoutChanged = drawn.layout !== layoutKey;
@@ -286,6 +295,7 @@
           selectionBox: e.selectionBox(),
           hoverBox: e.hoverBox(),
           handles: e.selection.length === 1,
+          eightWay: e.isSingleElementSelected(),
         },
         { ...base, activeCanvas: activeEl, createTailCanvas },
         activeDirty,
@@ -304,7 +314,8 @@
     const e = engine;
     if (e.editing !== editing) editing = e.editing;
     const nextSelText = e.selectedTextItem();
-    const nextSelBox = nextSelText ? e.selectionBox() : null;
+    const nextSelEl = e.selectedElementItem?.() ?? null;
+    const nextSelBox = (nextSelText || nextSelEl) ? e.selectionBox() : null;
     const nextHoverCursor = e.hoverCursor();
     const nextGestureKind = e.gesture?.kind ?? null;
     const nextResizingFontPx =
@@ -312,6 +323,7 @@
         ? Math.max(1, Math.round(e.gesture.fontAfter * e.view.s))
         : null;
     if (nextSelText !== selectedText) selectedText = nextSelText;
+    if (nextSelEl !== selectedElement) selectedElement = nextSelEl;
     const selBoxSame =
       nextSelBox === selectionBox ||
       (Boolean(nextSelBox && selectionBox) &&
@@ -330,7 +342,7 @@
 
   /** @param {EventTarget | null} target */
   function isTextUiTarget(target) {
-    return typeof Element === 'function' && target instanceof Element && Boolean(target.closest('.ink-text-overlay'));
+    return typeof Element === 'function' && target instanceof Element && Boolean(target.closest('.ink-text-overlay, .ink-el-minibar'));
   }
 
   /**
@@ -590,11 +602,19 @@
       }
       schedule();
     });
+    const unsubAssets = defaultElementAssetCache.subscribe(() => {
+      if (engine.items.some((it) => it.kind === 'element' && it.assetKind !== 'parametric')) {
+        drawn.doc = -1;
+        drawn.active = -1;
+        schedule();
+      }
+    });
     syncDom();
     schedule();
     return () => {
       ro?.disconnect();
       unsubscribe();
+      unsubAssets();
       if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf);
       raf = 0;
       for (const c of [bakedEl, activeEl, mosaicScratch, tailBackupCanvas]) {
@@ -728,6 +748,21 @@
     ariaLabel={t('capture.layer.textLabel')}
   />
 
+  {#if selectedElement && !editing && !liveClip && tool}
+    <ElementMiniBar
+      {engine}
+      item={selectedElement}
+      {selectionBox}
+      {view}
+      viewport={{ w: Math.max(1, frame.width), h: Math.max(1, frame.height) }}
+      background="frame"
+      autoInkColor={true}
+      attribution={selectedElement.attribution ?? null}
+      onTextFocusChange={onElementTextFocusChange}
+      {onCopyAttribution}
+    />
+  {/if}
+
   {#if showDomRing && ring}
     <div
       bind:this={ringEl}
@@ -788,6 +823,14 @@
 
   .ink-annot[data-hover-cursor='nesw-resize'] {
     cursor: nesw-resize;
+  }
+
+  .ink-annot[data-hover-cursor='ew-resize'] {
+    cursor: ew-resize;
+  }
+
+  .ink-annot[data-hover-cursor='ns-resize'] {
+    cursor: ns-resize;
   }
 
   .ink-annot-stage {

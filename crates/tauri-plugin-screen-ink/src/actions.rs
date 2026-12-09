@@ -8,8 +8,9 @@ use crate::island::{
     hide_capture_toast_at, hide_island_at, resolve_island_hidden_cas, CaptureToastState, IslandGen,
 };
 use crate::settings_window::{
-    capture_and_flush_settings, is_wizard_visually_present, open_settings, open_settings_with,
-    open_wizard_window, record_onboarding_stage, SettingsTracker, WizardOrigin, WizardRuntimeState,
+    capture_and_flush_settings, is_wizard_visually_present, open_settings, open_settings_tab,
+    open_settings_with, open_wizard_window, record_onboarding_stage, SettingsTracker,
+    WizardOrigin, WizardRuntimeState,
 };
 #[cfg(windows)]
 use crate::tray::TrayPinTarget;
@@ -373,7 +374,13 @@ fn request_shutdown<R: Runtime>(app: &AppHandle<R>, restart: bool) {
         crate::setup::drain_autostart(&handle);
         SHUTDOWN_DONE.store(true, Ordering::Release);
         SHUTDOWN_IN_PROGRESS.store(false, Ordering::Release);
-        if restart { handle.request_restart(); } else { handle.exit(0); }
+        if restart {
+            crate::clipboard_vault::mark_relaunch_handoff(&handle);
+            handle.request_restart();
+        } else {
+            crate::clipboard_vault::on_exit(&handle);
+            handle.exit(0);
+        }
     });
 }
 
@@ -441,21 +448,25 @@ pub(crate) fn on_hotkey<R: Runtime>(app: &AppHandle<R>, slot: &str, pressed: Ins
     match outcome {
         HotkeyOutcome::Start(slot) => not_ready(app, &slot),
         HotkeyOutcome::Timer => timer::open_or_focus(app),
+        HotkeyOutcome::ClipboardVault => crate::clipboard_vault::toggle_window(app),
         HotkeyOutcome::PinFromClipboard(ticket) => app.state::<adapters::ClipboardWorker>().enqueue(ticket),
         HotkeyOutcome::Captured | HotkeyOutcome::Zoom | HotkeyOutcome::Topmost | HotkeyOutcome::Pin | HotkeyOutcome::Toggled(_) | HotkeyOutcome::Ignored | HotkeyOutcome::Draw => {}
     }
 }
 
-/// 트레이·명령에서 캡처 시작(단축키가 꺼져 있어도).
-pub(crate) fn start_capture<R: Runtime>(app: &AppHandle<R>, kind: CaptureKind) {
-    hide_popover(app);
-    app.state::<Ink>().lock().start_capture(kind);
-}
-
-/// 트레이·명령에서 판서·칠판·직전 판서 열기(단축키가 꺼져 있어도).
-pub(crate) fn start_draw<R: Runtime>(app: &AppHandle<R>, kind: ink_app::DrawKind) {
-    hide_popover(app);
-    app.state::<Ink>().lock().start_draw(kind);
+/// 트레이 팝오버가 실제로 보이고 있었으면 숨긴 뒤 Windows DWM 합성 정착을 기다려 닫히는 잔상을 막는다.
+async fn hide_popover_and_settle_if_visible<R: Runtime>(app: &AppHandle<R>) {
+    let was_visible = on_main_thread(app, crate::windows::hide_popover).await.unwrap_or(false);
+    #[cfg(windows)]
+    if was_visible {
+        let _ = tokio::time::timeout(
+            Duration::from_millis(60),
+            tauri::async_runtime::spawn_blocking(ink_platform_windows::events::settle_window_hide_for_capture),
+        )
+        .await;
+    }
+    #[cfg(not(windows))]
+    let _ = was_visible;
 }
 
 fn take_tray_fallback_window<R: Runtime>(_app: &AppHandle<R>) -> Option<u64> {
@@ -485,13 +496,74 @@ pub async fn run<R: Runtime>(
 ) -> Result<(), String> {
     let hide = |label: &str| {
         if label == POPOVER {
-            hide_popover(&app);
+            let h = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let _ = hide_popover(&h);
+            });
         } else if let Some(w) = app.get_webview_window(label) {
             let _ = w.hide();
         }
     };
     match action.as_str() {
         "settings.open" | "snipaste.howto" => open_settings(&app),
+        ink_app::ACTION_SETTINGS_OPEN_SHORTCUTS => open_settings_tab(&app, "shortcuts"),
+        ink_app::ACTION_WINDOW_NOTICE_SWITCH => {
+            let target = on_main_thread(&app, |h| {
+                let ink = h.state::<Ink>();
+                let mut s = ink.lock();
+                if s.settings().shortcut("window") != "F2" {
+                    s.mark_window_key_notice_switched_if_needed();
+                    s.emit_state();
+                    return None;
+                }
+                let rec = catalog().default_combo("window", ink_domain::shortcuts::Platform::Win);
+                (s.platform() == ink_domain::shortcuts::Platform::Win && rec != "F2").then_some(rec)
+            })
+            .await?;
+            if let Some(combo) = target {
+                let res = crate::commands::settings::set_shortcut_async(&app, "window".to_string(), combo).await?;
+                if !res.ok {
+                    on_main_thread(&app, move |h| {
+                        h.state::<Ink>().lock().notify_window_key_notice_switch_failed(&res);
+                    })
+                    .await?;
+                }
+            }
+        }
+        ink_app::ACTION_WINDOW_NOTICE_KEEP => {
+            let (tx, rx) = tauri::async_runtime::channel(1);
+            let step = on_main_thread(&app, move |h| {
+                h.state::<Ink>().lock().begin_update_record_with_ack(
+                    ink_app::UpdateRecord::WindowKeyNotice("kept"),
+                    Box::new(move |res| {
+                        let _ = tx.try_send(res);
+                    }),
+                )
+            })
+            .await??;
+            match step {
+                ink_app::UpdateRecordStep::Done => {
+                    on_main_thread(&app, |h| {
+                        h.state::<Ink>().lock().notify_window_key_notice_kept();
+                    })
+                    .await?;
+                }
+                ink_app::UpdateRecordStep::Pending(pending) => {
+                    let write_res = crate::commands::settings::wait_store_ack(rx).await;
+                    on_main_thread(&app, move |h| {
+                        let ink = h.state::<Ink>();
+                        let mut s = ink.lock();
+                        if s.finish_update_record(pending, write_res).is_ok() {
+                            s.notify_window_key_notice_kept();
+                        } else {
+                            s.save_error_island();
+                            s.emit_state();
+                        }
+                    })
+                    .await?;
+                }
+            }
+        }
         "wizard.open" | "firstRun.open" => {
             let step = id.unwrap_or(0).min(5) as u8;
             open_wizard_window(&app, step, WizardOrigin::User);
@@ -875,7 +947,7 @@ pub async fn run<R: Runtime>(
         }
         // 결과 섬 [판서로]: 방금 고른 범위를 확대한 채 그 모니터 판서로(정지 프레임 재사용, ≤ 150 ms)
         ACTION_TO_DRAW => {
-            hide(POPOVER);
+            hide_popover_and_settle_if_visible(&app).await;
             let pressed = Instant::now();
             let h = app.clone();
             app.run_on_main_thread(move || h.state::<Ink>().lock().capture_to_draw_at(pressed)).map_err(|e| e.to_string())?;
@@ -890,23 +962,31 @@ pub async fn run<R: Runtime>(
         }
         "capture.region" | "capture.fixed" | "capture.freehand" | "capture.scroll" => {
             let kind = CaptureKind::from_slot(&action["capture.".len()..]).expect("capture selection action");
+            hide_popover_and_settle_if_visible(&app).await;
             let h = app.clone();
-            app.run_on_main_thread(move || start_capture(&h, kind)).map_err(|e| e.to_string())?;
+            app.run_on_main_thread(move || h.state::<Ink>().lock().start_capture(kind)).map_err(|e| e.to_string())?;
         }
         "capture.repeat" => {
+            hide_popover_and_settle_if_visible(&app).await;
             let h = app.clone();
             app.run_on_main_thread(move || {
-                hide_popover(&h);
                 let fallback = take_tray_fallback_window(&h);
                 h.state::<Ink>().lock().repeat_capture(fallback);
             }).map_err(|e| e.to_string())?;
         }
-        "capture.desktop" | "capture.pickWindow" | "capture.last" | "capture.delay" => {
+        "capture.desktop" | "capture.pickWindow" | "capture.last" => {
             let slot = action["capture.".len()..].to_owned();
+            hide_popover_and_settle_if_visible(&app).await;
             let h = app.clone();
             app.run_on_main_thread(move || {
-                hide_popover(&h);
                 h.state::<Ink>().lock().start_quick(&slot);
+            }).map_err(|e| e.to_string())?;
+        }
+        "capture.delay" => {
+            hide(POPOVER);
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                h.state::<Ink>().lock().start_quick("delay");
             }).map_err(|e| e.to_string())?;
         }
         "capture.scrollFinish" | "capture.scrollCancel" => {
@@ -923,18 +1003,18 @@ pub async fn run<R: Runtime>(
             }).map_err(|e| e.to_string())?;
         }
         "capture.window" => {
+            hide_popover_and_settle_if_visible(&app).await;
             let h = app.clone();
             app.run_on_main_thread(move || {
-                hide_popover(&h);
                 let fallback = take_tray_fallback_window(&h);
                 h.state::<Ink>().lock().trigger_quick_capture(fallback);
             })
             .map_err(|e| e.to_string())?;
         }
         "capture.active" => {
+            hide_popover_and_settle_if_visible(&app).await;
             let h = app.clone();
             app.run_on_main_thread(move || {
-                hide_popover(&h);
                 let fallback = take_tray_fallback_window(&h);
                 h.state::<Ink>().lock().capture_active_window_with(fallback, false);
             })
@@ -946,8 +1026,9 @@ pub async fn run<R: Runtime>(
                 "board" => ink_app::DrawKind::Board,
                 _ => ink_app::DrawKind::Restore,
             };
+            hide_popover_and_settle_if_visible(&app).await;
             let h = app.clone();
-            app.run_on_main_thread(move || start_draw(&h, kind)).map_err(|e| e.to_string())?;
+            app.run_on_main_thread(move || h.state::<Ink>().lock().start_draw(kind)).map_err(|e| e.to_string())?;
         }
         // 섬 단추 → 판서 엔진(멈춤 도형 [바꾸기] · 모두 지우기 [되돌리기])
         "draw.acceptSuggestion" | "draw.undo" => {
@@ -960,7 +1041,11 @@ pub async fn run<R: Runtime>(
         }
         // 녹화(단계 6.3·6.5): 트레이 시작·중지 · 녹화 섬 [중지]·[버리기] · 복구 섬 [저장 시도]·[지우기]
         "record.toggle" | "record.stop" | "record.discard" | "record.recoverSave" | "record.recoverDelete" => {
-            hide(POPOVER);
+            if action == "record.toggle" {
+                hide_popover_and_settle_if_visible(&app).await;
+            } else {
+                hide(POPOVER);
+            }
             let h = app.clone();
             let action = action.clone();
             app.run_on_main_thread(move || {
@@ -1010,7 +1095,7 @@ pub async fn run<R: Runtime>(
             app.run_on_main_thread(move || h.state::<Ink>().lock().end_capture()).map_err(|e| e.to_string())?;
         }
         "zoom" => {
-            hide(POPOVER);
+            hide_popover_and_settle_if_visible(&app).await;
             let h = app.clone();
             app.run_on_main_thread(move || h.state::<Ink>().lock().start_zoom()).map_err(|e| e.to_string())?;
         }

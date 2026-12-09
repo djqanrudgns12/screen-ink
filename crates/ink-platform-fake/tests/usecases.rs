@@ -1,9 +1,18 @@
 //! 유스케이스 흐름 시험(03 §7 ink-app 줄): 단축키 트랜잭션·롤백·추천·잠시 끄기, 설정 바로 반영·되돌리기.
 
-use ink_app::{CaptureInput, CaptureToastKind, HotkeyOutcome, InkService, IslandKind, RowStatus};
+use ink_app::{
+    ports::{PresentationProbe, PresentationState},
+    CaptureInput, CaptureToastKind, HotkeyOutcome, InkService, IslandKind, RowStatus,
+    StartupContext, ACTION_SETTINGS_OPEN_SHORTCUTS, ACTION_WINDOW_NOTICE_KEEP,
+    ACTION_WINDOW_NOTICE_SWITCH, WINDOW_KEY_NOTICE_ISLAND_MS,
+};
 use ink_domain::shortcuts::{LiveBinding, Platform};
 use ink_platform_fake::FakeWorld;
 use serde_json::json;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 fn service(w: &FakeWorld) -> InkService {
     let mut s = InkService::new(w.ports(), Platform::Win, "0.1.0-test");
@@ -19,7 +28,7 @@ fn row<'a>(st: &'a ink_app::InkState, id: &str) -> &'a ink_app::ShortcutRow {
 fn 첫_실행은_전역_15개를_등록하고_seen_전에는_디스크에_쓰지_않는다() {
     let w = FakeWorld::new();
     let mut s = service(&w);
-    assert_eq!(w.registered_count(), 15);
+    assert_eq!(w.registered_count(), 16);
     assert!(w.is_registered("F1") && w.is_registered("Alt+Backquote") && w.is_registered("Alt+Shift+KeyD"));
     assert!(w.saved().is_none(), "seen ACK/시도 기록 전 조기 저장 금지");
     assert!(s.is_first_run());
@@ -29,7 +38,7 @@ fn 첫_실행은_전역_15개를_등록하고_seen_전에는_디스크에_쓰지
     assert_eq!(file["sections"]["settings"]["data"]["values"]["onboarding.state"], "pending");
     assert_eq!(file["sections"]["settings"]["data"]["values"]["onboarding.attempts"], 1);
     let st = s.state();
-    assert_eq!(st.shortcuts.len(), 74);
+    assert_eq!(st.shortcuts.len(), 76);
     assert_eq!(st.conflicts.count, 0);
 }
 
@@ -72,9 +81,9 @@ fn snipaste가_f1_계열을_쥐고_있으면_3줄이_겹침이고_앱_이름을_
     assert_eq!(st.conflicts.app.as_deref(), Some("Snipaste"));
     assert_eq!(row(&st, "region").status, RowStatus::Conflict);
     assert_eq!(row(&st, "region").reason.as_deref(), Some("Snipaste에서 먼저 쓰고 있어요"));
-    // F2는 탐색기 "이름 바꾸기"와 겹쳐 '주의'(선택기와 같음)지만 등록은 된다
+    // Ctrl+F1은 Office 리본 접기·펴기와 겹쳐 '주의'(선택기와 같음)지만 Snipaste 점유만 아니면 등록은 된다
     assert_eq!(row(&st, "window").status, RowStatus::Warn);
-    assert!(w.is_registered("F2"));
+    assert!(w.is_registered("Control+F1"));
 }
 
 #[test]
@@ -185,14 +194,14 @@ fn 점유된_기본값을_건너뛴_묶음은_유효한_현재_키를_겹침으�
     s.begin_settings_session();
     let state = s.reset_shortcut_group("capture");
     assert_eq!(row(&state, "region").combo, "Alt+Q");
-    assert!(w.is_registered("Alt+KeyQ") && w.is_registered("F2"));
+    assert!(w.is_registered("Alt+KeyQ") && w.is_registered("Control+F1"));
     assert!(state.conflicts.combos.is_empty());
     w.taken(&["F1", "Alt+KeyW"]);
     let undo = s.undo();
     assert!(undo.ok);
     assert_eq!(row(&undo.state, "window").combo, "Alt+W");
     assert_eq!(undo.state.conflicts.combos, ["Alt+W"]);
-    assert!(!w.is_registered("F2") && !s.can_undo());
+    assert!(!w.is_registered("Control+F1") && !s.can_undo());
 }
 
 #[test]
@@ -255,7 +264,7 @@ fn 잠시_끄면_alt_백틱만_남고_다시_누르면_켜진다() {
     assert_eq!(w.last_island().unwrap().kind, IslandKind::Off);
     assert_eq!(s.on_hotkey("region"), HotkeyOutcome::Ignored);
     assert_eq!(s.on_hotkey("pause"), HotkeyOutcome::Toggled(true));
-    assert_eq!(w.registered_count(), 15);
+    assert_eq!(w.registered_count(), 16);
     assert_eq!(s.on_hotkey("region"), HotkeyOutcome::Captured);
     assert_eq!(s.on_hotkey("draw"), HotkeyOutcome::Draw, "캡처 중 Alt+1 = 캡처를 끝내고 판서로");
 }
@@ -430,21 +439,21 @@ fn 모두_처음으로는_기본값과_등록을_되살린다() {
     let st = s.reset_all();
     assert_eq!(st.settings["zoom.minimap"], json!(true));
     assert!(w.is_registered("Alt+F1"));
-    assert_eq!(w.registered_count(), 15);
+    assert_eq!(w.registered_count(), 16);
     assert!(!s.can_undo());
     assert!(!s.is_first_run(), "첫 실행 안내는 다시 띄우지 않는다");
 }
 
 #[test]
-fn 맥은_73칸이고_창_항상_위가_없다() {
+fn 맥은_75칸이고_창_항상_위가_없다() {
     let w = FakeWorld::new();
     let mut s = InkService::new(w.ports(), Platform::Mac, "0.1.0-test");
     s.start();
     let st = s.state();
     assert_eq!(st.platform, "macos");
-    assert_eq!(st.shortcuts.len(), 73);
+    assert_eq!(st.shortcuts.len(), 75);
     assert!(st.shortcuts.iter().all(|r| r.id != "topmost"));
-    assert_eq!(w.registered_count(), 14);
+    assert_eq!(w.registered_count(), 15);
 }
 
 #[test]
@@ -1003,15 +1012,15 @@ fn 전역_단축키를_맞바꾼_묶음은_복원과_되돌리기에서_등록�
     let mut s = service(&w);
     assert!(s.set_shortcut("region", "Alt+Q").ok);
     assert!(s.set_shortcut("window", "F1").ok);
-    assert!(s.set_shortcut("region", "F2").ok);
+    assert!(s.set_shortcut("region", "Ctrl+F1").ok);
     let state = s.reset_shortcut_group("capture");
     assert_eq!(row(&state, "region").combo, "F1");
-    assert_eq!(row(&state, "window").combo, "F2");
-    assert!(w.is_registered("F1") && w.is_registered("F2"));
+    assert_eq!(row(&state, "window").combo, "Ctrl+F1");
+    assert!(w.is_registered("F1") && w.is_registered("Control+F1"));
     assert!(s.undo().ok);
-    assert_eq!(s.settings().shortcut("region"), "F2");
+    assert_eq!(s.settings().shortcut("region"), "Ctrl+F1");
     assert_eq!(s.settings().shortcut("window"), "F1");
-    assert!(w.is_registered("F1") && w.is_registered("F2"));
+    assert!(w.is_registered("F1") && w.is_registered("Control+F1"));
 }
 
 #[test]
@@ -1710,4 +1719,294 @@ fn 판서_저장_예약과_다른위치_제안은_잠금_안에서_file_exists�
         "성공 완료 후 다음 저장 예약은 고른 순번(7) 다음인 8번부터 시작해야 한다"
     );
     assert!(max_hold < Duration::from_millis(5), "잠금 보유 초과: {max_hold:?}");
+}
+
+fn seed_existing_win_f2_world(extra_shortcuts: Option<serde_json::Value>) -> FakeWorld {
+    let w = FakeWorld::new();
+    let mut shortcuts = serde_json::Map::new();
+    shortcuts.insert("window".into(), json!("F2"));
+    if let Some(serde_json::Value::Object(extra)) = extra_shortcuts {
+        for (k, v) in extra {
+            shortcuts.insert(k, v);
+        }
+    }
+    w.store.0.lock().unwrap().file = Some(json!({
+        "schemaVersion": 3,
+        "app": "shookshok",
+        "sections": {
+            "settings": {
+                "revision": 1,
+                "data": {
+                    "values": {
+                        "general.lang": "ko",
+                        "onboarding.state": "completed",
+                        "onboarding.done": true
+                    },
+                    "shortcuts": serde_json::Value::Object(shortcuts)
+                }
+            }
+        }
+    }));
+    w
+}
+
+struct TogglePresentationProbe(Arc<AtomicBool>);
+
+impl PresentationProbe for TogglePresentationProbe {
+    fn probe(&self) -> PresentationState {
+        if self.0.load(Ordering::Relaxed) {
+            PresentationState::Blocked
+        } else {
+            PresentationState::Clear
+        }
+    }
+}
+
+#[test]
+fn 기존_windows_f2_사용자는_기동_2초_섬과_배너가_1회만_뜨고_응답_전까지_배너를_유지한다() {
+    let w = seed_existing_win_f2_world(None);
+    let mut s = service(&w);
+    let st0 = s.state();
+    let notice = st0.window_key_notice.as_ref().expect("기존 Windows F2 사용자는 전환 배너 표시");
+    assert_eq!(notice.current_combo, "F2");
+    assert_eq!(notice.recommended_combo, "Ctrl+F1");
+    assert!(!notice.conflict_blocked);
+    assert_eq!(s.settings().str("keyboard.windowKeyNotice"), "pending");
+
+    assert!(s.emit_window_key_notice_island(false, true));
+    let isl = w.last_island().expect("기동 2초 1회 안내 섬");
+    assert_eq!(isl.kind, IslandKind::Info);
+    assert_eq!(isl.duration_ms, Some(WINDOW_KEY_NOTICE_ISLAND_MS));
+    assert_eq!(isl.button.as_ref().map(|b| b.action.as_str()), Some(ACTION_WINDOW_NOTICE_SWITCH));
+    assert_eq!(isl.secondary_button.as_ref().map(|b| b.action.as_str()), Some(ACTION_WINDOW_NOTICE_KEEP));
+    assert_eq!(s.settings().str("keyboard.windowKeyNotice"), "asked");
+
+    assert!(!s.emit_window_key_notice_island(false, true), "1회 섬은 같은 기동에 두 번 띄우지 않음");
+    assert!(s.state().window_key_notice.is_some(), "응답 전까지 설정 창 배너는 유지");
+
+    // asked 상태로 재기동해도 배너는 남아 있고 기동 섬은 다시 뜨지 않음
+    let mut s_restarted = service(&w);
+    assert!(s_restarted.state().window_key_notice.is_some());
+    assert!(!s_restarted.emit_window_key_notice_island(false, true));
+}
+
+#[test]
+fn window_key_notice에서_ctrl_f1_전환과_undo_뒤에도_다시_묻지_않는다() {
+    let w = seed_existing_win_f2_world(None);
+    let mut s = service(&w);
+    assert!(s.emit_window_key_notice_island(false, true));
+
+    let res = s.switch_window_key_notice();
+    assert!(res.ok);
+    assert_eq!(s.settings().shortcut("window"), "Ctrl+F1");
+    assert!(w.is_registered("Control+F1") && !w.is_registered("F2"));
+    assert_eq!(s.settings().str("keyboard.windowKeyNotice"), "switched");
+    assert!(s.state().window_key_notice.is_none());
+
+    // 사용자가 Ctrl+Z로 F2로 되돌려도 1회 안내는 이미 switched로 소비되어 다시 뜨지 않음
+    let undo = s.undo();
+    assert!(undo.ok);
+    assert_eq!(s.settings().shortcut("window"), "F2");
+    assert_eq!(s.settings().str("keyboard.windowKeyNotice"), "switched");
+    assert!(undo.state.window_key_notice.is_none());
+}
+
+#[test]
+fn window_key_notice에서_f2_그대로_쓰기를_고르면_유지되고_재기동해도_다시_묻지_않는다() {
+    let w = seed_existing_win_f2_world(None);
+    let mut s = service(&w);
+    s.keep_window_key_notice().unwrap();
+
+    assert_eq!(s.settings().shortcut("window"), "F2");
+    assert!(w.is_registered("F2"));
+    assert_eq!(s.settings().str("keyboard.windowKeyNotice"), "kept");
+    assert!(s.state().window_key_notice.is_none());
+    let isl = w.last_island().expect("유지 완료 섬");
+    assert_eq!(isl.kind, IslandKind::Result);
+    assert_eq!(isl.text, "빠른 캡처는 F2로 유지할게요");
+
+    let mut s_restarted = service(&w);
+    assert!(s_restarted.state().window_key_notice.is_none());
+    assert!(!s_restarted.emit_window_key_notice_island(false, true));
+}
+
+#[test]
+fn window_key_notice는_os점유_실패시_f2를_보존하고_슬롯_또는_snipaste_겹침시_설정_유도로_전환한다() {
+    // 1) OS에서 Ctrl+F1 선점 시 전환 실패 -> 기존 F2 등록 보존 + Problem 섬 + asked 배너 유지
+    let w_os = seed_existing_win_f2_world(None);
+    let mut s_os = service(&w_os);
+    w_os.taken(&["Control+F1"]);
+    let fail_res = s_os.switch_window_key_notice();
+    assert!(!fail_res.ok);
+    assert_eq!(s_os.settings().shortcut("window"), "F2");
+    assert!(w_os.is_registered("F2") && !w_os.is_registered("Control+F1"));
+    assert_eq!(s_os.settings().str("keyboard.windowKeyNotice"), "asked");
+    assert!(s_os.state().window_key_notice.is_some());
+    let fail_isl = w_os.last_island().expect("전환 실패 안내 섬");
+    assert_eq!(fail_isl.kind, IslandKind::Problem);
+    assert_eq!(fail_isl.button.as_ref().map(|b| b.action.as_str()), Some(ACTION_SETTINGS_OPEN_SHORTCUTS));
+
+    // 2) 다른 슬롯(active)이 Ctrl+F1 사용 중이면 conflict_blocked + [단축키 설정] 유도
+    let w_slot = seed_existing_win_f2_world(Some(json!({ "active": "Ctrl+F1" })));
+    let mut s_slot = service(&w_slot);
+    assert!(s_slot.state().window_key_notice.as_ref().is_some_and(|v| v.conflict_blocked));
+    assert!(s_slot.emit_window_key_notice_island(false, true));
+    let slot_isl = w_slot.last_island().unwrap();
+    assert_eq!(slot_isl.button.as_ref().map(|b| b.action.as_str()), Some(ACTION_SETTINGS_OPEN_SHORTCUTS));
+    assert_eq!(slot_isl.secondary_button.as_ref().map(|b| b.action.as_str()), Some(ACTION_WINDOW_NOTICE_KEEP));
+
+    // 3) Snipaste가 실행되어 F1/Ctrl+F1 계열을 점유 중이면 conflict_blocked로 판단
+    let w_snip = seed_existing_win_f2_world(None);
+    w_snip.running(&["Snipaste.exe"]);
+    let mut s_snip = service(&w_snip);
+    assert!(s_snip.state().window_key_notice.as_ref().is_some_and(|v| v.conflict_blocked));
+    assert!(s_snip.emit_window_key_notice_island(false, true));
+    assert_eq!(
+        w_snip.last_island().unwrap().button.as_ref().map(|b| b.action.as_str()),
+        Some(ACTION_SETTINGS_OPEN_SHORTCUTS)
+    );
+}
+
+#[test]
+fn autostart와_발표모드에서는_기동섬을_건너뛰고_해제후_첫_빠른캡처_완료시_jit_1회_안내한다() {
+    let w = seed_existing_win_f2_world(None);
+    let blocked_flag = Arc::new(AtomicBool::new(true));
+    let mut s = InkService::new_with_context(
+        w.ports(),
+        Platform::Win,
+        "1.9.10-test",
+        StartupContext { autostart_launch: true, presentation_blocked: true, ..Default::default() },
+    );
+    s.set_presentation_probe(Arc::new(TogglePresentationProbe(blocked_flag.clone())));
+    s.start();
+
+    // --autostart + 발표 모드에서는 기동 2초 섬 보류(pending 유지)
+    assert!(!s.emit_window_key_notice_island(false, true));
+    assert_eq!(s.settings().str("keyboard.windowKeyNotice"), "pending");
+
+    // 발표 차단 중 첫 F2 빠른 캡처 완료 -> 안내 섬 미표시, pending 유지
+    assert_eq!(s.on_hotkey("window"), HotkeyOutcome::Captured);
+    assert_eq!(s.settings().str("keyboard.windowKeyNotice"), "pending");
+    assert_ne!(
+        w.last_island().and_then(|i| i.button).map(|b| b.action),
+        Some(ACTION_WINDOW_NOTICE_SWITCH.to_string())
+    );
+
+    // 차단 해제되었더라도 Idle이 아닌 캡처 모드 중에는 기동/JIT 안내 섬 모두 띄우지 않음
+    blocked_flag.store(false, Ordering::Relaxed);
+    assert_eq!(s.on_hotkey("region"), HotkeyOutcome::Captured);
+    assert!(!s.emit_window_key_notice_island(false, true));
+    assert!(!s.emit_window_key_notice_island(false, false));
+    assert_eq!(s.settings().str("keyboard.windowKeyNotice"), "pending");
+    s.capture_input(CaptureInput::Key {
+        key: "Escape".into(),
+        code: "Escape".into(),
+        ctrl: false,
+        shift: false,
+        alt: false,
+        meta: false,
+    });
+    assert_eq!(s.mode(), ink_domain::mode::Mode::Idle);
+
+    // 빠른 캡처가 조기 실패(활성 창 없음)한 뒤 repeat_capture가 돌더라도 JIT가 새지 않는다
+    assert!(s.update_setting("capture.quickMode", &json!("active")).ok);
+    assert_eq!(s.on_hotkey("window"), HotkeyOutcome::Captured);
+    assert_eq!(s.settings().str("keyboard.windowKeyNotice"), "pending");
+    s.repeat_capture(None);
+    assert_eq!(s.settings().str("keyboard.windowKeyNotice"), "pending");
+    assert!(s.update_setting("capture.quickMode", &json!("screen")).ok);
+
+    // 차단 해제 + Idle 상태에서 F2 빠른 캡처 완료 -> JIT 1회 안내 섬 발행 + asked 전환
+    let before_notice_count = w
+        .islands()
+        .iter()
+        .filter(|i| i.button.as_ref().map(|b| b.action.as_str()) == Some(ACTION_WINDOW_NOTICE_SWITCH))
+        .count();
+    assert_eq!(before_notice_count, 0);
+    assert_eq!(s.on_hotkey("window"), HotkeyOutcome::Captured);
+    assert_eq!(s.settings().str("keyboard.windowKeyNotice"), "asked");
+    let jit_isl = w.last_island().expect("JIT 1회 안내 섬");
+    assert_eq!(jit_isl.kind, IslandKind::Info);
+    assert_eq!(jit_isl.button.as_ref().map(|b| b.action.as_str()), Some(ACTION_WINDOW_NOTICE_SWITCH));
+    assert_eq!(
+        w.islands()
+            .iter()
+            .filter(|i| i.button.as_ref().map(|b| b.action.as_str()) == Some(ACTION_WINDOW_NOTICE_SWITCH))
+            .count(),
+        1
+    );
+
+    // 이후 다시 F2를 눌러도 이미 asked로 소비되어 반복 안내하지 않음
+    assert_eq!(s.on_hotkey("window"), HotkeyOutcome::Captured);
+    assert_eq!(
+        w.islands()
+            .iter()
+            .filter(|i| i.button.as_ref().map(|b| b.action.as_str()) == Some(ACTION_WINDOW_NOTICE_SWITCH))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn macos와_신규설치와_읽기전용에서는_window_key_notice가_발동하지_않는다() {
+    // 1) macOS에서 F2를 쓰는 기존 설정
+    let w_mac = seed_existing_win_f2_world(None);
+    let mut s_mac = InkService::new(w_mac.ports(), Platform::Mac, "1.9.10-test");
+    s_mac.start();
+    assert!(s_mac.state().window_key_notice.is_none());
+    assert!(!s_mac.emit_window_key_notice_island(false, true));
+    assert_eq!(s_mac.settings().str("keyboard.windowKeyNotice"), "none");
+
+    // 2) Windows 신규 설치 후 직접 F2로 바꾼 뒤 재기동해도 1회 전환 안내 대상이 아님
+    let w_fresh = FakeWorld::new();
+    let mut s_fresh = service(&w_fresh);
+    assert_eq!(s_fresh.settings().shortcut("window"), "Ctrl+F1");
+    assert!(s_fresh.state().window_key_notice.is_none());
+    assert!(s_fresh.set_shortcut("window", "F2").ok);
+    assert_eq!(s_fresh.settings().str("keyboard.windowKeyNotice"), "none");
+    let mut s_fresh_restarted = service(&w_fresh);
+    assert!(s_fresh_restarted.state().window_key_notice.is_none());
+    assert!(!s_fresh_restarted.emit_window_key_notice_island(false, true));
+
+    // 3) 읽기 전용(read_only) Windows F2 설정
+    let w_ro = seed_existing_win_f2_world(None);
+    w_ro.store.0.lock().unwrap().read_only = true;
+    let mut s_ro = service(&w_ro);
+    assert!(s_ro.state().readonly);
+    assert!(s_ro.state().window_key_notice.is_none());
+    assert!(!s_ro.emit_window_key_notice_island(false, true));
+    assert_eq!(s_ro.settings().str("keyboard.windowKeyNotice"), "none");
+}
+
+#[test]
+fn 서비스_설정_내보내기_가져오기에서_보관함_제외앱목록은_제외되고_로컬목록이_보존된다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    assert!(s
+        .update_setting("clipboard.excludedApps", &json!(["PassVault", "KeySafe.exe"]))
+        .ok);
+
+    let exported = s.export_file();
+    assert!(exported.pointer("/settings/values/clipboard.excludedApps").is_none());
+
+    let mut crafted = exported.clone();
+    crafted["settings"]["values"]["clipboard.maxItems"] = json!(50);
+    crafted["settings"]["values"]["clipboard.excludedApps"] = json!(["InjectedApp.exe"]);
+
+    let preview = s.preview_import(&crafted);
+    assert!(preview.ok);
+    assert!(
+        preview.changes.iter().all(|c| c.path != "clipboard.excludedApps"),
+        "가져오기 미리보기에 clipboard.excludedApps가 포함되면 안 된다: {:?}",
+        preview.changes
+    );
+
+    let res = s.apply_import(&crafted);
+    assert!(res.ok);
+    assert_eq!(s.settings().get("clipboard.maxItems"), Some(&json!(50)));
+    assert_eq!(
+        s.settings().get("clipboard.excludedApps"),
+        Some(&json!(["PassVault", "KeySafe.exe"])),
+        "가져오기 후에도 로컬 기기의 제외 앱 목록이 덮어쓰이거나 초기화되면 안 된다"
+    );
 }

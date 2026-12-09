@@ -145,27 +145,38 @@ pub fn apply_update_chrome<R: Runtime>(w: &WebviewWindow<R>, dark: bool) {
     }
 }
 
-/// 타이머 창(`ink-timer-*`)에 테마별 OS 라운드·그림자·배경을 적용한다.
-pub fn apply_timer_chrome<R: Runtime>(w: &WebviewWindow<R>, dark: bool) {
+/// 타이머 위젯 창(`ink-timer-*`)에 유령 테두리 없는 보더리스 투명 크롬을 적용한다.
+/// Windows는 Class B 투명 캔버스(DWM 라운드·기본 테두리 차단 + 투명 배경), macOS는 Clear + 20px(일반/위젯) 또는 0px(최대화/전체화면) 클립을 쓴다.
+pub fn apply_timer_chrome_for_mode<R: Runtime>(w: &WebviewWindow<R>, dark: bool, expanded: bool) {
+    let _ = dark;
     #[cfg(windows)]
     {
         if let Ok(h) = w.hwnd() {
-            ink_platform_windows::chrome::apply_native_chrome(h.0 as isize, dark, false);
+            ink_platform_windows::chrome::apply_transparent_canvas(h.0 as isize, false);
         }
-        let _ = w.set_background_color(Some(class_a_bg(false, dark)));
+        let _ = w.set_background_color(Some(TRANSPARENT_BG));
+        let _ = expanded;
     }
     #[cfg(target_os = "macos")]
     {
         if let Ok(ns) = w.ns_window() {
-            ink_platform_macos::window::configure_native_chrome(ns, 18.0);
+            if expanded {
+                ink_platform_macos::window::configure_timer_chrome(ns, 0.0, false);
+            } else {
+                ink_platform_macos::window::configure_timer_chrome(ns, 20.0, true);
+            }
         }
         let _ = w.set_background_color(Some(TRANSPARENT_BG));
-        let _ = dark;
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
-        let _ = (w, dark);
+        let _ = (w, expanded);
     }
+}
+
+/// 타이머 창(`ink-timer-*`) 기본 위젯 크롬 적용(`expanded = false`).
+pub fn apply_timer_chrome<R: Runtime>(w: &WebviewWindow<R>, dark: bool) {
+    apply_timer_chrome_for_mode(w, dark, false);
 }
 
 /// 테마가 바뀌었을 때 열린/숨은 Class A 창(`ink-settings`, `ink-popover`)과 `ink-update`의 네이티브 프레임·배경을 맞춘다.
@@ -226,10 +237,18 @@ pub fn apply_class_b<R: Runtime>(w: &WebviewWindow<R>, disable_transitions: bool
     let _ = w.set_background_color(Some(TRANSPARENT_BG));
 }
 
-/// 시스템 복구 사건(`Resume`, `Unlock`, `DisplayChange`, `ThemeChange`) 뒤 모든 Class B 창의
-/// 투명 캔버스·DWM 속성을 일괄 재적용한다(`R-SYS-6`).
+/// 시스템 복구 사건(`Resume`, `Unlock`, `DisplayChange`, `ThemeChange`) 뒤 모든 Class B 투명 캔버스 창과
+/// 타이머 위젯 창(`ink-timer-*`)의 투명·테두리 차단을 일괄 재적용한다(`R-SYS-6`).
 pub fn restore_all_transparent_windows<R: Runtime>(app: &AppHandle<R>) {
+    let timer_store = app.try_state::<crate::timer::TimerStore>();
     for (label, w) in app.webview_windows() {
+        if label.starts_with(crate::timer::PREFIX) {
+            let expanded = timer_store
+                .as_ref()
+                .is_some_and(|s| s.is_expanded(&label));
+            apply_timer_chrome_for_mode(&w, false, expanded);
+            continue;
+        }
         let is_class_b = label == crate::ISLAND
             || label == crate::CAPTURE_TOAST
             || label == crate::pin_toolbar::PIN_TOOLBAR

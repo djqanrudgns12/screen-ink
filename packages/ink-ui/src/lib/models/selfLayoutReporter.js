@@ -230,7 +230,11 @@ export function attachSelfLayoutReporter(rootEl, client, label) {
         : 1;
     const boxes = collectSelfLayoutBoxes(rootEl);
     if (boxes.length === 0) return;
-    const sig = layoutSignature(boxes, scale);
+    const vp =
+      typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && Number.isFinite(window.innerHeight)
+        ? `${Math.round(window.innerWidth)}x${Math.round(window.innerHeight)}`
+        : '';
+    const sig = `${vp}@${layoutSignature(boxes, scale)}`;
     if (sig === prevSig) return;
     prevSig = sig;
     rev += 1;

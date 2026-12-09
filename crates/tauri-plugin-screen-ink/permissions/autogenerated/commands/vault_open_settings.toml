@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-vault-open-settings"
+description = "Enables the vault_open_settings command without any pre-configured scope."
+commands.allow = ["vault_open_settings"]
+
+[[permission]]
+identifier = "deny-vault-open-settings"
+description = "Denies the vault_open_settings command without any pre-configured scope."
+commands.deny = ["vault_open_settings"]

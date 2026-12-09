@@ -1,0 +1,639 @@
+{
+  "schema": "screen-ink.elements.golden-queries",
+  "note": "요소 검색 품질 기준. rel: 상위 24개 중 '관련'으로 보는 이름·별칭·키워드 정규식, must: 상위 12개 안에 반드시 있어야 할 이름 정규식, forbid: 상위 24개에 나오면 안 되는 이름 정규식. 정규식은 소문자 이름 문자열(ko | en | 키워드)에 맞춘다.",
+  "minPrecision": 0.8,
+  "queries": [
+    {
+      "q": "칼",
+      "rel": "칼|검|knife|sword|blade|dagger",
+      "must": [
+        "칼|검"
+      ],
+      "forbid": [
+        "셔츠|옷|좀비|칸다|티셔츠"
+      ],
+      "safe": false
+    },
+    {
+      "q": "sword",
+      "rel": "sword|검|칼|blade",
+      "must": [
+        "sword"
+      ],
+      "forbid": [
+        "shirt|zombie"
+      ],
+      "safe": false
+    },
+    {
+      "q": "검",
+      "rel": "검|칼|sword|blade|검사|검색|돋보기|search",
+      "must": [
+        "검"
+      ],
+      "safe": false
+    },
+    {
+      "q": "knife",
+      "rel": "knife|칼",
+      "must": [
+        "knife"
+      ],
+      "safe": false
+    },
+    {
+      "q": "1",
+      "rel": "(^|[^0-9])1([^0-9]|$)|하나|one|first|1등|일등",
+      "forbid": [
+        "(^|[^0-9])1[0-9]"
+      ]
+    },
+    {
+      "q": "별",
+      "rel": "별|star",
+      "must": [
+        "별"
+      ],
+      "forbid": [
+        "구름|중요"
+      ]
+    },
+    {
+      "q": "star",
+      "rel": "star|별",
+      "must": [
+        "star"
+      ]
+    },
+    {
+      "q": "화살표",
+      "rel": "화살표|arrow|화살|꺾쇠|chevron",
+      "must": [
+        "화살표"
+      ]
+    },
+    {
+      "q": "arrow",
+      "rel": "arrow|화살표|chevron|꺾쇠",
+      "must": [
+        "arrow"
+      ]
+    },
+    {
+      "q": "사과",
+      "rel": "사과|apple",
+      "must": [
+        "사과"
+      ]
+    },
+    {
+      "q": "apple",
+      "rel": "apple|사과",
+      "must": [
+        "apple"
+      ]
+    },
+    {
+      "q": "체크",
+      "rel": "체크|check|확인|정답|완료|tick",
+      "must": [
+        "체크"
+      ]
+    },
+    {
+      "q": "check",
+      "rel": "check|체크|tick|확인",
+      "must": [
+        "check"
+      ]
+    },
+    {
+      "q": "엑스",
+      "rel": "엑스|x|cross|오답|곱하기|multiply|취소|닫기",
+      "must": [
+        "엑스|x|오답"
+      ]
+    },
+    {
+      "q": "하트",
+      "rel": "하트|heart|사랑|love",
+      "must": [
+        "하트"
+      ]
+    },
+    {
+      "q": "heart",
+      "rel": "heart|하트",
+      "must": [
+        "heart"
+      ]
+    },
+    {
+      "q": "구름",
+      "rel": "구름|cloud",
+      "must": [
+        "구름"
+      ],
+      "forbid": [
+        "수채화 꽃|별"
+      ]
+    },
+    {
+      "q": "cloud",
+      "rel": "cloud|구름",
+      "must": [
+        "cloud"
+      ]
+    },
+    {
+      "q": "해",
+      "rel": "해|태양|sun|햇",
+      "must": [
+        "해|태양"
+      ]
+    },
+    {
+      "q": "태양",
+      "rel": "태양|해|sun",
+      "must": [
+        "태양|해"
+      ]
+    },
+    {
+      "q": "달",
+      "rel": "달|moon|초승달|보름달",
+      "must": [
+        "달"
+      ]
+    },
+    {
+      "q": "비",
+      "rel": "비|rain|우산|빗",
+      "must": [
+        "비"
+      ]
+    },
+    {
+      "q": "눈",
+      "rel": "눈|snow|eye|눈송이|눈사람",
+      "must": [
+        "눈"
+      ]
+    },
+    {
+      "q": "강아지",
+      "rel": "강아지|개|dog|puppy",
+      "must": [
+        "강아지|개"
+      ]
+    },
+    {
+      "q": "dog",
+      "rel": "dog|강아지|개|puppy",
+      "must": [
+        "dog"
+      ]
+    },
+    {
+      "q": "고양이",
+      "rel": "고양이|cat|kitten",
+      "must": [
+        "고양이"
+      ]
+    },
+    {
+      "q": "cat",
+      "rel": "cat|고양이|kitten",
+      "must": [
+        "cat"
+      ],
+      "forbid": [
+        "category|catalog|caterpillar"
+      ]
+    },
+    {
+      "q": "토끼",
+      "rel": "토끼|rabbit|bunny",
+      "must": [
+        "토끼"
+      ]
+    },
+    {
+      "q": "공룡",
+      "rel": "공룡|dinosaur|티라노|용각류|t-rex|sauropod",
+      "must": [
+        "공룡"
+      ]
+    },
+    {
+      "q": "나무",
+      "rel": "나무|tree|소나무|야자",
+      "must": [
+        "나무"
+      ]
+    },
+    {
+      "q": "꽃",
+      "rel": "꽃|flower|장미|튤립|벚꽃|해바라기|rose|tulip|blossom",
+      "must": [
+        "꽃"
+      ]
+    },
+    {
+      "q": "책",
+      "rel": "책|book|교과서|도서|공책|notebook",
+      "must": [
+        "책"
+      ]
+    },
+    {
+      "q": "book",
+      "rel": "book|책|notebook",
+      "must": [
+        "book"
+      ]
+    },
+    {
+      "q": "연필",
+      "rel": "연필|pencil",
+      "must": [
+        "연필"
+      ]
+    },
+    {
+      "q": "pencil",
+      "rel": "pencil|연필",
+      "must": [
+        "pencil"
+      ]
+    },
+    {
+      "q": "가위",
+      "rel": "가위|scissors",
+      "must": [
+        "가위"
+      ]
+    },
+    {
+      "q": "시계",
+      "rel": "시계|clock|watch|알람|타이머|timer|모래시계",
+      "must": [
+        "시계"
+      ]
+    },
+    {
+      "q": "clock",
+      "rel": "clock|시계",
+      "must": [
+        "clock"
+      ]
+    },
+    {
+      "q": "전구",
+      "rel": "전구|bulb|아이디어|idea",
+      "must": [
+        "전구"
+      ]
+    },
+    {
+      "q": "아이디어",
+      "rel": "아이디어|idea|전구|bulb",
+      "must": [
+        "아이디어|전구"
+      ]
+    },
+    {
+      "q": "트로피",
+      "rel": "트로피|trophy|우승|컵",
+      "must": [
+        "트로피"
+      ]
+    },
+    {
+      "q": "trophy",
+      "rel": "trophy|트로피",
+      "must": [
+        "trophy"
+      ]
+    },
+    {
+      "q": "메달",
+      "rel": "메달|medal",
+      "must": [
+        "메달"
+      ]
+    },
+    {
+      "q": "로켓",
+      "rel": "로켓|rocket",
+      "must": [
+        "로켓"
+      ]
+    },
+    {
+      "q": "rocket",
+      "rel": "rocket|로켓",
+      "must": [
+        "rocket"
+      ]
+    },
+    {
+      "q": "지구",
+      "rel": "지구|earth|globe|지구본|세계|world",
+      "must": [
+        "지구"
+      ]
+    },
+    {
+      "q": "학교",
+      "rel": "학교|school|교실|교사|학생",
+      "must": [
+        "학교"
+      ]
+    },
+    {
+      "q": "선생님",
+      "rel": "선생님|교사|teacher",
+      "must": [
+        "선생님|교사"
+      ]
+    },
+    {
+      "q": "teacher",
+      "rel": "teacher|선생님|교사",
+      "must": [
+        "teacher"
+      ]
+    },
+    {
+      "q": "학생",
+      "rel": "학생|student|어린이|아이",
+      "must": [
+        "학생"
+      ]
+    },
+    {
+      "q": "웃는 얼굴",
+      "rel": "웃|미소|smil|grin|얼굴",
+      "must": [
+        "웃"
+      ]
+    },
+    {
+      "q": "smile",
+      "rel": "smil|웃|미소|grin",
+      "must": [
+        "smil"
+      ]
+    },
+    {
+      "q": "슬픈",
+      "rel": "슬|우는|눈물|sad|cry",
+      "must": [
+        "슬"
+      ]
+    },
+    {
+      "q": "엄지",
+      "rel": "엄지|thumb|좋아요|최고",
+      "must": [
+        "엄지"
+      ]
+    },
+    {
+      "q": "박수",
+      "rel": "박수|clap|applause",
+      "must": [
+        "박수"
+      ]
+    },
+    {
+      "q": "자동차",
+      "rel": "자동차|차|car|승용차|택시|경찰차",
+      "must": [
+        "자동차"
+      ]
+    },
+    {
+      "q": "car",
+      "rel": "(^|[^a-z])car([^a-z]|$)|자동차|차",
+      "must": [
+        "car"
+      ],
+      "forbid": [
+        "card|carrot|cart|caret|carpet"
+      ]
+    },
+    {
+      "q": "버스",
+      "rel": "버스|bus",
+      "must": [
+        "버스"
+      ]
+    },
+    {
+      "q": "비행기",
+      "rel": "비행기|airplane|plane|항공",
+      "must": [
+        "비행기"
+      ]
+    },
+    {
+      "q": "집",
+      "rel": "집|house|home|주택",
+      "must": [
+        "집"
+      ]
+    },
+    {
+      "q": "home",
+      "rel": "home|house|집|홈",
+      "must": [
+        "home|house"
+      ]
+    },
+    {
+      "q": "돋보기",
+      "rel": "돋보기|magnif|search|검색|찾기",
+      "must": [
+        "돋보기"
+      ]
+    },
+    {
+      "q": "search",
+      "rel": "search|검색|돋보기|magnif|찾기",
+      "must": [
+        "search|검색"
+      ]
+    },
+    {
+      "q": "말풍선",
+      "rel": "말풍선|speech|bubble|대화|chat|생각",
+      "must": [
+        "말풍선"
+      ]
+    },
+    {
+      "q": "느낌표",
+      "rel": "느낌표|exclamation|주의|경고",
+      "must": [
+        "느낌표"
+      ]
+    },
+    {
+      "q": "물음표",
+      "rel": "물음표|question|질문",
+      "must": [
+        "물음표"
+      ]
+    },
+    {
+      "q": "question",
+      "rel": "question|물음표|질문",
+      "must": [
+        "question"
+      ]
+    },
+    {
+      "q": "경고",
+      "rel": "경고|warning|주의|느낌표|위험",
+      "must": [
+        "경고"
+      ]
+    },
+    {
+      "q": "깃발",
+      "rel": "깃발|flag|국기",
+      "must": [
+        "깃발|국기"
+      ]
+    },
+    {
+      "q": "태극기",
+      "rel": "태극기|대한민국|한국|korea",
+      "must": [
+        "태극기|대한민국|한국"
+      ]
+    },
+    {
+      "q": "음표",
+      "rel": "음표|음악|music|note|노래",
+      "must": [
+        "음표"
+      ]
+    },
+    {
+      "q": "music",
+      "rel": "music|음악|음표|노래",
+      "must": [
+        "music|음악"
+      ]
+    },
+    {
+      "q": "카메라",
+      "rel": "카메라|camera|사진",
+      "must": [
+        "카메라"
+      ]
+    },
+    {
+      "q": "컴퓨터",
+      "rel": "컴퓨터|computer|노트북|laptop|pc|모니터|데스크톱",
+      "must": [
+        "컴퓨터"
+      ]
+    },
+    {
+      "q": "자석",
+      "rel": "자석|magnet",
+      "must": [
+        "자석"
+      ]
+    },
+    {
+      "q": "현미경",
+      "rel": "현미경|microscope",
+      "must": [
+        "현미경"
+      ]
+    },
+    {
+      "q": "세포",
+      "rel": "세포|cell",
+      "must": [
+        "세포"
+      ]
+    },
+    {
+      "q": "피자",
+      "rel": "피자|pizza",
+      "must": [
+        "피자"
+      ]
+    },
+    {
+      "q": "축구",
+      "rel": "축구|soccer|football",
+      "must": [
+        "축구"
+      ]
+    },
+    {
+      "q": "선물",
+      "rel": "선물|gift|present",
+      "must": [
+        "선물"
+      ]
+    },
+    {
+      "q": "풍선",
+      "rel": "풍선|balloon",
+      "must": [
+        "풍선"
+      ]
+    },
+    {
+      "q": "왕관",
+      "rel": "왕관|crown",
+      "must": [
+        "왕관"
+      ]
+    },
+    {
+      "q": "ㅅㄱ",
+      "rel": ".",
+      "must": [
+        "사과|시계"
+      ],
+      "note": "초성 질의는 초성이 맞는 모든 이름이 관련이다. 상위에 흔한 낱말이 오는지만 본다."
+    },
+    {
+      "q": "tkrhk",
+      "rel": "사과|apple",
+      "must": [
+        "사과"
+      ]
+    },
+    {
+      "q": "별표",
+      "rel": "별|star",
+      "must": [
+        "별"
+      ]
+    },
+    {
+      "q": "정답",
+      "rel": "정답|체크|check|동그라미|맞음|correct|tick",
+      "must": [
+        "정답|체크|동그라미"
+      ]
+    },
+    {
+      "q": "오답",
+      "rel": "오답|엑스|x|틀림|cross|wrong",
+      "must": [
+        "오답|엑스|x"
+      ]
+    }
+  ]
+}

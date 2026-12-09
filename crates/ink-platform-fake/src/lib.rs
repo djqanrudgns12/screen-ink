@@ -141,6 +141,10 @@ pub struct Screen {
     pub window_captures: Vec<u64>,
     /// 비오버레이 즉시 캡처 뒤 `clear_cached_frames` 호출 횟수
     pub cached_clears: usize,
+    /// `WindowCatalog::surfaces` 호출 횟수
+    pub surfaces_calls: usize,
+    /// 각 `ScreenSource::capture` 시점에 기록된 누적 `surfaces_calls`
+    pub surfaces_at_capture: Vec<usize>,
 }
 
 impl Default for Screen {
@@ -183,6 +187,8 @@ impl Default for Screen {
             prepared_windows: Vec::new(),
             window_captures: Vec::new(),
             cached_clears: 0,
+            surfaces_calls: 0,
+            surfaces_at_capture: Vec::new(),
         }
     }
 }
@@ -197,6 +203,8 @@ impl ScreenSource for FakeScreen {
             return Err(s.fail_reason.clone().unwrap_or_else(|| "capture failed".into()));
         }
         s.captures += 1;
+        let sc = s.surfaces_calls;
+        s.surfaces_at_capture.push(sc);
         if let Some(f) = &s.frames {
             return Ok(f.clone());
         }
@@ -248,7 +256,9 @@ impl WindowCatalog for FakeScreen {
     }
 
     fn surfaces(&self) -> SurfaceSnapshot {
-        self.0.lock().unwrap().self_surfaces.clone()
+        let mut s = self.0.lock().unwrap();
+        s.surfaces_calls += 1;
+        s.self_surfaces.clone()
     }
 
     fn self_dom(&self, window: u64, _expected_frame: PhysRect) -> Vec<SelfDomNode> {
@@ -670,8 +680,12 @@ pub struct Desk {
     pub fail_save: bool,
     /// 클립보드에 넣은 그림 화소(BGRA) — `images`와 같은 순서
     pub image_bgra: Vec<Vec<u8>>,
+    /// 클립보드에 넣은 이미지의 CC-BY 출처 문자열 — `images`와 같은 순서
+    pub image_attributions: Vec<Option<String>>,
     /// 저장한 그림 화소(BGRA) — `saved`와 같은 순서
     pub saved_bgra: Vec<Vec<u8>>,
+    /// 저장한 이미지의 CC-BY 출처 문자열 — `saved`와 같은 순서
+    pub saved_attributions: Vec<Option<String>>,
     /// 저장 폴더에 이미 있는 척할 파일 이름(일련번호 건너뛰기 시험)
     pub existing_names: std::collections::HashSet<String>,
     /// `file_exists`를 부른 횟수(서비스 잠금 안 파일 확인 계측)
@@ -686,6 +700,14 @@ pub struct FakeDesk(pub Arc<Mutex<Desk>>);
 
 impl ink_app::Clipboard for FakeDesk {
     fn set_image(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
+        self.set_image_with_xmp(w, h, bgra, None)
+    }
+
+    fn set_image_preserving_alpha(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
+        self.set_image_preserving_alpha_with_xmp(w, h, bgra, None)
+    }
+
+    fn set_image_with_xmp(&mut self, w: u32, h: u32, bgra: &[u8], attribution: Option<&str>) -> Result<(), String> {
         let mut d = self.0.lock().unwrap();
         std::thread::sleep(d.copy_delay);
         if d.clipboard_locked {
@@ -693,10 +715,17 @@ impl ink_app::Clipboard for FakeDesk {
         }
         d.images.push((w, h));
         d.image_bgra.push(bgra.to_vec());
+        d.image_attributions.push(attribution.map(str::to_string));
         Ok(())
     }
 
-    fn set_image_preserving_alpha(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
+    fn set_image_preserving_alpha_with_xmp(
+        &mut self,
+        w: u32,
+        h: u32,
+        bgra: &[u8],
+        attribution: Option<&str>,
+    ) -> Result<(), String> {
         let mut d = self.0.lock().unwrap();
         std::thread::sleep(d.copy_delay);
         if d.clipboard_locked {
@@ -705,6 +734,7 @@ impl ink_app::Clipboard for FakeDesk {
         d.alpha_preserved_copies += 1;
         d.images.push((w, h));
         d.image_bgra.push(bgra.to_vec());
+        d.image_attributions.push(attribution.map(str::to_string));
         Ok(())
     }
 
@@ -742,6 +772,21 @@ impl ink_app::FileSink for FakeDesk {
         opts: &ink_domain::output::SaveImageOpts,
         date_dir: Option<&str>,
     ) -> Result<ink_app::SavedFile, String> {
+        self.save_image_with_xmp(folder, stem, w, h, bgra, opts, date_dir, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn save_image_with_xmp(
+        &mut self,
+        folder: &str,
+        stem: &str,
+        w: u32,
+        h: u32,
+        bgra: &[u8],
+        opts: &ink_domain::output::SaveImageOpts,
+        date_dir: Option<&str>,
+        attribution: Option<&str>,
+    ) -> Result<ink_app::SavedFile, String> {
         let mut d = self.0.lock().unwrap();
         if d.fail_save {
             return Err("disk full".into());
@@ -752,6 +797,7 @@ impl ink_app::FileSink for FakeDesk {
         d.saved_opts.push(opts.clone());
         d.saved_date_dirs.push(date_dir.map(str::to_string));
         d.saved_bgra.push(bgra.to_vec());
+        d.saved_attributions.push(attribution.map(str::to_string));
         let bytes = bgra.len() as u64;
         drop(d);
         let dir = match date_dir {
@@ -825,6 +871,7 @@ pub struct PinBoard {
     pub closed: Vec<u64>,
     pub fail_open: bool,
     pub style_updates: Vec<(u64, String, String, u64)>,
+    pub text_updates: Vec<(u64, String, u32, bool)>,
     /// 핀 그림 화소(BGRA, 열린 핀)
     pub bgra: BTreeMap<u64, Arc<Vec<u8>>>,
 }
@@ -932,6 +979,24 @@ impl ink_app::PinHost for FakePins {
             }
             b.style_updates.push((*id, theme_id.clone(), image_frame.clone(), *layout_rev));
         }
+    }
+
+    fn update_text(&mut self, id: u64, display: String, truncated_lines: u32, truncated_chars: bool) {
+        let mut b = self.0.lock().unwrap();
+        if let Some(spec) = b.specs.get_mut(&id) {
+            if let ink_app::PinOpenKind::Text {
+                display: d,
+                truncated_lines: tl,
+                truncated_chars: tc,
+                ..
+            } = &mut spec.kind
+            {
+                *d = display.clone();
+                *tl = truncated_lines;
+                *tc = truncated_chars;
+            }
+        }
+        b.text_updates.push((id, display, truncated_lines, truncated_chars));
     }
 
     fn current_rect_and_zoom(&self, id: u64) -> Option<(PhysRect, u32)> {

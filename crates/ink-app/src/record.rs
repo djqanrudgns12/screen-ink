@@ -208,33 +208,30 @@ fn merge_record_effects(dst: &mut DeferredRecordEffects, src: DeferredRecordEffe
     dst.islands.extend(src.islands);
 }
 
-/// 진행 중인 녹화 워커 작업이 끝날 때까지 잠금 밖에서 기다리는 핸들.
+#[derive(Default)]
+struct RecordProgress {
+    seq: u64,
+    disconnected: bool,
+}
+
+type RecordSignal = Arc<(Mutex<RecordProgress>, Condvar)>;
+
+/// 진행 중인 녹화 워커 결과를 수거할 수 있을 때까지 잠금 밖에서 기다리는 핸들.
 #[derive(Clone)]
 pub struct RecordWaiter {
     target_seq: u64,
-    cond: Arc<(Mutex<u64>, Condvar)>,
+    cond: RecordSignal,
 }
 
 impl RecordWaiter {
-    /// 워커 작업이 `timeout` 안에 완료되면 `true`, 시간 초과면 `false`를 돌려준다.
+    /// 목표 작업까지 끝났거나 워커가 끊겨 미처리 작업을 정산해야 하면 `true`.
     pub fn wait_timeout(&self, timeout: Duration) -> bool {
         let (lock, cv) = &*self.cond;
-        let deadline = std::time::Instant::now() + timeout;
-        let mut seq = lock.lock().unwrap_or_else(|e| e.into_inner());
-        while *seq < self.target_seq {
-            let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
-                return false;
-            };
-            if rem.is_zero() {
-                return false;
-            }
-            let (next, res) = cv.wait_timeout(seq, rem).unwrap_or_else(|e| e.into_inner());
-            seq = next;
-            if res.timed_out() && *seq < self.target_seq {
-                return false;
-            }
-        }
-        true
+        let progress = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (progress, _) = cv
+            .wait_timeout_while(progress, timeout, |p| p.seq < self.target_seq && !p.disconnected)
+            .unwrap_or_else(|e| e.into_inner());
+        progress.seq >= self.target_seq || progress.disconnected
     }
 }
 
@@ -293,16 +290,17 @@ struct RecordWorker {
 
 struct WorkerExitGuard {
     done_tx: Option<mpsc::Sender<RecDone>>,
-    done_cond: Arc<(Mutex<u64>, Condvar)>,
+    done_cond: RecordSignal,
     tick_wake: Arc<Mutex<Option<mpsc::SyncSender<()>>>>,
 }
 
 impl WorkerExitGuard {
-    fn notify_done(&self) {
+    fn notify_done(&self, disconnected: bool) {
         {
             let (lock, cv) = &*self.done_cond;
-            let mut seq = lock.lock().unwrap_or_else(|e| e.into_inner());
-            *seq = seq.saturating_add(1);
+            let mut progress = lock.lock().unwrap_or_else(|e| e.into_inner());
+            progress.seq = progress.seq.saturating_add(1);
+            progress.disconnected = disconnected;
             cv.notify_all();
         }
         if let Some(wake) = self.tick_wake.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -315,17 +313,18 @@ impl Drop for WorkerExitGuard {
     fn drop(&mut self) {
         // 대기자가 깨어나자마자 채널 단절을 관측하도록 송신자를 먼저 닫는다.
         drop(self.done_tx.take());
-        self.notify_done();
+        self.notify_done(true);
     }
 }
 
 impl RecordWorker {
     fn start(
         recorder: SharedRecorder,
-        done_cond: Arc<(Mutex<u64>, Condvar)>,
+        done_cond: RecordSignal,
         tick_wake: Arc<Mutex<Option<mpsc::SyncSender<()>>>>,
         factory: Option<RecorderFactory>,
     ) -> Option<Self> {
+        done_cond.0.lock().unwrap_or_else(|e| e.into_inner()).disconnected = false;
         let (job_tx, job_rx) = mpsc::channel::<RecJob>();
         let (done_tx, done_rx) = mpsc::channel::<RecDone>();
         let thread = std::thread::Builder::new()
@@ -336,13 +335,14 @@ impl RecordWorker {
                     done_cond,
                     tick_wake,
                 };
-                while let Ok(job) = job_rx.recv() {
+                // 반복자가 수신자를 소유하므로 패닉으로 루프를 빠져나오면 종료 알림보다 먼저 작업 큐가 닫힌다.
+                for job in job_rx {
                     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| execute_rec_job(&recorder, factory.as_ref(), job))) {
                         Ok(done) => {
                             if let Some(tx) = &guard.done_tx {
                                 let _ = tx.send(done);
                             }
-                            guard.notify_done();
+                            guard.notify_done(false);
                         }
                         Err(_) => {
                             log::error!("record worker panicked while executing job");
@@ -601,7 +601,7 @@ pub struct RecordState {
     in_flight_jobs: VecDeque<InFlightJob>,
     async_mode: bool,
     tick_wake: Arc<Mutex<Option<mpsc::SyncSender<()>>>>,
-    done_cond: Arc<(Mutex<u64>, Condvar)>,
+    done_cond: RecordSignal,
     submitted_jobs: u64,
     consumed_jobs: u64,
     pending_jobs: usize,
@@ -663,7 +663,7 @@ impl Default for RecordState {
             in_flight_jobs: VecDeque::new(),
             async_mode: false,
             tick_wake: Arc::new(Mutex::new(None)),
-            done_cond: Arc::new((Mutex::new(0), Condvar::new())),
+            done_cond: Arc::new((Mutex::new(RecordProgress::default()), Condvar::new())),
             submitted_jobs: 0,
             consumed_jobs: 0,
             pending_jobs: 0,
@@ -816,9 +816,9 @@ impl RecordState {
 
     fn sync_disconnected_worker(&mut self) {
         let (lock, cv) = &*self.done_cond;
-        let mut seq = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let synced = (*seq).max(self.submitted_jobs);
-        *seq = synced;
+        let mut progress = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let synced = progress.seq.max(self.submitted_jobs);
+        progress.seq = synced;
         cv.notify_all();
         self.submitted_jobs = synced;
         self.consumed_jobs = synced;
@@ -920,7 +920,7 @@ impl InkService {
 
     /// 완료되어 메인 스레드 커밋을 기다리는 녹화 워커 결과가 있는지(`next_tick_delay` 연동용).
     pub fn has_ready_record_work(&self) -> bool {
-        let done_seq = *self.rec.done_cond.0.lock().unwrap_or_else(|e| e.into_inner());
+        let done_seq = self.rec.done_cond.0.lock().unwrap_or_else(|e| e.into_inner()).seq;
         done_seq > self.rec.consumed_jobs
     }
 

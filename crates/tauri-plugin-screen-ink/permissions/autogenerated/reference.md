@@ -5,6 +5,7 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 #### This default permission set includes the following:
 
 - `allow-get-state`
+- `allow-take-pending-settings-tab`
 - `allow-get-storage-stats`
 - `allow-get-update-state`
 - `allow-get-update-check-result`
@@ -36,6 +37,8 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 - `allow-pin-resize-end`
 - `allow-pin-reset-size`
 - `allow-pin-copy-text`
+- `allow-pin-full-text`
+- `allow-pin-update-text`
 - `allow-pin-toolbar-open`
 - `allow-pin-toolbar-sync`
 - `allow-pin-toolbar-close`
@@ -65,6 +68,12 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 - `allow-timer-claim-audio`
 - `allow-timer-set-active`
 - `allow-timer-force-close-all`
+- `allow-timer-set-window-mode`
+- `allow-timer-set-always-on-top`
+- `allow-timer-drag-start`
+- `allow-timer-drag-end`
+- `allow-timer-resize-start`
+- `allow-timer-resize-end`
 - `allow-save-last-with`
 - `allow-set-capture-toast-focusable`
 - `allow-report-self-layout`
@@ -74,6 +83,22 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 - `allow-admin-stats-query`
 - `allow-admin-stats-save-report`
 - `allow-admin-stats-open-link`
+- `allow-vault-list`
+- `allow-vault-copy`
+- `allow-vault-toggle-pin`
+- `allow-vault-delete`
+- `allow-vault-clear`
+- `allow-vault-pause`
+- `allow-vault-action`
+- `allow-vault-open-settings`
+- `allow-vault-close`
+- `allow-vault-set-blur-guard`
+- `allow-elements-status`
+- `allow-elements-search`
+- `allow-elements-meta`
+- `allow-elements-blob-put`
+- `allow-elements-notices`
+- `allow-elements-touch-idle`
 
 ## Permission Table
 
@@ -581,6 +606,162 @@ Denies the draw_restore command without any pre-configured scope.
 <tr>
 <td>
 
+`screen-ink:allow-elements-blob-put`
+
+</td>
+<td>
+
+Enables the elements_blob_put command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-elements-blob-put`
+
+</td>
+<td>
+
+Denies the elements_blob_put command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-elements-meta`
+
+</td>
+<td>
+
+Enables the elements_meta command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-elements-meta`
+
+</td>
+<td>
+
+Denies the elements_meta command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-elements-notices`
+
+</td>
+<td>
+
+Enables the elements_notices command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-elements-notices`
+
+</td>
+<td>
+
+Denies the elements_notices command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-elements-search`
+
+</td>
+<td>
+
+Enables the elements_search command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-elements-search`
+
+</td>
+<td>
+
+Denies the elements_search command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-elements-status`
+
+</td>
+<td>
+
+Enables the elements_status command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-elements-status`
+
+</td>
+<td>
+
+Denies the elements_status command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-elements-touch-idle`
+
+</td>
+<td>
+
+Enables the elements_touch_idle command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-elements-touch-idle`
+
+</td>
+<td>
+
+Denies the elements_touch_idle command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `screen-ink:allow-export-diagnostics`
 
 </td>
@@ -834,6 +1015,32 @@ Enables the pin_fit command without any pre-configured scope.
 <td>
 
 Denies the pin_fit command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-pin-full-text`
+
+</td>
+<td>
+
+Enables the pin_full_text command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-pin-full-text`
+
+</td>
+<td>
+
+Denies the pin_full_text command without any pre-configured scope.
 
 </td>
 </tr>
@@ -1231,6 +1438,32 @@ Denies the pin_toolbar_sync command without any pre-configured scope.
 <tr>
 <td>
 
+`screen-ink:allow-pin-update-text`
+
+</td>
+<td>
+
+Enables the pin_update_text command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-pin-update-text`
+
+</td>
+<td>
+
+Denies the pin_update_text command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `screen-ink:allow-pin-zoom`
 
 </td>
@@ -1595,6 +1828,32 @@ Denies the system_fonts command without any pre-configured scope.
 <tr>
 <td>
 
+`screen-ink:allow-take-pending-settings-tab`
+
+</td>
+<td>
+
+Enables the take_pending_settings_tab command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-take-pending-settings-tab`
+
+</td>
+<td>
+
+Denies the take_pending_settings_tab command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `screen-ink:allow-text-focus`
 
 </td>
@@ -1640,6 +1899,58 @@ Enables the timer_claim_audio command without any pre-configured scope.
 <td>
 
 Denies the timer_claim_audio command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-timer-drag-end`
+
+</td>
+<td>
+
+Enables the timer_drag_end command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-timer-drag-end`
+
+</td>
+<td>
+
+Denies the timer_drag_end command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-timer-drag-start`
+
+</td>
+<td>
+
+Enables the timer_drag_start command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-timer-drag-start`
+
+</td>
+<td>
+
+Denies the timer_drag_start command without any pre-configured scope.
 
 </td>
 </tr>
@@ -1725,6 +2036,58 @@ Denies the timer_ready command without any pre-configured scope.
 <tr>
 <td>
 
+`screen-ink:allow-timer-resize-end`
+
+</td>
+<td>
+
+Enables the timer_resize_end command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-timer-resize-end`
+
+</td>
+<td>
+
+Denies the timer_resize_end command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-timer-resize-start`
+
+</td>
+<td>
+
+Enables the timer_resize_start command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-timer-resize-start`
+
+</td>
+<td>
+
+Denies the timer_resize_start command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `screen-ink:allow-timer-set-active`
 
 </td>
@@ -1751,6 +2114,32 @@ Denies the timer_set_active command without any pre-configured scope.
 <tr>
 <td>
 
+`screen-ink:allow-timer-set-always-on-top`
+
+</td>
+<td>
+
+Enables the timer_set_always_on_top command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-timer-set-always-on-top`
+
+</td>
+<td>
+
+Denies the timer_set_always_on_top command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `screen-ink:allow-timer-set-capture-exclude`
 
 </td>
@@ -1770,6 +2159,32 @@ Enables the timer_set_capture_exclude command without any pre-configured scope.
 <td>
 
 Denies the timer_set_capture_exclude command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-timer-set-window-mode`
+
+</td>
+<td>
+
+Enables the timer_set_window_mode command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-timer-set-window-mode`
+
+</td>
+<td>
+
+Denies the timer_set_window_mode command without any pre-configured scope.
 
 </td>
 </tr>
@@ -1848,6 +2263,266 @@ Enables the update_setting command without any pre-configured scope.
 <td>
 
 Denies the update_setting command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-vault-action`
+
+</td>
+<td>
+
+Enables the vault_action command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-vault-action`
+
+</td>
+<td>
+
+Denies the vault_action command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-vault-clear`
+
+</td>
+<td>
+
+Enables the vault_clear command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-vault-clear`
+
+</td>
+<td>
+
+Denies the vault_clear command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-vault-close`
+
+</td>
+<td>
+
+Enables the vault_close command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-vault-close`
+
+</td>
+<td>
+
+Denies the vault_close command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-vault-copy`
+
+</td>
+<td>
+
+Enables the vault_copy command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-vault-copy`
+
+</td>
+<td>
+
+Denies the vault_copy command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-vault-delete`
+
+</td>
+<td>
+
+Enables the vault_delete command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-vault-delete`
+
+</td>
+<td>
+
+Denies the vault_delete command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-vault-list`
+
+</td>
+<td>
+
+Enables the vault_list command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-vault-list`
+
+</td>
+<td>
+
+Denies the vault_list command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-vault-open-settings`
+
+</td>
+<td>
+
+Enables the vault_open_settings command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-vault-open-settings`
+
+</td>
+<td>
+
+Denies the vault_open_settings command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-vault-pause`
+
+</td>
+<td>
+
+Enables the vault_pause command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-vault-pause`
+
+</td>
+<td>
+
+Denies the vault_pause command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-vault-set-blur-guard`
+
+</td>
+<td>
+
+Enables the vault_set_blur_guard command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-vault-set-blur-guard`
+
+</td>
+<td>
+
+Denies the vault_set_blur_guard command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-vault-toggle-pin`
+
+</td>
+<td>
+
+Enables the vault_toggle_pin command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-vault-toggle-pin`
+
+</td>
+<td>
+
+Denies the vault_toggle_pin command without any pre-configured scope.
 
 </td>
 </tr>

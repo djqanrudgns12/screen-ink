@@ -992,21 +992,15 @@ pub fn invalidate() {
     CACHE.invalidate();
 }
 
-fn warm_window_ids(ids: &[u32]) {
-    if ids.is_empty() || !has_permission() {
-        return;
-    }
-    let already_cached = CACHE.peek(|g| {
-        g.is_some_and(|c| {
-            can_reuse_cached_content(c.0.me.is_some())
-                && ids
-                    .iter()
-                    .all(|id| c.0.pin_windows.iter().any(|(wid, _)| wid == id))
-        })
-    });
-    if already_cached {
-        return;
-    }
+pub(crate) fn should_warm_if_cached(
+    has_permission: bool,
+    cache_populated: bool,
+    cache_valid_and_has_ids: bool,
+) -> bool {
+    has_permission && cache_populated && !cache_valid_and_has_ids
+}
+
+fn spawn_warm_window_ids() {
     if WARMING.swap(true, Ordering::SeqCst) {
         WARM_DIRTY.store(true, Ordering::SeqCst);
         return;
@@ -1035,6 +1029,28 @@ fn warm_window_ids(ids: &[u32]) {
     });
 }
 
+/// 이미 `SCShareableContent` 캐시가 채워진 세션에서만 백그라운드 예열을 수행한다.
+/// 미예열 세션에서 트레이 열기만으로 macOS 권한 재확인 팝업이 뜨는 것을 막는다.
+fn warm_window_ids_if_cached(ids: &[u32]) {
+    if ids.is_empty() {
+        return;
+    }
+    let (cache_populated, already_cached) = CACHE.peek(|g| match g {
+        Some(c) => {
+            let ready = can_reuse_cached_content(c.0.me.is_some())
+                && ids
+                    .iter()
+                    .all(|id| c.0.pin_windows.iter().any(|(wid, _)| wid == id));
+            (true, ready)
+        }
+        None => (false, false),
+    });
+    if !should_warm_if_cached(has_permission(), cache_populated, already_cached) {
+        return;
+    }
+    spawn_warm_window_ids();
+}
+
 /// 현재 화면에 보이는 핀 창 `CGWindowID` 목록을 갱신한다.
 /// 보이는 핀이 생기면 백그라운드에서 `SCShareableContent`를 다시 예열해 F1 진입 지연을 0으로 유지한다.
 pub fn set_visible_pin_windows(mut ids: Vec<u32>) {
@@ -1050,7 +1066,7 @@ pub fn set_visible_pin_windows(mut ids: Vec<u32>) {
         }
     };
     if changed {
-        warm_window_ids(&ids);
+        warm_window_ids_if_cached(&ids);
     }
 }
 
@@ -1070,7 +1086,7 @@ pub fn set_timer_capture_windows(mut ids: Vec<u32>) {
         }
     };
     if changed {
-        warm_window_ids(&ids);
+        warm_window_ids_if_cached(&ids);
     }
 }
 
@@ -1090,7 +1106,7 @@ pub fn set_app_surface_windows(mut ids: Vec<u32>) {
         }
     };
     if changed {
-        warm_window_ids(&ids);
+        warm_window_ids_if_cached(&ids);
     }
 }
 
@@ -1110,7 +1126,7 @@ pub(crate) fn set_recorder_exclude_ids(mut ids: Vec<u32>) {
         }
     };
     if changed {
-        warm_window_ids(&ids);
+        warm_window_ids_if_cached(&ids);
     }
 }
 
@@ -1514,5 +1530,13 @@ mod tests {
             1,
             "예열과 포그라운드 동시 조회는 단일 획득으로 병합되어야 한다"
         );
+    }
+
+    #[test]
+    fn 캐시가_채워진_세션에서만_표면_창_예열을_허용한다() {
+        assert!(!should_warm_if_cached(false, true, false));
+        assert!(!should_warm_if_cached(true, false, false));
+        assert!(!should_warm_if_cached(true, true, true));
+        assert!(should_warm_if_cached(true, true, false));
     }
 }

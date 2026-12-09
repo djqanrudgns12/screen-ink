@@ -28,8 +28,12 @@ export const EVENT_MAP = Object.freeze([
   ['screen-ink://system-power', (p) => ({ type: 'systemPower', ...(p ?? {}) })],
   ['screen-ink://timer-audio-owner', (p) => ({ type: 'timerAudioOwner', owner: p?.owner ?? null })],
   ['screen-ink://timer-close-all', (p) => ({ type: 'timerCloseAll', promptOwner: p?.promptOwner ?? null, force: Boolean(p?.force) })],
+  ['screen-ink://timer-drag-end', (p) => ({ type: 'timerDragEnd', bounds: p ?? null })],
+  ['screen-ink://timer-resize-end', (p) => ({ type: 'timerResizeEnd', bounds: p ?? null })],
+  ['screen-ink://timer-mode-changed', (p) => ({ type: 'timerModeChanged', payload: p ?? null })],
   ['screen-ink://pin-style', (p) => ({ type: 'pinStyle', id: p?.id, themeId: p?.themeId, imageFrame: p?.imageFrame, layoutRev: p?.layoutRev })],
   ['screen-ink://pin-image-ready', (p) => ({ type: 'pinImageReady', id: p?.id, url: p?.url, rev: p?.rev })],
+  ['screen-ink://pin-edit', (p) => ({ type: 'pinEdit', id: p?.id })],
   ['screen-ink://pin-toolbar-open', (p) => ({ type: 'pinToolbarOpen', payload: p })],
   ['screen-ink://pin-toolbar-sync', (p) => ({ type: 'pinToolbarSync', payload: p })],
   ['screen-ink://pin-toolbar-hide', (p) => ({ type: 'pinToolbarHide', sessionSeq: p?.sessionSeq })],
@@ -44,6 +48,8 @@ export const EVENT_MAP = Object.freeze([
     subOpen: Boolean(p?.subOpen),
   })],
   ['screen-ink://update-check-finished', (p) => ({ type: 'updateCheckFinished', result: p ?? null })],
+  ['screen-ink://vault', (p) => ({ type: 'vault', vault: p ?? null })],
+  ['screen-ink://settings-tab', (p) => ({ type: 'settingsTab', tab: typeof p === 'string' ? p : (p?.tab ?? null) })],
 ]);
 
 /**

@@ -11,7 +11,7 @@
     },
     "window": {
       "scope": "global",
-      "win": "F2",
+      "win": "Ctrl+F1",
       "mac": "F2"
     },
     "record": {
@@ -109,6 +109,11 @@
       "win": "Alt+4",
       "mac": "Option+4"
     },
+    "clipboardVault": {
+      "scope": "global",
+      "win": "Alt+V",
+      "mac": "Option+V"
+    },
     "c-detect": {
       "scope": "capture",
       "win": "Tab",
@@ -198,6 +203,11 @@
       "scope": "draw",
       "win": "5",
       "mac": "5"
+    },
+    "d-element": {
+      "scope": "draw",
+      "win": "6",
+      "mac": "6"
     },
     "d-pen": {
       "scope": "draw",

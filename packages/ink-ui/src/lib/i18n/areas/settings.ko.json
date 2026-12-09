@@ -7,6 +7,7 @@
   "settings.tab.draw": "그리기·칠판",
   "settings.tab.zoom": "화면 확대",
   "settings.tab.pin": "클립보드 붙이기",
+  "settings.tab.clipboard": "클립보드 보관함",
   "settings.tab.timer": "타이머",
   "settings.tab.storage": "파일·저장",
   "settings.tab.general": "일반",
@@ -34,5 +35,12 @@
   "settings.info.version": "버전",
   "settings.info.maker": "만든 이",
   "settings.info.license": "라이선스",
-  "settings.info.opensource": "오픈소스 고지"
+  "settings.info.opensource": "오픈소스 고지",
+  "banner.windowKeyNotice.lead": "빠른 캡처 키 변경 · ",
+  "banner.windowKeyNotice.message": "F2가 다른 앱과 겹쳐 {new}로 바뀌었어요. 바꾸시겠어요?",
+  "banner.windowKeyNotice.message~win": "F2가 탐색기와 겹쳐 {new}로 바뀌었어요. 바꾸시겠어요?",
+  "banner.windowKeyNotice.conflictMessage": "기본 키가 {new}로 바뀌었지만 다른 키와 겹쳐 있어요.",
+  "banner.windowKeyNotice.switchBtn": "{new}로 바꾸기",
+  "banner.windowKeyNotice.keepBtn": "F2 그대로 쓰기",
+  "banner.windowKeyNotice.settingsBtn": "단축키에서 고르기"
 }

@@ -92,6 +92,7 @@ async function bootstrap() {
       monitorId: Number(params.get('monitor') ?? 0),
       pinId: Number(params.get('pin') ?? 0),
       timerId: Number(params.get('id') ?? 1),
+      initialTab: params.get('tab') ?? 'capture',
     },
   });
 }
