@@ -78,10 +78,9 @@ pub fn needs_frame_layer(window: [i32; 4], client: [i32; 4]) -> bool {
 }
 
 /// 합성 확대를 쓰는가. `SCREEN_INK_MAG_COMPOSITOR=0`이면 예전 시스템 확대기만 쓴다(실기 비교·긴급 우회용).
+/// 확대를 시작할 때 한 번만 부르므로 캐시하지 않는다.
 pub fn compositor_enabled() -> bool {
-    use std::sync::OnceLock;
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("SCREEN_INK_MAG_COMPOSITOR").map_or(true, |v| v.trim() != "0"))
+    std::env::var("SCREEN_INK_MAG_COMPOSITOR").map_or(true, |v| v.trim() != "0")
 }
 
 #[cfg(windows)]
