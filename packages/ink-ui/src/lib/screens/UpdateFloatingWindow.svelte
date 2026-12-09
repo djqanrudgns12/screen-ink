@@ -282,7 +282,8 @@
     }
     if (ui.status === 'applying') {
       return {
-        metrics: t('updateUi.popup.phaseApplying'),
+        // 제목이 이미 '적용 중'이므로 윗줄은 통과한 검증을 적어 같은 말을 되풀이하지 않는다.
+        metrics: t('updateUi.popup.subReady', { verify: verifyStepLabel }),
         readout: '100%',
         tone: 'ok',
         percent: 100,
