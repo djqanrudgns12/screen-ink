@@ -233,6 +233,7 @@ mod tests {
         props.insert("source".into(), serde_json::Value::String("x".repeat(1500)));
         let oversized: Vec<QueuedEvent> = (0..30)
             .map(|i| QueuedEvent {
+                uuid: String::new(),
                 event: format!("ev_{i}"),
                 distinct_id: "eph-2026-12-01-0123456789abcdef0123456789abcdef".into(),
                 timestamp: "2026-12-01T00:00:00Z".into(),

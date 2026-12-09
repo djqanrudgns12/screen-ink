@@ -43,6 +43,12 @@ PostHog 프로젝트 쓰기 토큰(`POSTHOG_PROJECT_TOKEN`)을 클라이언트 �
    node infra/telemetry-worker/scripts/verify-staging.mjs --target https://telemetry.ssamuniverse.com/v1/batch --send-test-batch
    ```
 
+## 재전송 중복 제거 (`uuid`)
+
+- 업스트림이 `UPSTREAM_TIMEOUT_MS`(8.5초) 안에 답하지 않으면 Worker는 `503 Retry-After: 120`을 돌려주지만, PostHog는 이미 묶음을 저장했을 수 있다. 앱은 그 묶음을 그대로 다시 보낸다.
+- 앱(2.0.5 다음 판부터)은 이벤트를 큐에 넣을 때 무작위 UUID v4를 한 번 뽑아 `uuid`로 싣고, 재전송에도 같은 값을 쓴다. Worker는 소문자 UUID v4 형식일 때만 그대로 넘기고, 형식이 다르거나 없으면 버려 PostHog가 새로 매기게 한다. PostHog는 `uuid`·이벤트 이름·`distinct_id`·UTC 날짜가 같은 이벤트를 백그라운드 병합으로 한 건으로 합친다(보통 몇 분 안, 병합 전까지는 두 건으로 세며 PostHog도 완전 보장은 하지 않는다). 앱은 재전송 때 `timestamp`도 바꾸지 않으므로 이 조건을 늘 맞춘다.
+- 사이트 이벤트에는 `uuid`를 붙이지 않는다. 이벤트마다 새로 뽑는 값이라 날짜·이벤트 사이를 잇지 않는다.
+
 ## 안내 사이트(shookshok.link) 방문 경로
 
 - 같은 `POST /v1/batch`에서 **`Origin: https://shookshok.link`(또는 `www`) + `Content-Type: text/plain`**일 때만 열린다. 브라우저 `navigator.sendBeacon`의 단순 요청이라 CORS 사전 요청(OPTIONS — WAF가 막는 메서드)이 생기지 않는다. 보내는 쪽은 [`site/assets/site-stats.js`](../../site/assets/site-stats.js).

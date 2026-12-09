@@ -3,7 +3,7 @@ use super::schema::{
     TELEMETRY_SCHEMA_VERSION,
 };
 use super::store::{
-    delete_state_file, generate_ephemeral_id, generate_session_id, kst_date_from_unix, load_state, save_state_atomic,
+    delete_state_file, generate_ephemeral_id, generate_event_uuid, generate_session_id, kst_date_from_unix, load_state, save_state_atomic,
     utc_iso_from_unix, utc_minute_bucket, QueuedEvent, TelemetryDiskState, MAX_QUEUE_LEN, STATE_FILE_NAME,
 };
 use super::transport::{SendOutcome, TelemetryTransport};
@@ -212,6 +212,7 @@ impl TelemetryWorkerCore {
             props.insert(k, v);
         }
         let item = QueuedEvent {
+            uuid: generate_event_uuid(),
             event: name.to_string(),
             distinct_id: self.state.ephemeral_id.clone(),
             timestamp: utc_iso_from_unix(now_unix),
@@ -1363,5 +1364,45 @@ mod tests {
             "expected install_succeeded in flushed events: {all_events:?}"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn is_uuid_v4(s: &str) -> bool {
+        let b = s.as_bytes();
+        s.len() == 36
+            && [8, 13, 18, 23].iter().all(|&i| b[i] == b'-')
+            && b[14] == b'4'
+            && matches!(b[19], b'8' | b'9' | b'a' | b'b')
+            && s.chars().filter(|c| *c != '-').all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    }
+
+    #[test]
+    fn t24_응답을_못_받아_다시_보내도_이벤트마다_같은_uuid를_싣는다() {
+        let dir = tmp_dir("t24");
+        let now = 1_796_100_000;
+        let mut core = mk_core(&dir, true, false, now);
+        for i in 0..3 {
+            core.handle_event(TelemetryEvent::passive("app_error", None).prop("area", "record").prop("code", "finalize_failed"), now + i);
+        }
+        // 수집 서버가 업스트림 시간 초과로 503을 돌려주는 상황(PostHog에는 이미 저장됐을 수 있음).
+        let mut tr = FakeTransport::new([
+            SendOutcome::Retryable { status: Some(503), retry_after_secs: Some(120) },
+            SendOutcome::Accepted { transmitted: true },
+        ]);
+        core.flush_once(&mut tr, now + 10, true);
+        core.flush_once(&mut tr, now + 10 + 121, true);
+        std::fs::remove_dir_all(dir).unwrap();
+
+        assert_eq!(tr.sent_batches.len(), 2, "첫 전송 실패 뒤 한 번 더 보내야 한다");
+        let first: Vec<String> = tr.sent_batches[0].iter().map(|e| e.uuid.clone()).collect();
+        let second: Vec<String> = tr.sent_batches[1].iter().map(|e| e.uuid.clone()).collect();
+        assert!(first.len() >= 3);
+        assert_eq!(first, second, "재전송 묶음은 같은 uuid를 실어야 PostHog가 한 건으로 합친다");
+        assert!(first.iter().all(|u| is_uuid_v4(u)), "uuid 형식: {first:?}");
+        let unique: HashSet<&String> = first.iter().collect();
+        assert_eq!(unique.len(), first.len(), "이벤트마다 uuid가 달라야 한다");
+
+        let wire = encode_checked_batch(&tr.sent_batches[1]).unwrap();
+        let body: Value = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(body["batch"][0]["uuid"].as_str(), Some(first[0].as_str()), "전송 본문에 uuid가 실려야 한다");
     }
 }
