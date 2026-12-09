@@ -1206,7 +1206,7 @@ export function buildAdminStatsQueries(input, now = new Date()) {
     SELECT kind, item_key, cnt, extra FROM (
       SELECT 'dn_ret' AS kind,
         '' AS item_key,
-        toUInt64(0) AS cnt,
+        count() * 0 AS cnt,
         concat(${dnParts.join(", '|', ")}) AS extra
         FROM events
         WHERE ${audienceWhere} AND ${inPeriodActive}
