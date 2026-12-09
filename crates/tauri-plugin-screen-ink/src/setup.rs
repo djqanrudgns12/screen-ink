@@ -1053,6 +1053,15 @@ fn finish_setup<R: Runtime>(
                 }
                 if label == crate::POPOVER {
                     chrome::apply_class_a(&w, true, dark);
+                    // 녹화 필터의 팝오버 제외는 시작부터 걸어 둔다(녹화 중 필터 교체가 마이크 오디오를 깨므로).
+                    if let Ok(ns) = w.ns_window() {
+                        ink_platform_macos::recorder::set_popover_recorder_exclude_window(
+                            crate::windows::popover_recorder_exclude_id(
+                                crate::qa_capturable(),
+                                ink_platform_macos::window::window_number(ns),
+                            ),
+                        );
+                    }
                 } else {
                     chrome::apply_class_b(&w, true);
                 }
