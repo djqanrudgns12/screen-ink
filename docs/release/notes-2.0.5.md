@@ -31,7 +31,7 @@
 - **Windows 빠른 캡처 기본 키 `Ctrl+F1`**: 다른 프로그램과 겹치기 쉬운 `F2` 대신 `Ctrl+F1`이 새 기본값입니다. 기존 `F2` 사용자는 그대로 쓰고, 한 번 안내를 받아 원하면 바꿀 수 있습니다. 맥은 그대로 `F2`입니다.
 - **트레이 메뉴도 캡처**: 트레이 메뉴를 연 채 캡처하면 메뉴까지 찍히고, 메뉴에서 기능을 고를 때 메뉴 잔상이 남지 않습니다.
 - **익명 사용 통계 정리**: 정보 탭의 '개인정보·연결'에서 통계를 켜고 끄며, 최근 보낸 항목을 그대로 볼 수 있습니다.
-- **안정성**: 다른 프로그램이 클립보드를 잠시 잡고 있어도 다시 시도해 복사가 실패하지 않고, 업데이트 적용 중 대기와 내려받기 실패 안내를 보강했습니다.
+- **안정성**: 다른 프로그램이 클립보드를 잠시 잡고 있어도 다시 시도해 복사가 실패하지 않고, 업데이트 적용 중 대기와 내려받기 실패 안내를 보강했습니다. 맥에서 앱을 켠 뒤 두 번째 화면 녹화부터 저장되지 않던 문제를 고쳤습니다.
 
 ### 설치 · 업데이트 채널 안내
 
@@ -52,7 +52,7 @@
 - **New Windows quick capture key `Ctrl+F1`**: `Ctrl+F1` replaces `F2`, which often conflicts with other apps. Existing `F2` users keep their key and get a one-time notice to switch if they like. Mac stays on `F2`.
 - **Capture the tray menu**: Capturing with the tray menu open now includes the menu, and choosing a feature from the menu leaves no afterimage.
 - **Anonymous usage stats**: Turn stats on or off under Privacy & network in the About tab, and see exactly what was sent recently.
-- **Stability**: Copying retries when another app briefly holds the clipboard, and update waits and download-failure guidance are improved.
+- **Stability**: Copying retries when another app briefly holds the clipboard, and update waits and download-failure guidance are improved. Fixed screen recordings on Mac failing to save after the first one in a session.
 
 ---
 
