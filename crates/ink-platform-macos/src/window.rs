@@ -427,7 +427,9 @@ pub fn place_below(ns_window: *mut c_void, space: &Space, icon: RectF, pad: f64,
     let (Some(w), Some(mtm)) = (window(ns_window), MainThreadMarker::new()) else { return false };
     let Some(primary_h) = primary_h_for_space(mtm, space) else { return false };
     let (cx, cy) = (icon.x + icon.w / 2.0, icon.y + icon.h / 2.0);
-    let Some(s) = space.screens.iter().find(|s| cx >= s.pt.x && cx < s.pt.right() && cy >= s.pt.y && cy < s.pt.bottom()).or(space.screens.first()) else { return false };
+    let Some(s) = space.screen_at_pt(cx, cy) else {
+        return false;
+    };
     // SAFETY: NSWindow 공개 메서드.
     let frame: NSRect = unsafe { msg_send![w, frame] };
     let (fw, fh) = (frame.size.width, frame.size.height);
@@ -523,6 +525,82 @@ pub fn show_non_activating(ns_window: *mut c_void) -> bool {
         }
     })
     .is_some()
+}
+
+/// 표시한 패널이 다른 Space에 남았을 때 한 번만 현재 Space로 옮긴다.
+pub fn rejoin_active_space(ns_window: *mut c_void) -> bool {
+    let (Some(w), Some(_mtm)) = (window(ns_window), MainThreadMarker::new()) else {
+        return false;
+    };
+    if on_active_space(ns_window) {
+        return true;
+    }
+    let joined = crate::guard::objc_guard("window::rejoin_active_space", || {
+        // SAFETY: 메인 스레드의 살아 있는 NSWindow에 공개 메서드를 호출한다.
+        unsafe {
+            let _: () =
+                msg_send![w, setCollectionBehavior: SpacePolicy::MoveToActive.behavior_bits()];
+            let _: () = msg_send![w, orderOut: Option::<&AnyObject>::None];
+            let _: () = msg_send![w, orderFrontRegardless];
+            let _: () = msg_send![w, makeKeyWindow];
+        }
+        on_active_space(ns_window)
+    });
+    // 재합류 중 예외가 나도 다음 Space 전환을 위한 원래 정책을 되돌린다.
+    crate::guard::objc_guard("window::restore_popover_spaces", || unsafe {
+        let _: () = msg_send![w, setCollectionBehavior: SpacePolicy::AllSpaces.behavior_bits()];
+    });
+    log::info!("tray popover: rejoined active space {joined:?}");
+    joined == Some(true)
+}
+
+/// 마법사가 화면에 떠 있는 동안에는 Dock 정책을 유지한다.
+pub fn prepare_popover_activation(wizard_visible: bool) -> Option<isize> {
+    use objc2_app_kit::NSApplicationActivationPolicy;
+    let app = app()?;
+    let policy = app.activationPolicy();
+    if policy != NSApplicationActivationPolicy::Accessory {
+        if wizard_visible {
+            log::info!("tray popover: keeping activation policy {} for visible wizard; fullscreen join may be unavailable", policy.0);
+        } else {
+            let changed = app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+            log::info!(
+                "tray popover: changing activation policy {} to accessory, accepted {changed}",
+                policy.0
+            );
+        }
+    }
+    Some(app.activationPolicy().0)
+}
+
+/// 팝오버가 실제 표시된 화면 번호와 비활성화 패널 여부.
+pub fn popover_screen_and_style(ns_window: *mut c_void) -> (Option<u32>, bool) {
+    use objc2::rc::Retained;
+    use objc2_app_kit::NSWindowStyleMask;
+    use objc2_foundation::NSNumber;
+    let (Some(w), Some(_mtm)) = (window(ns_window), MainThreadMarker::new()) else {
+        return (None, false);
+    };
+    // SAFETY: 메인 스레드의 NSWindow에서 화면과 스타일을 읽는다.
+    let (screen, mask): (Option<Retained<NSScreen>>, NSWindowStyleMask) =
+        unsafe { (msg_send![w, screen], msg_send![w, styleMask]) };
+    let display = screen
+        .and_then(|s| {
+            s.deviceDescription()
+                .objectForKey(&NSString::from_str("NSScreenNumber"))
+        })
+        .and_then(|n| n.downcast::<NSNumber>().ok())
+        .map(|n| n.unsignedIntValue());
+    (
+        display,
+        mask.contains(NSWindowStyleMask::NonactivatingPanel),
+    )
+}
+
+pub fn frontmost_pid() -> Option<i32> {
+    objc2_app_kit::NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .map(|app| app.processIdentifier())
 }
 
 fn app() -> Option<objc2::rc::Retained<objc2_app_kit::NSApplication>> {
