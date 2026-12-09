@@ -3449,6 +3449,7 @@
           viewport={{ w: viewportW, h: viewportH }}
           initialX={Math.max(12, Math.min(viewportW - 532, toolbarPos.x))}
           initialY={Math.max(12, toolbarPos.y - Math.min(680, viewportH - 96) - 8)}
+          avoidRects={[{ x: toolbarPos.x, y: toolbarPos.y, w: toolbarSize.w, h: toolbarSize.h }]}
           {stampMode}
           {stampCounter}
           focusDetail="annot-elements"

@@ -8,6 +8,7 @@ import {
   computeTopIslandRect,
   normalizeRect,
   placeAnchoredPopover,
+  placeAvoidingRects,
   rectsOverlap,
 } from './popoverPlacement.js';
 
@@ -259,4 +260,38 @@ test('두 모니터 경계(오른쪽·왼쪽·음수 좌표·혼합 배율)에�
   );
   assert.equal(preferBelowFallbackAbove.side, 'above');
   assert.equal(preferBelowFallbackAbove.top, 452 - 6 - 320);
+});
+
+test('placeAvoidingRects: 위 공간이 모자라면 툴바 아래에 열어 툴바를 가리지 않는다', () => {
+  const vp = { w: 1920, h: 1080 };
+  const size = { w: 520, h: 680 };
+  const toolbar = { x: 600, y: 20, w: 700, h: 44 };
+  const p = placeAvoidingRects({ x: 600, y: 20 - 680 - 8 }, size, vp, [toolbar]);
+  assert.equal(p.side, 'below');
+  assert.equal(p.y, 20 + 44 + 8);
+  assert.equal(rectsOverlap({ x: p.x, y: p.y, w: size.w, h: size.h }, toolbar), false);
+});
+
+test('placeAvoidingRects: 위에 공간이 있으면 원하는 자리를 그대로 쓴다', () => {
+  const p = placeAvoidingRects({ x: 600, y: 300 }, { w: 520, h: 680 }, { w: 1920, h: 1200 }, [{ x: 600, y: 990, w: 700, h: 44 }]);
+  assert.deepEqual(p, { x: 600, y: 300, side: 'preferred' });
+});
+
+test('placeAvoidingRects: 위아래가 모두 모자라면 옆으로 비켜 연다', () => {
+  const vp = { w: 1920, h: 800 };
+  const size = { w: 520, h: 680 };
+  const toolbar = { x: 200, y: 380, w: 600, h: 44 };
+  const p = placeAvoidingRects({ x: 200, y: 380 - 688 }, size, vp, [toolbar]);
+  assert.equal(p.side, 'right');
+  assert.equal(rectsOverlap({ x: p.x, y: p.y, w: size.w, h: size.h }, toolbar), false);
+});
+
+test('placeAvoidingRects: 둘 곳이 없으면 툴바와 덜 겹치는 자리를 고른다', () => {
+  const vp = { w: 600, h: 700 };
+  const size = { w: 520, h: 640 };
+  const toolbar = { x: 20, y: 30, w: 560, h: 44 };
+  const p = placeAvoidingRects({ x: 20, y: 0 }, size, vp, [toolbar]);
+  // 원하는 자리(y=8)는 툴바를 통째로 덮는다. 아래로 끌어내려 겹침을 줄여야 한다.
+  assert.equal(p.side, 'below');
+  assert.equal(p.y, 700 - 640 - POPOVER_EDGE);
 });

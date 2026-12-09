@@ -496,3 +496,55 @@ export function placeAnchoredPopover(anchorRect, popoverSize, bounds, opts = {})
     clamped,
   };
 }
+
+/**
+ * 고정 크기 패널을 가려선 안 되는 사각형(예: 캡처 툴바)과 겹치지 않게 놓는다.
+ * 원하는 자리 → 기준 사각형(avoid[0])의 위·아래·오른쪽·왼쪽 순으로, 화면 안에 들어가고
+ * 어떤 회피 사각형과도 겹치지 않는 첫 자리를 고른다. 그런 자리가 없으면 기준 사각형과
+ * 덜 겹치는 자리를 고른다(기준 사각형의 단추를 누를 수 있는 쪽이 우선).
+ * @param {{ x: number, y: number }} preferred 원하는 왼쪽 위 좌표
+ * @param {{ w: number, h: number }} size 패널 크기
+ * @param {{ w: number, h: number }} viewport 화면 크기
+ * @param {Array<RectLike | null | undefined>} avoid 피할 사각형(첫 항목이 기준)
+ * @param {{ gap?: number, edge?: number }} [opts]
+ * @returns {{ x: number, y: number, side: 'preferred' | 'above' | 'below' | 'right' | 'left' }}
+ */
+export function placeAvoidingRects(preferred, size, viewport, avoid, opts = {}) {
+  const gap = Number.isFinite(opts.gap) ? /** @type {number} */ (opts.gap) : 8;
+  const edge = Number.isFinite(opts.edge) ? /** @type {number} */ (opts.edge) : POPOVER_EDGE;
+  const maxX = Math.max(edge, viewport.w - size.w - edge);
+  const maxY = Math.max(edge, viewport.h - size.h - edge);
+  /** @param {number} v @param {number} hi */
+  const clamp = (v, hi) => Math.round(Math.max(edge, Math.min(hi, v)));
+  const rects = (avoid || []).map((r) => normalizeRect(r)).filter((r) => r != null);
+  const anchor = rects[0] ?? null;
+  /** @type {Array<{ x: number, y: number, side: 'preferred' | 'above' | 'below' | 'right' | 'left', fits: boolean }>} */
+  const candidates = [{ x: preferred.x, y: preferred.y, side: 'preferred', fits: true }];
+  if (anchor) {
+    candidates.push(
+      { x: preferred.x, y: anchor.top - gap - size.h, side: 'above', fits: anchor.top - gap - size.h >= edge },
+      { x: preferred.x, y: anchor.bottom + gap, side: 'below', fits: anchor.bottom + gap + size.h <= viewport.h - edge },
+      { x: anchor.right + gap, y: preferred.y, side: 'right', fits: anchor.right + gap + size.w <= viewport.w - edge },
+      { x: anchor.left - gap - size.w, y: preferred.y, side: 'left', fits: anchor.left - gap - size.w >= edge },
+    );
+  }
+  /** @param {{ left: number, top: number, right: number, bottom: number }} a @param {{ left: number, top: number, right: number, bottom: number }} b */
+  const overlapArea = (a, b) =>
+    Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) *
+    Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+  let best = null;
+  let bestCost = Infinity;
+  for (const c of candidates) {
+    const x = clamp(c.x, maxX);
+    const y = clamp(c.y, maxY);
+    const box = { left: x, top: y, right: x + size.w, bottom: y + size.h };
+    if (c.fits && !rects.some((r) => rectsOverlap(box, r, 4))) return { x, y, side: c.side };
+    // 기준 사각형과 겹치는 넓이를 가장 무겁게 본다.
+    const cost = rects.reduce((sum, r, i) => sum + overlapArea(box, r) * (i === 0 ? 1000 : 1), 0);
+    if (cost < bestCost) {
+      bestCost = cost;
+      best = { x, y, side: c.side };
+    }
+  }
+  return best ?? { x: clamp(preferred.x, maxX), y: clamp(preferred.y, maxY), side: 'preferred' };
+}
