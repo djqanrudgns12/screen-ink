@@ -180,6 +180,8 @@ pub(crate) fn qa_capturable() -> bool {
     std::env::var("SCREEN_INK_QA_CAPTURABLE").is_ok_and(|v| v == "1")
 }
 
+const CAPTURE_EXCLUDED_AUX_WINDOWS: &[&str] = &[ISLAND, CAPTURE_TOAST, pin_toolbar::PIN_TOOLBAR, crate::clipboard_vault::CLIPBOARD];
+
 /// 섬·캡처 토스트·핀 툴바 같은 보조 창은 캡처·녹화에 안 찍힌다.
 pub(crate) fn exclude_from_capture<R: Runtime>(app: &AppHandle<R>, label: &str) {
     if qa_capturable() {
@@ -1057,9 +1059,9 @@ fn finish_setup<R: Runtime>(
             }
         }
     }
-    exclude_from_capture(app, ISLAND);
-    exclude_from_capture(app, CAPTURE_TOAST);
-    exclude_from_capture(app, pin_toolbar::PIN_TOOLBAR);
+    for label in CAPTURE_EXCLUDED_AUX_WINDOWS {
+        exclude_from_capture(app, label);
+    }
     listen_system_events(app);
     start_ticker(app);
     #[cfg(feature = "perf-trace")]
@@ -1298,6 +1300,13 @@ fn listen_system_events<R: Runtime>(app: &AppHandle<R>) {
 mod ticker_tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn 보관함_위젯은_시작할_때_네이티브_캡처_제외를_적용한다() {
+        assert!(CAPTURE_EXCLUDED_AUX_WINDOWS.contains(&crate::clipboard_vault::CLIPBOARD));
+        assert!(!CAPTURE_EXCLUDED_AUX_WINDOWS.contains(&crate::SETTINGS));
+        assert!(!CAPTURE_EXCLUDED_AUX_WINDOWS.contains(&crate::POPOVER));
+    }
 
     #[test]
     fn 메인_정지_10초에_틱은_하나만_대기하고_드롭하면_다시_요청한다() {

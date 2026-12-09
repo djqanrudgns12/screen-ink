@@ -165,6 +165,7 @@ struct VaultRuntime {
     next_seq: u64,
     self_copy: SelfCopyGuard,
     pending_update_restored: usize,
+    exit_handoff: Option<HandoffReason>,
     watcher: WatcherHandle,
 }
 
@@ -192,6 +193,7 @@ impl VaultManager {
                 next_seq: 1,
                 self_copy: SelfCopyGuard::default(),
                 pending_update_restored: 0,
+                exit_handoff: None,
                 watcher: WatcherHandle::None,
             }),
             worker_tx: Mutex::new(None),
@@ -804,36 +806,33 @@ pub(crate) fn sync_policy<R: Runtime>(app: &AppHandle<R>, policy: VaultPolicy) {
 
 #[cfg_attr(not(any(target_os = "macos", all(windows, feature = "exe-updater"))), allow(dead_code))]
 pub(crate) fn mark_update_handoff<R: Runtime>(app: &AppHandle<R>) {
-    let Some(mgr) = app.try_state::<Arc<VaultManager>>() else {
-        return;
-    };
-    let ver = app.package_info().version.to_string();
-    let rt = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
-    let handoff = VaultHandoff {
-        reason: HandoffReason::Update,
-        from_version: ver,
-        written_at: now_epoch_ms(),
-    };
-    let _ = rt.store.write_handoff(&handoff);
-    let _ = rt.store.save_index(&rt.index);
+    mark_handoff(app, HandoffReason::Update);
 }
 
 pub(crate) fn mark_relaunch_handoff<R: Runtime>(app: &AppHandle<R>) {
+    mark_handoff(app, HandoffReason::Relaunch);
+}
+
+fn mark_handoff<R: Runtime>(app: &AppHandle<R>, reason: HandoffReason) {
     let Some(mgr) = app.try_state::<Arc<VaultManager>>() else {
         return;
     };
-    let ver = app.package_info().version.to_string();
-    let rt = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
+    let mut rt = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
+    rt.exit_handoff = Some(reason);
     let handoff = VaultHandoff {
-        reason: HandoffReason::Relaunch,
-        from_version: ver,
+        reason,
+        from_version: app.package_info().version.to_string(),
         written_at: now_epoch_ms(),
     };
-    let _ = rt.store.write_handoff(&handoff);
-    let _ = rt.store.save_index(&rt.index);
+    if let Err(e) = rt.store.write_handoff(&handoff) {
+        log::warn!("clipboard vault {reason:?} handoff write failed: {e}");
+    }
+    if let Err(e) = rt.store.save_index(&rt.index) {
+        log::warn!("clipboard vault {reason:?} index save failed: {e}");
+    }
 }
 
-pub(crate) fn on_explicit_user_quit<R: Runtime>(app: &AppHandle<R>) {
+pub(crate) fn on_exit<R: Runtime>(app: &AppHandle<R>) {
     let Some(mgr) = app.try_state::<Arc<VaultManager>>() else {
         return;
     };
@@ -841,8 +840,10 @@ pub(crate) fn on_explicit_user_quit<R: Runtime>(app: &AppHandle<R>) {
         let mut rt_guard = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
         let rt = &mut *rt_guard;
         rt.watcher.set_active(false);
-        if rt.store.has_handoff() {
-            let _ = rt.store.save_index(&rt.index);
+        if let Some(reason) = rt.exit_handoff {
+            if let Err(e) = rt.store.save_index(&rt.index) {
+                log::warn!("clipboard vault {reason:?} exit index save failed: {e}");
+            }
             return;
         }
         let removed = rt.index.on_explicit_quit(rt.policy.retention);
@@ -938,6 +939,15 @@ pub(crate) fn decode_entry_bgra(
     }
 }
 
+#[cfg(target_os = "macos")]
+fn register_recording_exclusion(ns: *mut std::ffi::c_void) {
+    if !crate::qa_capturable() {
+        if let Some(id) = ink_platform_macos::window::window_number(ns) {
+            ink_platform_macos::recorder::set_clipboard_recorder_exclude_window(id);
+        }
+    }
+}
+
 pub(crate) fn build_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let dark = chrome::is_dark_for_app(app);
     let mut builder = crate::app_window(app, CLIPBOARD, WebviewUrl::App("index.html?view=clipboard".into()))
@@ -987,6 +997,7 @@ pub(crate) fn build_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> 
             #[cfg(target_os = "macos")]
             if let Ok(ns) = win.ns_window() {
                 ink_platform_macos::window::configure(ns, ink_platform_macos::window::Role::Popover);
+                register_recording_exclusion(ns);
             }
             Ok(())
         }
@@ -1117,10 +1128,12 @@ pub(crate) fn toggle_window<R: Runtime>(app: &AppHandle<R>) {
                 );
                 ink_platform_macos::window::place_rect_logical(ns, rf);
                 ink_platform_macos::window::configure(ns, ink_platform_macos::window::Role::Popover);
+                register_recording_exclusion(ns);
                 ink_platform_macos::window::order_front(ns);
                 ink_platform_macos::window::make_key(ns);
             }
         } else if let Ok(ns) = w.ns_window() {
+            register_recording_exclusion(ns);
             ink_platform_macos::window::order_front(ns);
             ink_platform_macos::window::make_key(ns);
         }
@@ -1690,6 +1703,39 @@ mod tests {
             0,
             "타임아웃 취소 후 지연 실행된 클로저는 클립보드를 덮어쓰지 않아야 한다"
         );
+    }
+
+    #[test]
+    fn 업데이트_인수인계_기록_실패에도_종료와_다음_기동에서_세션_항목을_보존한다() {
+        let app = tauri::test::mock_app();
+        let dir = std::env::temp_dir().join(format!("shookshok-vault-update-{}-{}", std::process::id(), now_epoch_ms()));
+        let mgr = Arc::new(VaultManager::new(&dir));
+        let id = "update-image";
+        let fmt = VaultImageFormat::Png;
+        let (store, policy) = {
+            let mut rt = mgr.rt.lock().unwrap();
+            rt.policy.retention = VaultRetention::Session;
+            rt.policy.clear_os_on_purge = false;
+            rt.index.last_app_version = app.package_info().version.to_string();
+            rt.index.entries.push(prepare_image_entry(id.into(), "hash".into(), 1, 1, fmt, false, 4, 5, 1));
+            rt.store.save_index(&rt.index).unwrap();
+            rt.store.write_blob(id, fmt, b"blob").unwrap();
+            rt.store.write_thumb(id, b"thumb").unwrap();
+            (rt.store.clone(), rt.policy.clone())
+        };
+        app.manage(mgr);
+        // 파일을 디렉터리로 막아 읽기 전용 권한·실행 계정에 관계없이 원자 교체만 실패시킨다.
+        std::fs::create_dir(store.handoff_path()).unwrap();
+        mark_update_handoff(app.handle());
+        assert!(!store.has_handoff());
+        on_exit(app.handle());
+        on_exit(app.handle());
+        let (idx, restored) = reconcile_store_on_startup(&store, &policy, "next-version", 2);
+        assert_eq!(restored, 1);
+        assert_eq!(idx.entries[0].id, id);
+        assert_eq!(store.read_blob(id, fmt).as_deref(), Some(b"blob".as_slice()));
+        assert_eq!(store.read_thumb(id).as_deref(), Some(b"thumb".as_slice()));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

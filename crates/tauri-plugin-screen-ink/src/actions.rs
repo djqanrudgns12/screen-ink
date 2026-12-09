@@ -378,7 +378,7 @@ fn request_shutdown<R: Runtime>(app: &AppHandle<R>, restart: bool) {
             crate::clipboard_vault::mark_relaunch_handoff(&handle);
             handle.request_restart();
         } else {
-            crate::clipboard_vault::on_explicit_user_quit(&handle);
+            crate::clipboard_vault::on_exit(&handle);
             handle.exit(0);
         }
     });
