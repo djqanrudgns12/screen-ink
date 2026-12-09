@@ -28,7 +28,7 @@
   "about.telemetry.sheetOff": "앱 품질 개선 참여가 꺼져 있어 아무 항목도 기록·전송하지 않음.",
   "about.telemetry.sheetTitle": "개인정보 · 앱 품질 개선",
   "about.telemetry.toggleLabel": "앱 품질 개선 참여 (익명)",
-  "about.telemetry.toggleSub": "기능 사용 횟수·앱 버전·오류 코드만 일일 임시 ID(KST 자정 초기화)로 집계함",
+  "about.telemetry.toggleSub": "기능 사용 횟수·버전·오류 코드와 함께, 하루 첫 사용·실행 때 직전 날짜와의 간격(최대 91일), 최근 7·28일 사용 일수, 설치 후 경과 구간과 특정 경과일의 사용 여부를 보냅니다. 날짜 이력은 기기에만 남고 ID는 매일 바뀝니다. 끄면 기기의 통계 기록도 지웁니다.",
   "adminStats.arch.arm64": "ARM64 (Apple Silicon / ARM)",
   "adminStats.arch.unknown": "미확인",
   "adminStats.arch.x64": "x64 (Intel/AMD)",

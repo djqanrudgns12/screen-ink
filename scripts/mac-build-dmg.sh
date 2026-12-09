@@ -78,7 +78,7 @@ fi
 command -v cargo >/dev/null 2>&1 || { echo "cargo를 찾지 못했어요(rustup 설치 확인: brew install rustup)"; exit 2; }
 
 export TELEMETRY_REQUIRE_CONFIG="${TELEMETRY_REQUIRE_CONFIG:-1}"
-export SHOOKSHOK_TELEMETRY_ENV="${SHOOKSHOK_TELEMETRY_ENV:-production}"
+export SHOOKSHOK_TELEMETRY_ENV="${SHOOKSHOK_TELEMETRY_ENV:-test}"
 export TELEMETRY_ENDPOINT="${TELEMETRY_ENDPOINT:-https://telemetry.ssamuniverse.com/v1/batch}"
 
 npm run app:build -- --bundles app,dmg --features telemetry
@@ -92,7 +92,7 @@ DMG=$(ls -t target/release/bundle/dmg/*"_${VERSION}_"*.dmg 2>/dev/null | head -1
 verify_elements_bundle "$APP"
 
 codesign --verify --deep --strict "$APP"
-node scripts/release-verify.mjs --check-telemetry-binary "$APP" --telemetry-endpoint "$TELEMETRY_ENDPOINT"
+node scripts/release-verify.mjs --check-telemetry-binary "$APP" --telemetry-endpoint "$TELEMETRY_ENDPOINT" --telemetry-environment "$SHOOKSHOK_TELEMETRY_ENV"
 DR=$(codesign -dr - "$APP" 2>&1 | sed -n 's/^designated => //p')
 echo "앱: $APP"
 [ -n "$DMG" ] && echo "dmg: $DMG"
