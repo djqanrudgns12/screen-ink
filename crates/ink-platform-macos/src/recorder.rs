@@ -820,8 +820,9 @@ fn writer_for(path: &Path, w: u32, h: u32, fps: u32, bitrate: u32, with_audio: b
         input.setExpectsMediaDataInRealTime(true);
         let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&path.to_string_lossy()), false);
         let writer = AVAssetWriter::initWithURL_fileType_error(AVAssetWriter::alloc(), &url, key(AVFileTypeMPEG4)?).map_err(|e| format!("writer: {}", e.code()))?;
-        // 강제 종료로 finishWriting 전에 끊겨도 1초마다 조각(moof)이 디스크에 기록돼 다음 실행에 복구할 수 있다.
-        writer.setMovieFragmentInterval(CMTime::new(1, 1));
+        // 조각 기록(movieFragmentInterval)은 쓰지 않는다: 켜 두면 같은 실행의 두 번째 녹화부터 작성기가
+        // -11800(<- -16341)로 깨졌다(맥 실기 2026-12-09, 끈 판은 연속 7/7 성공). 강제 종료된 임시 파일은
+        // moov가 없어 복구 목록에서 재생 불가로 분류된다.
         if !writer.canAddInput(&input) {
             return Err("writer refused the video input".into());
         }
@@ -2105,7 +2106,7 @@ mod tests {
     }
 
     #[test]
-    fn macos_작성기는_강제종료_복구용_조각_간격을_설정한다() {
+    fn macos_작성기는_조각_기록을_쓰지_않는다() {
         let dir = std::env::temp_dir().join(format!("shookshok-frag-interval-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2114,8 +2115,8 @@ mod tests {
         let pair = writer_for(&path, 320, 240, 30, 1_000_000, false).unwrap();
         // SAFETY: 방금 만든 AVAssetWriter의 조각 간격 속성 읽기.
         let frag = unsafe { pair.writer.movieFragmentInterval() };
-        assert_ne!(frag.flags.0 & 1, 0, "유효한 movieFragmentInterval이 설정되어야 한다: {frag:?}");
-        assert!(frag.value > 0 && frag.timescale > 0, "조각 간격이 양수여야 한다: {frag:?}");
+        // 조각 기록을 켜면 같은 실행의 두 번째 녹화부터 마무리가 -11800으로 깨진다(맥 실기).
+        assert_eq!(frag.flags.0 & 1, 0, "movieFragmentInterval은 설정하지 않아야 한다: {frag:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2154,165 +2155,6 @@ mod tests {
         .expect_err("원본이 없거나 지원되지 않으면 실패해야 한다");
         assert_eq!(err2.kind(), std::io::ErrorKind::Unsupported);
         assert_eq!(std::fs::read(&dest).unwrap(), b"other-worker-file", "기존 대상 파일을 지우면 안 된다");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn 강제_종료로_중단된_녹화_파일도_조각_기록으로_실제_재생할_수_있다() {
-        use objc2_av_foundation::{
-            AVAsset, AVAssetReader, AVAssetReaderOutput, AVAssetReaderTrackOutput, AVAssetWriterInputPixelBufferAdaptor, AVURLAsset,
-        };
-        use objc2_core_foundation::{CFString, CFRetained};
-        use objc2_core_video::{
-            kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_32BGRA, kCVReturnSuccess, CVPixelBuffer, CVPixelBufferCreate,
-        };
-        use std::io::{BufRead, BufReader, Write};
-
-        let bgra_attrs = || -> Retained<NSDictionary<NSString, AnyObject>> {
-            let key: &NSString = unsafe { &*(kCVPixelBufferPixelFormatTypeKey as *const CFString as *const NSString) };
-            let pix_fmt = NSNumber::numberWithUnsignedInt(kCVPixelFormatType_32BGRA);
-            NSDictionary::<NSString, AnyObject>::from_retained_objects(
-                &[key],
-                &[Retained::into_super(Retained::into_super(Retained::into_super(pix_fmt)))],
-            )
-        };
-
-        if let Ok(child_path_str) = std::env::var("SHOOKSHOK_MAC_FRAG_CHILD") {
-            let child_path = PathBuf::from(child_path_str);
-            let pair = writer_for(&child_path, 160, 120, 30, 800_000, false).unwrap();
-            let attrs = bgra_attrs();
-            let adaptor = unsafe {
-                AVAssetWriterInputPixelBufferAdaptor::assetWriterInputPixelBufferAdaptorWithAssetWriterInput_sourcePixelBufferAttributes(
-                    &pair.video,
-                    Some(&attrs),
-                )
-            };
-            assert!(unsafe { pair.writer.startWriting() });
-            unsafe { pair.writer.startSessionAtSourceTime(CMTime::new(0, 30)) };
-
-            let mut fragment_flushed = false;
-            for i in 0..120i64 {
-                let deadline = Instant::now() + Duration::from_secs(2);
-                while !unsafe { pair.video.isReadyForMoreMediaData() } && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-                let mut pb_ptr: *mut CVPixelBuffer = std::ptr::null_mut();
-                let rc = unsafe {
-                    CVPixelBufferCreate(
-                        None,
-                        160,
-                        120,
-                        kCVPixelFormatType_32BGRA,
-                        None,
-                        NonNull::from(&mut pb_ptr),
-                    )
-                };
-                assert_eq!(rc, kCVReturnSuccess);
-                let pb = unsafe { CFRetained::from_raw(NonNull::new(pb_ptr).expect("CVPixelBuffer")) };
-                let appended = unsafe { adaptor.appendPixelBuffer_withPresentationTime(&pb, CMTime::new(i, 30)) };
-                assert!(appended, "frame {i} append failed");
-
-                if i >= 45 && i % 15 == 0 {
-                    let kinds = mp4_kinds(&child_path);
-                    if kinds.iter().any(|k| k == b"moov") && kinds.iter().any(|k| k == b"moof") {
-                        fragment_flushed = true;
-                        break;
-                    }
-                }
-            }
-            if !fragment_flushed {
-                let deadline = Instant::now() + Duration::from_secs(2);
-                while Instant::now() < deadline {
-                    let kinds = mp4_kinds(&child_path);
-                    if kinds.iter().any(|k| k == b"moov") && kinds.iter().any(|k| k == b"moof") {
-                        fragment_flushed = true;
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-            }
-            assert!(fragment_flushed, "조각 기록으로 finishWriting 전에도 moov+moof가 디스크에 기록되어야 한다");
-            // finishWriting / cancelWriting 없이 그대로 유지한 채 부모의 SIGKILL을 기다린다.
-            println!("READY");
-            let _ = std::io::stdout().flush();
-            loop {
-                std::thread::sleep(Duration::from_secs(60));
-            }
-        }
-
-        let dir = std::env::temp_dir().join(format!("shookshok-frag-play-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("rec-1001.mp4");
-
-        let exe = std::env::current_exe().expect("current_exe");
-        let mut child = std::process::Command::new(exe)
-            .args([
-                "--exact",
-                "recorder::tests::강제_종료로_중단된_녹화_파일도_조각_기록으로_실제_재생할_수_있다",
-                "--nocapture",
-            ])
-            .env("SHOOKSHOK_MAC_FRAG_CHILD", &path)
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .expect("spawn child");
-
-        let stdout = child.stdout.take().expect("child stdout");
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                if line.trim() == "READY" {
-                    let _ = tx.send(());
-                    break;
-                }
-                line.clear();
-            }
-        });
-        let ready = rx.recv_timeout(Duration::from_secs(10));
-        if ready.is_err() {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("자식 프로세스가 10초 안에 조각 기록 준비(READY)를 알리지 못했습니다");
-        }
-        // 실제 프로세스 강제 종료(SIGKILL)
-        child.kill().expect("SIGKILL child");
-        let _ = child.wait();
-
-        let leftovers = scan_leftovers(&dir, None);
-        assert_eq!(leftovers.len(), 1, "강제 종료된 녹화 파일이 복구 대상으로 잡혀야 한다");
-        assert!(leftovers[0].playable, "강제 종료된 조각 녹화 파일이 재생 가능으로 판정되어야 한다");
-
-        let kinds = mp4_kinds(&path);
-        assert!(
-            kinds.iter().any(|k| k == b"moov") && kinds.iter().any(|k| k == b"moof"),
-            "강제 종료 파일에 moov와 moof가 기록되어야 한다: {kinds:?}"
-        );
-        assert!(recording::mp4_playable(&kinds), "finishWriting 없이 강제 종료돼도 재생 가능해야 한다: {kinds:?}");
-
-        // AVURLAsset + AVAssetReader로 실제 디코딩/재생 가능 여부를 확인한다.
-        let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&path.to_string_lossy()), false);
-        let url_asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
-        let asset: Retained<AVAsset> = Retained::into_super(url_asset);
-        assert!(unsafe { asset.isPlayable() }, "중단된 fMP4 파일이 AVURLAsset에서 isPlayable=true여야 한다");
-
-        let media_video = unsafe { AVMediaTypeVideo }.expect("AVMediaTypeVideo");
-        #[allow(deprecated)]
-        let tracks = unsafe { asset.tracksWithMediaType(media_video) };
-        assert!(!tracks.is_empty(), "비디오 트랙이 열려야 한다");
-        let track = tracks.firstObject().unwrap();
-
-        let reader = unsafe { AVAssetReader::assetReaderWithAsset_error(&asset) }.expect("AVAssetReader 생성 성공");
-        let attrs = bgra_attrs();
-        let track_output = unsafe { AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(&track, Some(&attrs)) };
-        let output: Retained<AVAssetReaderOutput> = Retained::into_super(track_output);
-        unsafe { reader.addOutput(&output) };
-        assert!(unsafe { reader.startReading() }, "AVAssetReader startReading 성공");
-        let sample = unsafe { output.copyNextSampleBuffer() }.expect("중단된 녹화 파일에서 실제로 디코딩된 비디오 프레임을 1장 이상 읽을 수 있어야 한다");
-        assert!(unsafe { sample.is_valid() }, "디코딩된 CMSampleBuffer가 유효해야 한다");
-        unsafe { reader.cancelReading() };
 
         let _ = std::fs::remove_dir_all(&dir);
     }
