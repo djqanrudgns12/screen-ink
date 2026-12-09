@@ -65,8 +65,6 @@
   let composing = $state(false);
   let selectedStyle = $state('all');
   let selectedCategory = $state('all');
-  let onlyNoAttribution = $state(false);
-  let classroomSafe = $state(true);
 
   let status = $state(/** @type {any} */ (null));
   let loading = $state(false);
@@ -77,8 +75,6 @@
   let total = $state(0);
   let hasMore = $state(false);
   let correctedQuery = $state(/** @type {string | null} */ (null));
-  /** 교실 안전 필터 때문에 숨은 일치 수(백엔드 hiddenUnsafe). */
-  let hiddenUnsafe = $state(0);
   let items = $state(/** @type {any[]} */ ([]));
   let recentIds = $state(/** @type {string[]} */ ([]));
   let favoriteIds = $state(/** @type {string[]} */ ([]));
@@ -299,8 +295,6 @@
         q: query.trim(),
         category: backendCategoryFilter(selectedStyle, selectedCategory),
         style: backendStyleFilter(selectedStyle),
-        onlyNoAttribution: onlyNoAttribution,
-        classroomSafe: classroomSafe,
         offset,
         limit: PAGE_SIZE,
         recentIds,
@@ -313,7 +307,6 @@
       );
       total = Number(res?.total ?? 0);
       correctedQuery = res?.correctedQuery ?? null;
-      hiddenUnsafe = Number(res?.hiddenUnsafe ?? 0);
       hasSearched = true;
       if (append) {
         const seen = new Set(items.map((it) => it.id));
@@ -657,44 +650,6 @@
           {t('elements.search.corrected', { q: correctedQuery })}
         </button>
       {/if}
-      {#if classroomSafe && hiddenUnsafe > 0}
-        <button
-          type="button"
-          class="ink-el-corrected"
-          title={t('elements.search.hiddenUnsafeHint')}
-          onclick={() => {
-            classroomSafe = false;
-            void runSearch(false);
-          }}
-        >
-          {t('elements.search.hiddenUnsafe', { n: hiddenUnsafe.toLocaleString() })}
-        </button>
-      {/if}
-    </div>
-
-    <div class="ink-el-filters">
-      <label class="ink-el-toggle">
-        <input
-          type="checkbox"
-          checked={onlyNoAttribution}
-          onchange={(e) => {
-            onlyNoAttribution = /** @type {HTMLInputElement} */ (e.currentTarget).checked;
-            void runSearch(false);
-          }}
-        />
-        <span>{t('elements.filter.noAttribution')}</span>
-      </label>
-      <label class="ink-el-toggle">
-        <input
-          type="checkbox"
-          checked={classroomSafe}
-          onchange={(e) => {
-            classroomSafe = /** @type {HTMLInputElement} */ (e.currentTarget).checked;
-            void runSearch(false);
-          }}
-        />
-        <span>{t('elements.filter.classroomSafe')}</span>
-      </label>
       <select
         class="ink-el-cat-select"
         aria-label={t('elements.category.all')}
@@ -918,10 +873,10 @@
     flex-shrink: 0;
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-start;
     gap: 8px;
     min-height: 22px;
-    padding: 2px 12px 4px;
+    padding: 4px 12px 6px;
   }
   .ink-el-count {
     font-size: var(--ink-fs-xs);
@@ -937,22 +892,6 @@
     color: var(--ink-accent-text);
     font-size: var(--ink-fs-xs);
     text-align: left;
-    cursor: pointer;
-  }
-  .ink-el-filters {
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 4px 12px 6px;
-    font-size: var(--ink-fs-xs);
-    color: var(--ink-text-2);
-    flex-wrap: wrap;
-  }
-  .ink-el-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
     cursor: pointer;
   }
   .ink-el-cat-select {
