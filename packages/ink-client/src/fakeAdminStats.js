@@ -109,7 +109,7 @@ function kstDay(/** @type {number} */ offsetDays) {
   return new Date(Date.now() + 9 * 3600_000 - offsetDays * 86400_000).toISOString().slice(0, 10);
 }
 
-/** 조회문에서 기간(일)을 읽는다(`timestamp < 끝` · `timestamp >= 시작` 사이). */
+/** 조회문에서 기간(일)을 읽는다(`INTERVAL n DAY`, 없으면 — 전체 기간 — `timestamp < 끝` · `timestamp >= 시작` 사이). */
 function daysOf(/** @type {string} */ sql) {
   const interval = sql.match(/INTERVAL (\d+) DAY/);
   if (interval) return Number(interval[1]);
@@ -120,6 +120,34 @@ function daysOf(/** @type {string} */ sql) {
     if (Number.isFinite(ms) && ms > 0) return Math.round(ms / 86400_000);
   }
   return 7;
+}
+
+/** 날짜가 든 주의 월요일(KST 날짜 문자열끼리 계산) */
+function mondayOf(/** @type {string} */ ymd) {
+  const ms = Date.parse(`${ymd}T00:00:00Z`);
+  const back = (new Date(ms).getUTCDay() + 6) % 7;
+  return new Date(ms - back * 86400_000).toISOString().slice(0, 10);
+}
+
+/** 일별 데모 행을 주별 조회문 모양으로 묶는다: [주 시작, 설치·일, 분, 세션, 실행, 오류, 이벤트, 최고 DAU, 활동한 날, 기록 있는 날] */
+function weeklyRows(/** @type {unknown[][]} */ daily) {
+  /** @type {Map<string, number[]>} */
+  const weeks = new Map();
+  for (const [date, dau, minutes, sessions, started, errors, events] of /** @type {any[][]} */ (daily)) {
+    const key = mondayOf(String(date));
+    const w = weeks.get(key) ?? [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    w[0] += dau;
+    w[1] += minutes;
+    w[2] += sessions;
+    w[3] += started;
+    w[4] += errors;
+    w[5] += events;
+    w[6] = Math.max(w[6], dau);
+    w[7] += dau > 0 ? 1 : 0;
+    w[8] += 1;
+    weeks.set(key, w);
+  }
+  return [...weeks.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, w]) => [key, ...w]);
 }
 
 function dailyRows(/** @type {number} */ days) {
@@ -136,10 +164,13 @@ function dailyRows(/** @type {number} */ days) {
   return out;
 }
 
-/** 안내 사이트 방문 데모 행(kind, item_key, cnt, visits, extra). 최근 사흘만 수집된 것처럼 만든다. */
-function siteRows(/** @type {number} */ days) {
+/**
+ * 안내 사이트 방문 데모 행(kind, item_key, cnt, visits, extra). 최근 사흘만 수집된 것처럼 만든다.
+ * 주 단위 조회면 일별 행을 그 주 월요일로 묶고 extra에 '기록 있는 날 수, 첫 기록일'을 붙인다.
+ */
+function siteRows(/** @type {number} */ days, weekly = false) {
   /** @type {unknown[][]} */
-  const out = [];
+  let out = [];
   let views = 0;
   let visits = 0;
   let clicks = 0;
@@ -154,6 +185,22 @@ function siteRows(/** @type {number} */ days) {
     clicks += c;
     clickVisits += cu;
     out.push(['day', kstDay(i), v, u, `${c},${cu}`]);
+  }
+  if (weekly) {
+    /** @type {Map<string, any[]>} */
+    const weeks = new Map();
+    for (const [, date, v, u, extra] of /** @type {any[][]} */ (out)) {
+      const [c, cu] = String(extra).split(',').map(Number);
+      const key = mondayOf(String(date));
+      const w = weeks.get(key) ?? ['day', key, 0, 0, 0, 0, 0, date];
+      w[2] += v;
+      w[3] += u;
+      w[4] += c;
+      w[5] += cu;
+      w[6] += 1;
+      weeks.set(key, w);
+    }
+    out = [...weeks.values()].map(([kind, key, v, u, c, cu, n, first]) => [kind, key, v, u, `${c},${cu},${n},${first}`]);
   }
   /** @param {string} kind @param {Array<[string, number]>} list @param {number} total @param {(k: string) => string} [extra] */
   const share = (kind, list, total, extra = () => '') =>
@@ -221,15 +268,17 @@ export async function demoAdminStatsQuery(sql) {
       Math.round(installDays * 0.93),
     ]];
   } else if (sql.includes("'sum' AS kind")) {
-    results = siteRows(days);
-  } else if (sql.includes('LIMIT 24')) {
+    results = siteRows(days, sql.includes('toStartOfWeek('));
+  } else if (sql.includes('AS week_key')) {
+    results = weeklyRows(daily);
+  } else if (sql.includes('AS day_key')) {
+    results = daily;
+  } else if (sql.includes('toHour(')) {
     results = Array.from({ length: 24 }, (_, h) => {
       const school = h >= 8 && h <= 16 ? 1 : h >= 17 && h <= 21 ? 0.35 : 0.05;
       const m = Math.round(minutes * school * (0.08 + wobble(h) * 0.05));
       return [h, Math.round(m / 7), m, Math.round(m / 5)];
     });
-  } else if (sql.includes('LIMIT 90')) {
-    results = daily;
   } else {
     results = sql.includes('capture_toast_action') ? WORKFLOW_ROWS : [];
   }

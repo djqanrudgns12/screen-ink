@@ -240,3 +240,44 @@ test('exportAdminStats: 형식별 파일을 만들어 클라이언트 저장으�
   await assert.rejects(exportAdminStats(client, data, /** @type {any} */ ('pdf'), KO), (/** @type {any} */ e) => e.code === 'BAD_FORMAT');
   await assert.rejects(exportAdminStats(/** @type {any} */ ({}), data, 'csv', KO), (/** @type {any} */ e) => e.code === 'UNSUPPORTED');
 });
+
+/** 미리보기용 가짜 조회로 만든 전체 기간 통계(운영) */
+async function allTimeData(now = NOW) {
+  const client = createFakeClient({ adminStatsDemo: true });
+  return fetchAdminStats(client, { days: 'all', version: 'all', channel: 'all', os: 'all', arch: 'all', environment: 'production' }, { now });
+}
+
+test('전체 기간 내보내기: 파일 이름·조회 기간(2026-12-01 ~ 오늘)·이전 기간 비교 없음', async () => {
+  const data = await allTimeData();
+  assert.equal(data.days, 'all');
+  assert.equal(adminStatsFileName(data, 'csv', KO), 'Shookshok-통계-2026-12-08-전체-production.csv');
+  assert.equal(adminStatsFileName(data, 'json', KO), 'Shookshok-스냅샷-2026-12-08-전체-production.json');
+  assert.equal(adminStatsFileName(data, 'xlsx', KO), 'Shookshok-리포트-2026-12-08-전체-production.xlsx');
+  assert.equal(adminStatsFileName(data, 'xlsx', EN), 'Shookshok-report-2026-12-08-all-production.xlsx');
+
+  const byName = Object.fromEntries(adminStatsSheets(data, KO).map((s) => [s.name, s.rows]));
+  assert.deepEqual(byName['요약'][1], ['조회 기간', '2026-12-01 ~ 2026-12-08 (전체 8일, KST)']);
+  assert.deepEqual(adminStatsSheets(data, EN)[0].rows[1], ['Period', '2026-12-01 ~ 2026-12-08 (all time, 8 days, KST)']);
+  assert.equal(byName['일별추이'].length, 1 + 8);
+  assert.equal(byName['일별추이'][1][0], '2026-12-01');
+  // 이전 기간이 없으니 'null'이나 0을 적지 않는다
+  assert.equal(byName['사이트유입'][1][4], '이전 기간 비교 없음(전체 기간)');
+  assert.ok(!JSON.stringify(byName['사이트유입']).includes('null'));
+  assert.equal(buildAdminStatsCsv(data, KO).slice(1).split('\r\n').length, 1 + 8);
+});
+
+test('92일을 넘는 전체 기간은 주별 시트·CSV로 내보낸다', async () => {
+  const data = await allTimeData(() => new Date('2027-06-01T03:00:00Z'));
+  assert.equal(data.granularity, 'week');
+  assert.equal(adminStatsFileName(data, 'csv', KO), 'Shookshok-통계-2027-06-01-전체-production.csv');
+  const sheets = adminStatsSheets(data, KO);
+  assert.deepEqual(sheets.map((s) => s.name), ORIGINAL_SHEETS.map((n) => (n === '일별추이' ? '주별추이' : n)));
+  const weekly = sheets[1].rows;
+  assert.deepEqual(weekly[0], ['주 시작일(KST, 월요일)', '일평균 DAU', '최고 DAU', '활성 설치·일', '활동 분', '세션', '앱 실행', '오류', '전체 이벤트']);
+  assert.equal(weekly.length, 1 + 27);
+  assert.equal(weekly[1][0], '2026-11-30');
+  assert.deepEqual(sheets[0].rows[1], ['조회 기간', '2026-12-01 ~ 2027-06-01 (전체 183일, KST)']);
+  const lines = buildAdminStatsCsv(data, KO).slice(1).split('\r\n');
+  assert.equal(lines[0], '"주 시작일(한국 시간, 월요일)","일평균 활성 설치(DAU)","최고 DAU","활성 설치·일","활동 분","사용 세션","앱 실행","앱 오류","기록 상태"');
+  assert.equal(lines.length, 1 + 27);
+});

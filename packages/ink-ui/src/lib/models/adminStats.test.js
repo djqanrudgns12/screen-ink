@@ -1,13 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ALL_TIME_START_KST,
   BREAKDOWN_LIMIT,
   CORE_SECTIONS,
+  DAILY_MAX_DAYS,
   DETAIL_LIMIT,
   EVENT_NAMES,
   EVENT_SPECS,
   FRESH_MS,
   OPTIONAL_SECTIONS,
+  PERIODS,
   SITE_EVENTS,
   SITE_LIMIT,
   TOOL_IDS,
@@ -22,12 +25,15 @@ import {
   hogqlStr,
   isCompleteQueryResult,
   isValidVersion,
+  missingDayCount,
   numeric,
   parseAdminStatsInput,
   periodBounds,
+  periodDayCount,
   splitBreakdown,
   splitSite,
   splitToolDetails,
+  timeBuckets,
 } from './adminStats.js';
 
 const META = Object.freeze({
@@ -180,7 +186,8 @@ test('buildAdminStatsQueries는 7개 타입 안전 HogQL 쿼리를 만들고 raw
   assert.match(queries.summary, /properties\.os\), ''\), 'unknown'\) = 'windows'/);
   assert.match(queries.summary, /INTERVAL 30 DAY/);
   assert.match(queries.summary, /= '2026-12-01'\)/);
-  assert.match(queries.daily, /LIMIT 90$/);
+  // 일별 행 상한은 기간 길이(30일)와 같다 — 고정 90은 90일을 넘는 기간에서 잘린다
+  assert.match(queries.daily, /LIMIT 30$/);
   assert.match(queries.hourly, /LIMIT 24$/);
   assert.match(queries.breakdown, new RegExp(`LIMIT ${BREAKDOWN_LIMIT}$`));
   assert.match(queries.workflowDetails, new RegExp(`LIMIT ${DETAIL_LIMIT}$`));
@@ -498,4 +505,183 @@ test('isCompleteQueryResult', () => {
   assert.equal(isCompleteQueryResult({ results: [], query_status: { error: true } }), false);
   assert.equal(isCompleteQueryResult({ results: [], query_status: { complete: false } }), false);
   assert.equal(isCompleteQueryResult({ results: [], hasMore: true }), false);
+});
+
+// ───────────────────────── 전체 기간('all') ─────────────────────────
+
+test('전체 기간: 식별자는 문자열 all(숫자 0 아님)이고 단추 순서 끝에 온다', () => {
+  assert.deepEqual([...PERIODS], [1, 7, 30, 90, 'all']);
+  assert.equal(ALL_TIME_START_KST, '2026-12-01');
+  assert.equal(DAILY_MAX_DAYS, 92);
+  assert.equal(parseAdminStatsInput({ days: 'all' }).days, 'all');
+  for (const bad of [0, 'ALL', 'All', '', 365, -1, '90']) {
+    assert.throws(() => parseAdminStatsInput({ days: bad }), undefined, JSON.stringify(bad));
+  }
+});
+
+test('periodBounds(all): 2026-12-01 KST 자정부터 오늘(KST 포함)까지, 이전 기간은 없다', () => {
+  const now = new Date('2026-12-09T03:00:00Z');
+  const b = periodBounds('all', now);
+  assert.deepEqual(b, {
+    from: '2026-11-30T15:00:00.000Z',
+    through: '2026-12-09',
+    previousFrom: null,
+    until: '2026-12-09T15:00:00.000Z',
+  });
+  assert.equal(periodDayCount(b), 9);
+  // KST 자정 경계
+  assert.equal(periodBounds('all', new Date('2026-12-09T14:59:59Z')).through, '2026-12-09');
+  assert.equal(periodDayCount(periodBounds('all', new Date('2026-12-09T15:00:00Z'))), 10);
+  // 시작일 당일은 1일, 시계가 시작일보다 앞서 있어도 기간이 비거나 거꾸로 되지 않는다
+  assert.equal(periodDayCount(periodBounds('all', new Date('2026-11-30T15:00:00Z'))), 1);
+  const early = periodBounds('all', new Date('2026-11-20T03:00:00Z'));
+  assert.equal(early.through, '2026-11-20');
+  assert.equal(periodDayCount(early), 1);
+  for (const d of [1, 7, 30, 90]) assert.equal(periodDayCount(periodBounds(/** @type {any} */ (d), now)), d);
+});
+
+test('시간 칸: 92일까지는 하루 단위, 넘으면 KST 월요일 시작 주 단위', () => {
+  const b92 = timeBuckets(periodBounds('all', new Date('2027-03-02T03:00:00Z')));
+  assert.equal(b92.unit, 'day');
+  assert.equal(b92.dayCount, 92);
+  assert.equal(b92.keys.length, 92);
+  assert.equal(b92.keys[0], '2026-12-01');
+  assert.equal(b92.keys.at(-1), '2027-03-02');
+
+  const b93 = timeBuckets(periodBounds('all', new Date('2027-03-03T03:00:00Z')));
+  assert.equal(b93.unit, 'week');
+  assert.equal(b93.dayCount, 93);
+  assert.equal(b93.keys[0], '2026-11-30'); // 2026-12-01(화)이 든 주의 월요일
+  assert.equal(b93.keys.at(-1), '2027-03-01');
+  for (const k of b93.keys) assert.equal(new Date(`${k}T00:00:00Z`).getUTCDay(), 1, k);
+
+  assert.equal(timeBuckets(periodBounds(90, new Date('2027-06-01T03:00:00Z'))).unit, 'day');
+});
+
+test('전체 기간 조회문: 이전 기간 조건은 항상 거짓, 시작은 전체 기간 시작일, 일별 상한은 기간 길이', () => {
+  const { bounds, queries } = buildAdminStatsQueries(parseAdminStatsInput({ days: 'all' }), new Date('2026-12-09T03:00:00Z'));
+  assert.equal(bounds.previousFrom, null);
+  for (const sql of Object.values(queries)) assert.doesNotMatch(sql, /INTERVAL/);
+  // 이전 기간 열 2개는 위치를 지키되 항상 거짓 조건
+  assert.equal(queries.summary.match(/AND 1 = 0\)/g)?.length, 2);
+  assert.match(queries.summary, /AND timestamp >= toDateTime\('2026-11-30 15:00:00', 'UTC'\)$/);
+  assert.match(queries.daily, /AS day_key/);
+  assert.match(queries.daily, /LIMIT 9$/);
+  assert.equal(queries.site.match(/AND 1 = 0\)/g)?.length, 2);
+  const dayPart = queries.site.split("SELECT 'day' AS kind")[1].split('UNION ALL')[0];
+  assert.match(dayPart, /LIMIT 9\s*\)\s*$/);
+  assert.match(queries.site, new RegExp(`LIMIT ${SITE_LIMIT}$`));
+});
+
+test('일별 조회 상한은 기간 길이(1·7·30·90일)와 같다', () => {
+  const now = new Date('2026-12-09T03:00:00Z');
+  for (const d of [1, 7, 30, 90]) {
+    const { queries } = buildAdminStatsQueries(parseAdminStatsInput({ days: d }), now);
+    assert.match(queries.daily, new RegExp(`LIMIT ${d}$`), `daily ${d}`);
+    const dayPart = queries.site.split("SELECT 'day' AS kind")[1].split('UNION ALL')[0];
+    assert.match(dayPart, new RegExp(`LIMIT ${d}\\s*\\)\\s*$`), `site ${d}`);
+    assert.match(queries.summary, new RegExp(`INTERVAL ${d} DAY`));
+  }
+});
+
+/** 전체 기간(2026-12-01 ~ 2026-12-09) 일 단위 응답 */
+function allTimeResults() {
+  return {
+    ...fixtureResults(),
+    summary: [[5, 16, 0, 0, 80, 22, 14, 2, 160, '2026-12-09T02:55:00Z', 12, 10, 11]],
+    daily: [
+      ['2026-12-01', 4, 20, 6, 3, 0, 40],
+      ['2026-12-03', 7, 35, 9, 5, 1, 70],
+      ['2026-12-09', 5, 25, 7, 4, 1, 50],
+    ],
+    site: [['sum', '', 4, 3, '1,1,0,0'], ['day', '2026-12-08', 4, 3, '1,1'], ['page', '/', 4, 3, '']],
+  };
+}
+
+test('전체 기간 조립: 이전 기간 비교는 null(0으로 바꾸지 않음), 일평균 정의는 다른 기간과 같다', () => {
+  const now = new Date('2026-12-09T03:00:00Z');
+  const input = parseAdminStatsInput({ days: 'all' });
+  const data = assembleAdminStats(input, periodBounds('all', now), allTimeResults(), META);
+  assert.equal(data.days, 'all');
+  assert.equal(data.dayCount, 9);
+  assert.equal(data.granularity, 'day');
+  assert.equal(data.daily.length, 9);
+  assert.equal(data.daily[0].date, '2026-12-01');
+  assert.equal(data.daily.at(-1)?.date, '2026-12-09');
+  assert.equal(data.from, '2026-11-30T15:00:00.000Z');
+  assert.equal(data.summary.prevAvgDau, null);
+  assert.equal(data.summary.avgDau, 5.3); // 16 설치·일 / 활동 3일
+  assert.equal(data.summary.peakDau, 7);
+  assert.equal(missingDayCount(data), 6);
+  assert.equal(data.site?.prevPageviews, null);
+  assert.equal(data.site?.prevVisits, null);
+  assert.equal(data.site?.daily.length, 9);
+
+  // 같은 응답을 30일로 조립해도 일평균은 같다(분모 정의가 같다)
+  const d30 = assembleAdminStats(parseAdminStatsInput({ days: 30 }), periodBounds(30, now), allTimeResults(), META);
+  assert.equal(d30.summary.avgDau, data.summary.avgDau);
+  assert.equal(d30.summary.prevAvgDau, 0);
+  assert.equal(d30.dayCount, 30);
+  assert.equal(missingDayCount(d30), 27);
+});
+
+test('92일을 넘으면 일별 그래프·표를 KST 월요일 시작 주로 묶는다(오늘 2027-06-01)', () => {
+  const now = new Date('2027-06-01T03:00:00Z');
+  const input = parseAdminStatsInput({ days: 'all' });
+  const { bounds, queries } = buildAdminStatsQueries(input, now);
+  const buckets = timeBuckets(bounds);
+  assert.equal(buckets.unit, 'week');
+  assert.equal(buckets.dayCount, 183);
+  assert.equal(buckets.keys.length, 27);
+  assert.equal(buckets.keys[0], '2026-11-30');
+  assert.equal(buckets.keys.at(-1), '2027-05-31');
+
+  assert.match(queries.daily, /toStartOfWeek\(day_date, 1\)/);
+  assert.match(queries.daily, /AS week_key/);
+  assert.match(queries.daily, /LIMIT 27$/);
+  const dayPart = queries.site.split("SELECT 'day' AS kind")[1].split('UNION ALL')[0];
+  assert.match(dayPart, /toStartOfWeek\(toDate\(toTimeZone\(timestamp, 'Asia\/Seoul'\)\), 1\)/);
+  assert.match(dayPart, /LIMIT 27\s*\)\s*$/);
+  for (const sql of Object.values(queries)) assert.doesNotMatch(sql, /LIMIT 90\b/);
+
+  const results = {
+    ...fixtureResults(),
+    summary: [[2, 30, 0, 0, 300, 40, 3, 1, 900, '2027-06-01T02:00:00Z', 20, 5, 9]],
+    // [주 시작, 설치·일, 활동 분, 세션, 앱 실행, 오류, 이벤트, 최고 DAU, 활동한 날, 기록 있는 날]
+    daily: [
+      ['2026-11-30', 10, 100, 12, 8, 0, 300, 6, 2, 3],
+      ['2027-05-31', 20, 200, 28, 12, 1, 600, 12, 2, 2],
+    ],
+    site: [
+      ['sum', '', 5, 4, '2,1,0,0'],
+      ['day', '2027-05-31', 5, 4, '2,1,2,2027-05-31'],
+      ['page', '/', 5, 4, ''],
+    ],
+  };
+  const data = assembleAdminStats(input, bounds, results, META);
+  assert.equal(data.granularity, 'week');
+  assert.equal(data.dayCount, 183);
+  assert.equal(data.daily.length, 27);
+  assert.equal(data.daily[0].date, '2026-11-30');
+  assert.equal(data.daily[0].days, 6); // 12-01(화) ~ 12-06(일)
+  assert.equal(data.daily.at(-1)?.days, 2); // 05-31(월) ~ 06-01(화)
+  assert.equal(data.daily[0].dau, 5); // 10 설치·일 / 활동 2일
+  assert.equal(data.daily[0].peakDau, 6);
+  assert.equal(data.daily[1].dau, null); // 기록 없는 주
+  assert.equal(data.daily[1].events, 0);
+  assert.equal(sum(data.daily.map((d) => d.installDays ?? 0)), data.summary.activeInstallDays);
+  assert.equal(sum(data.daily.map((d) => d.minutes)), data.summary.minutes);
+  assert.equal(data.summary.peakDau, 12);
+  assert.equal(data.summary.avgDau, 7.5); // 30 / 활동 4일
+  assert.equal(data.summary.prevAvgDau, null);
+  assert.equal(missingDayCount(data), 183 - 5);
+
+  const site = data.site;
+  assert.ok(site);
+  assert.equal(site.daily.length, 27);
+  assert.equal(site.daily.at(-1)?.pageviews, 5);
+  assert.equal(site.daily[0].pageviews, null);
+  assert.equal(site.observedDays, 2);
+  assert.equal(site.firstObservedDay, '2027-05-31');
+  assert.equal(site.prevPageviews, null);
 });

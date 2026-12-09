@@ -3,7 +3,7 @@
 // - 조회 결과로 숫자 카드·도구 순위를 그린다
 // - 핵심 조회가 실패하면 원인 문구를 보여 준다
 // - 탭 6개로 나뉘고, 실패한 보조 항목만 다시 불러온다
-import { fireEvent, waitFor } from '@testing-library/svelte';
+import { fireEvent, waitFor, within } from '@testing-library/svelte';
 import { expect, test } from 'vitest';
 import { createFakeClient } from '@screen-ink/client/fake';
 import AdminStatsPage from '../lib/screens/AdminStatsPage.svelte';
@@ -19,8 +19,9 @@ function sectionOf(/** @type {string} */ sql) {
   if (sql.includes("'ver' AS kind")) return 'breakdown';
   if (sql.includes('maxIf(timestamp')) return 'summary';
   if (sql.includes("'sum' AS kind")) return 'site';
-  if (sql.includes('LIMIT 24')) return 'hourly';
-  if (sql.includes('LIMIT 90')) return 'daily';
+  // 일별 상한은 기간 길이라 LIMIT 숫자로는 가를 수 없다(24일이면 시간대와 같아진다) → 열 이름으로 가른다
+  if (sql.includes('AS day_key') || sql.includes('AS week_key')) return 'daily';
+  if (sql.includes('toHour(')) return 'hourly';
   return 'workflowDetails';
 }
 
@@ -156,4 +157,33 @@ test('CSV 단추를 누르면 파일 저장을 요청하고 저장 위치를 알
   await waitFor(() => expect(client.adminStatsReports.length).toBe(1));
   expect(client.adminStatsReports[0].fileName).toMatch(/\.csv$/);
   await findByText(/^저장했습니다:/);
+});
+
+test('기간 단추 끝에 전체가 있고, 누르면 이전 기간 없이 전체 기간으로 다시 조회해 비교 줄 없이 그린다', async () => {
+  const client = createFakeClient();
+  /** @type {string[]} */
+  const sqls = [];
+  client.setAdminStats({
+    status: READY,
+    query: async (sql) => {
+      sqls.push(sql);
+      return { results: rows()[sectionOf(sql)], is_cached: false, last_refresh: '2026-12-08T02:00:00Z' };
+    },
+  });
+  const { findByText, getByRole, container } = renderWithClient(AdminStatsPage, { client, props: { status: READY } });
+  await findByText('1,234');
+  const group = getByRole('radiogroup', { name: '조회 기간' });
+  expect(within(group).getAllByRole('radio').map((el) => el.textContent?.trim())).toEqual(['오늘', '7일', '30일', '90일', '전체']);
+  // 7일은 이전 기간과 비교한다
+  expect(container.textContent).toContain('이전 기간 일평균 대비');
+
+  sqls.length = 0;
+  await fireEvent.click(within(group).getByRole('radio', { name: '전체' }));
+  await waitFor(() => expect(sqls.length).toBe(7));
+  expect(sqls.some((sql) => sql.includes('INTERVAL'))).toBe(false);
+  expect(sqls.some((sql) => sql.includes("toDateTime('2026-11-30 15:00:00', 'UTC')"))).toBe(true);
+  await waitFor(() => expect(within(group).getByRole('radio', { name: '전체' }).getAttribute('aria-checked')).toBe('true'));
+  await waitFor(() => expect(container.textContent).toContain('12월 1일 ~'));
+  expect(container.textContent).not.toContain('이전 기간 일평균 대비');
+  expect(container.textContent).toContain('1,234');
 });

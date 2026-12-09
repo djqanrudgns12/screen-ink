@@ -26,6 +26,8 @@
   let hourlyMetric = $state(/** @type {'minutes' | 'sessions' | 'installDays'} */ ('minutes'));
 
   let isHourly = $derived(data.days === 1 || chartView === 'hourly');
+  /** 92일을 넘는 기간은 일별 그래프·표를 주(월요일 시작) 단위로 묶는다 */
+  let weekly = $derived(data.granularity === 'week');
   let today = $derived(data.daily.at(-1) ?? null);
   let s = $derived(data.summary);
   let observed = $derived(s.events > 0);
@@ -45,7 +47,7 @@
     data.daily.map((d) => ({
       key: d.date,
       axisLabel: shortDay(d.date),
-      tipLabel: t('adminStats.chart.dayTip', { day: day(d.date) }),
+      tipLabel: t(weekly ? 'adminStats.chart.weekTip' : 'adminStats.chart.dayTip', { day: day(d.date) }),
       value: d[chartMetric],
     })),
   );
@@ -60,7 +62,7 @@
   let versionItems = $derived(data.versions.map((v) => ({ key: v.key, label: v.key, value: v.minutes })));
 
   let viewOptions = $derived([
-    { value: 'auto', label: t('adminStats.chart.view.daily') },
+    { value: 'auto', label: t(weekly ? 'adminStats.chart.view.weekly' : 'adminStats.chart.view.daily') },
     { value: 'hourly', label: t('adminStats.chart.view.hourly') },
   ]);
   let dailyMetricOptions = $derived([
@@ -77,8 +79,12 @@
 
 <div class="ink-stats-grid">
   <Panel
-    title={isHourly ? t('adminStats.chart.hourlyTitle') : t('adminStats.chart.dailyTitle')}
-    subtitle={isHourly ? t('adminStats.chart.sub.hourly') : t(`adminStats.chart.sub.${chartMetric}`)}
+    title={isHourly ? t('adminStats.chart.hourlyTitle') : weekly ? t('adminStats.chart.weeklyTitle') : t('adminStats.chart.dailyTitle')}
+    subtitle={isHourly
+      ? t('adminStats.chart.sub.hourly')
+      : weekly && chartMetric === 'dau'
+        ? t('adminStats.chart.sub.dauWeekly')
+        : t(`adminStats.chart.sub.${chartMetric}`)}
   >
     {#snippet right()}
       {#if data.days !== 1}
@@ -106,21 +112,21 @@
         formatValue={(v) => num(v)}
       />
       <div class="ink-stats-chart-foot">
-        <span>{data.days === 1 ? t('adminStats.chart.footHourlyToday') : t('adminStats.chart.footHourlyRange', { n: data.days })}</span>
+        <span>{data.days === 1 ? t('adminStats.chart.footHourlyToday') : t('adminStats.chart.footHourlyRange', { n: data.dayCount })}</span>
       </div>
     {:else}
       <div class="ink-stats-chart-summary">
         <strong>{num(today?.[chartMetric] ?? null)}<small>{dailyUnit(chartMetric)}</small></strong>
-        <span class="ink-stats-chip">{t('adminStats.chart.todayChip')}</span>
+        <span class="ink-stats-chip">{t(weekly ? 'adminStats.chart.thisWeekChip' : 'adminStats.chart.todayChip')}</span>
       </div>
       <StatsChart
         kind="line"
         items={dailyItems}
-        ariaLabel={t('adminStats.chart.dailyAria', { metric: t(`adminStats.metric.${chartMetric}`) })}
+        ariaLabel={t(weekly ? 'adminStats.chart.weeklyAria' : 'adminStats.chart.dailyAria', { metric: t(`adminStats.metric.${chartMetric}`) })}
         formatValue={(v) => num(v)}
       />
       <div class="ink-stats-chart-foot">
-        <span>{t('adminStats.chart.footDaily')}</span>
+        <span>{t(weekly ? 'adminStats.chart.footWeekly' : 'adminStats.chart.footDaily')}</span>
         {#if missingDays > 0}
           <button type="button" class="ink-stats-link ink-focus" onclick={() => onNavigateTab('quality')}>
             {t('adminStats.chart.missingDays', { n: missingDays })}
@@ -210,13 +216,13 @@
 </div>
 
 <details class="ink-stats-table">
-  <summary>{t('adminStats.table.toggle')}</summary>
+  <summary>{t(weekly ? 'adminStats.table.toggleWeekly' : 'adminStats.table.toggle')}</summary>
   <div class="ink-stats-tbl-wrap">
     <table class="ink-stats-tbl">
       <thead>
         <tr>
-          <th class="is-text">{t('adminStats.table.date')}</th>
-          <th>{t('adminStats.table.dau')}</th>
+          <th class="is-text">{t(weekly ? 'adminStats.table.weekStart' : 'adminStats.table.date')}</th>
+          <th>{t(weekly ? 'adminStats.table.dauAvg' : 'adminStats.table.dau')}</th>
           <th>{t('adminStats.table.minutes')}</th>
           <th>{t('adminStats.table.sessions')}</th>
           <th>{t('adminStats.table.appStarted')}</th>

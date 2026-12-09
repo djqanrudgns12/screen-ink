@@ -62,16 +62,21 @@ function kstDay(/** @type {string} */ iso) {
   return Number.isFinite(ms) ? new Date(ms + 9 * 3600_000).toISOString().slice(0, 10) : String(iso).slice(0, 10);
 }
 
+/** 기간의 날짜 수(예전 자료에 dayCount가 없으면 일수 기간을 그대로) @param {AdminStatsData} data */
+const dayCountOf = (data) => (typeof data.dayCount === 'number' ? data.dayCount : typeof data.days === 'number' ? data.days : 0);
+
 /**
- * 파일 이름(원본 규칙: Shookshok-<종류>-<마지막 날>-<일수>일-<환경>.<확장자>)
+ * 파일 이름(원본 규칙: Shookshok-<종류>-<마지막 날>-<기간>-<환경>.<확장자>, 기간은 '7일' 또는 '전체')
  * @param {AdminStatsData} data
  * @param {ExportFormat} format
  * @param {ExportLabels} [labels]
  */
 export function adminStatsFileName(data, format, labels = plainExportLabels()) {
+  const period =
+    data.days === 'all' ? labels.t('adminStats.export.file.periodAll') : labels.t('adminStats.export.file.periodDays', { days: data.days });
   return labels.t(`adminStats.export.file.${format}`, {
     through: data.through,
-    days: data.days,
+    period,
     environment: data.environment,
   });
 }
@@ -81,15 +86,34 @@ export function adminStatsFileName(data, format, labels = plainExportLabels()) {
 const csvCell = (/** @type {Cell} */ v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
 
 /**
- * 일별 추이 CSV(BOM + CRLF).
+ * 일별 추이 CSV(BOM + CRLF). 92일을 넘는 기간은 주별(월요일 시작) 행이다.
  * @param {AdminStatsData} data
  * @param {ExportLabels} [labels]
  * @returns {string}
  */
 export function buildAdminStatsCsv(data, labels = plainExportLabels()) {
   const { t } = labels;
+  const status = (/** @type {number} */ events) =>
+    events ? t('adminStats.export.value.observed') : t('adminStats.export.value.noRecord');
   /** @type {Cell[][]} */
-  const rows = [
+  const rows = data.granularity === 'week'
+    ? [
+        ['weekStart', 'dauAvg', 'peakDau', 'installDays', 'minutes', 'sessions', 'appStarted', 'errors', 'status'].map((k) =>
+          t(`adminStats.export.csvCol.${k}`),
+        ),
+        ...data.daily.map((d) => [
+          d.date,
+          d.dau ?? '',
+          d.peakDau ?? '',
+          d.installDays ?? 0,
+          d.minutes ?? '',
+          d.sessions ?? '',
+          d.appStarted,
+          d.errors,
+          status(d.events),
+        ]),
+      ]
+    : [
     ['date', 'dau', 'minutes', 'sessions', 'appStarted', 'errors', 'status'].map((k) => t(`adminStats.export.csvCol.${k}`)),
     ...data.daily.map((d) => [
       d.date,
@@ -98,7 +122,7 @@ export function buildAdminStatsCsv(data, labels = plainExportLabels()) {
       d.sessions ?? '',
       d.appStarted,
       d.errors,
-      d.events ? t('adminStats.export.value.observed') : t('adminStats.export.value.noRecord'),
+      status(d.events),
     ]),
   ];
   return '﻿' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n');
@@ -130,10 +154,11 @@ export function adminStatsSheets(data, labels = plainExportLabels()) {
     t(`adminStats.export.value.${k}`, params);
   const s = data.summary;
 
+  const weekly = data.granularity === 'week';
   /** @type {Cell[][]} */
   const summary = [
     col('item', 'value'),
-    [item('period'), val('period', { from: kstDay(data.from), through: data.through, days: data.days })],
+    [item('period'), val(data.days === 'all' ? 'periodAll' : 'period', { from: kstDay(data.from), through: data.through, days: dayCountOf(data) })],
     [item('environment'), data.environment],
     [item('filters'), `${data.version} / ${data.channel} / ${data.os} / ${data.arch}`],
     [item('todayDau'), s.todayDau],
@@ -150,10 +175,25 @@ export function adminStatsSheets(data, labels = plainExportLabels()) {
   ];
 
   /** @type {Cell[][]} */
-  const daily = [
-    col('dateKst', 'dau', 'minutes', 'sessions', 'appStarted', 'errors', 'events'),
-    ...data.daily.map((d) => [d.date, d.dau ?? 0, d.minutes ?? 0, d.sessions ?? 0, d.appStarted, d.errors, d.events]),
-  ];
+  const daily = weekly
+    ? [
+        col('weekStartKst', 'dauAvg', 'peakDau', 'activeInstallDays', 'minutes', 'sessions', 'appStarted', 'errors', 'events'),
+        ...data.daily.map((d) => [
+          d.date,
+          d.dau ?? 0,
+          d.peakDau ?? 0,
+          d.installDays ?? 0,
+          d.minutes ?? 0,
+          d.sessions ?? 0,
+          d.appStarted,
+          d.errors,
+          d.events,
+        ]),
+      ]
+    : [
+        col('dateKst', 'dau', 'minutes', 'sessions', 'appStarted', 'errors', 'events'),
+        ...data.daily.map((d) => [d.date, d.dau ?? 0, d.minutes ?? 0, d.sessions ?? 0, d.appStarted, d.errors, d.events]),
+      ];
 
   /** @type {Cell[][]} */
   const hourly = [
@@ -207,10 +247,19 @@ export function adminStatsSheets(data, labels = plainExportLabels()) {
   const siteRows = site
     ? [
         col('kind', 'item', 'count', 'visits', 'note'),
-        [val('siteSummary'), val('sitePageviews'), site.pageviews, site.visits, val('sitePrevious', { pageviews: site.prevPageviews, visits: site.prevVisits })],
+        [
+          val('siteSummary'),
+          val('sitePageviews'),
+          site.pageviews,
+          site.visits,
+          // 전체 기간은 이전 기간이 없다 — 0이나 빈 숫자 대신 '비교 없음'
+          site.prevPageviews === null || site.prevVisits === null
+            ? val('siteNoPrevious')
+            : val('sitePrevious', { pageviews: site.prevPageviews, visits: site.prevVisits }),
+        ],
         [val('siteSummary'), val('siteDownloadClicks'), site.downloadClicks, site.downloadVisits, val('siteDownloadVisits')],
         ...site.daily.map((d) => [
-          val('siteDaily'),
+          val(weekly ? 'siteWeekly' : 'siteDaily'),
           d.date,
           d.pageviews ?? val('noRecord'),
           d.visits ?? '',
@@ -229,7 +278,7 @@ export function adminStatsSheets(data, labels = plainExportLabels()) {
     t(`adminStats.export.sheet.${k}`, params);
   return [
     { name: sheet('summary'), rows: summary },
-    { name: sheet('daily'), rows: daily },
+    { name: sheet(weekly ? 'weekly' : 'daily'), rows: daily },
     { name: sheet('hourly'), rows: hourly },
     { name: sheet('tools', { count: TOOL_IDS.length }), rows: tools },
     { name: sheet('details'), rows: details },

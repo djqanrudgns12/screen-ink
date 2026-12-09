@@ -112,7 +112,7 @@
         </div>
         <div class="ink-stats-state-row">
           <dt>{t('adminStats.qualityTab.state.missingDays')}</dt>
-          <dd>{t('adminStats.qualityTab.state.missingDaysValue', { n: missingDays, days: data.days })}</dd>
+          <dd>{t('adminStats.qualityTab.state.missingDaysValue', { n: missingDays, days: data.dayCount ?? data.days })}</dd>
         </div>
         <div class="ink-stats-state-row">
           <dt>{t('adminStats.qualityTab.state.apiKey')}</dt>

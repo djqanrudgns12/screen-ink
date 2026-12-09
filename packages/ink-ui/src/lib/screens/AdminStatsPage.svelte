@@ -12,7 +12,7 @@
   import { archLabel, channelLabel, day, kstDate, num, time } from '../components/adminStats/format.js';
   import Icon from '../icons/Icon.svelte';
   import { t } from '../i18n/index.svelte.js';
-  import { ARCH_FILTERS, CHANNELS, ENV_FILTERS, OS_FILTERS, PERIODS, isValidVersion, parseAdminStatsInput } from '../models/adminStats.js';
+  import { ARCH_FILTERS, CHANNELS, ENV_FILTERS, OS_FILTERS, PERIODS, isValidVersion, missingDayCount, parseAdminStatsInput } from '../models/adminStats.js';
   import { errorMessageKey, fetchAdminStats, normalizeFailure, retryAdminStatsSections } from '../models/adminStatsFetch.js';
 import { exportAdminStats } from '../models/adminStatsExport.js';
 
@@ -29,8 +29,8 @@ import { exportAdminStats } from '../models/adminStatsExport.js';
   const AUTO_MS = 5 * 60_000;
   /** @typedef {'overview' | 'tools' | 'ux' | 'release' | 'site' | 'quality'} TabId */
 
-  // 조회 조건
-  let days = $state(7);
+  // 조회 조건(기간은 1·7·30·90일 또는 전체 'all')
+  let days = $state(/** @type {import('../models/adminStats.js').PeriodId} */ (7));
   let version = $state('all');
   let channel = $state('all');
   let os = $state('all');
@@ -209,8 +209,11 @@ import { exportAdminStats } from '../models/adminStatsExport.js';
   let s = $derived(data?.summary ?? null);
   let observed = $derived((s?.events ?? 0) > 0);
   let today = $derived(data?.daily.at(-1) ?? null);
-  let missingDays = $derived(data ? data.daily.filter((d) => !d.events).length : 0);
-  let change = $derived(s && s.prevAvgDau > 0 ? Math.round(((s.avgDau - s.prevAvgDau) / s.prevAvgDau) * 100) : null);
+  let missingDays = $derived(data ? missingDayCount(data) : 0);
+  // 전체 기간은 이전 기간이 없다(prevAvgDau null) → 증감 줄을 숨긴다
+  let change = $derived(
+    s && s.prevAvgDau !== null && s.prevAvgDau > 0 ? Math.round(((s.avgDau - s.prevAvgDau) / s.prevAvgDau) * 100) : null,
+  );
   let autostartPct = $derived(s && s.appStarted > 0 ? Math.round((s.appAutostart / s.appStarted) * 100) : null);
   let activeConvPct = $derived(s && s.appStarted > 0 ? Math.min(100, Math.round((s.appActiveDays / s.appStarted) * 100)) : null);
   let observedEvents = $derived(data ? data.eventCoverage.filter((e) => e.observed).length : 0);
@@ -370,7 +373,13 @@ import { exportAdminStats } from '../models/adminStatsExport.js';
 
       <div class="ink-stats-toolbar">
         <div class="ink-stats-filters">
-          <Segmented options={periodOptions} value={days} label={t('adminStats.aria.period')} compact onChange={(v) => (days = Number(v))} />
+          <Segmented
+            options={periodOptions}
+            value={days}
+            label={t('adminStats.aria.period')}
+            compact
+            onChange={(v) => (days = PERIODS.find((p) => String(p) === String(v)) ?? 7)}
+          />
           <div class="ink-select-wrap">
             <select class="ink-select ink-focus" aria-label={t('adminStats.aria.version')} bind:value={version}>
               <option value="all">{t('adminStats.filter.versionAll')}</option>
@@ -444,7 +453,7 @@ import { exportAdminStats } from '../models/adminStatsExport.js';
           {#if data}
             <b>{data.days === 1 ? t('adminStats.meta.day', { day: day(data.through) }) : t('adminStats.meta.range', { from: day(kstDate(data.from)), through: day(data.through) })}</b>{t('adminStats.meta.kst')}
           {:else}
-            {t('adminStats.meta.recent', { n: days })}
+            {days === 'all' ? t('adminStats.meta.allTime') : t('adminStats.meta.recent', { n: days })}
           {/if}
         </span>
         <span>
