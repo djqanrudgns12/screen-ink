@@ -51,6 +51,8 @@
 - **Edit text pins**: Use the Edit text button (`Ctrl+E`, `⌘E` on Mac) or right-click and choose Edit text to fix a text pin pasted from the clipboard in place, with undo, redo and IME input.
 - **New Windows quick capture key `Ctrl+F1`**: `Ctrl+F1` replaces `F2`, which often conflicts with other apps. Existing `F2` users keep their key and get a one-time notice to switch if they like. Mac stays on `F2`.
 - **Capture the tray menu**: Capturing with the tray menu open now includes the menu, and choosing a feature from the menu leaves no afterimage.
+- **Anonymous usage stats**: Turn stats on or off under Privacy & network in the About tab, and see exactly what was sent recently.
+- **Stability**: Copying retries when another app briefly holds the clipboard, and update waits and download-failure guidance are improved.
 
 ---
 
