@@ -23,7 +23,7 @@
   "updateUi.popup.close": "닫기",
   "updateUi.popup.closeAria": "업데이트 창 닫기",
   "updateUi.popup.downloadBlockedHint": "보안·네트워크 설정으로 앱 안 내려받기가 막혔을 수 있어요. 브라우저에서 직접 받아 설치해 보세요.",
-  "updateUi.popup.emptyNotes": "이번 버전에 포함된 개선 사항 적용",
+  "updateUi.popup.emptyNotes": "안정성 개선과 오류 수정이 들어 있어요",
   "updateUi.popup.etaMinutes": "약 {m}분 남음",
   "updateUi.popup.etaSeconds": "약 {s}초 남음",
   "updateUi.popup.groupChanges": "개선 및 수정",
