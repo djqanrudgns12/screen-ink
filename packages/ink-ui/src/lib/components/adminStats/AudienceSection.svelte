@@ -128,7 +128,7 @@
             {#each aud.returnBreakdown as row (row.key)}
               <li>
                 <div class="ink-aud-bar-head">
-                  <span>{t(`adminStats.audience.return.${row.key}`)}</span>
+                  <span>{t(`adminStats.audience.return.${row.key === 'long_dormant' ? 'longDormant' : row.key}`)}</span>
                   <strong>{num(row.count)}</strong>
                 </div>
                 <span class="ink-stats-track">

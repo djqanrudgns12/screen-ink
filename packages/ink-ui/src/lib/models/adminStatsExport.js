@@ -308,7 +308,7 @@ export function adminStatsSheets(data, labels = plainExportLabels()) {
           [val('audienceOrigin'), t('adminStats.audience.origin.fresh'), aud.origins.fresh, ''],
           [val('audienceOrigin'), t('adminStats.audience.origin.upgrade'), aud.origins.upgrade, ''],
           [val('audienceOrigin'), t('adminStats.audience.origin.reset'), aud.origins.reset, ''],
-          ...aud.returnBreakdown.map((r) => [val('audienceReturn'), t(`adminStats.audience.return.${r.key}`), r.count, '']),
+          ...aud.returnBreakdown.map((r) => [val('audienceReturn'), t(`adminStats.audience.return.${r.key === 'long_dormant' ? 'longDormant' : r.key}`), r.count, '']),
           ...aud.retention.map((r) => [
             val('audienceRetention'),
             `D${r.day}`,

@@ -259,7 +259,7 @@
   "adminStats.audience.return.weekly": "주간 복귀 (2~7일)",
   "adminStats.audience.return.monthly": "월간 복귀 (8~30일)",
   "adminStats.audience.return.dormant": "휴면 복귀 (31~90일)",
-  "adminStats.audience.return.long_dormant": "장기 휴면 복귀 (91일+)",
+  "adminStats.audience.return.longDormant": "장기 휴면 복귀 (91일+)",
   "adminStats.audience.return.upgrade": "판 업그레이드 시작",
   "adminStats.audience.return.reset": "수집 재시작",
   "adminStats.audience.retentionTitle": "Dn 유지율 (신규 코호트)",

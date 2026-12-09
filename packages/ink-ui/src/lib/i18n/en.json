@@ -70,7 +70,7 @@
   "adminStats.audience.return.consecutive": "Consecutive (1d)",
   "adminStats.audience.return.dormant": "Dormant return (31–90d)",
   "adminStats.audience.return.fresh": "New (fresh)",
-  "adminStats.audience.return.long_dormant": "Long dormant (91d+)",
+  "adminStats.audience.return.longDormant": "Long dormant (91d+)",
   "adminStats.audience.return.monthly": "Monthly return (8–30d)",
   "adminStats.audience.return.reset": "Collection reset",
   "adminStats.audience.return.upgrade": "Upgraded start",
