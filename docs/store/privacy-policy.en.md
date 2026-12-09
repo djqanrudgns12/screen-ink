@@ -4,7 +4,7 @@
 - **Package ID**: `com.ssamuniverse.shookshok`
 - **Publisher**: 찰떡쌤 (Chaltteok-ssaem; Microsoft Store publisher account)
 - **Developers**: 찰떡쌤 · 스파크쌤 (Chaltteok-ssaem & Spark-ssaem)
-- **Effective Date**: 2026-12-08
+- **Effective Date**: 2026-12-10
 - **Support / Contact**: `https://github.com/djqanrudgns12/screen-ink/issues`
 
 ShookShok is an offline-first desktop screen capture, screen drawing, live magnifier, and screen recording tool built for presenters and teachers. This Privacy Policy explains what personal data ShookShok does not collect, how captures and drawings are processed locally on your device, and how optional update checks and opt-out anonymous feature statistics operate.
@@ -62,7 +62,9 @@ All core features work offline. The only outbound HTTPS requests ShookShok can p
      - No user ID, device ID, or usage data is sent with update checks. With automatic checks off and no manual `Check now` click, background updater traffic stays at zero.
 2. **Anonymous feature usage statistics (all editions, opt-out anytime)**
    - **What is sent**: Strictly non-identifying usage events (event name, tool or element pack category `pack_kind`, mode, bucketed counts/durations, app version, OS/arch, and distribution channel `win-store` / `win-nsis` / `win-portable` / `mac-app`). Element search queries and individual element IDs are never sent.
-   - **Daily ephemeral ID (no cross-day tracking)**: Uses a random ID rotated daily at midnight KST so devices or users cannot be linked across days. Screenshots, text content, window titles, file names, and IP addresses are never sent or stored.
+   - App versions with daily summaries report once per day of use and once per day the app runs, including when it stays open overnight. Each summary includes the gap since the previous such day (capped at 91), the number of such days in the last 28 days, and the length of the recorded history. Usage also includes days used in the last 7 days, an installation-age range, and whether the app was used exactly 1, 2, 3, 7, 14, 30, 60, or 90 days after installation. The first report indicates a new installation, upgrade, or collection restart. The list of dates stays on the device. The identifier changes daily at midnight in Korea. Turning collection off erases the local statistics history.
+   - After delivery problems the app also reports ranges for dropped event counts by category and days until delivery resumed.
+   - **Daily ephemeral ID (no cross-day tracking)**: Uses a random ID rotated daily at midnight KST without a persistent device ID. Screenshots, text content, window titles, file names, and IP addresses are never sent or stored.
    - **First-party IP-stripping proxy**: Events are posted to `https://telemetry.ssamuniverse.com/v1/batch` (Cloudflare Worker), which overwrites client IP (`$ip: '0.0.0.0'`), sets `$geoip_disable: true` and `$process_person_profile: false`, and strips any non-whitelisted properties before forwarding strictly anonymous counts to PostHog.
    - **How to disable & inspect**: Turning off **Settings > About > Privacy & network > Manage** (`telemetry.enabled`) immediately purges any queued local events and reduces telemetry network requests to zero. You can inspect the exact last 20 transmitted payloads anytime in the same sheet.
 

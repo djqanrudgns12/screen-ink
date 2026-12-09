@@ -296,7 +296,7 @@ export function checkReleaseBinary(targetPath) {
 /**
  * 텔레메트리 비밀값·PostHog 직접 도메인 비포함 및 프록시 엔드포인트 포함 여부를 검사한다.
  * @param {string} targetPath
- * @param {{ expectedEndpoint?: string, requireEndpoint?: boolean }} [opts]
+ * @param {{ expectedEndpoint?: string, requireEndpoint?: boolean, expectedEnvironment?: string }} [opts]
  */
 export function checkTelemetryBinary(targetPath, opts = {}) {
   const expectedEndpoint = opts.expectedEndpoint || DEFAULT_TELEMETRY_ENDPOINT;
@@ -313,6 +313,12 @@ export function checkTelemetryBinary(targetPath, opts = {}) {
     !bytes.includes(Buffer.from(expectedEndpoint, 'utf16le'))
   ) {
     throw new Error(`텔레메트리 프록시 엔드포인트 미포함: ${expectedEndpoint} (${targetPath})`);
+  }
+  if (opts.expectedEnvironment !== undefined) {
+    const expected = opts.expectedEnvironment;
+    if (!['production', 'test'].includes(expected) || !bytes.includes(Buffer.from(`shookshok-telemetry-env=${expected}`))) {
+      throw new Error(`텔레메트리 환경 표식 미포함: ${expected} (${targetPath})`);
+    }
   }
   return { ok: true, sizeBytes: bytes.length, endpoint: expectedEndpoint };
 }
@@ -702,6 +708,7 @@ if (isMain) {
     if (flags['check-telemetry-binary']) {
       const r = checkTelemetryBinary(flags['check-telemetry-binary'], {
         expectedEndpoint: flags['telemetry-endpoint'] || DEFAULT_TELEMETRY_ENDPOINT,
+        expectedEnvironment: flags['telemetry-environment'] ?? 'production',
       });
       console.log(
         `[release:verify] 텔레메트리 바이너리 검사 통과 (${flags['check-telemetry-binary']}, ${r.sizeBytes} bytes, endpoint=${r.endpoint})`,

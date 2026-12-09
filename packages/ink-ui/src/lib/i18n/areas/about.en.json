@@ -22,7 +22,7 @@
   "about.telemetry.sheetTitle": "Privacy & app improvement",
   "about.telemetry.sheetDesc": "Helps us keep improving ShookShok for free. Screenshots, text, window titles, and IP addresses are never collected.",
   "about.telemetry.toggleLabel": "Help improve ShookShok (anonymous)",
-  "about.telemetry.toggleSub": "Counts anonymous feature usage, app version, and error codes with a daily KST rotating ID",
+  "about.telemetry.toggleSub": "Alongside feature counts, version and error codes, daily use and running summaries include gaps of up to 91 days, days used in the last 7 and 28 days, installation-age ranges and use on milestone days. Date histories stay on this device. IDs change daily. Turning this off clears local statistics history.",
   "about.telemetry.recentHeading": "Recent items sent (up to 20)",
   "about.telemetry.sheetEmpty": "No items have been recorded during this session yet.",
   "about.telemetry.sheetOff": "Anonymous usage statistics are turned off — nothing is recorded or sent.",

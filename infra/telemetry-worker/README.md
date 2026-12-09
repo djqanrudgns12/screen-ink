@@ -4,6 +4,8 @@ PostHog 프로젝트 쓰기 토큰(`POSTHOG_PROJECT_TOKEN`)을 클라이언트 �
 
 ## 배포 · 검증 · 롤백 (프로덕션 단독 운영)
 
+앱이 통계 사건이나 속성을 추가하면 아래 Worker 시험을 통과한 뒤 Worker를 먼저 배포합니다. 앱 릴리스는 새 허용 목록이 운영 프록시에 반영된 뒤 진행합니다.
+
 1. Cloudflare 로그인 및 Worker Secret 등록(토큰은 저장소·설정에 절대 커밋 금지):
    ```sh
    cd infra/telemetry-worker

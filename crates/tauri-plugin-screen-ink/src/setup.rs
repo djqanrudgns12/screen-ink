@@ -759,6 +759,7 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
         ch_label.to_string(),
         app.package_info().version.to_string(),
         plan.telemetry_mode,
+        service.is_onboarding_pending(),
     );
     ink_app::TelemetrySink::record(
         &*telemetry,

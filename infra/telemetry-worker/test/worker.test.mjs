@@ -1,6 +1,7 @@
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
-import { ALLOWED_EVENTS, MAX_BODY_BYTES, PROXY_USER_AGENT, SITE_EVENTS, handleRequest } from '../src/index.mjs';
+import { ALLOWED_EVENT_PROPS, ALLOWED_EVENTS, MAX_BODY_BYTES, PROXY_USER_AGENT, SITE_EVENTS, handleRequest } from '../src/index.mjs';
 
 const VALID_ID = 'eph-2026-12-01-abcdef123456';
 const BASE_URL = 'https://telemetry.ssamuniverse.com/v1/batch';
@@ -307,8 +308,8 @@ test('업스트림 429·500·400·네트워크 예외를 안전하게 매핑한�
   assert.equal(resErr.headers.get('retry-after'), '120');
 });
 
-test('PRD §2.4 및 시작 마법사 40개 표준 이벤트 화이트리스트가 누락 없이 등록되어 있다', () => {
-  assert.equal(ALLOWED_EVENTS.size, 40);
+test('43개 표준 이벤트 화이트리스트가 누락 없이 등록되어 있다', () => {
+  assert.equal(ALLOWED_EVENTS.size, 43);
   for (const name of ['active_minute', 'tool_active_minute', 'app_error', 'capture_completed', 'board_session_finished', 'update_action', 'onboarding_decision', 'onboarding_state', 'element_placed', 'tray_item_clicked']) {
     assert.equal(ALLOWED_EVENTS.has(name), true);
   }
@@ -653,7 +654,7 @@ test('사이트 경로: 공식 Origin의 text/plain(sendBeacon)만 열고 site_*
   assert.equal(forwarded.headers.referer, undefined);
   assert.equal(forwarded.headers['cf-connecting-ip'], undefined);
   assert.equal(SITE_EVENTS.has('site_download_click'), true);
-  assert.equal(ALLOWED_EVENTS.has('site_pageview'), false, '앱 화이트리스트(40종)와 분리');
+  assert.equal(ALLOWED_EVENTS.has('site_pageview'), false, '앱 화이트리스트와 분리');
 });
 
 test('사이트 경로: 다른 Origin·Origin 없음의 text/plain은 415, 앱 이벤트·불량 값은 버리고 JSON 앱 경로는 site_*를 받지 않는다', async () => {
@@ -767,4 +768,65 @@ test('사이트 이벤트에는 uuid를 붙이지 않는다', async () => {
   );
   assert.equal(res.status, 202);
   assert.equal(forwarded.batch[0].uuid, undefined);
+});
+
+test('사용·실행 간격과 진단 구간을 전달하고 범위 밖 값은 버린다', async () => {
+  const input = [
+    ['app_active', {prev_active_gap: 0, history_origin: 'fresh', active_days_7: 1, active_days_28: 1, history_days: 1, install_age_bucket: 'd0', age_milestone: 0}],
+    ['app_alive', {prev_alive_gap: -1, alive_days_28: 28, history_days: 28}],
+    ['queue_dropped', {kind: 'essential', dropped_bucket: '100p'}],
+    ['telemetry_gap', {days_bucket: '2_3'}],
+    ['update_action', {action: 'popup_deferred', reason: 'busy', waited_bucket: '6hp'}],
+  ];
+  const invalid = {prev_active_gap: 92, active_days_7: 0, active_days_28: 1.5, history_days: '28', age_milestone: 4, install_age_bucket: 'other', history_origin: 'other'};
+  const batch = [...input, ['app_active', invalid]].map(([event, properties]) => ({
+    event, distinct_id: VALID_ID, properties: {schema_version: 2, ...properties},
+  }));
+  let upstream;
+  await handleRequest(makeJsonReq({batch}), VALID_ENV, async req => {
+    upstream = (await req.json()).batch;
+    return new Response('{}');
+  });
+  assert.deepEqual(upstream.map(e => e.event), batch.map(e => e.event));
+  for (const [i, [,props]] of input.entries()) {
+    for (const [key, val] of Object.entries(props)) assert.equal(upstream[i].properties[key], val);
+    assert.equal(upstream[i].properties.schema_version, 2);
+  }
+  for (const key of Object.keys(invalid)) assert.equal(upstream.at(-1).properties[key], undefined);
+});
+
+test('앱이 허용하는 모든 사건과 키를 프록시에서 받는다', () => {
+  const source = readFileSync(new URL('../../../crates/tauri-plugin-screen-ink/src/telemetry/schema.rs', import.meta.url), 'utf8');
+  const body = source.split('Some(match event {')[1].split('_ => return None')[0];
+  const arms = /"([a-z_0-9]+)"\s*=>\s*&\[([^\]]*)\],/g;
+  assert.equal(body.replace(arms, '').trim(), '', '읽지 못한 스키마 항목');
+  for (const [, name, keys] of body.matchAll(arms)) {
+    assert.ok(ALLOWED_EVENTS.has(name), name);
+    for (const [, key] of keys.matchAll(/"([^"]+)"/g)) {
+      assert.ok(ALLOWED_EVENT_PROPS[name].has(key), `${name}.${key}`);
+    }
+  }
+});
+
+test('업데이트 보류·설치·스토어 행동을 전달하고 사유와 대기 구간을 제한한다', async () => {
+  const actions = [
+    'popup_deferred', 'popup_resumed', 'install_launched', 'install_succeeded',
+    'install_verified', 'install_failed', 'prefetch_ready', 'store_update_available',
+    'store_install_started', 'store_install_succeeded', 'store_install_failed', 'store_opened',
+  ];
+  const batch = actions.map(action => ({
+    event: 'update_action', distinct_id: VALID_ID,
+    properties: {action, reason: 'invalid', waited_bucket: 30, error_code: 'busy'},
+  }));
+  let upstream;
+  await handleRequest(makeJsonReq({batch}), VALID_ENV, async req => {
+    upstream = (await req.json()).batch;
+    return new Response('{}');
+  });
+  assert.deepEqual(upstream.map(e => e.properties.action), actions);
+  for (const {properties} of upstream) {
+    assert.equal(properties.reason, undefined);
+    assert.equal(properties.waited_bucket, undefined);
+    assert.equal(properties.error_code, 'busy');
+  }
 });
