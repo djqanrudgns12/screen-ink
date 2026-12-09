@@ -40,6 +40,8 @@ pub mod recorder;
 #[cfg(target_os = "macos")]
 pub mod sound;
 #[cfg(target_os = "macos")]
+pub mod space_join;
+#[cfg(target_os = "macos")]
 pub mod window;
 #[cfg(target_os = "macos")]
 pub mod updater;

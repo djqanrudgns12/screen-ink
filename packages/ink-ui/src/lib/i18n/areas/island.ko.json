@@ -65,6 +65,7 @@
   "island.capture.saved": "저장했어요",
   "island.capture.savedPictures": "사진 폴더에 저장했어요",
   "island.capture.screenError": "화면을 가져오지 못했어요",
+  "island.capture.stalled": "캡처 화면이 응답하지 않아 닫았어요 · 다시 눌러 주세요",
   "island.capture.toDraw": "그리기로",
   "island.capture.windowTitle": "창 캡처",
   "island.delay.cancelled": "지연 캡처를 취소했어요",

@@ -311,6 +311,38 @@ pub enum CaptureInput {
     },
 }
 
+impl CaptureInput {
+    /// 사람이 오버레이에서 한 조작(포인터·키·명령)인지. 화면이 자동으로 보내는 준비·계측·동기화 알림은 아니다.
+    /// 첫 장면 감시는 이것이 한 번이라도 오면 창이 살아 있다고 보고 캡처를 닫지 않는다.
+    pub fn is_user_action(&self) -> bool {
+        // 새 입력을 더하면 여기서 사람 조작인지 정한다(빠짐없는 match).
+        match self {
+            CaptureInput::Move { .. }
+            | CaptureInput::MoveBatch { .. }
+            | CaptureInput::FinishCustom { .. }
+            | CaptureInput::Wheel { .. }
+            | CaptureInput::Down { .. }
+            | CaptureInput::GestureDown { .. }
+            | CaptureInput::Up { .. }
+            | CaptureInput::GestureUp { .. }
+            | CaptureInput::Alt { .. }
+            | CaptureInput::Shift { .. }
+            | CaptureInput::Dblclick { .. }
+            | CaptureInput::Key { .. }
+            | CaptureInput::Command { .. }
+            | CaptureInput::SaveWith { .. }
+            | CaptureInput::SaveAs
+            | CaptureInput::AnnotTool { .. }
+            | CaptureInput::AnnotHistory { .. } => true,
+            CaptureInput::MagnifierReady { .. }
+            | CaptureInput::CancelGesture { .. }
+            | CaptureInput::SceneApplied { .. }
+            | CaptureInput::SyncMetrics { .. }
+            | CaptureInput::AnnotHistorySync { .. } => false,
+        }
+    }
+}
+
 fn normalize_annot_tool(tool: Option<String>) -> Option<String> {
     match tool.as_deref() {
         Some("line" | "rect" | "ellipse" | "arrow" | "pen" | "marker" | "mosaic" | "text" | "eraser" | "select" | "element") => tool,
@@ -1331,6 +1363,10 @@ impl InkService {
             applied(None);
             return;
         }
+        // 순번을 기다리며 쌓이는 입력도 창이 살아 있다는 증거다(적용 전이어도 첫 장면 감시가 캡처를 닫지 않게).
+        if input.is_user_action() {
+            self.note_entry_user_input();
+        }
         if matches!(&input, CaptureInput::Key { key, code, .. } if key == "Escape" || code == "Escape")
             || matches!(&input, CaptureInput::Command { name } if name == "cancel")
         {
@@ -1480,6 +1516,9 @@ impl InkService {
 
     /// 오버레이 입력 한 건.
     pub fn capture_input(&mut self, input: CaptureInput) {
+        if input.is_user_action() {
+            self.note_entry_user_input();
+        }
         if let CaptureInput::MagnifierReady { session, monitor_id, ready } = input {
             if self.session() == Some(session) {
                 if ready {
@@ -4939,7 +4978,8 @@ impl InkService {
         let recent = (!self.cap.recent.views(0).is_empty()).then_some(Duration::from_secs(60));
         // 잠긴 설정 파일의 회복을 기다리는 동안은 주기 틱을 돌리지 않는다 — 저장소가 다시 읽으면 틱을 깨운다.
         let store_recovery = (self.store_recovering && self.ports.store.has_recovered()).then_some(Duration::ZERO);
-        [annotation, discarded, recent, store_recovery].into_iter().flatten().min()
+        let entry_watch = self.entry_watch_delay();
+        [annotation, discarded, recent, store_recovery, entry_watch].into_iter().flatten().min()
     }
 
     pub(crate) fn tick_annot_commit(&mut self, now: u64) {

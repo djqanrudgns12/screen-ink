@@ -65,6 +65,7 @@
   "island.capture.saved": "Saved",
   "island.capture.savedPictures": "Saved to Pictures",
   "island.capture.screenError": "Couldn't capture screen",
+  "island.capture.stalled": "Capture screen didn't respond, so it was closed · Try again",
   "island.capture.toDraw": "Draw",
   "island.capture.windowTitle": "Window capture",
   "island.delay.cancelled": "Delayed capture cancelled",

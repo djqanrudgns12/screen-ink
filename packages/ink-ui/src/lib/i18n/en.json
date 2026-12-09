@@ -1811,6 +1811,7 @@
   "island.capture.scrollPartial": "Captured the portion that could be joined",
   "island.capture.scrollTitle": "Drag over the scrolling content",
   "island.capture.scrolling": "Capturing scrolling content",
+  "island.capture.stalled": "Capture screen didn't respond, so it was closed · Try again",
   "island.capture.toDraw": "Draw",
   "island.capture.windowTitle": "Window capture",
   "island.delay.cancelled": "Delayed capture cancelled",
