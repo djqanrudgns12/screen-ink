@@ -1983,6 +1983,8 @@ dependencies = [
  "tokio",
  "uiautomation",
  "windows",
+ "windows-collections",
+ "windows-future",
  "windows-sys 0.59.0",
 ]
 

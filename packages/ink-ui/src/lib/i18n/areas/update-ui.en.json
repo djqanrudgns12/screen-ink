@@ -74,6 +74,14 @@
   "updateUi.popup.verifyMeta.match": "Matched",
   "updateUi.popup.verifyMeta.trusted": "Trusted",
   "updateUi.sectionTitle": "Updates",
+  "updateUi.store.availableHint": "Microsoft Store downloads and installs it",
+  "updateUi.store.busyReason": "Finish pins, recording and drawing first · the app restarts while installing",
+  "updateUi.store.doneHint": "Update finished · the new version opens when the app restarts",
+  "updateUi.store.failedBody": "Couldn't update inside the app · get it from the Store",
+  "updateUi.store.installNow": "Update now",
+  "updateUi.store.installing": "Installing from the Store...",
+  "updateUi.store.openFailed": "Microsoft Store could not be opened.",
+  "updateUi.store.openStore": "Open Store",
   "updateUi.versionLabel": "Current version",
   "updateUi.checkSub": "Installed version"
 }

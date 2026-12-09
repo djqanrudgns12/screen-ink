@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import AppIcon from '../icons/AppIcon.svelte';
   import Icon from '../icons/Icon.svelte';
+  import UpdateStoreActions from '../components/update/UpdateStoreActions.svelte';
   import { locale, syncLang, t } from '../i18n/index.svelte.js';
   import {
     RETRY_COOLDOWN_MS,
@@ -343,6 +344,7 @@
   });
 
   let hasLiveOffer = $derived(Boolean(update ?? rawState));
+  let isStoreChannel = $derived((update ?? rawState)?.channel === 'win-store');
   let emphasizeManualDownload = $derived(shouldEmphasizeManualDownload(ui, downloadFailTracker.count));
   let showManualDownload = $derived(ui.status === 'error' && canOfferManualDownload(ui, hasLiveOffer));
   let retryDisabled = $derived(!hasLiveOffer || retryCoolingDown);
@@ -475,6 +477,9 @@
     </div>
   </section>
 
+  {#if isStoreChannel}
+    <UpdateStoreActions {client} update={update ?? rawState} />
+  {:else}
   <!-- 미니멀 언더라인 탭 바 + 릴리스 날짜 -->
   <div class="ink-upd-tabbar">
     <div
@@ -761,6 +766,7 @@
       </div>
     {/if}
   </footer>
+  {/if}
 </article>
 
 <style>

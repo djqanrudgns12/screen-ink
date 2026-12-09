@@ -74,6 +74,14 @@
   "updateUi.popup.verifyMeta.match": "일치",
   "updateUi.popup.verifyMeta.trusted": "신뢰됨",
   "updateUi.sectionTitle": "업데이트",
+  "updateUi.store.availableHint": "Microsoft Store가 내려받아 설치해요",
+  "updateUi.store.busyReason": "핀·녹화·판서를 끝낸 뒤 업데이트할 수 있어요 · 설치 중 앱이 다시 시작돼요",
+  "updateUi.store.doneHint": "업데이트를 마쳤어요 · 앱이 다시 시작되면 새 판이 열려요",
+  "updateUi.store.failedBody": "앱 안에서 업데이트하지 못했어요 · Store에서 받아 주세요",
+  "updateUi.store.installNow": "지금 업데이트",
+  "updateUi.store.installing": "Store에서 설치하는 중...",
+  "updateUi.store.openFailed": "Microsoft Store를 열 수 없어요.",
+  "updateUi.store.openStore": "Store 열기",
   "updateUi.versionLabel": "지금 판",
   "updateUi.checkSub": "현재 설치 버전"
 }
