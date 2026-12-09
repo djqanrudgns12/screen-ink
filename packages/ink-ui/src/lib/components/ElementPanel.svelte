@@ -2,6 +2,7 @@
   import { onDestroy, onMount, untrack } from 'svelte';
   import { locale, t } from '../i18n/index.svelte.js';
   import { PARAMETRIC_CATALOG } from '../ink/elementParametric.js';
+  import { getParametricPreview } from '../ink/parametricPreview.js';
   import { resolveElementUrl, setElementAssetBase } from '../ink/elementAssetCache.js';
   import { POPOVER_EDGE, computeTopIslandRect, placeAvoidingRects, rectsOverlap } from '../models/popoverPlacement.js';
 
@@ -65,6 +66,8 @@
   let composing = $state(false);
   let selectedStyle = $state('all');
   let selectedCategory = $state('all');
+  let showPresets = $state(false);
+  let activeCollectionId = $state(/** @type {string | null} */ (null));
 
   let status = $state(/** @type {any} */ (null));
   let loading = $state(false);
@@ -108,6 +111,22 @@
     'science',
     'nature',
     'icons',
+  ];
+
+  const COLLECTIONS = [
+    { id: '3d', icon: '🧊', style: '3d', category: 'all' },
+    { id: 'illust', icon: '🎨', style: 'illust', category: 'illustration' },
+    { id: 'handDrawn', icon: '✏️', style: 'hand-drawn', category: 'all' },
+    { id: 'characters', icon: '🧑', style: 'all', category: 'characters' },
+    { id: 'stamps', icon: '💮', style: 'stamp', category: 'stamps' },
+    { id: 'watercolor', icon: '🌸', style: 'watercolor', category: 'watercolor' },
+    { id: 'science', icon: '🔬', style: 'all', category: 'science' },
+  ];
+
+  const PRESET_GROUPS = [
+    { key: 'handdrawn', items: PARAMETRIC_CATALOG.filter((it) => it.category === 'handdrawn') },
+    { key: 'callouts', items: PARAMETRIC_CATALOG.filter((it) => it.category === 'callouts') },
+    { key: 'stamps', items: PARAMETRIC_CATALOG.filter((it) => it.category === 'stamps') },
   ];
 
   /**
@@ -186,6 +205,19 @@
     } catch {
       return String(num);
     }
+  });
+
+  let showCollections = $derived(!query.trim() && selectedStyle === 'all' && selectedCategory === 'all');
+
+  let activeCollection = $derived.by(() => {
+    if (query.trim()) return null;
+    if (activeCollectionId) {
+      return COLLECTIONS.find((c) => c.id === activeCollectionId) || null;
+    }
+    if (selectedStyle === 'hand-drawn') {
+      return COLLECTIONS.find((c) => c.style === 'hand-drawn') || null;
+    }
+    return null;
   });
 
   /** @param {any} item */
@@ -525,6 +557,21 @@
     if (found) placeClick(found);
   }
 
+  /** @param {{ id: string, style: string, category: string }} col */
+  function applyCollection(col) {
+    activeCollectionId = col.id;
+    selectedStyle = col.style;
+    selectedCategory = col.category;
+    void runSearch(false);
+  }
+
+  function clearCollection() {
+    activeCollectionId = null;
+    selectedStyle = 'all';
+    selectedCategory = 'all';
+    void runSearch(false);
+  }
+
   /** @param {Event} e */
   function stop(e) {
     e.stopPropagation();
@@ -655,6 +702,7 @@
         aria-label={t('elements.category.all')}
         value={selectedCategory}
         onchange={(e) => {
+          activeCollectionId = null;
           selectedCategory = /** @type {HTMLSelectElement} */ (e.currentTarget).value;
           void runSearch(false);
         }}
@@ -674,6 +722,7 @@
           class="ink-el-chip"
           class:active={selectedStyle === st}
           onclick={() => {
+            activeCollectionId = null;
             selectedStyle = st;
             void runSearch(false);
           }}
@@ -715,9 +764,126 @@
       <button type="button" class="ink-el-qbtn" onclick={() => quickPlaceParametric('sticky-note')}>
         📝 {t('elements.quick.postit')}
       </button>
+      <button
+        type="button"
+        class="ink-el-qbtn ink-el-qbtn-presets"
+        class:active={showPresets}
+        aria-expanded={showPresets}
+        onclick={() => {
+          showPresets = !showPresets;
+        }}
+      >
+        ✨ {t('elements.quick.morePresets')}
+      </button>
     </div>
 
+    {#if showPresets}
+      <div class="ink-el-presets-drawer" role="region" aria-label={t('elements.quick.morePresets')}>
+        {#each PRESET_GROUPS as grp (grp.key)}
+          <div class="ink-el-preset-group">
+            <div class="ink-el-preset-heading">{t(`elements.presets.group.${grp.key}`)}</div>
+            <div class="ink-el-preset-grid">
+              {#each grp.items as pItem (pItem.id)}
+                {@const pName = locale.lang === 'en' ? pItem.nameEn : pItem.nameKo}
+                {@const preview = getParametricPreview(pItem)}
+                <button
+                  type="button"
+                  class="ink-el-preset-btn"
+                  aria-label={pName}
+                  title={pName}
+                  onpointerdown={(e) => handleTilePointerDown(pItem, e)}
+                  onclick={() => placeClick(pItem)}
+                >
+                  <span class="ink-el-preset-icon">
+                    <svg viewBox={preview.viewBox} width={preview.w} height={preview.h} aria-hidden="true">
+                      {#each preview.rects || [] as r}
+                        <rect
+                          x={r.x}
+                          y={r.y}
+                          width={r.w}
+                          height={r.h}
+                          rx={r.rx || 0}
+                          fill="currentColor"
+                          fill-opacity={r.solid ? 1 : (r.fillOpacity ?? 0)}
+                          stroke={r.strokeWidth ? 'currentColor' : 'none'}
+                          stroke-width={r.strokeWidth || 0}
+                        />
+                      {/each}
+                      {#each preview.circles || [] as c}
+                        <circle
+                          cx={c.cx}
+                          cy={c.cy}
+                          r={c.r}
+                          fill="currentColor"
+                          fill-opacity={c.solid ? 1 : (c.fillOpacity ?? 0)}
+                          stroke={c.strokeWidth ? 'currentColor' : 'none'}
+                          stroke-width={c.strokeWidth || 0}
+                        />
+                      {/each}
+                      {#each preview.paths || [] as pt}
+                        <path
+                          d={pt.d}
+                          fill="currentColor"
+                          fill-opacity={pt.fillOpacity ?? 0}
+                          stroke={pt.noStroke ? 'none' : 'currentColor'}
+                          stroke-width={pt.strokeWidth ?? 1.8}
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        />
+                      {/each}
+                      {#if preview.label}
+                        <text
+                          x={preview.label.x}
+                          y={preview.label.y}
+                          text-anchor="middle"
+                          font-size={preview.label.size}
+                          font-weight="700"
+                          fill="currentColor"
+                        >{preview.label.text}</text>
+                      {/if}
+                    </svg>
+                  </span>
+                  <span class="ink-el-preset-label">{pName}</span>
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
     <div class="ink-el-scroll" bind:this={scrollEl}>
+      {#if showCollections}
+        <section class="ink-el-collections" aria-label={t('elements.collections.title')}>
+          <div class="ink-el-collections-head">{t('elements.collections.title')}</div>
+          <div class="ink-el-collections-row">
+            {#each COLLECTIONS as col (col.id)}
+              <button
+                type="button"
+                class="ink-el-collection-card"
+                onclick={() => applyCollection(col)}
+              >
+                <span class="ink-el-collection-ico" aria-hidden="true">{col.icon}</span>
+                <span class="ink-el-collection-name">{t(`elements.collections.${col.id}`)}</span>
+              </button>
+            {/each}
+          </div>
+        </section>
+      {:else if activeCollection}
+        <div class="ink-el-active-collection">
+          <span class="ink-el-active-collection-label">
+            {activeCollection.icon} {t(`elements.collections.${activeCollection.id}`)}
+          </span>
+          <button
+            type="button"
+            class="ink-el-active-collection-reset"
+            onclick={clearCollection}
+          >
+            {t('elements.collections.reset')}
+          </button>
+        </div>
+      {/if}
+
       {#if items.length}
         <div class="ink-el-grid">
           {#each items as item (item.id)}
@@ -962,6 +1128,131 @@
     background: var(--ink-accent-soft);
     color: var(--ink-accent-text);
     border-color: var(--ink-accent);
+  }
+  .ink-el-qbtn-presets {
+    margin-left: auto;
+  }
+  .ink-el-presets-drawer {
+    flex-shrink: 0;
+    max-height: 224px;
+    overflow-y: auto;
+    padding: 8px 12px 10px;
+    background: var(--ink-raised);
+    border-bottom: 1px solid var(--ink-line);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .ink-el-preset-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .ink-el-preset-heading {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ink-sub);
+  }
+  .ink-el-preset-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .ink-el-preset-btn {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 5px 8px;
+    border-radius: var(--ink-r-key);
+    border: 1px solid var(--ink-card-border);
+    background: var(--ink-surface);
+    color: var(--ink-text);
+    font-size: 11px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .ink-el-preset-btn:hover {
+    border-color: var(--ink-accent);
+    background: var(--ink-hover);
+  }
+  .ink-el-preset-icon {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink-text);
+  }
+  .ink-el-preset-label {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ink-el-collections {
+    margin-bottom: 10px;
+  }
+  .ink-el-collections-head {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ink-sub);
+    margin-bottom: 6px;
+  }
+  .ink-el-collections-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+    gap: 6px;
+  }
+  .ink-el-collection-card {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: var(--ink-r-row);
+    border: 1px solid var(--ink-card-border);
+    background: var(--ink-raised);
+    color: var(--ink-text);
+    font-size: var(--ink-fs-xs);
+    font-weight: 500;
+    cursor: pointer;
+    min-width: 0;
+  }
+  .ink-el-collection-card:hover {
+    border-color: var(--ink-accent);
+    background: var(--ink-surface);
+  }
+  .ink-el-collection-ico {
+    flex: 0 0 auto;
+    font-size: 13px;
+    line-height: 1;
+  }
+  .ink-el-collection-name {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ink-el-active-collection {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding: 6px 10px;
+    border-radius: var(--ink-r-row);
+    background: var(--ink-accent-soft);
+    color: var(--ink-accent-text);
+    font-size: var(--ink-fs-xs);
+    font-weight: 600;
+  }
+  .ink-el-active-collection-reset {
+    padding: 3px 8px;
+    border-radius: var(--ink-r-key);
+    border: 1px solid var(--ink-accent);
+    background: var(--ink-surface);
+    color: var(--ink-text);
+    font-size: 11px;
+    cursor: pointer;
   }
   .ink-el-scroll {
     flex: 1 1 auto;

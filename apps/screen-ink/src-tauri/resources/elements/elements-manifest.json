@@ -1,49 +1,49 @@
 {
   "schema": "screen-ink.elements.manifest",
   "formatVer": 1,
-  "minAppVer": "1.9.0",
-  "totalBytes": 39592413,
-  "totalCount": 36116,
+  "minAppVer": "2.0.0",
+  "totalBytes": 31472216,
+  "totalCount": 37051,
   "paks": [
     {
       "file": "emoji-3d.pak",
-      "sha256": "8e423a9bee3a888b6e17fe97abbf9e24406bfe9b2d572dae2e745b1c9f5a63cb",
-      "bytes": 6179397,
+      "sha256": "077bd1d88f1ba5250b99fdfca0714ea0eb2ae1a7eb03b73f095c0a8045007017",
+      "bytes": 6138372,
       "count": 1577,
       "formatVer": 1,
-      "minAppVer": "1.9.0"
+      "minAppVer": "2.0.0"
     },
     {
       "file": "emoji-vec.pak",
-      "sha256": "13d533d4a82832281c5f6836a9866d9a56cfd1f525230e4d30713a14068514cd",
-      "bytes": 9136069,
+      "sha256": "262617ee061c571e5d5a0972f5154635e8b9a8c95fa7191111bbe2530b24f91b",
+      "bytes": 8041013,
       "count": 4132,
       "formatVer": 1,
-      "minAppVer": "1.9.0"
+      "minAppVer": "2.0.0"
     },
     {
       "file": "graphics.pak",
-      "sha256": "85aaf8f3b5ae17b511dcc9cad7bbdf8b2e8503b394740b5bfb7dc0fc2e85fbfe",
-      "bytes": 3877570,
+      "sha256": "60a3e608ba0c613d9a2f62ee9e11ebc311047373a313d74de288d729de512910",
+      "bytes": 2615215,
       "count": 5085,
       "formatVer": 1,
-      "minAppVer": "1.9.0"
+      "minAppVer": "2.0.0"
     },
     {
       "file": "illust.pak",
-      "sha256": "d18cde93d8f437e6b4bb9f3ce4b58e7fc21c095f51b02017c572fe384a83092c",
-      "bytes": 11324181,
-      "count": 6177,
+      "sha256": "ff3e860e91864bdfe30356a2d5cfbe4d12284c0b249cb60cc0dc9cffbaba7eb8",
+      "bytes": 9914705,
+      "count": 7112,
       "formatVer": 1,
-      "minAppVer": "1.9.0"
+      "minAppVer": "2.0.0"
     },
     {
       "file": "icons.pak",
-      "sha256": "80c67240ac835f479158793cd6ceba833868f6724de99b96c606b711e5f47fcc",
-      "bytes": 9075196,
+      "sha256": "4b0d0ef4ebfa15adfdfb9f96ff36af23f7e94f3c53eac80e492a0b2b9e426dcf",
+      "bytes": 4762911,
       "count": 19145,
       "formatVer": 1,
-      "minAppVer": "1.9.0"
+      "minAppVer": "2.0.0"
     }
   ]
 }

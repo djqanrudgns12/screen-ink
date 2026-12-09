@@ -604,7 +604,7 @@ CC0 1.0 Universal Public Domain Dedication:    https://creativecommons.org/publi
   Copyright / Rights Holder: Copyright (c) Naive Icons Contributors
   Source: https://github.com/guokaigdg/naive-icons
   Pinned Revision: c32b1653c58dfcdd80e6d5125e88b2fc1e2dd230
-  Modifications: Sanitized SVG and deflate-packed
+  Modifications: Full-color hand-drawn SVGs sanitized (recolorable=false) and zstd-block packed
 
 * Kenney 2D UI & Game Icons [kenney-cc0]
   Archive: illust.pak | License: CC0-1.0 | User Output Attribution Required: No
@@ -618,7 +618,7 @@ CC0 1.0 Universal Public Domain Dedication:    https://creativecommons.org/publi
   Copyright / Rights Holder: Copyright (c) Open Community Diagram Contributors
   Source: https://github.com/excalidraw/excalidraw-libraries
   Pinned Revision: 297a349eaff859e678f78d4dbc8e68df5fce42e5
-  Modifications: Converted pure diagrams, arrows, math/education shapes to SVG; all cloud/vendor logo packs excluded
+  Modifications: Converted pure diagrams, arrows, math/education shapes to hand-drawn roughjs SVG; all cloud/vendor logo packs excluded
 
 * Bioicons (CC0 subtree) [bioicons-cc0]
   Archive: illust.pak | License: CC0-1.0 | User Output Attribution Required: No
@@ -1091,6 +1091,7 @@ JavaScript Workspace Packages:
   - rustix 1.1.6
   - rustls-pki-types 1.16.0
   - rustversion 1.0.23
+  - ruzstd 0.8.3
   - same-file 1.0.6
   - schannel 0.1.30
   - schemars 0.8.22
@@ -1196,6 +1197,7 @@ JavaScript Workspace Packages:
   - tracing-core 0.1.36
   - tray-icon 0.25.1
   - try-lock 0.2.5
+  - twox-hash 2.1.5
   - typeid 1.0.3
   - typenum 1.20.1
   - uds_windows 1.2.1

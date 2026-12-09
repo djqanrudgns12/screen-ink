@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import zlib from 'node:zlib';
+import { writePakFromItems } from './pak-io.mjs';
 import {
   collect3dIcons,
   collectCoolshapes,
@@ -66,25 +66,10 @@ function guessCategoryFromTokens(words) {
 }
 
 function writePakFile(pakPath, entriesWithPayload, sourceMap) {
-  // 결정론적 정렬: contentHash 오름차순, 동률 시 id 오름차순
-  const sorted = [...entriesWithPayload].sort((a, b) =>
-    a.contentHash.localeCompare(b.contentHash) || a.id.localeCompare(b.id),
-  );
-  const HEADER_SIZE = 36;
-  let cursor = HEADER_SIZE;
-  const payloadChunks = [];
-  const indexEntries = [];
-
-  for (const item of sorted) {
-    const raw = item.buf;
-    const comp = item.assetKind === 'webp' ? 0 : 2;
-    const stored = comp === 2 ? zlib.deflateRawSync(raw, { level: 9 }) : raw;
-    payloadChunks.push(stored);
-    indexEntries.push({
+  const packedInputs = entriesWithPayload.map((item) => ({
+    rawBuf: item.buf,
+    meta: {
       id: item.id,
-      offset: cursor,
-      len: stored.length,
-      comp,
       assetKind: item.assetKind,
       w: item.w,
       h: item.h,
@@ -102,42 +87,9 @@ function writePakFile(pakPath, entriesWithPayload, sourceMap) {
       ...(item.authorOverride ? { author: item.authorOverride } : {}),
       ...(item.spdxOverride ? { spdx: item.spdxOverride } : {}),
       contentHash: item.contentHash,
-    });
-    cursor += stored.length;
-  }
-
-  const usedSourceIds = new Set(indexEntries.map((e) => e.sourceId));
-  const packedSources = {};
-  for (const sid of usedSourceIds) {
-    if (sourceMap.has(sid)) packedSources[sid] = sourceMap.get(sid);
-  }
-
-  const indexJson = Buffer.from(JSON.stringify({ sources: packedSources, entries: indexEntries }), 'utf8');
-  const compressedIndex = zlib.deflateRawSync(indexJson, { level: 9 });
-  const indexOffset = cursor;
-  const indexLen = compressedIndex.length;
-  const indexCrc = crc32(compressedIndex);
-
-  const header = Buffer.alloc(HEADER_SIZE);
-  header.write('SHOKELM1', 0, 8, 'ascii');
-  header.writeUInt16LE(1, 8); // format_ver
-  header.writeUInt16LE(1, 10); // min_app_ver_major
-  header.writeUInt16LE(9, 12); // min_app_ver_minor
-  header.writeUInt16LE(0, 14); // flags
-  header.writeUInt32LE(indexEntries.length, 16);
-  header.writeBigUInt64LE(BigInt(indexOffset), 20);
-  header.writeUInt32LE(indexLen, 28);
-  header.writeUInt32LE(indexCrc, 32);
-
-  const fullBuf = Buffer.concat([header, ...payloadChunks, compressedIndex]);
-  fs.writeFileSync(pakPath, fullBuf);
-  return {
-    file: path.basename(pakPath),
-    bytes: fullBuf.length,
-    count: indexEntries.length,
-    sha256: crypto.createHash('sha256').update(fullBuf).digest('hex'),
-    indexEntries,
-  };
+    },
+  }));
+  return writePakFromItems(pakPath, packedInputs, sourceMap, { minAppVer: [2, 0] });
 }
 
 function writeReviewSheet(pakBuckets) {
@@ -402,7 +354,7 @@ async function main() {
       bytes: res.bytes,
       count: res.count,
       formatVer: 1,
-      minAppVer: '1.9.0',
+      minAppVer: '2.0.0',
     });
     console.log(`  - ${res.file}: ${res.count} items, ${(res.bytes / (1024 * 1024)).toFixed(2)} MiB`);
   }
@@ -414,7 +366,7 @@ async function main() {
   const manifest = {
     schema: 'screen-ink.elements.manifest',
     formatVer: 1,
-    minAppVer: '1.9.0',
+    minAppVer: '2.0.0',
     totalBytes,
     totalCount,
     paks: manifestPaks,

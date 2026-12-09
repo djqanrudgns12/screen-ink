@@ -366,7 +366,7 @@
       "author": "Naive Icons Contributors",
       "sourceUrl": "https://github.com/guokaigdg/naive-icons",
       "commitSha": "c32b1653c58dfcdd80e6d5125e88b2fc1e2dd230",
-      "modifiedNote": "Sanitized SVG and deflate-packed"
+      "modifiedNote": "Full-color hand-drawn SVGs sanitized (recolorable=false) and zstd-block packed"
     },
     {
       "id": "kenney-cc0",
@@ -394,7 +394,7 @@
       "author": "Open Community Diagram Contributors",
       "sourceUrl": "https://github.com/excalidraw/excalidraw-libraries",
       "commitSha": "297a349eaff859e678f78d4dbc8e68df5fce42e5",
-      "modifiedNote": "Converted pure diagrams, arrows, math/education shapes to SVG; all cloud/vendor logo packs excluded"
+      "modifiedNote": "Converted pure diagrams, arrows, math/education shapes to hand-drawn roughjs SVG; all cloud/vendor logo packs excluded"
     },
     {
       "id": "bioicons-cc0",
