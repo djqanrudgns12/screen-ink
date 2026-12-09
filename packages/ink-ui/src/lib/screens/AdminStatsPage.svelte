@@ -70,7 +70,7 @@ import { exportAdminStats } from '../models/adminStatsExport.js';
 
   /** 같은 숫자인지 볼 때 쓰는 요약(집계 시각 등 메타는 뺀다) */
   const signature = (/** @type {any} */ d) =>
-    d ? JSON.stringify([d.summary, d.daily, d.hourly, d.tools, d.versions, d.channels, d.errors, d.toolDetails, d.sections, d.degraded, d.site]) : '';
+    d ? JSON.stringify([d.summary, d.daily, d.hourly, d.tools, d.versions, d.channels, d.errors, d.toolDetails, d.sections, d.degraded, d.site, d.audience, d.updateMetrics]) : '';
 
   /** @param {'first' | 'filter' | 'auto' | 'manual'} kind */
   async function load(kind) {
@@ -218,7 +218,7 @@ import { exportAdminStats } from '../models/adminStatsExport.js';
   let activeConvPct = $derived(s && s.appStarted > 0 ? Math.min(100, Math.round((s.appActiveDays / s.appStarted) * 100)) : null);
   let observedEvents = $derived(data ? data.eventCoverage.filter((e) => e.observed).length : 0);
   let failedSections = $derived(
-    data ? /** @type {const} */ (['hourly', 'workflowDetails', 'uxAndRelease', 'site']).filter((k) => data?.sections[k] === 'error') : [],
+    data ? /** @type {const} */ (['hourly', 'workflowDetails', 'uxAndRelease', 'site', 'audience']).filter((k) => data?.sections[k] === 'error') : [],
   );
   let versionOptions = $derived([
     ...new Set([...(data?.versions.map((v) => v.key).filter(isValidVersion) ?? []), ...(version !== 'all' ? [version] : [])]),

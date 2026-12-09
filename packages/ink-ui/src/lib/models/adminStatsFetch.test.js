@@ -30,6 +30,11 @@ const ROWS = {
     ['day', '2026-12-08', 8, 8, '1,1'],
     ['page', '/', 8, 8, ''],
   ],
+  audience: [
+    ['act_sum', '', 9, '9,6,2,1,0,0,4,4,4,6,9,9,6,9,9,3,3,5'],
+    ['dn_ret', '', 0, '1:0:0|2:0:0|3:0:0|7:0:0|14:0:0|30:0:0'],
+    ['l_meta', '', 5, '4'],
+  ],
 };
 
 /**
@@ -55,23 +60,25 @@ function fakeClient(opts = {}) {
   };
 }
 
-test('7개 조회를 3개씩 보내고 결과를 조립한다', async () => {
+test('8개 조회를 3개씩 보내고 결과를 조립한다', async () => {
   const c = fakeClient();
   const data = await fetchAdminStats(c, input, { now: () => NOW });
-  assert.equal(c.state.calls.length, 7);
+  assert.equal(c.state.calls.length, 8);
   assert.ok(c.state.maxRunning <= 3, `동시 실행 ${c.state.maxRunning}`);
   assert.deepEqual(c.state.calls.slice(0, 3).map((x) => x.section), ['summary', 'daily', 'breakdown']);
   assert.equal(data.summary.minutes, 120);
   assert.equal(data.daily.length, 7);
   assert.equal(data.tools.length, 12);
   assert.equal(data.sections.hourly, 'ok');
+  assert.equal(data.sections.audience, 'ok');
   assert.equal(data.degraded, undefined);
   assert.equal(data.calculatedAt, '2026-12-08T02:55:00.000Z');
   assert.equal(data.cached, false);
   assert.equal(data.sections.site, 'ok');
   assert.equal(data.site?.pageviews, 8);
+  assert.equal(data.audience?.uniqueActive, 6);
   // 조회별 걸린 시간을 남긴다
-  assert.deepEqual(Object.keys(data.queryTimings ?? {}).sort(), ['breakdown', 'daily', 'hourly', 'site', 'summary', 'uxAndRelease', 'workflowDetails']);
+  assert.deepEqual(Object.keys(data.queryTimings ?? {}).sort(), ['audience', 'breakdown', 'daily', 'hourly', 'site', 'summary', 'uxAndRelease', 'workflowDetails']);
   assert.ok(Object.values(data.queryTimings ?? {}).every((ms) => Number.isFinite(ms) && ms >= 0));
 });
 

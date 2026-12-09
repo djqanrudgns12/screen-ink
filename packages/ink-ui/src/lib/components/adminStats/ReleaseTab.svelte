@@ -19,14 +19,27 @@
    */
   let { data, onSelectVersion = () => {}, retrying = false, onRetrySection = () => {} } = $props();
 
-  // 퍼널 단계 순서. 앞의 세 단계는 0회여도 보여 준다.
-  const STEPS = ['popup_shown', 'install_started', 'install_succeeded', 'install_failed', 'snoozed', 'release_notes'];
-  const ALWAYS = new Set(STEPS.slice(0, 3));
+  // 퍼널 단계 순서. 핵심 3단계(알림·설치 시작·설치 실행)는 0회여도 보여 준다.
+  const STEPS = [
+    'popup_shown',
+    'popup_deferred',
+    'popup_resumed',
+    'prefetch_ready',
+    'install_started',
+    'install_launched',
+    'install_verified',
+    'install_failed',
+    'snoozed',
+    'release_notes',
+  ];
+  const ALWAYS = new Set(['popup_shown', 'install_started', 'install_launched']);
 
   // 채널·Arch를 모르는 값('unknown')은 '미확인'으로
   const channelText = (/** @type {string} */ c) => (c === 'unknown' ? t('adminStats.releaseTab.unknown') : channelLabel(c));
   const archText = (/** @type {string} */ a) => (a === 'unknown' ? t('adminStats.releaseTab.unknown') : archLabel(a));
   const stepText = (/** @type {string} */ action) => label('releaseTab.step', action);
+  const deferReasonText = (/** @type {string} */ reason) => label('releaseTab.deferReason', reason);
+  const waitedBucketText = (/** @type {string} */ bucket) => label('releaseTab.waitedBucket', bucket);
 
   let versionItems = $derived(data.versions.map((v) => ({ key: v.key, label: v.key, value: v.minutes })));
 
@@ -34,7 +47,10 @@
   let byAction = $derived.by(() => {
     /** @type {Map<string, number>} */
     const m = new Map();
-    for (const row of data.updateActions) m.set(row.action, (m.get(row.action) ?? 0) + row.count);
+    for (const row of data.updateActions) {
+      const k = row.action === 'install_succeeded' ? 'install_launched' : row.action;
+      m.set(k, (m.get(k) ?? 0) + row.count);
+    }
     return m;
   });
   let maxUpdate = $derived(Math.max(1, ...byAction.values()));
@@ -46,6 +62,9 @@
     }).filter((r) => r.count > 0 || ALWAYS.has(r.step)),
   );
 
+  let um = $derived(data.updateMetrics ?? null);
+  let maxDefer = $derived(Math.max(1, ...(um?.deferReasons.map((d) => d.count) ?? [1])));
+  let maxWait = $derived(Math.max(1, ...(um?.resumeWaits.map((w) => w.count) ?? [1])));
   let uxError = $derived(data.sections?.uxAndRelease === 'error');
   let uxMessage = $derived(data.sectionErrors?.uxAndRelease?.message ?? '');
 </script>
@@ -209,6 +228,110 @@
       <p class="ink-stats-empty">{t('adminStats.releaseTab.update.empty')}</p>
     {/if}
   </Panel>
+
+  <Panel title={t('adminStats.releaseTab.metrics.title')} subtitle={t('adminStats.releaseTab.metrics.sub')}>
+    {#if uxError}
+      <SectionError section="uxAndRelease" message={uxMessage} {retrying} onRetry={onRetrySection} />
+    {:else if um && (um.launched > 0 || um.prefetchReady > 0 || um.verified > 0 || um.failed > 0)}
+      <div class="ink-rel-kpis">
+        <div class="ink-rel-kpi">
+          <span>{t('adminStats.releaseTab.metrics.launched')}</span>
+          <strong>{t('adminStats.releaseTab.update.timesValue', { n: num(um.launched) })}</strong>
+          <small>{t('adminStats.releaseTab.metrics.launchedSub', { v2: num(um.launchedV2), legacy: num(um.launchedLegacy) })}</small>
+        </div>
+        <div class="ink-rel-kpi">
+          <span>{t('adminStats.releaseTab.metrics.verified')}</span>
+          <strong>{um.verifiedRate !== null ? `${um.verifiedRate}%` : t('adminStats.releaseTab.defer.noRecord')}</strong>
+          <small>{t('adminStats.releaseTab.metrics.verifiedSub', { n: num(um.verified), total: num(um.launched) })}</small>
+        </div>
+        <div class="ink-rel-kpi">
+          <span>{t('adminStats.releaseTab.metrics.failed')}</span>
+          <strong>{um.failedRate !== null ? `${um.failedRate}%` : '—'}</strong>
+          <small>{t('adminStats.releaseTab.metrics.failedSub', { n: num(um.failed), total: num(um.launched) })}</small>
+        </div>
+        <div class="ink-rel-kpi">
+          <span>{t('adminStats.releaseTab.metrics.prefetch')}</span>
+          <strong>{t('adminStats.releaseTab.update.timesValue', { n: num(um.prefetchReady) })}</strong>
+          <small>{t('adminStats.releaseTab.metrics.prefetchSub')}</small>
+        </div>
+      </div>
+    {:else}
+      <p class="ink-stats-empty">{t('adminStats.releaseTab.defer.noRecord')}</p>
+    {/if}
+  </Panel>
+
+  <Panel title={t('adminStats.releaseTab.defer.title')} subtitle={t('adminStats.releaseTab.defer.sub')}>
+    {#if uxError}
+      <SectionError section="uxAndRelease" message={uxMessage} {retrying} onRetry={onRetrySection} />
+    {:else if um && (um.deferReasons.length > 0 || um.resumeWaits.length > 0)}
+      <div class="ink-rel-stack">
+        <div>
+          <h3 class="ink-rel-subhead">{t('adminStats.releaseTab.defer.reasonsTitle')}</h3>
+          {#if um.deferReasons.length}
+            <ul class="ink-rel-funnel">
+              {#each um.deferReasons as d (d.reason)}
+                <li>
+                  <div class="ink-rel-funnel-head">
+                    <span>{deferReasonText(d.reason)}</span>
+                    <strong>{t('adminStats.releaseTab.update.timesValue', { n: num(d.count) })}</strong>
+                  </div>
+                  <span class="ink-stats-track">
+                    <span class="ink-stats-fill" style:width={`${Math.max(3, Math.round((d.count / maxDefer) * 100))}%`}></span>
+                  </span>
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="ink-stats-empty">{t('adminStats.releaseTab.defer.noRecord')}</p>
+          {/if}
+        </div>
+        <div>
+          <h3 class="ink-rel-subhead">{t('adminStats.releaseTab.defer.waitsTitle')}</h3>
+          {#if um.resumeWaits.length}
+            <ul class="ink-rel-funnel">
+              {#each um.resumeWaits as w (w.bucket)}
+                <li>
+                  <div class="ink-rel-funnel-head">
+                    <span>{waitedBucketText(w.bucket)}</span>
+                    <strong>{t('adminStats.releaseTab.update.timesValue', { n: num(w.count) })}</strong>
+                  </div>
+                  <span class="ink-stats-track">
+                    <span class="ink-stats-fill" style:width={`${Math.max(3, Math.round((w.count / maxWait) * 100))}%`}></span>
+                  </span>
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="ink-stats-empty">{t('adminStats.releaseTab.defer.noRecord')}</p>
+          {/if}
+        </div>
+      </div>
+    {:else}
+      <p class="ink-stats-empty">{t('adminStats.releaseTab.defer.noRecord')}</p>
+    {/if}
+  </Panel>
+
+  <Panel title={t('adminStats.releaseTab.store.title')} subtitle={t('adminStats.releaseTab.store.sub')}>
+    {#if uxError}
+      <SectionError section="uxAndRelease" message={uxMessage} {retrying} onRetry={onRetrySection} />
+    {:else if um && um.storeActions.length}
+      <ul class="ink-rel-funnel">
+        {#each um.storeActions as st (st.action)}
+          <li>
+            <div class="ink-rel-funnel-head">
+              <span>{stepText(st.action)}</span>
+              <strong>{t('adminStats.releaseTab.update.timesValue', { n: num(st.count) })} · {num(st.installDays)} {t('adminStats.releaseTab.col.installDaysShort')}</strong>
+            </div>
+            <span class="ink-stats-track">
+              <span class="ink-stats-fill" style:width={`${Math.max(3, Math.round((st.count / Math.max(1, um.storeActions[0].count)) * 100))}%`}></span>
+            </span>
+          </li>
+        {/each}
+      </ul>
+    {:else}
+      <p class="ink-stats-empty">{t('adminStats.releaseTab.store.noRecord')}</p>
+    {/if}
+  </Panel>
 </div>
 
 <style>
@@ -247,5 +370,39 @@
     color: var(--ink-text);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+  }
+  .ink-rel-kpis {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .ink-rel-kpi {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 10px 12px;
+    border-radius: var(--ink-r-card);
+    border: 1px solid var(--ink-card-border);
+    background: var(--ink-raised);
+  }
+  .ink-rel-kpi span {
+    font-size: var(--ink-fs-xs);
+    color: var(--ink-sub);
+  }
+  .ink-rel-kpi strong {
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--ink-text);
+    font-variant-numeric: tabular-nums;
+  }
+  .ink-rel-kpi small {
+    font-size: var(--ink-fs-xs);
+    color: var(--ink-muted);
+  }
+  .ink-rel-subhead {
+    margin: 0 0 8px;
+    font-size: var(--ink-fs-xs);
+    font-weight: 650;
+    color: var(--ink-sub);
   }
 </style>

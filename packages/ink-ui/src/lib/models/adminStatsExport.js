@@ -27,6 +27,9 @@ import { EVENT_SPECS, TOOL_IDS } from './adminStats.js';
  * @property {(device: string) => string} siteDeviceLabel
  * @property {(target: string) => string} siteTargetLabel
  * @property {(placement: string) => string} sitePlacementLabel
+ * @property {(action: string) => string} updateActionLabel
+ * @property {(reason: string) => string} deferReasonLabel
+ * @property {(bucket: string) => string} waitedBucketLabel
  */
 
 export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -53,6 +56,9 @@ export function plainExportLabels(lang = 'ko') {
     siteDeviceLabel: same,
     siteTargetLabel: same,
     sitePlacementLabel: same,
+    updateActionLabel: same,
+    deferReasonLabel: same,
+    waitedBucketLabel: same,
   };
 }
 
@@ -98,7 +104,7 @@ export function buildAdminStatsCsv(data, labels = plainExportLabels()) {
   /** @type {Cell[][]} */
   const rows = data.granularity === 'week'
     ? [
-        ['weekStart', 'dauAvg', 'peakDau', 'installDays', 'minutes', 'sessions', 'appStarted', 'errors', 'status'].map((k) =>
+        ['weekStart', 'dauAvg', 'peakDau', 'installDays', 'alive', 'minutes', 'sessions', 'appStarted', 'errors', 'status'].map((k) =>
           t(`adminStats.export.csvCol.${k}`),
         ),
         ...data.daily.map((d) => [
@@ -106,6 +112,7 @@ export function buildAdminStatsCsv(data, labels = plainExportLabels()) {
           d.dau ?? '',
           d.peakDau ?? '',
           d.installDays ?? 0,
+          d.alive ?? '',
           d.minutes ?? '',
           d.sessions ?? '',
           d.appStarted,
@@ -114,10 +121,11 @@ export function buildAdminStatsCsv(data, labels = plainExportLabels()) {
         ]),
       ]
     : [
-    ['date', 'dau', 'minutes', 'sessions', 'appStarted', 'errors', 'status'].map((k) => t(`adminStats.export.csvCol.${k}`)),
+    ['date', 'dau', 'alive', 'minutes', 'sessions', 'appStarted', 'errors', 'status'].map((k) => t(`adminStats.export.csvCol.${k}`)),
     ...data.daily.map((d) => [
       d.date,
       d.dau ?? '',
+      d.alive ?? '',
       d.minutes ?? '',
       d.sessions ?? '',
       d.appStarted,
@@ -155,6 +163,12 @@ export function adminStatsSheets(data, labels = plainExportLabels()) {
   const s = data.summary;
 
   const weekly = data.granularity === 'week';
+  const aud = data.audience;
+  const noV2 = t('adminStats.audience.noRecord');
+  const formatUniqueVal = (/** @type {number | null | undefined} */ n, /** @type {{ partial: boolean, legacyPct: number | null } | undefined} */ cov) => {
+    if (n === null || n === undefined) return noV2;
+    return cov?.partial && cov.legacyPct !== null ? `${n} (${t('adminStats.audience.partialBadge', { n: cov.legacyPct })})` : n;
+  };
   /** @type {Cell[][]} */
   const summary = [
     col('item', 'value'),
@@ -172,17 +186,23 @@ export function adminStatsSheets(data, labels = plainExportLabels()) {
     [item('appActiveDays'), s.appActiveDays],
     [item('errors'), s.errors],
     [item('events'), s.events],
+    [item('uniqueActive'), aud ? (aud.hasV2Data ? formatUniqueVal(aud.uniqueActive, aud.coverage) : noV2) : val('audienceFailed')],
+    [item('aliveUnique'), aud ? (aud.alive.hasData ? formatUniqueVal(aud.alive.uniqueDevices, aud.alive.coverage) : noV2) : val('audienceFailed')],
+    [item('calWeekUnique'), aud ? (aud.hasV2Data ? formatUniqueVal(aud.calendarWeek.uniqueActive, aud.calendarWeek.coverage) : noV2) : val('audienceFailed')],
+    [item('calMonthUnique'), aud ? (aud.hasV2Data ? formatUniqueVal(aud.calendarMonth.uniqueActive, aud.calendarMonth.coverage) : noV2) : val('audienceFailed')],
+    [item('stickiness'), aud?.stickiness.pct !== null && aud?.stickiness.pct !== undefined ? `${aud.stickiness.pct}%` : noV2],
   ];
 
   /** @type {Cell[][]} */
   const daily = weekly
     ? [
-        col('weekStartKst', 'dauAvg', 'peakDau', 'activeInstallDays', 'minutes', 'sessions', 'appStarted', 'errors', 'events'),
+        col('weekStartKst', 'dauAvg', 'peakDau', 'activeInstallDays', 'alive', 'minutes', 'sessions', 'appStarted', 'errors', 'events'),
         ...data.daily.map((d) => [
           d.date,
           d.dau ?? 0,
           d.peakDau ?? 0,
           d.installDays ?? 0,
+          d.alive ?? '',
           d.minutes ?? 0,
           d.sessions ?? 0,
           d.appStarted,
@@ -191,8 +211,8 @@ export function adminStatsSheets(data, labels = plainExportLabels()) {
         ]),
       ]
     : [
-        col('dateKst', 'dau', 'minutes', 'sessions', 'appStarted', 'errors', 'events'),
-        ...data.daily.map((d) => [d.date, d.dau ?? 0, d.minutes ?? 0, d.sessions ?? 0, d.appStarted, d.errors, d.events]),
+        col('dateKst', 'dau', 'alive', 'minutes', 'sessions', 'appStarted', 'errors', 'events'),
+        ...data.daily.map((d) => [d.date, d.dau ?? 0, d.alive ?? '', d.minutes ?? 0, d.sessions ?? 0, d.appStarted, d.errors, d.events]),
       ];
 
   /** @type {Cell[][]} */
@@ -274,15 +294,56 @@ export function adminStatsSheets(data, labels = plainExportLabels()) {
       ]
     : [[val('siteFailed')]];
 
+  const audienceRows = !aud
+    ? [[val('audienceFailed')]]
+    : !aud.hasV2Data
+      ? [col('kind', 'item', 'value', 'note'), [val('audienceSummary'), item('uniqueActive'), noV2, '']]
+      : [
+          col('kind', 'item', 'value', 'note'),
+          [val('audienceSummary'), item('uniqueActive'), aud.uniqueActive ?? noV2, aud.coverage.partial ? t('adminStats.audience.partialBadge', { n: aud.coverage.legacyPct ?? 0 }) : `${aud.coverage.pct ?? 100}%`],
+          [val('audienceSummary'), item('aliveUnique'), aud.alive.uniqueDevices ?? noV2, aud.alive.coverage.partial ? t('adminStats.audience.partialBadge', { n: aud.alive.coverage.legacyPct ?? 0 }) : ''],
+          [val('audienceSummary'), item('calWeekUnique'), aud.calendarWeek.uniqueActive ?? noV2, aud.calendarWeek.weekStart],
+          [val('audienceSummary'), item('calMonthUnique'), aud.calendarMonth.uniqueActive ?? noV2, aud.calendarMonth.monthStart],
+          [val('audienceSummary'), item('stickiness'), aud.stickiness.pct !== null ? `${aud.stickiness.pct}%` : noV2, `${aud.stickiness.todayActive} / ${aud.stickiness.rolling28Unique ?? 0}`],
+          [val('audienceOrigin'), t('adminStats.audience.origin.fresh'), aud.origins.fresh, ''],
+          [val('audienceOrigin'), t('adminStats.audience.origin.upgrade'), aud.origins.upgrade, ''],
+          [val('audienceOrigin'), t('adminStats.audience.origin.reset'), aud.origins.reset, ''],
+          ...aud.returnBreakdown.map((r) => [val('audienceReturn'), t(`adminStats.audience.return.${r.key}`), r.count, '']),
+          ...aud.retention.map((r) => [
+            val('audienceRetention'),
+            `D${r.day}`,
+            r.rate !== null ? `${r.rate}%` : noV2,
+            r.cohortSize !== null ? `${r.retained ?? 0} / ${r.cohortSize}` : '',
+          ]),
+          ...aud.frequency.l7.map((b) => [val('audienceL7'), `${b.days}d`, b.count, '']),
+          ...aud.frequency.l28.map((b) => [val('audienceL28'), `${b.days}d`, b.count, '']),
+        ];
+
+  const um = data.updateMetrics;
+  const updateObsRows = um
+    ? [
+        col('kind', 'item', 'count', 'installDays', 'note'),
+        [val('updSummary'), t('adminStats.releaseTab.metrics.launched'), um.launched, 0, `${um.launchedV2} v2 / ${um.launchedLegacy} legacy`],
+        [val('updSummary'), t('adminStats.releaseTab.metrics.verified'), um.verified, 0, um.verifiedRate !== null ? `${um.verifiedRate}%` : noV2],
+        [val('updSummary'), t('adminStats.releaseTab.metrics.failed'), um.failed, 0, um.failedRate !== null ? `${um.failedRate}%` : noV2],
+        [val('updSummary'), t('adminStats.releaseTab.metrics.prefetch'), um.prefetchReady, 0, ''],
+        ...um.deferReasons.map((d) => [val('updDefer'), L.deferReasonLabel(d.reason), d.count, d.installDays, d.reason]),
+        ...um.resumeWaits.map((w) => [val('updWait'), L.waitedBucketLabel(w.bucket), w.count, w.installDays, w.bucket]),
+        ...um.storeActions.map((st) => [val('updStore'), L.updateActionLabel(st.action), st.count, st.installDays, st.action]),
+      ]
+    : [[noV2]];
+
   const sheet = (/** @type {string} */ k, /** @type {Record<string, string | number>} */ params = {}) =>
     t(`adminStats.export.sheet.${k}`, params);
   return [
     { name: sheet('summary'), rows: summary },
     { name: sheet(weekly ? 'weekly' : 'daily'), rows: daily },
+    { name: sheet('audience'), rows: audienceRows },
     { name: sheet('hourly'), rows: hourly },
     { name: sheet('tools', { count: TOOL_IDS.length }), rows: tools },
     { name: sheet('details'), rows: details },
     { name: sheet('release'), rows: release },
+    { name: sheet('updateObs'), rows: updateObsRows },
     { name: sheet('ux'), rows: ux },
     { name: sheet('coverage', { count: EVENT_SPECS.length }), rows: coverage },
     { name: sheet('site'), rows: siteRows },

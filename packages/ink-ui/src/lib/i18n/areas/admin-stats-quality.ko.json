@@ -62,6 +62,7 @@
   "adminStats.qualityTab.section.workflowDetails": "도구 세부 워크플로 (workflowDetails)",
   "adminStats.qualityTab.section.uxAndRelease": "온보딩·UX·커버리지 (uxAndRelease)",
   "adminStats.qualityTab.section.site": "안내 사이트 방문 (site)",
+  "adminStats.qualityTab.section.audience": "고유 이용자·유지율 (audience)",
   "adminStats.qualityTab.status.ok": "정상",
   "adminStats.qualityTab.status.stale": "이전 정상 캐시 표시",
   "adminStats.qualityTab.status.error": "조회 실패",

@@ -49,7 +49,7 @@ const META = Object.freeze({
 const sum = (xs) => xs.reduce((a, b) => /** @type {number} */ (a) + (b ?? 0), 0);
 
 test('상수: 섹션·기간·신선도', () => {
-  assert.deepEqual([...OPTIONAL_SECTIONS], ['hourly', 'workflowDetails', 'uxAndRelease', 'site']);
+  assert.deepEqual([...OPTIONAL_SECTIONS], ['hourly', 'workflowDetails', 'uxAndRelease', 'site', 'audience']);
   assert.deepEqual([...SITE_EVENTS], ['site_pageview', 'site_download_click']);
   assert.equal(SITE_LIMIT, 400);
   assert.deepEqual([...CORE_SECTIONS], ['summary', 'daily', 'breakdown']);
@@ -153,7 +153,7 @@ test('36종 이벤트와 12대 도구 목록이 누락 없이 정의되어 있�
   for (const id of TOOL_IDS) assert.ok(used.has(id), id);
 });
 
-test('buildAdminStatsQueries는 7개 타입 안전 HogQL 쿼리를 만들고 raw boolean 비교를 쓰지 않는다', () => {
+test('buildAdminStatsQueries는 8개 타입 안전 HogQL 쿼리를 만들고 raw boolean 비교를 쓰지 않는다', () => {
   const input = parseAdminStatsInput({
     days: 30,
     version: '1.8.4',
@@ -164,7 +164,7 @@ test('buildAdminStatsQueries는 7개 타입 안전 HogQL 쿼리를 만들고 raw
   });
   const { bounds, queries } = buildAdminStatsQueries(input, new Date('2026-12-01T05:00:00Z'));
   assert.deepEqual(bounds, periodBounds(30, new Date('2026-12-01T05:00:00Z')));
-  assert.deepEqual(Object.keys(queries), ['summary', 'daily', 'breakdown', 'hourly', 'workflowDetails', 'uxAndRelease', 'site']);
+  assert.deepEqual(Object.keys(queries), ['summary', 'daily', 'breakdown', 'hourly', 'workflowDetails', 'uxAndRelease', 'site', 'audience']);
   const { site, ...appQueries } = queries;
 
   for (const sql of Object.values(appQueries)) {
@@ -325,6 +325,12 @@ function fixtureResults() {
       ['update', 'popup_shown:win-nsis', 5, 4],
     ],
     site: [['sum', '', 4, 3, '1,1,0,0'], ['day', '2026-11-30', 4, 3, '1,1'], ['page', '/', 4, 3, '']],
+    audience: [
+      ['act_sum', '', 16, '16,12,4,2,1,0,8,8,8,12,16,16,12,16,16,5,5,8'],
+      ['alive_sum', '', 20, '20,14,4,2,1,9,13,14,7'],
+      ['dn_ret', '', 0, '1:0:0|2:0:0|3:0:0|7:0:0|14:0:0|30:0:0'],
+      ['l_meta', '', 10, '6'],
+    ],
     uxAndRelease: [
       ['ev_cov', 'active_minute', 80, 16, '2026-12-01T04:55:00Z'],
       ['ev_cov', 'capture_completed', 19, 9, '2026-12-01T04:50:00Z'],
@@ -375,6 +381,7 @@ test('assembleAdminStats: 불변식·12대 도구·예전 태그 정규화·36�
   assert.equal(data.updateActions.length, 1);
   assert.equal(data.updateActions[0].updateChannel, 'win-nsis');
   assert.equal(data.updateActions[0].count, 5);
+  assert.equal(data.audience?.uniqueActive, 12);
 
   assert.deepEqual(data.captureFunnel, {
     started: 25,
@@ -399,7 +406,7 @@ test('assembleAdminStats: 불변식·12대 도구·예전 태그 정규화·36�
 
   assert.equal(data.hourly.length, 24);
   assert.equal(data.hourly[9].minutes, 25);
-  assert.deepEqual(data.sections, { hourly: 'ok', workflowDetails: 'ok', uxAndRelease: 'ok', site: 'ok' });
+  assert.deepEqual(data.sections, { hourly: 'ok', workflowDetails: 'ok', uxAndRelease: 'ok', site: 'ok', audience: 'ok' });
   assert.equal(data.site?.pageviews, 4);
   assert.equal(data.truncated, undefined);
   assert.equal('truncated' in data, false);
@@ -419,11 +426,12 @@ test('선택 섹션이 null이면 그 섹션만 error, 관련 목록은 비운�
   const data = assembleAdminStats(
     input,
     bounds,
-    { ...fixtureResults(), hourly: null, workflowDetails: null, uxAndRelease: null, site: null },
+    { ...fixtureResults(), hourly: null, workflowDetails: null, uxAndRelease: null, site: null, audience: null },
     META,
   );
-  assert.deepEqual(data.sections, { hourly: 'error', workflowDetails: 'error', uxAndRelease: 'error', site: 'error' });
+  assert.deepEqual(data.sections, { hourly: 'error', workflowDetails: 'error', uxAndRelease: 'error', site: 'error', audience: 'error' });
   assert.equal(data.site, null);
+  assert.equal(data.audience, null);
   assert.equal(data.hourly.length, 24);
   assert.equal(sum(data.hourly.map((h) => h.minutes)), 0);
   assert.deepEqual(data.toolDetails, []);
@@ -452,7 +460,7 @@ test('섹션 오류 메타: 예전 결과를 보여 주면 stale, 아니면 데�
       workflowDetails: { code: 'POSTHOG_QUERY_INVALID', message: 'x', retryable: false },
     },
   });
-  assert.deepEqual(data.sections, { hourly: 'stale', workflowDetails: 'error', uxAndRelease: 'ok', site: 'ok' });
+  assert.deepEqual(data.sections, { hourly: 'stale', workflowDetails: 'error', uxAndRelease: 'ok', site: 'ok', audience: 'ok' });
   assert.equal(data.degraded, true);
   assert.equal(data.sectionErrors?.workflowDetails?.code, 'POSTHOG_QUERY_INVALID');
 });

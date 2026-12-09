@@ -37,7 +37,7 @@
     { id: '2442589', key: 'release' },
   ]);
   /** 섹션 상태 줄 순서. core는 핵심 집계(summary·daily·breakdown) 묶음이라 늘 정상이다. */
-  const SECTION_ROWS = /** @type {const} */ (['core', 'hourly', 'workflowDetails', 'uxAndRelease', 'site']);
+  const SECTION_ROWS = /** @type {const} */ (['core', 'hourly', 'workflowDetails', 'uxAndRelease', 'site', 'audience']);
 
   let covFilter = $state(/** @type {'all' | 'observed' | 'missing'} */ ('all'));
 

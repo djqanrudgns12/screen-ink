@@ -15,6 +15,7 @@ const READY = { supported: true, present: true, ready: true, projectId: '1', key
 
 /** 조회문 모양으로 어느 항목인지 고른다 */
 function sectionOf(/** @type {string} */ sql) {
+  if (sql.includes("'act_sum' AS kind")) return 'audience';
   if (sql.includes("'ev_cov' AS kind")) return 'uxAndRelease';
   if (sql.includes("'ver' AS kind")) return 'breakdown';
   if (sql.includes('maxIf(timestamp')) return 'summary';
@@ -29,7 +30,7 @@ function rows() {
   const { through } = periodBounds(7);
   return {
     summary: [[3, 10, 8, 4, 1234, 15, 2, 1, 500, '2026-12-08T02:00:00Z', 20, 5, 9]],
-    daily: [[through, 3, 70, 9, 12, 1, 300]],
+    daily: [[through, 3, 70, 9, 12, 1, 300, 12]],
     breakdown: [
       ['ver', '1.9.9', 100, 6],
       ['tool', 'draw', 60, 4],
@@ -41,6 +42,16 @@ function rows() {
       ['sum', '', 8, 8, '1,1,0,0'],
       ['day', through, 8, 8, '1,1'],
       ['page', '/', 5, 5, ''],
+    ],
+    audience: [
+      ['act_sum', '', 10, '8,6,2,1,0,0,4,4,4,6,10,8,6,10,8,3,3,5'],
+      ['alive_sum', '', 14, '12,9,3,1,0,6,9,9,4'],
+      ['ret_gap', 'fresh', 2, ''],
+      ['ret_gap', 'consecutive', 4, ''],
+      ['dn_ret', '', 0, '1:5:3|2:4:2|3:3:1|7:0:0|14:0:0|30:0:0'],
+      ['l7', '3', 4, ''],
+      ['l28', '10', 4, ''],
+      ['l_meta', '', 4, '4'],
     ],
   };
 }
@@ -66,7 +77,7 @@ test('키 파일이 없으면 탭이 없고, 있으면 사용 통계 탭이 생�
   await fireEvent.click(tab);
   await flushClientState();
   expect(getByText('슉쇽 사용 현황')).toBeTruthy();
-  await waitFor(() => expect(sqls.length).toBe(7));
+  await waitFor(() => expect(sqls.length).toBe(8));
 
   const preview = await client.getTelemetryPreview();
   expect(preview.items.some((it) => it.properties?.key === 'stats')).toBe(false);
@@ -82,6 +93,10 @@ test('조회 결과로 숫자 카드와 도구 순위를 그린다', async () =>
   await findByText('1,234');
   expect(getByText('화면 판서')).toBeTruthy();
   expect(getByText('스마트 캡처')).toBeTruthy();
+  expect(getByText('고유 사용 기기')).toBeTruthy();
+  expect(getAllByText('부분(옛 판 20%)').length).toBeGreaterThanOrEqual(1);
+  expect(getByText('설치 기반 (app_alive)')).toBeTruthy();
+  expect(getByText('D1')).toBeTruthy();
   // 전체 요약은 상위 7개 도구만 보여 준다(관측된 1개 + 미관측 6개)
   expect(getAllByText('미관측').length).toBe(6);
 });
@@ -179,7 +194,7 @@ test('기간 단추 끝에 전체가 있고, 누르면 이전 기간 없이 전�
 
   sqls.length = 0;
   await fireEvent.click(within(group).getByRole('radio', { name: '전체' }));
-  await waitFor(() => expect(sqls.length).toBe(7));
+  await waitFor(() => expect(sqls.length).toBe(8));
   expect(sqls.some((sql) => sql.includes('INTERVAL'))).toBe(false);
   expect(sqls.some((sql) => sql.includes("toDateTime('2026-11-30 15:00:00', 'UTC')"))).toBe(true);
   await waitFor(() => expect(within(group).getByRole('radio', { name: '전체' }).getAttribute('aria-checked')).toBe('true'));

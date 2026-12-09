@@ -6,6 +6,7 @@
   import SectionError from './SectionError.svelte';
   import ShareStrip from './ShareStrip.svelte';
   import StatsChart from './StatsChart.svelte';
+  import AudienceSection from './AudienceSection.svelte';
   import { TOOL_ICONS, day, num, shortDay, time, toolName } from './format.js';
 
   /**
@@ -215,6 +216,8 @@
   </Panel>
 </div>
 
+<AudienceSection {data} {retrying} {onRetrySection} />
+
 <details class="ink-stats-table">
   <summary>{t(weekly ? 'adminStats.table.toggleWeekly' : 'adminStats.table.toggle')}</summary>
   <div class="ink-stats-tbl-wrap">
@@ -223,6 +226,7 @@
         <tr>
           <th class="is-text">{t(weekly ? 'adminStats.table.weekStart' : 'adminStats.table.date')}</th>
           <th>{t(weekly ? 'adminStats.table.dauAvg' : 'adminStats.table.dau')}</th>
+          <th>{t('adminStats.table.alive')}</th>
           <th>{t('adminStats.table.minutes')}</th>
           <th>{t('adminStats.table.sessions')}</th>
           <th>{t('adminStats.table.appStarted')}</th>
@@ -234,6 +238,7 @@
           <tr>
             <td class="is-text">{day(d.date)}</td>
             <td>{num(d.dau)}</td>
+            <td>{num(d.alive ?? null)}</td>
             <td>{#if d.events}{num(d.minutes)}{:else}<span class="ink-stats-muted">{t('adminStats.table.noRecord')}</span>{/if}</td>
             <td>{num(d.sessions)}</td>
             <td>{num(d.appStarted)}</td>
