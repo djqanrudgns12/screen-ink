@@ -9,6 +9,8 @@
   import Segmented from '../components/Segmented.svelte';
   import Sheet from '../components/Sheet.svelte';
   import Switch from '../components/Switch.svelte';
+  import VaultCard from '../components/VaultCard.svelte';
+  import VaultContextMenu from '../components/VaultContextMenu.svelte';
   import Icon from '../icons/Icon.svelte';
   import { t } from '../i18n/index.svelte.js';
   import { createOptimisticSettingUpdater, fireAndLog, logUiError } from '../models/safeCall.js';
@@ -17,8 +19,6 @@
     ALLOWED_MAX_ITEMS,
     filterVaultEntries,
     formatVaultBytes,
-    formatVaultClock,
-    highlightTokens,
     paginateEntries,
   } from '../models/vault.js';
 
@@ -225,11 +225,7 @@
     if (!entry) return;
     e.preventDefault();
     e.stopPropagation();
-    const vw = typeof window !== 'undefined' ? window.innerWidth : 900;
-    const vh = typeof window !== 'undefined' ? window.innerHeight : 640;
-    const x = Math.min(e.clientX, Math.max(8, vw - 200));
-    const y = Math.min(e.clientY, Math.max(8, vh - 230));
-    ctxMenu = { x, y, entry };
+    ctxMenu = { x: e.clientX, y: e.clientY, entry };
   }
 
   function handleClearConfirm() {
@@ -272,20 +268,6 @@
     }
   }
 </script>
-
-<svelte:window
-  onpointerdown={() => {
-    if (ctxMenu) ctxMenu = null;
-  }}
-  onkeydown={(e) => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Escape' && ctxMenu) {
-      e.preventDefault();
-      e.stopPropagation();
-      ctxMenu = null;
-    }
-  }}
-/>
 
 <div class="ink-page">
   <PageHeader
@@ -415,106 +397,17 @@
           <div class="vault-grid-3x3" onwheel={handleWheelSlide}>
             {#each gridCells as entry, idx (entry ? entry.id : `empty-${idx}`)}
               {#if entry}
-                <div
-                  role="button"
-                  tabindex="0"
-                  class="vault-cell ink-focus"
-                  class:is-pinned={entry.pinned}
-                  class:is-copied={copiedId === entry.id}
-                  aria-label={entry.preview || entry.kind}
-                  onclick={() => copyEntry(entry)}
-                  oncontextmenu={(e) => openContextMenu(e, entry)}
-                  onkeydown={(e) => {
-                    if (e.isComposing || e.keyCode === 229) return;
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      void copyEntry(entry);
-                    }
-                  }}
-                >
-                  <div class="vault-cell-top">
-                    <span class="vault-cell-meta ink-mono">
-                      {#if entry.pinned}
-                        <span class="vault-pin-dot" aria-hidden="true"></span>
-                      {/if}
-                      {formatVaultClock(entry.updatedAt)}
-                      {#if entry.kind === 'url'}
-                        · {t('clipboard.badge.url')}
-                      {:else if entry.kind === 'color'}
-                        · {t('clipboard.badge.color')}
-                      {:else if entry.truncated}
-                        · {t('clipboard.badge.truncated')}
-                      {/if}
-                    </span>
-
-                    <div class="vault-cell-actions">
-                      <button
-                        type="button"
-                        class="vault-mini-act ink-focus"
-                        class:is-pinned={entry.pinned}
-                        aria-label={t(entry.pinned ? 'clipboard.ctx.unlock' : 'clipboard.ctx.lock')}
-                        title={t(entry.pinned ? 'clipboard.ctx.unlock' : 'clipboard.ctx.lock')}
-                        onclick={(e) => {
-                          e.stopPropagation();
-                          void togglePin(entry);
-                        }}
-                      >
-                        <Icon name="lock" size={11} />
-                      </button>
-                      <button
-                        type="button"
-                        class="vault-mini-act ink-focus"
-                        aria-label={t('clipboard.ctx.delete')}
-                        title={t('clipboard.ctx.delete')}
-                        onclick={(e) => {
-                          e.stopPropagation();
-                          void deleteEntry(entry);
-                        }}
-                      >
-                        <Icon name="trash" size={11} />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div class="vault-cell-body">
-                    {#if entry.kind === 'image' && entry.image}
-                      <div class="vault-thumb-row">
-                        <img class="vault-thumb" src={entry.image.thumbUrl} alt="" loading="lazy" />
-                        <span class="vault-thumb-dims ink-mono">
-                          {entry.image.width}×{entry.image.height}
-                        </span>
-                      </div>
-                    {:else if entry.kind === 'color' && entry.color}
-                      <div class="vault-color-row">
-                        <span class="vault-swatch" style:background={entry.color.hex}></span>
-                        <div class="vault-color-copy">
-                          <span class="vault-color-hex ink-mono">{entry.color.hex}</span>
-                          <span class="vault-color-rgb ink-mono">{entry.color.rgb}</span>
-                        </div>
-                      </div>
-                    {:else if entry.kind === 'url'}
-                      <p class="vault-snippet is-url">
-                        {#each highlightTokens(entry.preview, searchQuery) as tok, ti (ti)}
-                          <span class:is-hit={tok.hit}>{tok.text}</span>
-                        {/each}
-                      </p>
-                    {:else}
-                      <p class="vault-snippet">
-                        {#each highlightTokens(entry.preview, searchQuery) as tok, ti (ti)}
-                          <span class:is-hit={tok.hit}>{tok.text}</span>
-                        {/each}
-                      </p>
-                    {/if}
-                  </div>
-
-                  {#if copiedId === entry.id}
-                    <span class="vault-copied-pill" role="status">
-                      <Icon name="check" size={10} />
-                      <span>{t('clipboard.badge.copied')}</span>
-                    </span>
-                  {/if}
-                </div>
+                <VaultCard
+                  {entry}
+                  variant="grid"
+                  copied={copiedId === entry.id}
+                  {searchQuery}
+                  showPreviewAction={false}
+                  onCopy={copyEntry}
+                  onContextMenu={openContextMenu}
+                  onTogglePin={togglePin}
+                  onDelete={deleteEntry}
+                />
               {:else}
                 <div class="vault-cell is-placeholder" aria-hidden="true"></div>
               {/if}
@@ -562,7 +455,10 @@
               <button
                 type="button"
                 class="ink-btn ink-focus"
-                onclick={() => { allModalOpen = true; }}
+                onclick={() => {
+                  ctxMenu = null;
+                  allModalOpen = true;
+                }}
               >
                 {t('clipboard.pager.viewAll')}
               </button>
@@ -760,51 +656,24 @@
   </div>
 </div>
 
-{#if ctxMenu}
-  <div
-    class="vault-ctx-menu"
-    role="menu"
-    tabindex="-1"
-    style:left="{ctxMenu.x}px"
-    style:top="{ctxMenu.y}px"
-    onpointerdown={(e) => e.stopPropagation()}
-  >
-    <button type="button" role="menuitem" class="vault-ctx-item ink-focus" onclick={() => runContextAction('copy')}>
-      <Icon name="copy" size={14} />
-      <span>{t('clipboard.ctx.copy')}</span>
-    </button>
-    <button type="button" role="menuitem" class="vault-ctx-item ink-focus" onclick={() => runContextAction('pinToScreen')}>
-      <Icon name="pin" size={14} />
-      <span>{t('clipboard.ctx.pinScreen')}</span>
-    </button>
-    {#if ctxMenu.entry.kind === 'image'}
-      <button type="button" role="menuitem" class="vault-ctx-item ink-focus" onclick={() => runContextAction('openDraw')}>
-        <Icon name="draw" size={14} />
-        <span>{t('clipboard.ctx.drawEdit')}</span>
-      </button>
-      <button type="button" role="menuitem" class="vault-ctx-item ink-focus" onclick={() => runContextAction('saveFile')}>
-        <Icon name="save" size={14} />
-        <span>{t('clipboard.ctx.saveFile')}</span>
-      </button>
-    {:else if ctxMenu.entry.kind === 'url'}
-      <button type="button" role="menuitem" class="vault-ctx-item ink-focus" onclick={() => runContextAction('openUrl')}>
-        <Icon name="external-link" size={14} />
-        <span>{t('clipboard.ctx.openUrl')}</span>
-      </button>
-    {/if}
-    <div class="vault-ctx-sep" aria-hidden="true"></div>
-    <button type="button" role="menuitem" class="vault-ctx-item ink-focus" onclick={() => runContextAction('pinToggle')}>
-      <Icon name="lock" size={14} />
-      <span>{t(ctxMenu.entry.pinned ? 'clipboard.ctx.unlock' : 'clipboard.ctx.lock')}</span>
-    </button>
-    <button type="button" role="menuitem" class="vault-ctx-item is-danger ink-focus" onclick={() => runContextAction('delete')}>
-      <Icon name="trash" size={14} />
-      <span>{t('clipboard.ctx.delete')}</span>
-    </button>
-  </div>
+{#if ctxMenu && !allModalOpen}
+  <VaultContextMenu
+    entry={ctxMenu.entry}
+    anchor={{ x: ctxMenu.x, y: ctxMenu.y }}
+    mode="settings"
+    showPreview={false}
+    onAction={runContextAction}
+    onClose={() => { ctxMenu = null; }}
+  />
 {/if}
 
-<Dialog.Root bind:open={allModalOpen}>
+<Dialog.Root
+  open={allModalOpen}
+  onOpenChange={(open) => {
+    allModalOpen = open;
+    if (!open) ctxMenu = null;
+  }}
+>
   <Dialog.Portal>
     <Dialog.Overlay class="ink-sheet-overlay" />
     <Dialog.Content class="ink-sheet-content vault-all-sheet">
@@ -812,51 +681,39 @@
         <Dialog.Title class="ink-sheet-title">
           {t('clipboard.sheet.title', { n: filteredEntries.length })}
         </Dialog.Title>
-        <button type="button" class="vault-nav-btn ink-focus" aria-label={t('clipboard.sheet.close')} onclick={() => { allModalOpen = false; }}>
+        <button type="button" class="vault-nav-btn ink-focus" aria-label={t('clipboard.sheet.close')} onclick={() => { ctxMenu = null; allModalOpen = false; }}>
           <Icon name="close" size={13} />
         </button>
       </div>
       <div class="vault-all-grid ink-scroll">
         {#each filteredEntries as entry (entry.id)}
-          <button
-            type="button"
-            class="vault-all-cell ink-focus"
-            class:is-pinned={entry.pinned}
-            class:is-copied={copiedId === entry.id}
-            onclick={() => copyEntry(entry)}
-            oncontextmenu={(e) => openContextMenu(e, entry)}
-          >
-            <span class="vault-cell-meta ink-mono">
-              {#if entry.pinned}<span class="vault-pin-dot" aria-hidden="true"></span>{/if}
-              {formatVaultClock(entry.updatedAt)}
-            </span>
-            {#if entry.kind === 'image' && entry.image}
-              <div class="vault-thumb-row">
-                <img class="vault-thumb" src={entry.image.thumbUrl} alt="" />
-                <span class="vault-thumb-dims ink-mono">
-                  {entry.image.width}×{entry.image.height}
-                </span>
-              </div>
-            {:else if entry.kind === 'color' && entry.color}
-              <div class="vault-color-row">
-                <span class="vault-swatch" style:background={entry.color.hex}></span>
-                <div class="vault-color-copy">
-                  <span class="vault-color-hex ink-mono">{entry.color.hex}</span>
-                  <span class="vault-color-rgb ink-mono">{entry.color.rgb}</span>
-                </div>
-              </div>
-            {:else}
-              <p class="vault-snippet" class:is-url={entry.kind === 'url'}>{entry.preview}</p>
-            {/if}
-            {#if copiedId === entry.id}
-              <span class="vault-copied-pill"><Icon name="check" size={10} /> {t('clipboard.badge.copied')}</span>
-            {/if}
-          </button>
+          <VaultCard
+            {entry}
+            variant="all"
+            copied={copiedId === entry.id}
+            {searchQuery}
+            showPreviewAction={false}
+            onCopy={copyEntry}
+            onContextMenu={openContextMenu}
+            onTogglePin={togglePin}
+            onDelete={deleteEntry}
+          />
         {/each}
         {#each Array.from({ length: (3 - (filteredEntries.length % 3)) % 3 }, (_, pi) => pi) as pi (pi)}
           <div class="vault-all-cell is-placeholder" aria-hidden="true"></div>
         {/each}
       </div>
+
+      {#if ctxMenu && allModalOpen}
+        <VaultContextMenu
+          entry={ctxMenu.entry}
+          anchor={{ x: ctxMenu.x, y: ctxMenu.y }}
+          mode="settings"
+          showPreview={false}
+          onAction={runContextAction}
+          onClose={() => { ctxMenu = null; }}
+        />
+      {/if}
     </Dialog.Content>
   </Dialog.Portal>
 </Dialog.Root>
@@ -1016,200 +873,11 @@
     background: var(--ink-hair);
   }
 
-  .vault-cell {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    gap: 6px;
-    height: 76px;
-    padding: 8px 10px;
-    background: var(--ink-card);
-    cursor: pointer;
-    overflow: hidden;
-    text-align: left;
-    transition: background-color 120ms ease;
-  }
-
-  .vault-cell.is-pinned {
-    background: color-mix(in srgb, var(--ink-vault-pin-bg) 45%, var(--ink-card));
-  }
-
-  .vault-cell:hover {
-    background: var(--ink-vault-cell-hover);
-  }
-
   .vault-cell.is-placeholder {
+    height: 88px;
     cursor: default;
     pointer-events: none;
     background: var(--ink-card);
-  }
-
-  .vault-cell-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 4px;
-    min-height: 16px;
-  }
-
-  .vault-cell-meta {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    font-size: 10.5px;
-    color: var(--ink-muted);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-
-  .vault-pin-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 999px;
-    background: var(--ink-accent);
-    flex-shrink: 0;
-  }
-
-  .vault-cell-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    opacity: 0;
-    transition: opacity 100ms ease;
-  }
-
-  .vault-cell:hover .vault-cell-actions,
-  .vault-cell:focus-within .vault-cell-actions {
-    opacity: 1;
-  }
-
-  .vault-mini-act {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    border: none;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--ink-sub);
-    cursor: pointer;
-  }
-
-  .vault-mini-act.is-pinned,
-  .vault-mini-act:hover {
-    background: var(--ink-vault-cell-selected);
-    color: var(--ink-text);
-  }
-
-  .vault-cell-body {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    align-items: center;
-  }
-
-  .vault-snippet {
-    margin: 0;
-    font-size: 12px;
-    line-height: 1.4;
-    color: var(--ink-text);
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-    word-break: keep-all;
-    overflow-wrap: break-word;
-  }
-
-  .vault-snippet.is-url {
-    color: var(--ink-accent);
-    word-break: normal;
-    overflow-wrap: anywhere;
-  }
-
-  .is-hit {
-    background: var(--ink-vault-mark-bg);
-    color: var(--ink-vault-mark-fg);
-    border-radius: 3px;
-    padding: 0 2px;
-  }
-
-  .vault-thumb-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-  }
-
-  .vault-thumb {
-    width: 56px;
-    height: 36px;
-    object-fit: cover;
-    border-radius: 5px;
-    border: 1px solid var(--ink-hair);
-    flex-shrink: 0;
-  }
-
-  .vault-thumb-dims {
-    font-size: 11px;
-    color: var(--ink-sub);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-
-  .vault-color-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-
-  .vault-swatch {
-    width: 22px;
-    height: 22px;
-    border-radius: 6px;
-    border: 1px solid var(--ink-hair);
-    flex-shrink: 0;
-  }
-
-  .vault-color-copy {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-  }
-
-  .vault-color-hex {
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--ink-text);
-  }
-
-  .vault-color-rgb {
-    font-size: 10.5px;
-    color: var(--ink-muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .vault-copied-pill {
-    position: absolute;
-    right: 8px;
-    bottom: 6px;
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    padding: 2px 7px;
-    border-radius: 999px;
-    background: var(--ink-ok-soft);
-    color: var(--ink-ok);
-    font-size: 10.5px;
-    font-weight: 600;
-    white-space: nowrap;
-    pointer-events: none;
   }
 
   .vault-pager-bar {
@@ -1278,50 +946,6 @@
     transform: rotate(180deg);
   }
 
-  .vault-ctx-menu {
-    position: fixed;
-    z-index: 60;
-    min-width: 186px;
-    padding: 5px;
-    border-radius: 10px;
-    background: var(--ink-card);
-    border: 1px solid var(--ink-card-border);
-    box-shadow: var(--ink-card-shadow);
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .vault-ctx-item {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-    padding: 6px 9px;
-    border: none;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--ink-text);
-    font-size: 12.5px;
-    text-align: left;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-
-  .vault-ctx-item:hover {
-    background: var(--ink-vault-cell-hover);
-  }
-
-  .vault-ctx-item.is-danger {
-    color: var(--ink-danger);
-  }
-
-  .vault-ctx-sep {
-    height: 1px;
-    margin: 3px 4px;
-    background: var(--ink-hair);
-  }
-
   :global(.vault-all-sheet) {
     max-width: 680px !important;
     width: 92vw !important;
@@ -1345,33 +969,10 @@
     max-height: 410px;
   }
 
-  .vault-all-cell {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    min-height: 76px;
-    padding: 9px 10px;
-    border: none;
-    background: var(--ink-card);
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .vault-all-cell:hover {
-    background: var(--ink-vault-cell-hover);
-  }
-
-  .vault-all-cell.is-pinned {
-    background: color-mix(in srgb, var(--ink-vault-pin-bg) 45%, var(--ink-card));
-  }
-
   .vault-all-cell.is-placeholder {
+    height: 88px;
     cursor: default;
     pointer-events: none;
-  }
-
-  .vault-all-cell.is-placeholder:hover {
     background: var(--ink-card);
   }
 
@@ -1382,12 +983,5 @@
     font-size: 12.5px;
     color: var(--ink-text);
     cursor: pointer;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .vault-cell,
-    .vault-cell-actions {
-      transition: none;
-    }
   }
 </style>

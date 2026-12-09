@@ -54,7 +54,7 @@ test('ClipboardPage는 3×3 콘택트 시트에서 좌클릭 시 즉시 OS 클�
   const cells = container.querySelectorAll('.vault-grid-3x3 .vault-cell:not(.is-placeholder)');
   expect(cells.length).toBe(9);
 
-  await fireEvent.click(cells[0]);
+  await fireEvent.click(/** @type {HTMLElement} */ (cells[0].querySelector('.vault-cell-main')));
   await flushClientState();
 
   expect(calls.vaultCopy.length).toBe(1);
@@ -91,7 +91,7 @@ test('ClipboardPage는 페이지 슬라이드(‹/›)와 전체 보기 시트 �
   expect(sheetCells.length).toBe(14);
   expect(document.body.querySelectorAll('.vault-all-sheet .vault-all-cell').length).toBe(15);
 
-  await fireEvent.click(sheetCells[0]);
+  await fireEvent.click(/** @type {HTMLElement} */ (sheetCells[0].querySelector('.vault-cell-main')));
   await flushClientState();
   expect(calls.vaultCopy.length).toBe(1);
   expect(calls.vaultCopy[0].autoClose).toBe(false);
@@ -104,7 +104,10 @@ test('ClipboardPage는 우클릭 메뉴에서 상단 고정 잠금 토글을 호
 
   const cells = container.querySelectorAll('.vault-grid-3x3 .vault-cell:not(.is-placeholder)');
   const unpinnedCell = Array.from(cells).find((el) => !el.classList.contains('is-pinned')) ?? cells[0];
-  await fireEvent.contextMenu(unpinnedCell, { clientX: 120, clientY: 160 });
+  await fireEvent.contextMenu(
+    /** @type {HTMLElement} */ (unpinnedCell.querySelector('.vault-cell-main')),
+    { clientX: 120, clientY: 160 },
+  );
   await flushClientState();
 
   const menu = document.body.querySelector('.vault-ctx-menu');
@@ -201,4 +204,67 @@ test('ClipboardPage는 제외 앱 입력창에서 한글 IME 조합 중 Enter로
     path: 'clipboard.excludedApps',
     value: ['비밀번호앱'],
   });
+});
+
+test('ClipboardPage는 카드 안 잠금 버튼 포커스 후 Enter 시 복사하지 않고 잠금 토글을 방해하지 않는다', async () => {
+  const { client, calls } = createSpiedVaultClient();
+  const { container } = renderWithClient(ClipboardPage, { client });
+  await flushClientState();
+
+  const firstCell = container.querySelector('.vault-grid-3x3 .vault-cell:not(.is-placeholder)');
+  expect(firstCell).toBeTruthy();
+  const lockBtn = /** @type {HTMLButtonElement} */ (
+    firstCell?.querySelector('.vault-cell-actions button[aria-label*="고정"]')
+  );
+  expect(lockBtn).toBeTruthy();
+  lockBtn.focus();
+
+  await fireEvent.keyDown(lockBtn, { key: 'Enter' });
+  await flushClientState();
+  expect(calls.vaultCopy.length).toBe(0);
+
+  await fireEvent.click(lockBtn);
+  await flushClientState();
+  expect(calls.vaultTogglePin.length).toBe(1);
+  expect(calls.vaultCopy.length).toBe(0);
+});
+
+test('ClipboardPage는 전체 보기 모달에서 우클릭 메뉴가 열렸을 때 Esc로 메뉴만 닫고 모달은 유지한다', async () => {
+  const { client } = createSpiedVaultClient();
+  const { container } = renderWithClient(ClipboardPage, { client });
+  await flushClientState();
+
+  const viewAllBtn = Array.from(container.querySelectorAll('.vault-pager-actions button')).find((b) =>
+    b.textContent?.includes('전체 보기'),
+  );
+  expect(viewAllBtn).toBeTruthy();
+  await fireEvent.click(/** @type {HTMLButtonElement} */ (viewAllBtn));
+  await flushClientState();
+
+  const sheetCell = /** @type {HTMLElement} */ (
+    document.body.querySelector('.vault-all-sheet .vault-all-cell:not(.is-placeholder)')
+  );
+  expect(sheetCell).toBeTruthy();
+
+  const sheetCellMain = /** @type {HTMLElement} */ (sheetCell.querySelector('.vault-cell-main'));
+  expect(sheetCellMain).toBeTruthy();
+
+  await fireEvent.contextMenu(sheetCellMain, { clientX: 120, clientY: 160 });
+  await flushClientState();
+
+  const menu = document.body.querySelector('.vault-ctx-menu');
+  expect(menu).toBeTruthy();
+
+  await fireEvent.keyDown(sheetCellMain, { key: 'Escape' });
+  await flushClientState();
+  await flushClientState();
+
+  expect(document.body.querySelector('.vault-ctx-menu')).toBeNull();
+  expect(document.body.querySelector('.vault-all-sheet')?.getAttribute('data-state')).toBe('open');
+
+  // 메뉴가 닫힌 뒤 한 번 더 Esc를 누르면 전체 보기 모달이 닫혀야 한다
+  await fireEvent.keyDown(sheetCellMain, { key: 'Escape' });
+  await flushClientState();
+  const closedSheet = document.body.querySelector('.vault-all-sheet');
+  expect(closedSheet === null || closedSheet.getAttribute('data-state') === 'closed').toBe(true);
 });
