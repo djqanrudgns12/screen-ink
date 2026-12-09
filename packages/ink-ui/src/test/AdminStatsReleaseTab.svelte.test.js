@@ -35,6 +35,19 @@ function makeData(over = {}) {
       { action: 'weird_action', updateChannel: 'unknown', errorCode: 'E42', count: 2, installDays: 1 },
       { action: 'snoozed', updateChannel: 'win-nsis', errorCode: '', count: 1, installDays: 1 },
     ],
+    updateMetrics: {
+      launched: 20,
+      launchedV2: 16,
+      launchedLegacy: 4,
+      verified: 15,
+      failed: 2,
+      verifiedRate: 75,
+      failedRate: 10,
+      prefetchReady: 12,
+      deferReasons: [{ reason: 'fullscreen', count: 8, installDays: 6 }],
+      resumeWaits: [{ bucket: 'lt1m', count: 5, installDays: 4 }],
+      storeActions: [{ action: 'store_update_available', count: 9, installDays: 8 }],
+    },
     ...over,
   });
 }
@@ -84,21 +97,27 @@ test('버전 전환은 빈 이전 버전을 신규 설치로, 퍼널은 동작�
   expect(cells(upg[0])).toEqual(['1.9.8 → 1.9.9', '5', '7건']);
   expect(cells(upg[1])).toEqual(['(신규 설치) → 1.9.9', '3', '3건']);
 
-  // popup_shown 70+30=100이 최대, install_succeeded는 0회라도 보이고 install_failed·release_notes는 숨김
-  const funnel = [...container.querySelectorAll('.ink-rel-funnel li')].map((li) => ({
+  // popup_shown 70+30=100이 최대, install_launched는 0회라도 보이고 install_failed·release_notes는 숨김
+  const funnelEl = container.querySelector('.ink-rel-funnel');
+  const funnel = [...(funnelEl?.querySelectorAll('li') ?? [])].map((li) => ({
     text: li.querySelector('.ink-rel-funnel-head')?.textContent?.replace(/\s+/g, ' ').trim(),
     width: /** @type {HTMLElement} */ (li.querySelector('.ink-stats-fill')).style.width,
   }));
   expect(funnel).toEqual([
     { text: '1. 업데이트 알림 표시 100회', width: '100%' },
     { text: '2. 설치 시작 50회', width: '50%' },
-    { text: '3. 설치 성공 0회', width: '0%' },
+    { text: '3. 설치 실행 (install_launched) 0회', width: '0%' },
     { text: '나중에 알림 1회', width: '3%' },
   ]);
 
   const upd = [...container.querySelectorAll('table')[3].querySelectorAll('tbody tr')];
   expect(cells(upd[0])).toEqual(['1. 업데이트 알림 표시', 'Windows 설치형 (.exe)', '—', '70회']);
   expect(cells(upd[3])).toEqual(['weird_action', '미확인', 'E42', '2회']);
+
+  expect(container.textContent).toContain('75%');
+  expect(container.textContent).toContain('전체화면 실행 중');
+  expect(container.textContent).toContain('1분 미만');
+  expect(container.textContent).toContain('Store 업데이트 감지');
 });
 
 test('보조 조회가 실패하면 전환·퍼널 두 칸 모두 안내를 띄우고 그 섹션만 다시 부른다', async () => {
@@ -109,8 +128,8 @@ test('보조 조회가 실패하면 전환·퍼널 두 칸 모두 안내를 띄�
     updateActions: [],
   });
   const { container, getAllByText, onRetrySection } = mount({ data, retrying: false });
-  expect(container.querySelectorAll('.ink-stats-alert').length).toBe(2);
-  expect(getAllByText('시간 초과').length).toBe(2);
+  expect(container.querySelectorAll('.ink-stats-alert').length).toBe(5);
+  expect(getAllByText('시간 초과').length).toBe(5);
   expect(container.querySelectorAll('table').length).toBe(2);
   const retry = /** @type {HTMLButtonElement} */ (container.querySelector('.ink-stats-alert button'));
   await fireEvent.click(retry);

@@ -18,7 +18,7 @@ function makeData(over = {}) {
     calculatedAt: '2026-12-08T02:00:00Z',
     queriedAt: '2026-12-08T02:05:00Z',
     summary: { events: 500, lastEvent: '2026-12-08T01:30:00Z' },
-    sections: { hourly: 'ok', workflowDetails: 'stale', uxAndRelease: 'ok', site: 'error' },
+    sections: { hourly: 'ok', workflowDetails: 'stale', uxAndRelease: 'ok', site: 'error', audience: 'ok' },
     queryTimings: { summary: 321, hourly: 45 },
     sectionErrors: {},
     errors: [{ code: 'capture:save_failed', count: 4, installDays: 2 }],
@@ -46,7 +46,7 @@ test('섹션 상태와 조회 시간을 그리고, 정상이 아닌 섹션만 �
   expect(getByText('슉쇽 전용 키 사용 중')).toBeTruthy();
 
   const rows = [...container.querySelectorAll('.ink-quality-section')];
-  expect(rows.map((r) => r.getAttribute('data-status'))).toEqual(['ok', 'ok', 'stale', 'ok', 'error']);
+  expect(rows.map((r) => r.getAttribute('data-status'))).toEqual(['ok', 'ok', 'stale', 'ok', 'error', 'ok']);
   expect(rows[0].textContent).toContain('상태: 정상 · 321ms');
   expect(rows[1].textContent).toContain('상태: 정상 · 45ms');
   expect(rows[2].textContent).toContain('이전 정상 캐시 표시');

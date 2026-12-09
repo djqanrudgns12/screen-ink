@@ -85,9 +85,22 @@ const UX_ROWS = [
   ['key', 'draw', 5, 4, 'shortcut_changed'],
   ['upd', 'popup_shown', 12, 10, 'win-nsis:'],
   ['upd', 'install_started', 8, 7, 'win-nsis:'],
-  ['upd', 'install_succeeded', 7, 6, 'win-nsis:'],
-  ['upd', 'install_failed', 1, 1, 'win-nsis:sig_mismatch'],
+  ['upd', 'install_launched', 6, 6, 'win-nsis:'],
+  ['upd', 'install_succeeded', 2, 2, 'win-nsis:'],
+  ['upd', 'install_verified', 7, 6, 'win-nsis:'],
+  ['upd', 'install_failed', 1, 1, 'win-nsis:restart'],
+  ['upd', 'prefetch_ready', 10, 9, 'win-nsis:'],
   ['upd', 'snoozed', 2, 2, 'win-nsis:'],
+  ['upd', 'store_update_available', 18, 15, 'win-store:'],
+  ['upd', 'store_install_started', 11, 10, 'win-store:'],
+  ['upd', 'store_install_succeeded', 9, 9, 'win-store:'],
+  ['upd', 'store_opened', 4, 4, 'win-store:'],
+  ['upd_def', 'fullscreen', 5, 4, 'win-nsis'],
+  ['upd_def', 'busy', 3, 3, 'win-nsis'],
+  ['upd_def', 'locked', 2, 2, 'mac-app'],
+  ['upd_res', 'lt1m', 4, 4, 'win-nsis'],
+  ['upd_res', '1_10m', 3, 3, 'win-nsis'],
+  ['upd_res', '10_60m', 2, 2, 'mac-app'],
   ['upg', '1.9.9', 18, 18, '1.9.8'],
   ['upg', '1.9.9', 6, 6, ''],
   ['upg', '1.9.8', 4, 4, '1.9.7'],
@@ -109,7 +122,7 @@ function kstDay(/** @type {number} */ offsetDays) {
   return new Date(Date.now() + 9 * 3600_000 - offsetDays * 86400_000).toISOString().slice(0, 10);
 }
 
-/** 조회문에서 기간(일)을 읽는다(`timestamp < 끝` · `timestamp >= 시작` 사이). */
+/** 조회문에서 기간(일)을 읽는다(`INTERVAL n DAY`, 없으면 — 전체 기간 — `timestamp < 끝` · `timestamp >= 시작` 사이). */
 function daysOf(/** @type {string} */ sql) {
   const interval = sql.match(/INTERVAL (\d+) DAY/);
   if (interval) return Number(interval[1]);
@@ -122,6 +135,35 @@ function daysOf(/** @type {string} */ sql) {
   return 7;
 }
 
+/** 날짜가 든 주의 월요일(KST 날짜 문자열끼리 계산) */
+function mondayOf(/** @type {string} */ ymd) {
+  const ms = Date.parse(`${ymd}T00:00:00Z`);
+  const back = (new Date(ms).getUTCDay() + 6) % 7;
+  return new Date(ms - back * 86400_000).toISOString().slice(0, 10);
+}
+
+/** 일별 데모 행을 주별 조회문 모양으로 묶는다: [주 시작, 설치·일, 분, 세션, 실행, 오류, 이벤트, 최고 DAU, 활동한 날, 기록 있는 날, 설치 기반] */
+function weeklyRows(/** @type {unknown[][]} */ daily) {
+  /** @type {Map<string, number[]>} */
+  const weeks = new Map();
+  for (const [date, dau, minutes, sessions, started, errors, events, alive] of /** @type {any[][]} */ (daily)) {
+    const key = mondayOf(String(date));
+    const w = weeks.get(key) ?? [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    w[0] += dau;
+    w[1] += minutes;
+    w[2] += sessions;
+    w[3] += started;
+    w[4] += errors;
+    w[5] += events;
+    w[6] = Math.max(w[6], dau);
+    w[7] += dau > 0 ? 1 : 0;
+    w[8] += 1;
+    w[9] += alive ?? 0;
+    weeks.set(key, w);
+  }
+  return [...weeks.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, w]) => [key, ...w]);
+}
+
 function dailyRows(/** @type {number} */ days) {
   /** @type {unknown[][]} */
   const out = [];
@@ -131,15 +173,115 @@ function dailyRows(/** @type {number} */ days) {
     if ((dow === 0 || dow === 6) && wobble(i) < 0.6) continue;
     const dau = Math.round(9 + wobble(i + 3) * 28);
     const minutes = Math.round(dau * (6 + wobble(i + 7) * 5));
-    out.push([date, dau, minutes, Math.round(dau * 1.7), Math.round(dau * 2.1), wobble(i) > 0.85 ? 1 : 0, minutes * 7]);
+    const alive = Math.round(dau * 1.35 + 4);
+    out.push([date, dau, minutes, Math.round(dau * 1.7), Math.round(dau * 2.1), wobble(i) > 0.85 ? 1 : 0, minutes * 7, alive]);
   }
   return out;
 }
 
-/** 안내 사이트 방문 데모 행(kind, item_key, cnt, visits, extra). 최근 사흘만 수집된 것처럼 만든다. */
-function siteRows(/** @type {number} */ days) {
+/** 집계 계약 v2 데모 행(act_sum · alive_sum · ret_gap · dn_ret · l7 · l28 · l_meta) */
+function audienceRows(/** @type {number} */ days, /** @type {number} */ installDays, /** @type {number} */ todayDau) {
+  const activeTotal = Math.max(12, Math.round(installDays * 0.93));
+  const v2Events = Math.round(activeTotal * 0.88);
+  const periodUnique = Math.max(todayDau, Math.round(v2Events * (days <= 1 ? 1 : days <= 7 ? 0.56 : days <= 30 ? 0.34 : 0.25)));
+  const fresh = Math.max(2, Math.round(periodUnique * 0.18));
+  const upgrade = Math.max(1, Math.round(periodUnique * 0.14));
+  const reset = Math.max(0, Math.round(periodUnique * 0.03));
+  const calWeekUnique = Math.max(todayDau, Math.round(periodUnique * 0.62));
+  const calMonthUnique = Math.max(calWeekUnique, Math.round(periodUnique * 0.88));
+  const rolling28Unique = Math.max(calWeekUnique, Math.round(periodUnique * 0.92));
+  const rolling7Unique = Math.max(todayDau, calWeekUnique);
+  const todayV2 = Math.max(1, Math.round(todayDau * 0.9));
+
+  const aliveTotal = Math.max(activeTotal, Math.round(installDays * 1.25));
+  const aliveV2 = Math.round(aliveTotal * 0.88);
+  const alivePeriodUnique = Math.max(periodUnique, Math.round(aliveV2 * (days <= 1 ? 1 : days <= 7 ? 0.6 : 0.4)));
+  const aliveCalWeek = Math.max(calWeekUnique, Math.round(alivePeriodUnique * 0.65));
+  const aliveCalMonth = Math.max(aliveCalWeek, Math.round(alivePeriodUnique * 0.9));
+  const aliveRolling28 = Math.max(aliveCalWeek, Math.round(alivePeriodUnique * 0.94));
+  const todayAlive = Math.max(todayV2, Math.round(todayDau * 1.2));
+
+  const dnPairs = [1, 2, 3, 7, 14, 30].map((n) => {
+    if (days <= n) return `${n}:0:0`;
+    const cohort = Math.max(8, Math.round(fresh * 0.85));
+    const rate = n === 1 ? 0.62 : n === 2 ? 0.54 : n === 3 ? 0.48 : n === 7 ? 0.42 : n === 14 ? 0.35 : 0.28;
+    return `${n}:${cohort}:${Math.round(cohort * rate)}`;
+  });
+
+  const mature = Math.max(10, Math.round(v2Events * 0.68));
+  const warming = Math.max(2, v2Events - mature);
+  const l7Weights = [0.22, 0.18, 0.17, 0.15, 0.13, 0.09, 0.06];
+  const l7Rows = l7Weights.map((w, i) => ['l7', String(i + 1), Math.max(1, Math.round(mature * w)), '']);
+  const l28Rows = Array.from({ length: 28 }, (_, i) => {
+    const k = i + 1;
+    const weight = k <= 5 ? 0.075 : k <= 12 ? 0.045 : k <= 20 ? 0.024 : 0.014;
+    return ['l28', String(k), Math.max(1, Math.round(mature * weight)), ''];
+  });
+
+  return [
+    [
+      'act_sum',
+      '',
+      activeTotal,
+      [
+        v2Events,
+        periodUnique,
+        fresh,
+        upgrade,
+        reset,
+        0,
+        calWeekUnique,
+        Math.round(activeTotal * 0.55),
+        Math.round(v2Events * 0.55),
+        calMonthUnique,
+        Math.round(activeTotal * 0.9),
+        Math.round(v2Events * 0.9),
+        rolling28Unique,
+        Math.round(activeTotal * 0.92),
+        Math.round(v2Events * 0.92),
+        todayV2,
+        todayDau,
+        rolling7Unique,
+      ].join(','),
+    ],
+    ['ret_gap', 'fresh', fresh, ''],
+    ['ret_gap', 'consecutive', Math.round(v2Events * 0.32), ''],
+    ['ret_gap', 'weekly', Math.round(v2Events * 0.21), ''],
+    ['ret_gap', 'monthly', Math.round(v2Events * 0.09), ''],
+    ['ret_gap', 'dormant', Math.round(v2Events * 0.02), ''],
+    ['ret_gap', 'long_dormant', Math.max(1, Math.round(v2Events * 0.01)), ''],
+    ['ret_gap', 'upgrade', upgrade, ''],
+    ['ret_gap', 'reset', reset, ''],
+    [
+      'alive_sum',
+      '',
+      aliveTotal,
+      [
+        aliveV2,
+        alivePeriodUnique,
+        Math.max(2, Math.round(alivePeriodUnique * 0.16)),
+        Math.max(1, Math.round(alivePeriodUnique * 0.15)),
+        reset,
+        aliveCalWeek,
+        aliveCalMonth,
+        aliveRolling28,
+        todayAlive,
+      ].join(','),
+    ],
+    ['dn_ret', '', 0, dnPairs.join('|')],
+    ...l7Rows,
+    ...l28Rows,
+    ['l_meta', '', mature, String(warming)],
+  ];
+}
+
+/**
+ * 안내 사이트 방문 데모 행(kind, item_key, cnt, visits, extra). 최근 사흘만 수집된 것처럼 만든다.
+ * 주 단위 조회면 일별 행을 그 주 월요일로 묶고 extra에 '기록 있는 날 수, 첫 기록일'을 붙인다.
+ */
+function siteRows(/** @type {number} */ days, weekly = false) {
   /** @type {unknown[][]} */
-  const out = [];
+  let out = [];
   let views = 0;
   let visits = 0;
   let clicks = 0;
@@ -154,6 +296,22 @@ function siteRows(/** @type {number} */ days) {
     clicks += c;
     clickVisits += cu;
     out.push(['day', kstDay(i), v, u, `${c},${cu}`]);
+  }
+  if (weekly) {
+    /** @type {Map<string, any[]>} */
+    const weeks = new Map();
+    for (const [, date, v, u, extra] of /** @type {any[][]} */ (out)) {
+      const [c, cu] = String(extra).split(',').map(Number);
+      const key = mondayOf(String(date));
+      const w = weeks.get(key) ?? ['day', key, 0, 0, 0, 0, 0, date];
+      w[2] += v;
+      w[3] += u;
+      w[4] += c;
+      w[5] += cu;
+      w[6] += 1;
+      weeks.set(key, w);
+    }
+    out = [...weeks.values()].map(([kind, key, v, u, c, cu, n, first]) => [kind, key, v, u, `${c},${cu},${n},${first}`]);
   }
   /** @param {string} kind @param {Array<[string, number]>} list @param {number} total @param {(k: string) => string} [extra] */
   const share = (kind, list, total, extra = () => '') =>
@@ -183,7 +341,11 @@ export async function demoAdminStatsQuery(sql) {
   const installDays = sum(1);
   /** @type {unknown[][]} */
   let results;
-  if (sql.includes("'ev_cov' AS kind")) {
+  if (sql.includes("'act_sum' AS kind")) {
+    const today = daily.at(-1);
+    const todayDau = Number(today && today[0] === kstDay(0) ? today[1] : 12);
+    results = audienceRows(days, installDays, todayDau);
+  } else if (sql.includes("'ev_cov' AS kind")) {
     results = [
       ...EVENTS.map((name, i) => [
         'ev_cov',
@@ -221,15 +383,17 @@ export async function demoAdminStatsQuery(sql) {
       Math.round(installDays * 0.93),
     ]];
   } else if (sql.includes("'sum' AS kind")) {
-    results = siteRows(days);
-  } else if (sql.includes('LIMIT 24')) {
+    results = siteRows(days, sql.includes('toStartOfWeek('));
+  } else if (sql.includes('AS week_key')) {
+    results = weeklyRows(daily);
+  } else if (sql.includes('AS day_key')) {
+    results = daily;
+  } else if (sql.includes('toHour(')) {
     results = Array.from({ length: 24 }, (_, h) => {
       const school = h >= 8 && h <= 16 ? 1 : h >= 17 && h <= 21 ? 0.35 : 0.05;
       const m = Math.round(minutes * school * (0.08 + wobble(h) * 0.05));
       return [h, Math.round(m / 7), m, Math.round(m / 5)];
     });
-  } else if (sql.includes('LIMIT 90')) {
-    results = daily;
   } else {
     results = sql.includes('capture_toast_action') ? WORKFLOW_ROWS : [];
   }

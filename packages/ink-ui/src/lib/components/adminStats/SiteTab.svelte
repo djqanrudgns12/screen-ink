@@ -41,9 +41,14 @@
   }
 
   let site = $derived(data.site);
+  /** 92일을 넘는 기간은 일별 그래프·표가 주(월요일 시작) 단위다 */
+  let weekly = $derived(data.granularity === 'week');
   let observed = $derived(!!site && (site.pageviews > 0 || site.downloadClicks > 0));
   let change = $derived(
-    site && site.prevPageviews > 0 ? Math.round(((site.pageviews - site.prevPageviews) / site.prevPageviews) * 100) : null,
+    // 전체 기간은 이전 기간이 없다(prevPageviews null) → 증감 대신 관측 일수를 보인다
+    site && site.prevPageviews !== null && site.prevPageviews > 0
+      ? Math.round(((site.pageviews - site.prevPageviews) / site.prevPageviews) * 100)
+      : null,
   );
   let conversion = $derived(site ? ratio(site.downloadVisits, site.visits) : null);
   let today = $derived(site?.daily.at(-1) ?? null);
@@ -55,7 +60,7 @@
     (site?.daily ?? []).map((d) => ({
       key: d.date,
       axisLabel: shortDay(d.date),
-      tipLabel: t('adminStats.siteTab.chart.tip', { day: day(d.date), metric: metricLabel }),
+      tipLabel: t(weekly ? 'adminStats.siteTab.chart.tipWeekly' : 'adminStats.siteTab.chart.tip', { day: day(d.date), metric: metricLabel }),
       value: d[metric],
     })),
   );
@@ -141,7 +146,7 @@
         </strong>
         <span>
           {site.firstObservedDay
-            ? t('adminStats.siteTab.firstObserved', { day: day(site.firstObservedDay) })
+            ? t(weekly ? 'adminStats.siteTab.firstObservedWeek' : 'adminStats.siteTab.firstObserved', { day: day(site.firstObservedDay) })
             : t('adminStats.siteTab.notObserved')}
         </span>
       </div>
@@ -183,7 +188,10 @@
     </div>
 
     <div class="ink-stats-grid">
-      <Panel title={t('adminStats.siteTab.chart.title')} subtitle={t('adminStats.siteTab.chart.sub')}>
+      <Panel
+        title={t(weekly ? 'adminStats.siteTab.chart.titleWeekly' : 'adminStats.siteTab.chart.title')}
+        subtitle={t(weekly ? 'adminStats.siteTab.chart.subWeekly' : 'adminStats.siteTab.chart.sub')}
+      >
         {#snippet right()}
           <Segmented
             options={metricOptions}
@@ -195,12 +203,12 @@
         {/snippet}
         <div class="ink-stats-chart-summary">
           <strong>{num(todayValue)}<small>{metricUnit}</small></strong>
-          <span class="ink-stats-chip">{t('adminStats.siteTab.chart.live')}</span>
+          <span class="ink-stats-chip">{t(weekly ? 'adminStats.siteTab.chart.liveWeekly' : 'adminStats.siteTab.chart.live')}</span>
         </div>
         <StatsChart
           kind="line"
           items={chartItems}
-          ariaLabel={t('adminStats.siteTab.chart.aria', { metric: metricLabel })}
+          ariaLabel={t(weekly ? 'adminStats.siteTab.chart.ariaWeekly' : 'adminStats.siteTab.chart.aria', { metric: metricLabel })}
           formatValue={(v) => num(v)}
         />
       </Panel>
@@ -291,13 +299,13 @@
     <details class="site-def">
       <summary class="ink-focus">
         <span class="site-chevron"><Icon name="chevron-down" size={16} /></span>
-        {t('adminStats.siteTab.daily.toggle')}
+        {t(weekly ? 'adminStats.siteTab.daily.toggleWeekly' : 'adminStats.siteTab.daily.toggle')}
       </summary>
       <div class="ink-stats-tbl-wrap">
         <table class="ink-stats-tbl">
           <thead>
             <tr>
-              <th class="is-text">{t('adminStats.siteTab.daily.date')}</th>
+              <th class="is-text">{t(weekly ? 'adminStats.siteTab.daily.weekStart' : 'adminStats.siteTab.daily.date')}</th>
               <th>{t('adminStats.siteTab.metric.pageviews')}</th>
               <th>{t('adminStats.siteTab.metric.visits')}</th>
               <th>{t('adminStats.siteTab.metric.downloadClicks')}</th>
