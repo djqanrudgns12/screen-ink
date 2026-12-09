@@ -15,7 +15,6 @@
   import { t } from '../i18n/index.svelte.js';
   import { createOptimisticSettingUpdater, fireAndLog, logUiError } from '../models/safeCall.js';
   import {
-    ALLOWED_MAX_BYTES,
     ALLOWED_MAX_ITEMS,
     filterVaultEntries,
     formatVaultBytes,
@@ -117,7 +116,6 @@
 
   let enabled = $derived(Boolean(settings['clipboard.enabled'] ?? true));
   let maxItems = $derived(Number(settings['clipboard.maxItems'] ?? 20));
-  let maxBytes = $derived(Number(settings['clipboard.maxBytes'] ?? 262_144_000));
   let retention = $derived(String(settings['clipboard.retention'] ?? 'session'));
   let autoPaste = $derived(Boolean(settings['clipboard.autoPaste'] ?? false));
   let ignoreConcealed = $derived(Boolean(settings['clipboard.ignoreConcealed'] ?? true));
@@ -125,6 +123,18 @@
   let excludedApps = $derived(Array.isArray(settings['clipboard.excludedApps']) ? settings['clipboard.excludedApps'] : []);
 
   let entries = $derived(vault?.entries ?? []);
+  let pinnedCount = $derived(vault?.pinnedCount ?? entries.filter((e) => e.pinned).length);
+  let unpinnedCount = $derived(Math.max(0, entries.length - pinnedCount));
+  let recentCountTag = $derived(
+    pinnedCount > 0
+      ? t('clipboard.headerCountWithPinned', {
+          unpinned: unpinnedCount,
+          max: maxItems,
+          pinned: pinnedCount,
+          bytes: formatVaultBytes(vault?.totalBytes ?? 0),
+        })
+      : `${unpinnedCount} / ${maxItems} · ${formatVaultBytes(vault?.totalBytes ?? 0)}`,
+  );
   let filteredEntries = $derived(filterVaultEntries(entries, { kind: filterKind, query: searchQuery }));
   let paged = $derived(paginateEntries(filteredEntries, page, GRID_PAGE_SIZE));
 
@@ -325,7 +335,7 @@
       <SectionLabel
         icon="history"
         title={t('clipboard.section.recent')}
-        tag="{entries.length} / {maxItems} · {formatVaultBytes(vault?.totalBytes ?? 0)}"
+        tag={recentCountTag}
       />
 
       <Group>
@@ -499,26 +509,6 @@
               label: t('clipboard.maxItems.opt', { n }),
             }))}
             onChange={(v) => setSetting('clipboard.maxItems', Number(v))}
-          />
-        </Row>
-
-        <Row
-          settingId="clipboard.maxBytes"
-          label={t('clipboard.maxBytes.label')}
-          sub={t('clipboard.maxBytes.sub')}
-          stackOnNarrow={true}
-        >
-          <Segmented
-            label={t('clipboard.maxBytes.label')}
-            value={maxBytes}
-            mono={true}
-            compact={true}
-            disabled={readonly}
-            options={ALLOWED_MAX_BYTES.map((b) => ({
-              value: b,
-              label: formatVaultBytes(b),
-            }))}
-            onChange={(v) => setSetting('clipboard.maxBytes', Number(v))}
           />
         </Row>
 

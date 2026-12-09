@@ -69,7 +69,6 @@ function defaultSettingsFor(platform, lang = 'ko') {
     'timer.excludeFromCapture': false,
     'clipboard.enabled': true,
     'clipboard.maxItems': 20,
-    'clipboard.maxBytes': 262_144_000,
     'clipboard.retention': 'session',
     'clipboard.autoPaste': false,
     'clipboard.ignoreConcealed': true,
@@ -365,7 +364,6 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       vaultPausedUntil = null;
     }
     const maxItems = Number(settings['clipboard.maxItems'] ?? 20);
-    const maxBytes = Number(settings['clipboard.maxBytes'] ?? 262_144_000);
     const totalBytes = vaultEntries.reduce((acc, e) => acc + Number(e.bytes || 0), 0);
     const pinnedCount = vaultEntries.filter((e) => e.pinned).length;
     return {
@@ -375,7 +373,6 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       pauseIndefinite: vaultPauseIndefinite,
       accessDenied: vaultAccessDenied,
       totalBytes,
-      maxBytes,
       maxItems,
       pinnedCount,
       autoPaste: Boolean(settings['clipboard.autoPaste']),
@@ -391,7 +388,6 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
 
   function syncVaultFromSettings() {
     const maxItems = Math.max(5, Number(settings['clipboard.maxItems'] ?? 20));
-    const maxBytes = Math.max(104_857_600, Number(settings['clipboard.maxBytes'] ?? 262_144_000));
     const dropUnpinnedOldest = () => {
       const idx = [...vaultEntries]
         .map((e, i) => ({ e, i }))
@@ -401,8 +397,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       vaultEntries.splice(idx, 1);
       return true;
     };
-    while (vaultEntries.length > maxItems && dropUnpinnedOldest()) {}
-    while (vaultEntries.reduce((acc, e) => acc + Number(e.bytes || 0), 0) > maxBytes && dropUnpinnedOldest()) {}
+    while (vaultEntries.filter((e) => !e.pinned).length > maxItems && dropUnpinnedOldest()) {}
     sortVaultEntries();
     emitVault();
   }

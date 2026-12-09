@@ -423,16 +423,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     titleKo: '최대 보관 개수',
     titleEn: 'Max stored items',
     matchTexts: ['최대 보관 개수', 'Max stored items'],
-    keywords: ['보관함', '개수', '상한', '최대', '스냅샷', '5개', '10개', '20개', '30개', '50개', 'clipboard', 'vault', 'limit', 'items', 'count'],
-  },
-  {
-    id: 'clipboard.maxBytes',
-    tab: 'clipboard',
-    tabKey: 'settings.tab.clipboard',
-    titleKo: '총 용량 상한',
-    titleEn: 'Max total size',
-    matchTexts: ['총 용량 상한', 'Max total size'],
-    keywords: ['보관함', '용량', '상한', '크기', '저장 공간', '100MB', '250MB', '500MB', 'clipboard', 'vault', 'size', 'storage', 'bytes'],
+    keywords: ['보관함', '개수', '상한', '최대', '스냅샷', '5개', '10개', '20개', '30개', '50개', '상단 고정 제외', '비잠금', '최근 미사용', 'clipboard', 'vault', 'limit', 'items', 'count'],
   },
   {
     id: 'clipboard.retention',
@@ -441,7 +432,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     titleKo: '보관 수명',
     titleEn: 'Retention',
     matchTexts: ['보관 수명', 'Retention', '종료 시 비우기', '직접 비우기'],
-    keywords: ['보관함', '수명', '기간', '자동 비우기', '종료', '24시간', '7일', '유지', '업데이트', 'clipboard', 'vault', 'retention', 'session', 'expire'],
+    keywords: ['보관함', '수명', '기간', '자동 비우기', '종료', '24시간', '7일', '유지', '업데이트', '최근 사용', '최근 미사용', 'clipboard', 'vault', 'retention', 'session', 'expire'],
   },
   {
     id: 'clipboard.autoPaste',

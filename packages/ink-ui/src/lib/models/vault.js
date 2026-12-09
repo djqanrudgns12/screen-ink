@@ -1,8 +1,6 @@
 // 클립보드 보관함 순수 뷰 모델(필터 · 페이지네이션 · 안전한 하이라이트 조각 · 그리드 이동)
 
 export const ALLOWED_MAX_ITEMS = [5, 10, 20, 30, 50];
-export const ALLOWED_MAX_BYTES = [104_857_600, 262_144_000, 524_288_000];
-export const DEFAULT_MAX_BYTES = 262_144_000;
 
 /**
  * 유형 필터 및 검색어로 보관함 항목을 거른다.

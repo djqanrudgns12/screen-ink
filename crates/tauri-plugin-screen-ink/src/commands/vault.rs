@@ -163,7 +163,6 @@ mod tests {
         assert_eq!(snap.total_bytes, 0);
         assert_eq!(snap.pinned_count, 0);
         assert_eq!(snap.max_items, ink_domain::vault::DEFAULT_MAX_ITEMS);
-        assert_eq!(snap.max_bytes, ink_domain::vault::DEFAULT_MAX_BYTES);
     }
 
     #[test]

@@ -568,7 +568,6 @@
  * @property {boolean} pauseIndefinite
  * @property {boolean} accessDenied
  * @property {number} totalBytes
- * @property {number} maxBytes
  * @property {number} maxItems
  * @property {number} pinnedCount
  * @property {boolean} autoPaste

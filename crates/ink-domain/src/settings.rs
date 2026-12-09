@@ -245,11 +245,6 @@ fn fields() -> &'static [Field] {
                 json!(20),
             ),
             f(
-                "clipboard.maxBytes",
-                IntSet(crate::vault::ALLOWED_MAX_BYTES),
-                json!(262_144_000_i64),
-            ),
-            f(
                 "clipboard.retention",
                 Choice(&["session", "24h", "7d", "manual"]),
                 json!("session"),
@@ -1807,7 +1802,6 @@ mod tests {
         let mut s = Settings::defaults(Platform::Win);
         assert!(s.bool("clipboard.enabled"));
         assert_eq!(s.get("clipboard.maxItems"), Some(&json!(20)));
-        assert_eq!(s.get("clipboard.maxBytes"), Some(&json!(262_144_000_i64)));
         assert_eq!(s.str("clipboard.retention"), "session");
         assert!(!s.bool("clipboard.autoPaste"));
         assert!(s.bool("clipboard.ignoreConcealed"));
@@ -1818,11 +1812,6 @@ mod tests {
             assert!(s.set("clipboard.maxItems", &json!(n)).is_ok(), "{n}");
         }
         assert!(s.set("clipboard.maxItems", &json!(15)).is_err());
-
-        for b in [104_857_600_i64, 262_144_000, 524_288_000] {
-            assert!(s.set("clipboard.maxBytes", &json!(b)).is_ok(), "{b}");
-        }
-        assert!(s.set("clipboard.maxBytes", &json!(1024)).is_err());
 
         for r in ["session", "24h", "7d", "manual"] {
             assert!(s.set("clipboard.retention", &json!(r)).is_ok(), "{r}");
@@ -1870,6 +1859,16 @@ mod tests {
         assert_eq!(from_legacy.get("clipboard.maxItems"), Some(&json!(20)));
         assert_eq!(from_legacy.str("clipboard.retention"), "session");
         assert!(from_legacy.bool("clipboard.ignoreConcealed"));
+
+        // 구버전 settings.json에 제거된 clipboard.maxBytes가 남아 있어도 경고 없이 안전 로드된다
+        let legacy_max_bytes = json!({
+            "schemaVersion": 3,
+            "settings": { "values": { "clipboard.maxBytes": 262_144_000_i64, "clipboard.maxItems": 30 }, "shortcuts": {} }
+        });
+        let (from_old_vault, old_warnings) =
+            Settings::from_data(&migrate(&legacy_max_bytes).unwrap(), Platform::Win);
+        assert!(old_warnings.is_empty(), "{old_warnings:?}");
+        assert_eq!(from_old_vault.get("clipboard.maxItems"), Some(&json!(30)));
     }
 
     #[test]

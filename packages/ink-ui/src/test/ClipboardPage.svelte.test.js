@@ -124,10 +124,12 @@ test('ClipboardPage는 우클릭 메뉴에서 상단 고정 잠금 토글을 호
   expect(document.body.querySelector('.vault-ctx-menu')).toBeNull();
 });
 
-test('ClipboardPage는 Group 안 설정 Row(enabled, maxItems, maxBytes, retention, excludedApps)를 갱신한다', async () => {
+test('ClipboardPage는 Group 안 설정 Row(enabled, maxItems, retention, excludedApps)를 갱신하고 maxBytes를 제거한다', async () => {
   const { client, calls } = createSpiedVaultClient();
   const { container } = renderWithClient(ClipboardPage, { client });
   await flushClientState();
+
+  expect(container.querySelector('[data-setting-id="clipboard.maxBytes"]')).toBeNull();
 
   const enabledSwitch = container.querySelector('[data-setting-id="clipboard.enabled"] [role="switch"]');
   expect(enabledSwitch).toBeTruthy();
@@ -139,13 +141,6 @@ test('ClipboardPage는 Group 안 설정 Row(enabled, maxItems, maxBytes, retenti
   ).find((b) => b.textContent?.trim() === '10개');
   expect(max10Btn).toBeTruthy();
   await fireEvent.click(/** @type {HTMLButtonElement} */ (max10Btn));
-  await flushClientState();
-
-  const max100MbBtn = Array.from(
-    container.querySelectorAll('[data-setting-id="clipboard.maxBytes"] .ink-seg-item'),
-  ).find((b) => b.textContent?.includes('100 MB'));
-  expect(max100MbBtn).toBeTruthy();
-  await fireEvent.click(/** @type {HTMLButtonElement} */ (max100MbBtn));
   await flushClientState();
 
   const retention24hBtn = Array.from(
@@ -168,7 +163,6 @@ test('ClipboardPage는 Group 안 설정 Row(enabled, maxItems, maxBytes, retenti
 
   expect(calls.updateSetting).toContainEqual({ path: 'clipboard.enabled', value: false });
   expect(calls.updateSetting).toContainEqual({ path: 'clipboard.maxItems', value: 10 });
-  expect(calls.updateSetting).toContainEqual({ path: 'clipboard.maxBytes', value: 104_857_600 });
   expect(calls.updateSetting).toContainEqual({ path: 'clipboard.retention', value: '24h' });
   expect(calls.updateSetting).toContainEqual({ path: 'clipboard.excludedApps', value: ['1Password'] });
 });
@@ -277,4 +271,18 @@ test('ClipboardPage는 storageDegraded 상태에서 세션 임시 보관 경고 
 
   const banners = Array.from(container.querySelectorAll('.ink-banner'));
   expect(banners.some((b) => b.textContent?.includes('보관함 파일 손상이 감지되어'))).toBe(true);
+});
+
+test('ClipboardPage는 고정 항목이 있으면 상단 헤더 카운트에 일반·고정을 분리 표시한다', async () => {
+  const { client } = createSpiedVaultClient();
+  const snap = await client.vaultList();
+  const pinnedCount = snap.entries.filter((e) => e.pinned).length;
+  expect(pinnedCount).toBeGreaterThan(0);
+
+  const { container } = renderWithClient(ClipboardPage, { client });
+  await flushClientState();
+
+  const sectionTag = container.querySelector('.ink-section-tag');
+  expect(sectionTag?.textContent).toContain(`일반 ${snap.entries.length - pinnedCount} / ${snap.maxItems}`);
+  expect(sectionTag?.textContent).toContain(`고정 ${pinnedCount}`);
 });

@@ -46,9 +46,26 @@ fn asset_base_url() -> &'static str {
     }
 }
 
-fn format_mb_limit(bytes: u64) -> String {
-    let mb = (bytes as f64) / (1024.0 * 1024.0);
-    format!("{mb:.0}MB")
+const MIN_FREE_DISK_BYTES_FOR_IMAGE: u64 = 1_073_741_824;
+
+pub(crate) fn has_enough_disk_space_for_image(free_bytes: Option<u64>) -> bool {
+    free_bytes.is_none_or(|b| b >= MIN_FREE_DISK_BYTES_FOR_IMAGE)
+}
+
+fn free_disk_bytes_for_vault(dir: &std::path::Path) -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        ink_platform_macos::recorder::free_bytes(dir)
+    }
+    #[cfg(windows)]
+    {
+        ink_platform_windows::recorder::free_bytes(dir)
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = dir;
+        None
+    }
 }
 
 /// 프런트엔드(`ClipboardPage` · `ClipboardVaultWindow`)로 전달하는 스냅샷 DTO.
@@ -91,7 +108,6 @@ pub struct VaultSnapshot {
     pub pause_indefinite: bool,
     pub access_denied: bool,
     pub total_bytes: u64,
-    pub max_bytes: u64,
     pub max_items: usize,
     pub pinned_count: usize,
     pub auto_paste: bool,
@@ -246,7 +262,6 @@ impl VaultManager {
             pause_indefinite: rt.index.pause_indefinite,
             access_denied: rt.access_denied,
             total_bytes,
-            max_bytes: rt.policy.max_bytes,
             max_items: rt.policy.max_items,
             pinned_count,
             auto_paste: rt.policy.auto_paste,
@@ -617,9 +632,11 @@ fn handle_os_clipboard_change<R: Runtime>(app: &AppHandle<R>, mgr: &VaultManager
                 | ink_platform_windows::clipboard::VaultClipboardRead::Concealed => ReadPayload::Skip,
                 ink_platform_windows::clipboard::VaultClipboardRead::TooLarge => {
                     let lang = lang_for_app(app);
-                    let msg = tr_for(lang, "island.vault.capacitySkipped")
-                        .replace("{limit}", &format_mb_limit(policy.max_bytes));
-                    emit_island_msg(app, IslandKind::Problem, msg);
+                    emit_island_msg(
+                        app,
+                        IslandKind::Problem,
+                        tr_for(lang, "island.vault.imageTooLargeBytes"),
+                    );
                     ReadPayload::Skip
                 }
                 ink_platform_windows::clipboard::VaultClipboardRead::Error(e) => {
@@ -656,9 +673,11 @@ fn handle_os_clipboard_change<R: Runtime>(app: &AppHandle<R>, mgr: &VaultManager
                 | ink_platform_macos::clipboard::VaultClipboardRead::Concealed => ReadPayload::Skip,
                 ink_platform_macos::clipboard::VaultClipboardRead::TooLarge => {
                     let lang = lang_for_app(app);
-                    let msg = tr_for(lang, "island.vault.capacitySkipped")
-                        .replace("{limit}", &format_mb_limit(policy.max_bytes));
-                    emit_island_msg(app, IslandKind::Problem, msg);
+                    emit_island_msg(
+                        app,
+                        IslandKind::Problem,
+                        tr_for(lang, "island.vault.imageTooLargeBytes"),
+                    );
                     ReadPayload::Skip
                 }
                 ink_platform_macos::clipboard::VaultClipboardRead::Error(e) => {
@@ -715,14 +734,6 @@ fn handle_os_clipboard_change<R: Runtime>(app: &AppHandle<R>, mgr: &VaultManager
                     drop(rt);
                     emit_vault_snapshot(app, &snap);
                 }
-                IngestOutcome::SkippedCapacity { max_bytes, .. } => {
-                    drop(rt);
-                    let lang = lang_for_app(app);
-                    let msg = tr_for(lang, "island.vault.capacitySkipped")
-                        .replace("{limit}", &format_mb_limit(max_bytes));
-                    emit_island_msg(app, IslandKind::Problem, msg);
-                }
-                IngestOutcome::SkippedSlotLimit { .. } => {}
             }
         }
         ReadPayload::Image {
@@ -737,14 +748,16 @@ fn handle_os_clipboard_change<R: Runtime>(app: &AppHandle<R>, mgr: &VaultManager
             }
             if !ink_domain::vault::image_within_limits(w, h) {
                 let lang = lang_for_app(app);
-                let msg = tr_for(lang, "island.vault.capacitySkipped")
-                    .replace("{limit}", &format_mb_limit(policy.max_bytes));
-                emit_island_msg(app, IslandKind::Problem, msg);
+                emit_island_msg(
+                    app,
+                    IslandKind::Problem,
+                    tr_for(lang, "island.vault.imageTooLargeDim"),
+                );
                 return;
             }
 
             let sha256 = sha256_image_rgba(w, h, &bgra);
-            {
+            let vault_root = {
                 let mut rt = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
                 rt.access_denied = false;
                 if rt.self_copy.matches_sha(&sha256) {
@@ -757,6 +770,17 @@ fn handle_os_clipboard_change<R: Runtime>(app: &AppHandle<R>, mgr: &VaultManager
                     emit_vault_snapshot(app, &snap);
                     return;
                 }
+                rt.store.root().to_path_buf()
+            };
+
+            let free_bytes = free_disk_bytes_for_vault(&vault_root);
+            if !has_enough_disk_space_for_image(free_bytes) {
+                log::warn!(
+                    "clipboard vault skipped image ingest due to low free disk space: {:?} bytes at {:?}",
+                    free_bytes,
+                    vault_root
+                );
+                return;
             }
 
             let real_alpha = has_alpha && ink_domain::image::has_any_transparency(&bgra);
@@ -774,9 +798,11 @@ fn handle_os_clipboard_change<R: Runtime>(app: &AppHandle<R>, mgr: &VaultManager
             };
             if blob_bytes.len() > MAX_IMAGE_BLOB_BYTES {
                 let lang = lang_for_app(app);
-                let msg = tr_for(lang, "island.vault.capacitySkipped")
-                    .replace("{limit}", &format_mb_limit(policy.max_bytes));
-                emit_island_msg(app, IslandKind::Problem, msg);
+                emit_island_msg(
+                    app,
+                    IslandKind::Problem,
+                    tr_for(lang, "island.vault.imageTooLargeBytes"),
+                );
                 return;
             }
 
@@ -840,20 +866,6 @@ fn handle_os_clipboard_change<R: Runtime>(app: &AppHandle<R>, mgr: &VaultManager
                     let snap = VaultManager::snapshot_locked(&rt, now_ms);
                     drop(rt);
                     emit_vault_snapshot(app, &snap);
-                }
-                IngestOutcome::SkippedCapacity { max_bytes, .. } => {
-                    rt.session_ephemeral_images.remove(&id);
-                    drop(rt);
-                    store.remove_entry_files(&id);
-                    let lang = lang_for_app(app);
-                    let msg = tr_for(lang, "island.vault.capacitySkipped")
-                        .replace("{limit}", &format_mb_limit(max_bytes));
-                    emit_island_msg(app, IslandKind::Problem, msg);
-                }
-                IngestOutcome::SkippedSlotLimit { .. } => {
-                    rt.session_ephemeral_images.remove(&id);
-                    drop(rt);
-                    store.remove_entry_files(&id);
                 }
             }
         }
@@ -1262,7 +1274,6 @@ pub(crate) fn empty_snapshot() -> VaultSnapshot {
         pause_indefinite: false,
         access_denied: false,
         total_bytes: 0,
-        max_bytes: ink_domain::vault::DEFAULT_MAX_BYTES,
         max_items: ink_domain::vault::DEFAULT_MAX_ITEMS,
         pinned_count: 0,
         auto_paste: false,
@@ -2057,5 +2068,35 @@ mod tests {
         assert!(store.load_index().entries.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 디스크_여유_공간_1gib_미만이면_이미지는_건너뛰고_텍스트는_수집한다() {
+        assert!(!has_enough_disk_space_for_image(Some(MIN_FREE_DISK_BYTES_FOR_IMAGE - 1)));
+        assert!(has_enough_disk_space_for_image(Some(MIN_FREE_DISK_BYTES_FOR_IMAGE)));
+        assert!(has_enough_disk_space_for_image(None));
+
+        let mut idx = VaultIndex::default();
+        let policy = VaultPolicy::default();
+        let simulated_free = Some(MIN_FREE_DISK_BYTES_FOR_IMAGE / 2);
+        if has_enough_disk_space_for_image(simulated_free) {
+            let img = prepare_image_entry(
+                "skip-img".into(),
+                ink_domain::vault::sha256_hex(b"skip-img"),
+                100,
+                100,
+                VaultImageFormat::Webp,
+                false,
+                2048,
+                64,
+                100,
+            );
+            let _ = idx.ingest(img, &policy, 100);
+        }
+        let txt = prepare_text_entry("keep-txt".into(), "small note", 200).unwrap();
+        let outcome = idx.ingest(txt, &policy, 200);
+        assert!(matches!(outcome, IngestOutcome::Inserted { .. }));
+        assert_eq!(idx.entries.len(), 1);
+        assert_eq!(idx.entries[0].id, "keep-txt");
     }
 }

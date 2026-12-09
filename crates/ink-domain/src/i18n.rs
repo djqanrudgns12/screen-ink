@@ -141,5 +141,17 @@ mod tests {
         assert_eq!(placeholders("{a} 와 {b} {} {x y}"), ["a", "b"]);
         // 변형이 없으면 기본 키
         assert_eq!(tr_os(Lang::Ko, Platform::Mac, "island.hotkeys.off"), tr(Lang::Ko, "island.hotkeys.off"));
+        // 보관함 사유별 대용량 알림 및 헤더 카운트 키 존재 확인
+        for key in [
+            "island.vault.imageTooLargeDim",
+            "island.vault.imageTooLargeBytes",
+            "clipboard.headerCountWithPinned",
+        ] {
+            for lang in Lang::ALL {
+                let v = tr(lang, key);
+                assert_ne!(v, key, "{lang:?}:{key} 누락");
+                assert!(!v.trim().is_empty(), "{lang:?}:{key} 비어 있음");
+            }
+        }
     }
 }
