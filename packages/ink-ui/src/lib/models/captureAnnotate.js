@@ -10,6 +10,7 @@ import { defaultElementAssetCache } from '../ink/elementAssetCache.js';
 import { TEXT_LINE_HEIGHT } from '../ink/inkEngine.js';
 import { measureTextItemInkX, paintTextItem } from '../ink/textStyle.js';
 import { itemBBox, withBBox } from '../ink/hitTest.js';
+import { CAPTURE_WHEEL_DIRECTION, createWheelStepper } from '../ink/wheelStepper.js';
 import {
   CAPTURE_SHARED_TOOL_KEYS,
   DRAW_COLOR_KEYS,
@@ -221,23 +222,31 @@ export function clampMosaicBlock(n) {
 }
 
 /**
- * Ctrl(맥 Cmd)+휠 도구 크기 한 단계 판정. 마우스 휠 칸인지는 판서와 같은 판정(`zoomMotion.createWheelReader`)이라
- * 맥 마우스 휠을 천천히 한 칸(4.000244 px)만 굴려도 한 단계다(예전 40 px 누적은 열 칸을 굴려야 했다).
- * 마우스 휠 칸(줄·쪽 단위 포함)은 사건마다 한 단계, 트랙패드·고해상도 휠은 예전처럼 deltaY `ANNOT_WHEEL_STEP`(40 px)을 모아 한 단계.
- * 사건 하나에 한 단계까지, 방향이 바뀌면 처음부터.
- * @param {number} acc  모은 deltaY(px, 트랙패드)
- * @param {{ notches: number, discrete: boolean } | null} w  휠 칸 판정(음수 = 위로 굴림)
- * @param {number} deltaY  이 사건의 deltaY(px) — 트랙패드일 때만 쓴다(연속 판정은 늘 픽셀 단위 사건)
- * @returns {{ acc: number, dir: -1 | 0 | 1 }}  dir: 위 = +1(키우기)
+ * Ctrl(맥 Cmd)+휠 도구 크기 한 단계 판정. 범위 고르기 휠과 같은 변환기(`ink/wheelStepper.js`)를 쓴다 —
+ * 마우스 휠 칸(맥 천천히 한 칸 4.000244 px·줄·쪽 단위 포함)은 사건마다 한 단계, 트랙패드는 예전처럼 deltaY
+ * `ANNOT_WHEEL_STEP`(40 px)을 모아 한 단계, Windows 고해상도 휠은 120 단위를 모아 한 단계. 제스처마다 처음 두 단계는 바로,
+ * 그 뒤로는 100 ms에 한 단계까지, 관성 꼬리는 버린다. 방향이 바뀌거나 180 ms 쉬면 처음부터.
+ * @param {{ platform?: 'windows' | 'macos' | (() => 'windows' | 'macos'), direction?: import('../ink/wheelStepper.js').WheelDirection }} [opts]
  */
-export function wheelStep(acc, w, deltaY) {
-  if (!w || !Number.isFinite(w.notches) || w.notches === 0) return { acc, dir: 0 };
-  if (w.discrete) return { acc: 0, dir: w.notches < 0 ? 1 : -1 };
-  if (!Number.isFinite(deltaY) || deltaY === 0) return { acc, dir: 0 };
-  let a = acc !== 0 && Math.sign(acc) !== Math.sign(deltaY) ? 0 : acc;
-  a += deltaY;
-  if (Math.abs(a) < ANNOT_WHEEL_STEP) return { acc: a, dir: 0 };
-  return { acc: 0, dir: a < 0 ? 1 : -1 };
+export function createAnnotSizeWheel(opts = {}) {
+  const stepper = createWheelStepper({
+    platform: opts.platform ?? 'windows',
+    stepPx: ANNOT_WHEEL_STEP,
+    direction: opts.direction ?? CAPTURE_WHEEL_DIRECTION,
+  });
+  return {
+    /**
+     * @param {import('../ink/wheelStepper.js').WheelLike | null | undefined} event
+     * @returns {-1 | 0 | 1}  위로 굴림 = +1(키우기)
+     */
+    push(event) {
+      const d = stepper.push(event);
+      return d === 0 ? 0 : d < 0 ? 1 : -1;
+    },
+    reset() {
+      stepper.reset();
+    },
+  };
 }
 
 /**
