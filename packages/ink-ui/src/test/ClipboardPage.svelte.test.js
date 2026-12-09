@@ -286,3 +286,90 @@ test('ClipboardPage는 고정 항목이 있으면 상단 헤더 카운트에 일
   expect(sectionTag?.textContent).toContain(`일반 ${snap.entries.length - pinnedCount} / ${snap.maxItems}`);
   expect(sectionTag?.textContent).toContain(`고정 ${pinnedCount}`);
 });
+
+test('ClipboardPage는 eye 호버 프리뷰를 띄우고 페이지 전환·스크롤 시 즉시 닫는다', async () => {
+  const { client } = createSpiedVaultClient();
+  const { container } = renderWithClient(ClipboardPage, { client });
+  await flushClientState();
+
+  const eyeBtn = container.querySelector('.vault-grid-3x3 .vault-mini-act.is-preview');
+  expect(eyeBtn).toBeTruthy();
+
+  await fireEvent.pointerEnter(/** @type {HTMLElement} */ (eyeBtn));
+  await new Promise((r) => setTimeout(r, 200));
+  await flushClientState();
+
+  expect(container.querySelector('.vault-hover-preview')).toBeTruthy();
+
+  const nextBtn = container.querySelector('.vault-pager-actions button[aria-label="다음 페이지"]');
+  expect(nextBtn).toBeTruthy();
+  await fireEvent.click(/** @type {HTMLElement} */ (nextBtn));
+  await flushClientState();
+
+  expect(container.querySelector('.vault-hover-preview')).toBeNull();
+
+  // 다시 호버 후 본문 스크롤 시에도 즉시 닫힌다
+  const eyeBtnPage2 = container.querySelector('.vault-grid-3x3 .vault-mini-act.is-preview');
+  await fireEvent.pointerEnter(/** @type {HTMLElement} */ (eyeBtnPage2));
+  await new Promise((r) => setTimeout(r, 200));
+  await flushClientState();
+  expect(container.querySelector('.vault-hover-preview')).toBeTruthy();
+
+  const bodyEl = container.querySelector('.ink-page-body');
+  await fireEvent.scroll(/** @type {HTMLElement} */ (bodyEl));
+  await flushClientState();
+  expect(container.querySelector('.vault-hover-preview')).toBeNull();
+});
+
+test('ClipboardPage는 대형 프리뷰 모달에서 ID 기반 삭제 이동, 색상 copyText, 카드 초점 복원을 수행한다', async () => {
+  const { client, calls } = createSpiedVaultClient();
+  client.setVaultState?.({
+    entries: [
+      { id: 'c1', kind: 'text', createdAt: 3000, updatedAt: 3000, pinned: false, bytes: 10, preview: 'first', text: 'first', truncated: false },
+      { id: 'c2', kind: 'color', createdAt: 2000, updatedAt: 2000, pinned: false, bytes: 7, preview: '#FF6B2B', text: '#FF6B2B', color: { hex: '#FF6B2B', rgb: 'rgb(255, 107, 43)' }, truncated: false },
+      { id: 'c3', kind: 'text', createdAt: 1000, updatedAt: 1000, pinned: false, bytes: 10, preview: 'third', text: 'third', truncated: false },
+    ],
+  });
+  const { container } = renderWithClient(ClipboardPage, { client });
+  await flushClientState();
+
+  // 중간 항목(c2)의 eye 버튼 클릭
+  const c2Eye = container.querySelector('[data-entry-id="c2"] .vault-mini-act.is-preview');
+  expect(c2Eye).toBeTruthy();
+  await fireEvent.click(/** @type {HTMLElement} */ (c2Eye));
+  await flushClientState();
+
+  const modal = document.body.querySelector('.vault-preview-dialog');
+  expect(modal).toBeTruthy();
+  expect(modal?.textContent).toContain('#FF6B2B');
+
+  // RGB 복사 버튼 클릭 시 자기복사 가드 경로(copyText:...) 호출
+  const rgbCopyBtn = Array.from(modal?.querySelectorAll('.vault-pm-copy-fmt-btn') ?? [])
+    .find((b) => b.textContent?.includes('RGB'));
+  expect(rgbCopyBtn).toBeTruthy();
+  await fireEvent.click(/** @type {HTMLElement} */ (rgbCopyBtn));
+  await flushClientState();
+  expect(calls.vaultAction).toContainEqual({ id: 'c2', action: 'copyText:rgb(255, 107, 43)' });
+
+  // 모달 내부 삭제 클릭 시 다음 ID(c3)로 이동
+  const modalDeleteBtn = Array.from(modal?.querySelectorAll('.vault-pm-foot button') ?? [])
+    .find((b) => b.textContent?.includes('삭제'));
+  expect(modalDeleteBtn).toBeTruthy();
+  await fireEvent.click(/** @type {HTMLElement} */ (modalDeleteBtn));
+  await flushClientState();
+
+  expect(calls.vaultDelete).toContain('c2');
+  const nextModal = document.body.querySelector('.vault-preview-dialog');
+  expect(nextModal).toBeTruthy();
+  expect(nextModal?.textContent).toContain('third');
+
+  // 모달 닫기 시 c3 카드 주 버튼으로 초점 복원
+  const closeBtn = nextModal?.querySelector('.vault-pm-nav-btn[aria-label="닫기"]');
+  expect(closeBtn).toBeTruthy();
+  await fireEvent.click(/** @type {HTMLElement} */ (closeBtn));
+  await flushClientState();
+  await new Promise((r) => setTimeout(r, 20));
+
+  const c3Main = container.querySelector('[data-entry-id="c3"] .vault-cell-main');
+  expect(document.activeElement).toBe(c3Main);
+});

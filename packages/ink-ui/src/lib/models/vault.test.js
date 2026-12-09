@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildColorFormats,
+  computeVaultPreviewRect,
   entryMetaLabel,
   filterVaultEntries,
   formatVaultBytes,
@@ -68,4 +70,50 @@ test('vault view model: 그리드 방향키 이동 및 페이지 넘김 경계�
   assert.deepEqual(moveGridIndex(0, 2, 8, 'ArrowLeft'), { nextIndex: 7, pageDelta: -1 });
   assert.deepEqual(moveGridIndex(1, 2, 8, 'ArrowDown'), { nextIndex: 3, pageDelta: 0 });
   assert.deepEqual(moveGridIndex(3, 2, 8, 'ArrowUp'), { nextIndex: 1, pageDelta: 0 });
+});
+
+test('vault view model: computeVaultPreviewRect가 상하 플립과 뷰포트 클램프를 수행한다', () => {
+  // 1) 아래 공간이 충분하면 bottom 배치
+  const bottom = computeVaultPreviewRect({
+    anchorRect: { left: 200, top: 80, bottom: 106, width: 26, height: 26 },
+    cardSize: { width: 304, height: 180 },
+    viewport: { width: 900, height: 640 },
+  });
+  assert.equal(bottom.placement, 'bottom');
+  assert.equal(bottom.top, 116);
+  assert.ok(bottom.left >= 12 && bottom.left + 304 <= 900 - 12);
+
+  // 2) 아래 공간이 부족하고 위 공간이 충분하면 top 플립
+  const flipped = computeVaultPreviewRect({
+    anchorRect: { left: 860, top: 560, bottom: 586, width: 26, height: 26 },
+    cardSize: { width: 304, height: 180 },
+    viewport: { width: 900, height: 640 },
+  });
+  assert.equal(flipped.placement, 'top');
+  assert.equal(flipped.top, 560 - 10 - 180);
+  assert.equal(flipped.left, 900 - 304 - 12);
+
+  // 3) 560×440 좁은 창에서도 뷰포트 바깥으로 넘치지 않도록 클램프
+  const clamped = computeVaultPreviewRect({
+    anchorRect: { left: 4, top: 60, bottom: 86, width: 26, height: 26 },
+    cardSize: { width: 340, height: 420 },
+    viewport: { width: 560, height: 440 },
+  });
+  assert.equal(clamped.left, 12);
+  assert.ok(clamped.top >= 12 && clamped.top + 420 <= 440 - 12 || clamped.top === 12);
+});
+
+test('vault view model: buildColorFormats가 HEX/RGB/HSL과 명도 대비 토큰을 정확히 고른다', () => {
+  const darkColor = buildColorFormats({ hex: '#0F172A' });
+  assert.equal(darkColor.hex, '#0F172A');
+  assert.equal(darkColor.rgb, 'rgb(15, 23, 42)');
+  assert.equal(darkColor.hsl, 'hsl(222, 47%, 11%)');
+  assert.equal(darkColor.textToken, '--ink-vault-swatch-fg-light');
+  assert.ok(darkColor.contrastLight > darkColor.contrastDark);
+
+  const brightColor = buildColorFormats({ hex: '#FACC15' });
+  assert.equal(brightColor.hex, '#FACC15');
+  assert.equal(brightColor.rgb, 'rgb(250, 204, 21)');
+  assert.equal(brightColor.textToken, '--ink-vault-swatch-fg-dark');
+  assert.ok(brightColor.contrastDark > brightColor.contrastLight);
 });

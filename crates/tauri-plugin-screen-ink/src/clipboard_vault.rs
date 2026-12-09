@@ -1587,10 +1587,68 @@ pub(crate) fn set_pause<R: Runtime>(app: &AppHandle<R>, mode: &str) -> VaultSnap
     snap
 }
 
+pub(crate) fn copy_text_for_vault<R: Runtime>(
+    app: &AppHandle<R>,
+    mgr: &VaultManager,
+    raw_text: &str,
+) -> Result<(), String> {
+    arm_self_copy_for_text(mgr, raw_text)?;
+    #[cfg(windows)]
+    {
+        let owner = adapters::clipboard_owner(app);
+        ink_platform_windows::clipboard::set_text(owner, raw_text)?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        ink_platform_macos::clipboard::set_text(raw_text)?;
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = app;
+    }
+    let current_seq: i64 = {
+        #[cfg(windows)]
+        {
+            ink_platform_windows::clipboard::clipboard_seq() as i64
+        }
+        #[cfg(target_os = "macos")]
+        {
+            ink_platform_macos::clipboard::change_count() as i64
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            0
+        }
+    };
+    mgr.rt
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .self_copy
+        .mark_after_write(current_seq);
+    Ok(())
+}
+
+fn arm_self_copy_for_text(mgr: &VaultManager, raw_text: &str) -> Result<(), String> {
+    if raw_text.is_empty() {
+        return Err("empty text".into());
+    }
+    let sha = ink_domain::vault::sha256_hex(raw_text.as_bytes());
+    mgr.rt
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .self_copy
+        .arm_before_write(sha);
+    Ok(())
+}
+
 pub(crate) fn run_action<R: Runtime>(app: &AppHandle<R>, id: &str, action: &str) -> Result<(), String> {
     let Some(mgr) = app.try_state::<Arc<VaultManager>>() else {
         return Err("vault manager not initialized".into());
     };
+    if let Some(raw_text) = action.strip_prefix("copyText:") {
+        return copy_text_for_vault(app, &mgr, raw_text);
+    }
     let (entry, store) = {
         let rt = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
         let entry = rt
@@ -2156,6 +2214,26 @@ mod tests {
             assert!(!rt.dirty_index);
         }
         assert_eq!(store.load_index().entries[0].last_used_at, 5000);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_text_동작은_빈_문자열을_거부하고_자기복사_가드를_무장한다() {
+        let dir = std::env::temp_dir().join(format!(
+            "shookshok-vault-copytext-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mgr = VaultManager::new(&dir);
+
+        assert_eq!(arm_self_copy_for_text(&mgr, "").unwrap_err(), "empty text");
+        assert!(arm_self_copy_for_text(&mgr, "rgb(255, 107, 43)").is_ok());
+
+        let expected_sha = ink_domain::vault::sha256_hex(b"rgb(255, 107, 43)");
+        let rt = mgr.rt.lock().unwrap();
+        assert!(rt.self_copy.matches_sha(&expected_sha));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

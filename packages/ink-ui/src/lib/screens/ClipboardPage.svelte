@@ -1,6 +1,6 @@
 <script>
   import { Dialog } from 'bits-ui';
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import Banner from '../components/Banner.svelte';
   import Group from '../components/Group.svelte';
   import PageHeader from '../components/PageHeader.svelte';
@@ -11,6 +11,8 @@
   import Switch from '../components/Switch.svelte';
   import VaultCard from '../components/VaultCard.svelte';
   import VaultContextMenu from '../components/VaultContextMenu.svelte';
+  import VaultHoverPreview from '../components/VaultHoverPreview.svelte';
+  import VaultPreviewModal from '../components/VaultPreviewModal.svelte';
   import Icon from '../icons/Icon.svelte';
   import { t } from '../i18n/index.svelte.js';
   import { createOptimisticSettingUpdater, fireAndLog, logUiError } from '../models/safeCall.js';
@@ -53,6 +55,15 @@
   /** @type {{ x: number, y: number, entry: any } | null} */
   let ctxMenu = $state(null);
 
+  /** @type {{ entry: any, anchorRect: { left: number, top: number, bottom: number, width: number, height: number } } | null} */
+  let hoverPreview = $state(null);
+  let hoverEnterTimer = /** @type {ReturnType<typeof setTimeout> | null} */ (null);
+  let hoverLeaveTimer = /** @type {ReturnType<typeof setTimeout> | null} */ (null);
+  let previewEntryId = $state(/** @type {string | null} */ (null));
+  let lastPreviewFocusId = $state(/** @type {string | null} */ (null));
+  /** @type {HTMLElement | null} */
+  let pageEl = $state(null);
+
   const settingUpdater = createOptimisticSettingUpdater({
     getClient: () => client,
     labelPrefix: 'clipboard',
@@ -74,6 +85,28 @@
   onDestroy(() => {
     settingUpdater.dispose();
     if (copiedTimer) clearTimeout(copiedTimer);
+    clearHoverTimers();
+  });
+
+  onMount(() => {
+    const handleWindowKeydown = (/** @type {KeyboardEvent} */ e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape' && hoverPreview && !ctxMenu && !previewEntryId) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        dismissHoverPreview();
+      }
+    };
+    const handleAnyScroll = () => {
+      dismissHoverPreview();
+    };
+    window.addEventListener('keydown', handleWindowKeydown, { capture: true });
+    document.addEventListener('scroll', handleAnyScroll, { capture: true });
+    return () => {
+      window.removeEventListener('keydown', handleWindowKeydown, { capture: true });
+      document.removeEventListener('scroll', handleAnyScroll, { capture: true });
+    };
   });
 
   $effect(() => {
@@ -137,9 +170,35 @@
   );
   let filteredEntries = $derived(filterVaultEntries(entries, { kind: filterKind, query: searchQuery }));
   let paged = $derived(paginateEntries(filteredEntries, page, GRID_PAGE_SIZE));
+  let previewList = $derived(filteredEntries);
+  let previewIndex = $derived(previewEntryId ? previewList.findIndex((e) => e.id === previewEntryId) : -1);
+  let previewEntry = $derived(previewIndex >= 0 ? previewList[previewIndex] : null);
 
   $effect(() => {
     if (paged.page !== page) page = paged.page;
+  });
+
+  let prevHoverDeps = { page: 0, filterKind: 'all', searchQuery: '', allModalOpen: false };
+  $effect(() => {
+    const cur = { page, filterKind, searchQuery, allModalOpen };
+    const changed =
+      cur.page !== prevHoverDeps.page
+      || cur.filterKind !== prevHoverDeps.filterKind
+      || cur.searchQuery !== prevHoverDeps.searchQuery
+      || cur.allModalOpen !== prevHoverDeps.allModalOpen;
+    prevHoverDeps = cur;
+
+    const liveIds = new Set(filteredEntries.map((e) => e.id));
+    const activeId = untrack(() => hoverPreview?.entry?.id ?? null);
+    if (changed || (activeId && !liveIds.has(activeId))) {
+      dismissHoverPreview();
+    }
+  });
+
+  $effect(() => {
+    if (previewEntryId && !previewEntry) {
+      previewEntryId = null;
+    }
   });
 
   let gridCells = $derived.by(() => {
@@ -197,21 +256,133 @@
     }
   }
 
+  function clearHoverTimers() {
+    if (hoverEnterTimer) {
+      clearTimeout(hoverEnterTimer);
+      hoverEnterTimer = null;
+    }
+    if (hoverLeaveTimer) {
+      clearTimeout(hoverLeaveTimer);
+      hoverLeaveTimer = null;
+    }
+  }
+
+  function dismissHoverPreview() {
+    clearHoverTimers();
+    hoverPreview = null;
+  }
+
+  function handlePreviewEnter(entry, el) {
+    if (!entry || !el || ctxMenu || previewEntryId) return;
+    clearHoverTimers();
+    const r = el.getBoundingClientRect();
+    const anchorRect = {
+      left: r.left,
+      top: r.top,
+      bottom: r.bottom,
+      width: r.width || 26,
+      height: r.height || 26,
+    };
+    hoverEnterTimer = setTimeout(() => {
+      hoverEnterTimer = null;
+      if (ctxMenu || previewEntryId) return;
+      hoverPreview = { entry, anchorRect };
+    }, 160);
+  }
+
+  function handlePreviewLeave() {
+    if (hoverEnterTimer) {
+      clearTimeout(hoverEnterTimer);
+      hoverEnterTimer = null;
+    }
+    if (hoverLeaveTimer) clearTimeout(hoverLeaveTimer);
+    hoverLeaveTimer = setTimeout(() => {
+      hoverLeaveTimer = null;
+      hoverPreview = null;
+    }, 120);
+  }
+
+  function openPreviewModal(entry) {
+    if (!entry) return;
+    dismissHoverPreview();
+    ctxMenu = null;
+    previewEntryId = entry.id;
+    lastPreviewFocusId = entry.id;
+  }
+
+  function closePreviewModal() {
+    previewEntryId = null;
+  }
+
+  function restorePreviewCardFocus() {
+    const targetId = lastPreviewFocusId;
+    lastPreviewFocusId = null;
+    if (!targetId) return;
+    void tick().then(() => {
+      const scope = allModalOpen ? document : (pageEl ?? document);
+      const cards = Array.from(scope.querySelectorAll('[data-entry-id]'));
+      const card = cards.find((el) => el.getAttribute('data-entry-id') === targetId) ?? cards[0];
+      const mainBtn = /** @type {HTMLElement | null} */ (card?.querySelector('.vault-cell-main') ?? null);
+      mainBtn?.focus();
+    });
+  }
+
+  function stepPreview(delta) {
+    if (previewIndex < 0) return;
+    const next = previewList[previewIndex + delta];
+    if (!next) return;
+    previewEntryId = next.id;
+    lastPreviewFocusId = next.id;
+  }
+
+  async function copyTextFromPreview(text, label, entry) {
+    if (!text || !entry) return;
+    try {
+      await client?.vaultAction?.(entry.id, `copyText:${text}`);
+    } catch (err) {
+      logUiError(client, `clipboard.copyColor:${label}`, err);
+    }
+  }
+
   async function deleteEntry(entry) {
     if (!entry) return;
+    dismissHoverPreview();
     ctxMenu = null;
+    const wasPreviewOpen = previewEntryId === entry.id;
+    let nextPreviewId = null;
+    if (wasPreviewOpen) {
+      const idx = previewList.findIndex((e) => e.id === entry.id);
+      if (idx >= 0) {
+        const fallback = previewList[idx + 1] ?? previewList[idx - 1] ?? null;
+        nextPreviewId = fallback?.id ?? null;
+      }
+      if (nextPreviewId) {
+        lastPreviewFocusId = nextPreviewId;
+      }
+    }
     try {
       const next = await client?.vaultDelete?.(entry.id);
       if (next) vault = next;
+      if (wasPreviewOpen) {
+        if (nextPreviewId && (vault?.entries ?? []).some((e) => e.id === nextPreviewId)) {
+          previewEntryId = nextPreviewId;
+        } else {
+          previewEntryId = null;
+        }
+      }
     } catch (err) {
       logUiError(client, 'clipboard.vaultDelete', err);
     }
   }
 
-  async function runContextAction(action) {
-    const target = ctxMenu?.entry;
-    ctxMenu = null;
+  async function runContextAction(action, targetOverride = undefined) {
+    const target = targetOverride ?? ctxMenu?.entry;
+    if (!targetOverride) ctxMenu = null;
     if (!target) return;
+    if (action === 'preview') {
+      openPreviewModal(target);
+      return;
+    }
     if (action === 'copy') {
       await copyEntry(target);
       return;
@@ -235,6 +406,7 @@
     if (!entry) return;
     e.preventDefault();
     e.stopPropagation();
+    dismissHoverPreview();
     ctxMenu = { x: e.clientX, y: e.clientY, entry };
   }
 
@@ -265,6 +437,7 @@
   }
 
   function handleWheelSlide(e) {
+    dismissHoverPreview();
     if (paged.totalPages <= 1) return;
     if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY) + 4) {
       const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
@@ -279,7 +452,7 @@
   }
 </script>
 
-<div class="ink-page">
+<div class="ink-page" bind:this={pageEl}>
   <PageHeader
     icon="clipboard"
     title={t('settings.tab.clipboard')}
@@ -290,7 +463,7 @@
     {scrolled}
   />
 
-  <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
+  <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; dismissHoverPreview(); }}>
     <div class="ink-page-inner">
       {#if actionError}
         <Banner
@@ -416,11 +589,14 @@
                   variant="grid"
                   copied={copiedId === entry.id}
                   {searchQuery}
-                  showPreviewAction={false}
+                  showPreviewAction={true}
                   onCopy={copyEntry}
                   onContextMenu={openContextMenu}
                   onTogglePin={togglePin}
                   onDelete={deleteEntry}
+                  onPreviewClick={openPreviewModal}
+                  onPreviewEnter={handlePreviewEnter}
+                  onPreviewLeave={handlePreviewLeave}
                 />
               {:else}
                 <div class="vault-cell is-placeholder" aria-hidden="true"></div>
@@ -655,9 +831,17 @@
     entry={ctxMenu.entry}
     anchor={{ x: ctxMenu.x, y: ctxMenu.y }}
     mode="settings"
-    showPreview={false}
+    showPreview={true}
     onAction={runContextAction}
     onClose={() => { ctxMenu = null; }}
+  />
+{/if}
+
+{#if hoverPreview && !allModalOpen && !ctxMenu && !previewEntry}
+  <VaultHoverPreview
+    entry={hoverPreview.entry}
+    anchorRect={hoverPreview.anchorRect}
+    {searchQuery}
   />
 {/if}
 
@@ -679,18 +863,21 @@
           <Icon name="close" size={13} />
         </button>
       </div>
-      <div class="vault-all-grid ink-scroll">
+      <div class="vault-all-grid ink-scroll" onscroll={dismissHoverPreview}>
         {#each filteredEntries as entry (entry.id)}
           <VaultCard
             {entry}
             variant="all"
             copied={copiedId === entry.id}
             {searchQuery}
-            showPreviewAction={false}
+            showPreviewAction={true}
             onCopy={copyEntry}
             onContextMenu={openContextMenu}
             onTogglePin={togglePin}
             onDelete={deleteEntry}
+            onPreviewClick={openPreviewModal}
+            onPreviewEnter={handlePreviewEnter}
+            onPreviewLeave={handlePreviewLeave}
           />
         {/each}
         {#each Array.from({ length: (3 - (filteredEntries.length % 3)) % 3 }, (_, pi) => pi) as pi (pi)}
@@ -703,14 +890,40 @@
           entry={ctxMenu.entry}
           anchor={{ x: ctxMenu.x, y: ctxMenu.y }}
           mode="settings"
-          showPreview={false}
+          showPreview={true}
           onAction={runContextAction}
           onClose={() => { ctxMenu = null; }}
+        />
+      {/if}
+
+      {#if hoverPreview && allModalOpen && !ctxMenu && !previewEntry}
+        <VaultHoverPreview
+          entry={hoverPreview.entry}
+          anchorRect={hoverPreview.anchorRect}
+          {searchQuery}
         />
       {/if}
     </Dialog.Content>
   </Dialog.Portal>
 </Dialog.Root>
+
+<VaultPreviewModal
+  entry={previewEntry}
+  entriesCount={previewList.length}
+  currentIndex={previewIndex}
+  canPrev={previewIndex > 0}
+  canNext={previewIndex >= 0 && previewIndex + 1 < previewList.length}
+  {searchQuery}
+  onClose={closePreviewModal}
+  onAfterClose={restorePreviewCardFocus}
+  onPrev={() => stepPreview(-1)}
+  onNext={() => stepPreview(1)}
+  onCopy={copyEntry}
+  onCopyText={copyTextFromPreview}
+  onTogglePin={togglePin}
+  onDelete={deleteEntry}
+  onAction={(target, act) => runContextAction(act, target)}
+/>
 
 <Sheet
   bind:open={clearSheetOpen}

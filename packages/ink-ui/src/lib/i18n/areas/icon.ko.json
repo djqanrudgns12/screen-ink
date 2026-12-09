@@ -79,5 +79,6 @@
   "icon.fileText": "문서 및 약관",
   "icon.clipboard": "클립보드 보관함",
   "icon.select": "선택",
-  "icon.element": "요소"
+  "icon.element": "요소",
+  "icon.eye": "미리보기"
 }

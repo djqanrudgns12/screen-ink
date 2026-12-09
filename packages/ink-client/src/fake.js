@@ -3121,10 +3121,14 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     },
     /** 클립보드 보관함: 우클릭 슉쇽 연동 */
     async vaultAction(id, action) {
-      vaultActionsLog.push({ id: String(id), action: String(action) });
-      if (action === 'saveFile') {
+      const act = String(action);
+      vaultActionsLog.push({ id: String(id), action: act });
+      if (act === 'saveFile') {
         island({ kind: 'result', text: '클립보드 이미지를 저장했어요' });
+      } else if (act === 'openDir' || act.startsWith('copyText:')) {
+        return { ok: true };
       }
+      return { ok: true };
     },
     /** 클립보드 보관함: 설정창 보관함 탭 열기 */
     async vaultOpenSettings() {

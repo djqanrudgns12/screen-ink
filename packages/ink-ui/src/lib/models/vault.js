@@ -170,3 +170,132 @@ export function entryMetaLabel(entry, translate) {
   const len = String(entry.text ?? entry.preview ?? '').length;
   return translate('clipboard.widget.typeChars', { n: len });
 }
+
+/**
+ * 호버 프리뷰 카드의 뷰포트 내 안전 좌표와 배치 방향(하단 우선 · 부족 시 상단 플립)을 계산한다.
+ * @param {{
+ *   anchorRect: { left?: number, top?: number, bottom?: number, width?: number, height?: number },
+ *   cardSize: { width: number, height: number },
+ *   viewport: { width: number, height: number },
+ *   margin?: number,
+ *   gap?: number,
+ * }} opts
+ * @returns {{ left: number, top: number, placement: 'bottom' | 'top' }}
+ */
+export function computeVaultPreviewRect({ anchorRect, cardSize, viewport, margin = 12, gap = 10 }) {
+  const vw = Math.max(0, Number(viewport?.width) || 900);
+  const vh = Math.max(0, Number(viewport?.height) || 640);
+  const w = Math.max(0, Number(cardSize?.width) || 304);
+  const h = Math.max(0, Number(cardSize?.height) || 180);
+
+  const ax = Number(anchorRect?.left) || 0;
+  const aw = Number(anchorRect?.width) || 26;
+  const ay = Number(anchorRect?.top) || 0;
+  const ah = Number(anchorRect?.height) || 26;
+  const ab = Number.isFinite(anchorRect?.bottom) ? Number(anchorRect.bottom) : ay + ah;
+
+  const maxLeft = Math.max(margin, vw - w - margin);
+  const centeredLeft = ax + Math.round((aw - w) / 2);
+  const left = Math.round(Math.max(margin, Math.min(centeredLeft, maxLeft)));
+
+  const bottomTop = ab + gap;
+  const topFlipped = ay - gap - h;
+  const maxTop = Math.max(margin, vh - h - margin);
+
+  /** @type {'bottom' | 'top'} */
+  let placement = 'bottom';
+  let rawTop = bottomTop;
+  if (bottomTop + h + margin <= vh) {
+    placement = 'bottom';
+    rawTop = bottomTop;
+  } else if (topFlipped >= margin) {
+    placement = 'top';
+    rawTop = topFlipped;
+  } else if (vh - ab >= ay) {
+    placement = 'bottom';
+    rawTop = bottomTop;
+  } else {
+    placement = 'top';
+    rawTop = topFlipped;
+  }
+
+  const top = Math.round(Math.max(margin, Math.min(rawTop, maxTop)));
+  return { left, top, placement };
+}
+
+/**
+ * HEX 또는 RGB 문자열에서 `[r, g, b]`(0~255)를 추출한다.
+ * @param {{ hex?: string, rgb?: string } | null | undefined} color
+ * @returns {[number, number, number]}
+ */
+function parseVaultColorRgb(color) {
+  const hexRaw = String(color?.hex ?? '').trim();
+  const hexMatch = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(hexRaw);
+  if (hexMatch) {
+    const h = hexMatch[1];
+    if (h.length === 3) {
+      return [
+        parseInt(h[0] + h[0], 16),
+        parseInt(h[1] + h[1], 16),
+        parseInt(h[2] + h[2], 16),
+      ];
+    }
+    return [
+      parseInt(h.slice(0, 2), 16),
+      parseInt(h.slice(2, 4), 16),
+      parseInt(h.slice(4, 6), 16),
+    ];
+  }
+  const rgbMatch = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i.exec(String(color?.rgb ?? ''));
+  if (rgbMatch) {
+    const clampByte = (v) => Math.max(0, Math.min(255, Number(v) || 0));
+    return [clampByte(rgbMatch[1]), clampByte(rgbMatch[2]), clampByte(rgbMatch[3])];
+  }
+  return [128, 128, 128];
+}
+
+/**
+ * 색상 보관함 항목용 HEX · RGB · HSL 문자열과 WCAG 대비 토큰을 계산한다.
+ * @param {{ hex?: string, rgb?: string } | null | undefined} color
+ * @returns {{
+ *   hex: string,
+ *   rgb: string,
+ *   hsl: string,
+ *   textToken: '--ink-vault-swatch-fg-light' | '--ink-vault-swatch-fg-dark',
+ *   contrastLight: number,
+ *   contrastDark: number,
+ * }}
+ */
+export function buildColorFormats(color) {
+  const [r, g, b] = parseVaultColorRgb(color);
+  const toHex = (n) => n.toString(16).padStart(2, '0').toUpperCase();
+  const hex = `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+  const rgb = `rgb(${r}, ${g}, ${b})`;
+
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const d = max - min;
+  let h = 0;
+  if (d > 0) {
+    if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) * 60;
+    else if (max === gn) h = ((bn - rn) / d + 2) * 60;
+    else h = ((rn - gn) / d + 4) * 60;
+  }
+  const l = (max + min) / 2;
+  const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+  const hsl = `hsl(${Math.round(h)}, ${Math.round(s * 100)}%, ${Math.round(l * 100)}%)`;
+
+  const toLinear = (c) => {
+    const n = c / 255;
+    return n <= 0.03928 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
+  };
+  const lum = 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+  const contrastLight = Number((1.05 / (lum + 0.05)).toFixed(1));
+  const contrastDark = Number(((lum + 0.05) / 0.05).toFixed(1));
+  const textToken = contrastLight >= contrastDark ? '--ink-vault-swatch-fg-light' : '--ink-vault-swatch-fg-dark';
+
+  return { hex, rgb, hsl, textToken, contrastLight, contrastDark };
+}
