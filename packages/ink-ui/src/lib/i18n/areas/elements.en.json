@@ -8,7 +8,6 @@
   "elements.filter.noAttribution": "Attribution-free only",
   "elements.filter.classroomSafe": "Classroom safe",
   "elements.style.all": "All",
-  "elements.style.parametric": "Teaching Tools",
   "elements.style.3d": "3D",
   "elements.style.color": "Color",
   "elements.style.flat": "Flat",
@@ -36,7 +35,7 @@
   "elements.quick.postit": "Sticky note",
   "elements.section.recent": "Recent",
   "elements.section.favorites": "Favorites",
-  "elements.section.results": "Elements ({n})",
+  "elements.section.results": "{n} results",
   "elements.empty": "No matching elements found. Try clearing filters.",
   "elements.degraded": "Some element packs could not load. Built-in lecture tools remain available.",
   "elements.ccby.badge": "CC",
@@ -55,5 +54,6 @@
   "elements.mini.copyAttribution": "Copy credit",
   "elements.favorite.add": "Add to favorites",
   "elements.favorite.remove": "Remove favorite",
-  "elements.loadMore": "Load more"
+  "elements.loadMore": "Load more",
+  "elements.loadingMore": "Loading more…"
 }
