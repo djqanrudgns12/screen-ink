@@ -874,6 +874,7 @@ pub async fn run<R: Runtime>(
         update::ACTION_SNOOZE => update::snooze(&app),
         update::ACTION_HIDE => update::hide_window(&app),
         update::ACTION_OPEN_NOTES => update::open_release_notes(&app),
+        update::ACTION_OPEN_STORE => update::open_store(&app)?,
         ACTION_PDF_OPEN => {
             let last_pdf = LAST_PDF.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if let Some(p) = last_pdf {

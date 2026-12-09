@@ -9,7 +9,7 @@ publish = false
 
 [features]
 default = []
-store-build = []
+store-build = ["windows/ApplicationModel", "windows/Services_Store", "dep:windows-future", "dep:windows-collections"]
 exe-updater = [
   "dep:serde",
   "dep:reqwest",
@@ -38,6 +38,8 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 minisign-verify = { version = "0.2", optional = true }
 sha2 = { version = "0.10", optional = true }
 uiautomation = "0.25"
+windows-future = { version = "0.3", optional = true }
+windows-collections = { version = "0.3", optional = true }
 windows = { version = "0.62", features = [
   "Win32_UI_Accessibility",
   "Win32_System_Com",

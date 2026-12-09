@@ -36,6 +36,8 @@ pub mod wizard;
 pub mod time;
 #[cfg(all(windows, feature = "exe-updater"))]
 pub mod updater;
+#[cfg(any(all(windows, feature = "store-build"), test))]
+pub mod store_update;
 #[cfg(windows)]
 pub mod screen;
 #[cfg(windows)]

@@ -2550,7 +2550,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         changed();
         return;
       }
-      if (action === 'update.hide' || action === 'update.openReleaseNotes') {
+      if (action === 'update.hide' || action === 'update.openReleaseNotes' || action === 'update.openStore') {
         return;
       }
       if (action === 'fkey.verify') {
