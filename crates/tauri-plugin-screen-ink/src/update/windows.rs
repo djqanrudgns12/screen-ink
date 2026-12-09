@@ -32,15 +32,33 @@ pub(super) fn action_kind(offered: &OfferedUpdate) -> OfferActionKind {
 }
 
 fn localized_notes(lang: Lang, offered: &OfferedUpdate) -> UpdateNotes {
+    let raw_items = if lang == Lang::En && !offered.note_items_en.is_empty() {
+        &offered.note_items_en
+    } else {
+        &offered.note_items
+    };
+    let items = raw_items
+        .iter()
+        .map(|it| UpdateNoteItem {
+            category: it.category.clone(),
+            title: it.title.clone(),
+            summary: it.summary.clone(),
+        })
+        .collect();
+    let total_count = offered.total_changes;
     if lang == Lang::En && (!offered.highlights_en.is_empty() || !offered.changes_en.is_empty()) {
         UpdateNotes {
             highlights: offered.highlights_en.clone(),
             changes: offered.changes_en.clone(),
+            items,
+            total_count,
         }
     } else {
         UpdateNotes {
             highlights: offered.highlights.clone(),
             changes: offered.changes.clone(),
+            items,
+            total_count,
         }
     }
 }
@@ -551,6 +569,9 @@ mod tests {
             changes: vec!["수정".into()],
             highlights_en: vec!["Highlight".into()],
             changes_en: vec!["Fix".into()],
+            note_items: Vec::new(),
+            note_items_en: Vec::new(),
+            total_changes: None,
             source: OfferSource::ExeInstaller {
                 target: "nsis-x64".into(),
                 filename: "Shookshok_1.0.1_x64-setup.exe".into(),

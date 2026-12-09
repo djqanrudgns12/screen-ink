@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decodePublicKey, parseSecretKey, signData, verifySignature } from './lib/minisign.mjs';
+import { extractStructuredNotesFromMarkdown } from './release-notes-spec.mjs';
 
 const REPO_URL = 'https://github.com/djqanrudgns12/screen-ink';
 const DEFAULT_RUST_KEYS_PATH = path.resolve(
@@ -59,49 +60,15 @@ export function extractRustPubkeys(keysRsPath = DEFAULT_RUST_KEYS_PATH) {
 }
 
 /**
- * `docs/release/notes-<ver>.md`에서 한/영 요약 노트(최대 5줄)를 추출한다.
- * 섹션 1 표(`| **노트 N** | ... | \`...\` |`)와 섹션 2/3 첫 불릿을 우선 지원한다.
+ * `docs/release/notes-<ver>.md`에서 한/영 요약 노트(최대 5줄)와 구조화 항목을 추출한다.
+ * 신규 4열 표(`| **노트 N** | \`cat\` | \`제목\` | \`설명\` |`)와 기존 3열 표/불릿을 모두 지원한다.
  * @param {string} markdown
- * @returns {{ notes: string[], notesEn: string[] }}
+ * @returns {{ notes: string[], macNotes: string[], notesEn: string[], noteItems: Array<{category: string, title: string, summary: string}>, noteItemsEn: Array<{category: string, title: string, summary: string}>, totalChanges: number }}
  */
 export function extractNotesFromMarkdown(markdown) {
-  const clean = (s) =>
-    String(s ?? '')
-      .replace(/\*\*/g, '')
-      .replace(/`/g, '')
-      .trim();
-
-  const notes = [];
-  const tableRows = [...markdown.matchAll(/^\|\s*\*\*노트\s*\d+\*\*[^|]*\|\s*[^|]*\|\s*`([^`]+)`/gm)];
-  for (const m of tableRows) {
-    const line = clean(m[1]);
-    if (line && notes.length < 5) {
-      notes.push(notes.length < 2 ? `!${line}` : line);
-    }
-  }
-
-  const koSectionMatch = /###\s*바뀐 점[^\n]*\n([\s\S]*?)(?:\n---|\n##\s|$)/.exec(markdown);
-  if (notes.length === 0 && koSectionMatch) {
-    for (const m of koSectionMatch[1].matchAll(/^-\s+\*\*([^*]+)\*\*/gm)) {
-      const line = clean(m[1]);
-      if (line && notes.length < 5) {
-        notes.push(notes.length < 2 ? `!${line}` : line);
-      }
-    }
-  }
-
-  const notesEn = [];
-  const enSectionMatch = /###\s*What's Changed[^\n]*\n([\s\S]*?)(?:\n---|\n##\s|$)/.exec(markdown);
-  if (enSectionMatch) {
-    for (const m of enSectionMatch[1].matchAll(/^-\s+\*\*([^*]+)\*\*/gm)) {
-      const line = clean(m[1]);
-      if (line && notesEn.length < 5) {
-        notesEn.push(notesEn.length < 2 ? `!${line}` : line);
-      }
-    }
-  }
-
-  return { notes, notesEn };
+  const { winNotes, macNotes, notesEn, noteItems, noteItemsEn, totalChanges } =
+    extractStructuredNotesFromMarkdown(markdown);
+  return { notes: winNotes, macNotes, notesEn, noteItems, noteItemsEn, totalChanges };
 }
 
 function sha256Buffer(buf) {
@@ -158,10 +125,16 @@ export function generateWinExeFeed({
 
   let resolvedNotes = Array.isArray(notes) && notes.length > 0 ? notes : null;
   let resolvedNotesEn = Array.isArray(notesEn) && notesEn.length > 0 ? notesEn : null;
-  if ((!resolvedNotes || !resolvedNotesEn) && notesFile && fs.existsSync(notesFile)) {
+  let resolvedNoteItems = [];
+  let resolvedNoteItemsEn = [];
+  let resolvedTotalChanges = null;
+  if (notesFile && fs.existsSync(notesFile)) {
     const parsed = extractNotesFromMarkdown(fs.readFileSync(notesFile, 'utf8'));
     if (!resolvedNotes && parsed.notes.length > 0) resolvedNotes = parsed.notes;
     if (!resolvedNotesEn && parsed.notesEn.length > 0) resolvedNotesEn = parsed.notesEn;
+    if (parsed.noteItems.length > 0) resolvedNoteItems = parsed.noteItems;
+    if (parsed.noteItemsEn.length > 0) resolvedNoteItemsEn = parsed.noteItemsEn;
+    if (parsed.totalChanges > 0) resolvedTotalChanges = parsed.totalChanges;
   }
   if (!resolvedNotes) {
     resolvedNotes = [`!슉쇽 v${version} 업데이트`];
@@ -204,6 +177,9 @@ export function generateWinExeFeed({
     authenticode_policy: authenticodePolicy,
     notes: resolvedNotes,
     notes_en: resolvedNotesEn,
+    ...(resolvedNoteItems.length > 0 ? { note_items: resolvedNoteItems } : {}),
+    ...(resolvedNoteItemsEn.length > 0 ? { note_items_en: resolvedNoteItemsEn } : {}),
+    ...(resolvedTotalChanges !== null ? { total_changes: resolvedTotalChanges } : {}),
     release_url: `${REPO_URL}/releases/tag/v${version}`,
     assets: {
       'nsis-x64': {

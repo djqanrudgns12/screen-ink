@@ -12,6 +12,16 @@ pub const MAX_FEED_BYTES: usize = 256 * 1024;
 pub const MAX_ASSET_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct FeedNoteItem {
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
 pub enum FeedNotes {
     Structured {
@@ -108,6 +118,12 @@ pub struct WinExeFeed {
     #[serde(default)]
     pub notes_en: FeedNotes,
     #[serde(default)]
+    pub note_items: Vec<FeedNoteItem>,
+    #[serde(default)]
+    pub note_items_en: Vec<FeedNoteItem>,
+    #[serde(default)]
+    pub total_changes: Option<u32>,
+    #[serde(default)]
     pub release_url: Option<String>,
     pub assets: HashMap<String, FeedAsset>,
 }
@@ -147,6 +163,9 @@ pub struct OfferedUpdate {
     pub changes: Vec<String>,
     pub highlights_en: Vec<String>,
     pub changes_en: Vec<String>,
+    pub note_items: Vec<FeedNoteItem>,
+    pub note_items_en: Vec<FeedNoteItem>,
+    pub total_changes: Option<u32>,
     pub source: OfferSource,
 }
 
@@ -364,6 +383,9 @@ pub fn parse_and_verify_feed_full(
     let release_url = sanitize_release_url(feed.release_url, &feed.version);
     let (highlights, changes) = feed.notes.split();
     let (highlights_en, changes_en) = feed.notes_en.split();
+    let note_items = sanitize_note_items(feed.note_items);
+    let note_items_en = sanitize_note_items(feed.note_items_en);
+    let total_changes = feed.total_changes;
 
     let below_min = match feed.min_inapp_version.as_deref() {
         Some(min_v) => cur_ver < parse_version(min_v)?,
@@ -422,9 +444,36 @@ pub fn parse_and_verify_feed_full(
             changes,
             highlights_en,
             changes_en,
+            note_items,
+            note_items_en,
+            total_changes,
             source,
         }),
     })
+}
+
+fn sanitize_note_items(items: Vec<FeedNoteItem>) -> Vec<FeedNoteItem> {
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let category = item.category.trim().to_ascii_lowercase();
+            let title = item.title.trim().to_string();
+            let summary = item.summary.trim().to_string();
+            if title.is_empty() && summary.is_empty() {
+                return None;
+            }
+            let norm_cat = match category.as_str() {
+                "feature" | "polish" | "speed" | "fix" => category,
+                _ => "polish".to_string(),
+            };
+            Some(FeedNoteItem {
+                category: norm_cat,
+                title,
+                summary,
+            })
+        })
+        .take(5)
+        .collect()
 }
 
 /// 피드 바이트의 서명을 먼저 검증한 뒤 새 판 제안만 돌려준다(기존 호환 래퍼).
@@ -473,5 +522,33 @@ mod tests {
         assert!(validate_asset(&sample_asset(64 * 1024 * 1024 + 1), "2.0.5", ".exe", false).is_ok());
         assert!(validate_asset(&sample_asset(MAX_ASSET_BYTES), "2.0.5", ".exe", false).is_ok());
         assert!(validate_asset(&sample_asset(MAX_ASSET_BYTES + 1), "2.0.5", ".exe", false).is_err());
+    }
+
+    #[test]
+    fn 선택적_note_items_필드는_있으면_정규화되고_없어도_하위_호환된다() {
+        let json = r#"{
+            "schema": 1,
+            "product": "shookshok",
+            "os": "windows",
+            "release_seq": 10,
+            "version": "2.0.6",
+            "pub_date": "2026-12-10T00:00:00Z",
+            "expires_at": "2027-06-01T00:00:00Z",
+            "notes": ["!핵심: 설명"],
+            "note_items": [
+                { "category": "FEATURE", "title": "  새 기능 ", "summary": "  한 줄 설명  " },
+                { "category": "unknown", "title": "정리", "summary": "다듬기" }
+            ],
+            "total_changes": 5,
+            "assets": {}
+        }"#;
+        let feed: WinExeFeed = serde_json::from_str(json).unwrap();
+        let clean = sanitize_note_items(feed.note_items);
+        assert_eq!(clean.len(), 2);
+        assert_eq!(clean[0].category, "feature");
+        assert_eq!(clean[0].title, "새 기능");
+        assert_eq!(clean[0].summary, "한 줄 설명");
+        assert_eq!(clean[1].category, "polish");
+        assert_eq!(feed.total_changes, Some(5));
     }
 }

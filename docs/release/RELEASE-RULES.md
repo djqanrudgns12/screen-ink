@@ -29,7 +29,8 @@
 - Windows: `Shookshok_<v>_x64-setup.exe`, `Shookshok_<v>_x64-portable.zip`, `latest-win-exe.json`, `latest-win-exe.json.minisig`, `SHA256SUMS.txt`
 - macOS: `Shookshok_<v>_aarch64.app.zip`, `Shookshok_<v>_aarch64.dmg`, `latest-mac.json`
   - Windows 전용 패치라도 해당 릴리스에 **직전 유효 `latest-mac.json`** 을 반드시 함께 첨부하여 맥 업데이터 404를 막는다.
-  - `latest-mac.json`의 `notes`는 구버전 맥 앱 호환을 위해 반드시 `string[]` 형태를 유지한다.
+  - `latest-mac.json`의 `notes`는 구버전 맥 앱 호환을 위해 반드시 `!` 접두사가 없는 순수 평문 `string[]` 형태를 유지한다.
+  - 구조화 릴리스 알림 UI용 선택 필드(`note_items`, `note_items_en`: `{ category, title, summary }[]`, `total_changes`: 전체 항목 수)는 구버전 파서가 무시하므로 `latest-win-exe.json`과 `latest-mac.json` 모두에 병행 포함할 수 있다. 새 릴리스 노트는 작성 후 `npm run release:verify -- --check-notes docs/release/notes-<v>.md`로 분량·카테고리·금지어 규칙을 검증한다.
 
 ### 공개 릴리스 / Draft 첨부 영구 금지 목록
 - **`latest-win.json`** (영구 미게시: `v0.4.0` 사용자가 별개 MSIX로 이중 설치되는 것을 방지)

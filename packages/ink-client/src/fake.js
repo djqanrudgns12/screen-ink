@@ -955,14 +955,42 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v2.0.5',
     notes: {
       highlights: [
-        '첫 실행 마법사와 설정 창이 응답 없음으로 멈추던 문제를 고쳤어요',
-        '설정 파일이 깨져도 정상 백업에서 되살려 설정을 지켜요',
+        '클립보드 보관함: 최근 복사한 글과 그림을 한곳에서 바로 다시 써요',
+        '요소 라이브러리: 캡처·판서에 도형과 아이콘을 검색해 넣어요',
       ],
       changes: [
-        '큰 화면에서 영역을 확정한 직후의 반응이 빨라졌어요',
-        '판서 중 도구·쪽을 바꿔도 긋던 획과 실행 취소가 정확해요',
-        '핀 크기 조절이 마우스를 더 부드럽게 따라와요',
+        '테두리 없는 타이머: 크기를 자유롭게 바꾸고 화면에 띄워 둬요',
+        '텍스트 핀 바로 수정: 붙여 넣은 글자를 바로 눌러 즉시 고쳐요',
+        'Windows 빠른 캡처 키: 기본 키를 F2에서 Ctrl+F1로 바꿨어요',
       ],
+      items: [
+        {
+          category: 'feature',
+          title: '클립보드 보관함',
+          summary: '최근 복사한 글과 그림을 한곳에서 바로 다시 써요',
+        },
+        {
+          category: 'feature',
+          title: '요소 라이브러리',
+          summary: '캡처·판서에 도형과 아이콘을 검색해 넣어요',
+        },
+        {
+          category: 'polish',
+          title: '테두리 없는 타이머',
+          summary: '크기를 자유롭게 바꾸고 화면에 띄워 둬요',
+        },
+        {
+          category: 'polish',
+          title: '텍스트 핀 바로 수정',
+          summary: '붙여 넣은 글자를 바로 눌러 즉시 고쳐요',
+        },
+        {
+          category: 'fix',
+          title: 'Windows 빠른 캡처 키',
+          summary: '기본 키를 F2에서 Ctrl+F1로 바꿨어요',
+        },
+      ],
+      totalCount: 5,
     },
     progress: {
       percent: 0,

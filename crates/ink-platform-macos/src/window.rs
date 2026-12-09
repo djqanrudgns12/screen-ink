@@ -142,11 +142,16 @@ pub fn configure(ns_window: *mut c_void, role: Role) {
 /// Class A 창(`ink-settings`, `ink-popover`)에 네이티브 투명 배경·레이어 라운드 클립·네이티브 그림자를 적용한다.
 /// AppKit이 소유한 `contentView` 레이어는 교체하지 않고 속성만 조정한다.
 pub fn configure_native_chrome(ns_window: *mut c_void, corner_radius: f64) {
+    configure_native_chrome_with_border(ns_window, corner_radius, None);
+}
+
+/// Class A 창에 연속(`continuous`) 모서리 클립·네이티브 그림자·선택적 1px 광학 테두리(`border_rgba`)를 적용한다.
+pub fn configure_native_chrome_with_border(ns_window: *mut c_void, corner_radius: f64, border_rgba: Option<[f64; 4]>) {
     if MainThreadMarker::new().is_none() || !corner_radius.is_finite() || corner_radius < 0.0 {
         return;
     }
     let Some(w) = window(ns_window) else { return };
-    crate::guard::objc_guard("window::configure_native_chrome", || {
+    crate::guard::objc_guard("window::configure_native_chrome_with_border", || {
         // SAFETY: AppKit NSWindow·NSColor·NSView·CALayer 공개 메서드(메인 스레드).
         unsafe {
             let clear: *mut AnyObject = msg_send![objc2::class!(NSColor), clearColor];
@@ -161,7 +166,21 @@ pub fn configure_native_chrome(ns_window: *mut c_void, corner_radius: f64) {
                 let layer: *mut AnyObject = msg_send![cv, layer];
                 if !layer.is_null() {
                     let _: () = msg_send![layer, setCornerRadius: corner_radius];
+                    let has_curve: Bool = msg_send![layer, respondsToSelector: sel!(setCornerCurve:)];
+                    if has_curve.as_bool() {
+                        let curve = objc2_foundation::NSString::from_str("continuous");
+                        let _: () = msg_send![layer, setCornerCurve: &*curve];
+                    }
                     let _: () = msg_send![layer, setMasksToBounds: true];
+                    let ca_layer = &*(layer as *const objc2_quartz_core::CALayer);
+                    if let Some([r, g, b, a]) = border_rgba {
+                        let border = objc2_core_graphics::CGColor::new_srgb(r, g, b, a);
+                        ca_layer.setBorderWidth(1.0);
+                        ca_layer.setBorderColor(Some(&border));
+                    } else {
+                        ca_layer.setBorderWidth(0.0);
+                        ca_layer.setBorderColor(None);
+                    }
                 }
             }
             let _: () = msg_send![w, invalidateShadow];

@@ -51,6 +51,23 @@ test('normalizeReleaseNotes: 구조체와 레거시 배열 노트를 최대 5건
 
   const empty = normalizeReleaseNotes(null);
   assert.equal(empty.total, 0);
+  assert.equal(empty.displayItems.length, 0);
+
+  const v3 = normalizeReleaseNotes({
+    highlights: ['클립보드 보관함: 최근 복사한 글을 다시 써요'],
+    changes: ['요소 라이브러리: 도형을 넣어요', '타이머: 크기 조절', '녹화: 수정'],
+    items: [
+      { category: 'feature', title: '클립보드 보관함', summary: '최근 복사한 글을 다시 써요' },
+      { category: 'feature', title: '요소 라이브러리', summary: '도형을 넣어요' },
+      { category: 'polish', title: '테두리 없는 타이머', summary: '크기를 자유롭게 바꿔요' },
+      { category: 'fix', title: '녹화 저장 수정', summary: '빈 파일이 남지 않아요' },
+    ],
+    totalCount: 5,
+  });
+  assert.equal(v3.displayItems.length, 3);
+  assert.equal(v3.totalCount, 5);
+  assert.equal(v3.displayItems[0].category, 'feature');
+  assert.equal(v3.displayItems[2].title, '테두리 없는 타이머');
 });
 
 test('날짜·용량·속도·남은 시간 포맷을 일관되게 만든다', () => {

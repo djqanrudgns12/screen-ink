@@ -14,6 +14,19 @@ pub const DWMWA_BORDER_COLOR: u32 = 34;
 
 pub const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
 pub const DWMWA_COLOR_DEFAULT: u32 = 0xFFFF_FFFF;
+/// 업데이트 창(`ink-update`) 라이트 DWM 테두리 색(#D2D6DF, Win32 COLORREF 0x00BBGGRR).
+pub const UPDATE_BORDER_LIGHT: u32 = 0x00DF_D6D2;
+/// 업데이트 창(`ink-update`) 다크 DWM 테두리 색(#343946, Win32 COLORREF 0x00BBGGRR).
+pub const UPDATE_BORDER_DARK: u32 = 0x0046_3934;
+
+/// 테마에 맞는 업데이트 창 DWM 테두리 색상(COLORREF)을 반환한다.
+pub const fn update_border_color(dark: bool) -> u32 {
+    if dark {
+        UPDATE_BORDER_DARK
+    } else {
+        UPDATE_BORDER_LIGHT
+    }
+}
 
 pub const DWMWCP_DEFAULT: i32 = 0;
 pub const DWMWCP_DONOTROUND: i32 = 1;
@@ -250,6 +263,18 @@ mod win {
         set_dwm_u32(h, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT);
     }
 
+    /// 업데이트 창(`ink-update`)에 Win11 8px 라운드·세라믹/슬레이트 DWM 외곽선·전환 비활성화를 적용한다.
+    pub fn apply_update_chrome(hwnd: isize, dark: bool) {
+        let h = hwnd as HWND;
+        if h.is_null() {
+            return;
+        }
+        set_dwm_bool(h, DWMWA_USE_IMMERSIVE_DARK_MODE, dark);
+        set_dwm_i32(h, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+        set_dwm_u32(h, DWMWA_BORDER_COLOR, update_border_color(dark));
+        set_dwm_bool(h, DWMWA_TRANSITIONS_FORCEDISABLED, true);
+    }
+
     /// Class B 투명 캔버스 창(`ink-island`, `ink-pin-*`, `ink-overlay-*`, `ink-zoom-hud`, `ink-rec-frame`)에
     /// 네이티브 둥글기/외곽선을 제거한다. `DWMNCRP_DISABLED`는 `DwmEnableBlurBehindWindow`를 무효화하므로 절대 쓰지 않는다.
     pub fn apply_transparent_canvas(hwnd: isize, disable_transitions: bool) {
@@ -276,7 +301,7 @@ mod win {
 }
 
 #[cfg(windows)]
-pub use win::{apply_native_chrome, apply_transparent_canvas, apps_use_light_theme, frame_metrics, is_win11, resolve_dark, set_window_cloaked, sync_native_chrome_theme};
+pub use win::{apply_native_chrome, apply_transparent_canvas, apply_update_chrome, apps_use_light_theme, frame_metrics, is_win11, resolve_dark, set_window_cloaked, sync_native_chrome_theme};
 
 #[cfg(test)]
 mod tests {
@@ -378,5 +403,11 @@ mod tests {
         assert!(!should_fallback_sleep_after_dwm(true, std::time::Duration::from_millis(8)));
         assert!(should_fallback_sleep_after_dwm(true, std::time::Duration::from_micros(50)));
         assert!(should_fallback_sleep_after_dwm(false, std::time::Duration::from_millis(8)));
+    }
+
+    #[test]
+    fn 업데이트_창_테두리_색상이_테마별로_구분된다() {
+        assert_eq!(update_border_color(false), 0x00DF_D6D2);
+        assert_eq!(update_border_color(true), 0x0046_3934);
     }
 }

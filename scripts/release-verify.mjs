@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
 import { checkVersions } from './bump-version.mjs';
 import { verifySignature } from './lib/minisign.mjs';
+import { lintReleaseNotesMarkdown } from './release-notes-spec.mjs';
 import { extractRustPubkeys } from './sign-release-feeds.mjs';
 
 const REPO_URL = 'https://github.com/djqanrudgns12/screen-ink';
@@ -684,6 +685,20 @@ if (isMain) {
       console.log(`[release:verify] 소스 버전 v${version} 일치`);
       return;
     }
+    if (flags['check-notes']) {
+      const mdPath = path.resolve(flags['check-notes']);
+      if (!fs.existsSync(mdPath)) {
+        throw new Error(`릴리스 노트 파일을 찾지 못했습니다: ${flags['check-notes']}`);
+      }
+      const lint = lintReleaseNotesMarkdown(fs.readFileSync(mdPath, 'utf8'));
+      if (!lint.ok) {
+        throw new Error(`릴리스 노트 규격 위반:\n- ${lint.errors.join('\n- ')}`);
+      }
+      console.log(
+        `[release:verify] 릴리스 노트 규격 통과 (${flags['check-notes']}, 항목=${lint.items.length}건, totalChanges=${lint.totalChanges})`,
+      );
+      return;
+    }
     if (flags['check-no-media-imports']) {
       checkNoMediaImports(flags['check-no-media-imports']);
       console.log(`[release:verify] Windows 미디어 DLL 일반 가져오기 0건 (${flags['check-no-media-imports']})`);
@@ -725,7 +740,7 @@ if (isMain) {
       return;
     }
     console.error(
-      '사용법: --check-version [--tag vX.Y.Z] | --check-no-media-imports <exe|msix|zip> | --check-store-pe <path> | --check-release-binary <path> | --check-telemetry-binary <path> [--telemetry-endpoint <url>] | --local <dir> --tag vX.Y.Z | --draft vX.Y.Z [--require-mac | --windows-only] | --live vX.Y.Z',
+      '사용법: --check-version [--tag vX.Y.Z] | --check-notes <notes-md> | --check-no-media-imports <exe|msix|zip> | --check-store-pe <path> | --check-release-binary <path> | --check-telemetry-binary <path> [--telemetry-endpoint <url>] | --local <dir> --tag vX.Y.Z | --draft vX.Y.Z [--require-mac | --windows-only] | --live vX.Y.Z',
     );
     process.exit(1);
   })().catch((err) => {

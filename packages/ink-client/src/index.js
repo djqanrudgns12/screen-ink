@@ -442,9 +442,16 @@
  * @typedef {'win-exe'|'win-portable'|'win-msix'|'win-unpackaged'|'mac-app'} UpdateChannel
  * @typedef {'done'|'active'|'wait'|'error'} UpdateStepState
  *
+ * @typedef {Object} UpdateNoteItem
+ * @property {'feature'|'polish'|'speed'|'fix'} category
+ * @property {string} title
+ * @property {string} summary
+ *
  * @typedef {Object} UpdateNotes
  * @property {string[]} highlights
  * @property {string[]} changes
+ * @property {UpdateNoteItem[]} [items]
+ * @property {number} [totalCount]
  *
  * @typedef {Object} UpdateProgress
  * @property {number} percent

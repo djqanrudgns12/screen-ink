@@ -653,7 +653,7 @@
   {/if}
 {:else if view === 'update'}
   {#if ViewComponent}
-    <ViewComponent {client} onClose={() => fireAndLog(client, 'app.updateHide', () => client.run('update.hide'))} />
+    <ViewComponent {client} {platform} onClose={() => fireAndLog(client, 'app.updateHide', () => client.run('update.hide'))} />
   {/if}
 {:else if view === 'wizard'}
   {#if ViewComponent}
