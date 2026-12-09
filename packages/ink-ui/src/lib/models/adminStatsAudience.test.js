@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import {
   AUDIENCE_LIMIT,
@@ -209,9 +210,10 @@ function simulateDevices({ deviceCount, days, startDate, seed, includeLegacy = f
  * @param {ReturnType<typeof simulateDevices>} events
  * @param {1 | 7 | 30 | 90 | 'all'} period
  * @param {string} through
+ * @param {string} [allFrom] '전체' 기간의 시작일
  */
-function buildMockAudienceRows(events, period, through) {
-  const fromYmd = period === 'all' ? '2026-12-01' : addDays(through, -(period - 1));
+function buildMockAudienceRows(events, period, through, allFrom = '2026-12-01') {
+  const fromYmd = period === 'all' ? allFrom : addDays(through, -(period - 1));
   const weekStart = mondayOf(through);
   const monthStart = `${through.slice(0, 8)}01`;
   const r28Start = addDays(through, -27);
@@ -530,4 +532,63 @@ test('업데이트 관측: install_launched와 옛 install_succeeded 합산·검
   );
   assert.equal(legacyOnly.updateMetrics.launched, 5);
   assert.equal(legacyOnly.updateMetrics.verifiedRate, null);
+});
+
+test('교차 검증: 앱이 실제로 만든 모의 사건(Rust 고정본)을 대시보드 식으로 세면 기기별 실제 고유 수와 같다', () => {
+  const fixture = JSON.parse(
+    readFileSync(new URL('./__fixtures__/telemetry-v2-sim.json', import.meta.url), 'utf8'),
+  );
+  /** @type {Record<string, any>} */
+  const truth = Object.fromEntries(fixture.expected.map((/** @type {any} */ row) => [row.date, row]));
+  const kstDate = (/** @type {string} */ iso) => new Date(Date.parse(iso) + 9 * 3600_000).toISOString().slice(0, 10);
+  const events = fixture.events.map((/** @type {any} */ e) => {
+    const p = e.properties;
+    const active = e.event === 'app_active';
+    return {
+      deviceId: '',
+      event: e.event,
+      date: kstDate(e.timestamp),
+      isV2: p.schema_version === 2,
+      prevGap: active ? p.prev_active_gap : p.prev_alive_gap,
+      origin: (active ? p.history_origin : p.alive_origin) ?? null,
+      activeDays7: p.active_days_7 ?? null,
+      activeDays28: (active ? p.active_days_28 : p.alive_days_28) ?? null,
+      historyDays: p.history_days ?? null,
+      ageMilestone: p.age_milestone ?? null,
+    };
+  });
+  assert.equal(events.length, 1145);
+  assert.ok(events.every((/** @type {any} */ e) => e.isV2 && Number.isInteger(e.prevGap)));
+
+  const first = fixture.start;
+  const checkedDates = [6, 27, 45, 59, 89, 104, 119].map((d) => addDays(first, d));
+  for (const through of checkedDates) {
+    const now = new Date(`${through}T05:00:00Z`);
+    const want = truth[through];
+    assert.ok(want, `기대값 없음: ${through}`);
+    for (const period of /** @type {const} */ ([7, 30, 90, 'all'])) {
+      const input = parseAdminStatsInput({ days: period });
+      const bounds = periodBounds(period, now);
+      const rows = buildMockAudienceRows(events, period, through, first);
+      const a = assembleAdminStats(input, bounds, { ...baseFixture(), audience: rows }, META).audience;
+      assert.ok(a, `${through} ${period}`);
+      const tag = `${through} 기간=${period}`;
+      if (period !== 'all') {
+        assert.equal(a.uniqueActive, want.app_active[String(period)], `${tag} 사용`);
+        assert.equal(a.alive.uniqueDevices, want.app_alive[String(period)], `${tag} 실행`);
+      } else if (dayIndex(through) - dayIndex(first) < 90) {
+        // 고정본 첫날부터 90일 안이면 90일 창이 곧 전체 기간이다.
+        assert.equal(a.uniqueActive, want.app_active['90'], `${tag} 사용`);
+        assert.equal(a.alive.uniqueDevices, want.app_alive['90'], `${tag} 실행`);
+      }
+      assert.equal(a.rolling7Unique, want.app_active['7'], `${tag} 7일`);
+      assert.equal(a.stickiness.rolling28Unique, want.app_active['28'], `${tag} 28일`);
+      assert.equal(a.calendarWeek.uniqueActive, want.app_active.week, `${tag} 달력 주`);
+      assert.equal(a.calendarMonth.uniqueActive, want.app_active.month, `${tag} 달력 월`);
+      assert.equal(a.alive.calendarWeekUnique, want.app_alive.week, `${tag} 실행 달력 주`);
+      assert.equal(a.alive.calendarMonthUnique, want.app_alive.month, `${tag} 실행 달력 월`);
+      assert.equal(a.alive.rolling28Unique, want.app_alive['28'], `${tag} 실행 28일`);
+      assert.equal(a.coverage.pct, 100, `${tag} 덮개율`);
+    }
+  }
 });
