@@ -1169,9 +1169,14 @@ impl LevelIntent {
         })
     }
 
-    /// 1) 동일 kind, 2) v3 동일 `SemanticTier`(창 거리 최소), 3) `depth_from_window` 순으로 단계를 찾는다.
+    /// 1) 동일 kind(여럿이면 창 거리가 가장 가까운 칸), 2) v3 동일 `SemanticTier`(창 거리 최소), 3) `depth_from_window` 순으로 단계를 찾는다.
+    ///
+    /// 같은 kind가 겹친 사슬(맥 `AXGroup`·`AXScrollArea` = `Group`)에서 첫 칸만 고르면, 휠로 올려 둔 바깥 칸이
+    /// 커서 1 px 이동·늦은 근거의 `refresh`만으로 가장 안쪽 칸으로 되돌아간다. 거리가 같으면 안쪽 칸(예전과 같음).
     pub fn matches(&self, chain: &[Node]) -> Option<usize> {
-        if let Some(i) = chain.iter().position(|n| n.kind == self.kind) {
+        let anchor = window_index(chain).unwrap_or(chain.len().saturating_sub(3));
+        let depth_gap = |i: usize| (anchor as isize - i as isize).abs_diff(self.depth_from_window as isize);
+        if let Some((i, _)) = chain.iter().enumerate().filter(|(_, n)| n.kind == self.kind).min_by_key(|(i, _)| depth_gap(*i)) {
             return Some(i);
         }
         let wi = window_index(chain);

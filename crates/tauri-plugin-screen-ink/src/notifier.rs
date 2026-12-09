@@ -4,7 +4,7 @@ use crate::island::{
     resolve_capture_toast_placement, set_island_dock, should_schedule_island_fallback,
     show_capture_toast, show_island, CaptureToastState, IslandGen, ISLAND_FALLBACK,
 };
-use crate::tray::{light_taskbar, refresh_window_titles, set_tray_icon, tooltip};
+use crate::tray::{light_taskbar, refresh_window_titles, set_tray_icon, tooltip_base, with_update_line};
 use crate::tray_art::TrayMode;
 use crate::{
     adapters, chrome, island_hit, overlay, pin_toolbar, pins, rec_frame, state_lang, timer, update,
@@ -24,6 +24,42 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 const TASKBAR_LIGHT_TTL: Duration = Duration::from_secs(2);
 static TASKBAR_LIGHT_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// 마지막으로 그린 툴팁의 바탕(언어·상태 줄). 업데이트 상태만 바뀌었을 때 툴팁을 다시 맞추는 데 쓴다.
+static TRAY_TOOLTIP_BASE: Mutex<Option<(Lang, String)>> = Mutex::new(None);
+
+/// 업데이트 후보가 바뀌면 트레이 툴팁 첫 줄(새 버전)을 다시 계산한다. 바뀐 경우에만 메인 스레드로 보낸다.
+#[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build"))))]
+pub(crate) fn refresh_tray_tooltip<R: Runtime>(app: &AppHandle<R>) {
+    let Some((lang, base)) = TRAY_TOOLTIP_BASE.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+        return;
+    };
+    let Some(notifier) = app.try_state::<std::sync::Arc<TauriNotifier<R>>>() else {
+        return;
+    };
+    let tip = with_update_line(lang, base, update::tray_update_version().as_deref());
+    if notifier.remember_tooltip(&tip) {
+        let h = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(tray) = h.tray_by_id(TRAY_ID) {
+                let _ = tray.set_tooltip(Some(tip));
+            }
+        });
+    }
+}
+
+impl<R: Runtime> TauriNotifier<R> {
+    /// 새 툴팁을 기억하고 바뀌었는지 돌려준다.
+    fn remember_tooltip(&self, tip: &str) -> bool {
+        let mut last = self.tray_tooltip.lock().unwrap_or_else(|e| e.into_inner());
+        if last.as_deref() != Some(tip) {
+            *last = Some(tip.to_string());
+            true
+        } else {
+            false
+        }
+    }
+}
 
 pub(crate) fn invalidate_taskbar_light_cache() {
     TASKBAR_LIGHT_EPOCH.fetch_add(1, Ordering::SeqCst);
@@ -370,17 +406,10 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
         if icon_changed {
             set_tray_icon(&self.app, mode, light);
         }
-        let tip = tooltip(state);
-        let tip_changed = {
-            let mut last = self.tray_tooltip.lock().unwrap_or_else(|e| e.into_inner());
-            if last.as_deref() != Some(tip.as_str()) {
-                *last = Some(tip.clone());
-                true
-            } else {
-                false
-            }
-        };
-        if tip_changed {
+        let base = tooltip_base(state);
+        *TRAY_TOOLTIP_BASE.lock().unwrap_or_else(|e| e.into_inner()) = Some((state_lang(state), base.clone()));
+        let tip = with_update_line(state_lang(state), base, update::tray_update_version().as_deref());
+        if self.remember_tooltip(&tip) {
             if let Some(tray) = self.app.tray_by_id(TRAY_ID) {
                 let _ = tray.set_tooltip(Some(tip));
             }

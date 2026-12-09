@@ -1,10 +1,13 @@
+use super::history::{Origin, Stream};
 use super::schema::{
     current_arch, current_os, sanitize_event_props, MAX_PREVIEW_ITEMS, TELEMETRY_MARKER_EVENT,
     TELEMETRY_SCHEMA_VERSION,
 };
 use super::store::{
-    delete_state_file, generate_ephemeral_id, generate_event_uuid, generate_session_id, kst_date_from_unix, load_state, save_state_atomic,
-    utc_iso_from_unix, utc_minute_bucket, QueuedEvent, TelemetryDiskState, MAX_QUEUE_LEN, STATE_FILE_NAME,
+    delete_state_file, generate_ephemeral_id, generate_event_uuid, generate_session_id,
+    kst_date_from_unix, kst_day, load_state, midnight_delay, random_bytes_16, save_state_atomic,
+    utc_iso_from_unix, utc_minute_bucket, QueuedEvent, TelemetryDiskState, MAX_QUEUE_LEN,
+    STATE_FILE_NAME,
 };
 use super::transport::{SendOutcome, TelemetryTransport};
 use ink_app::TelemetryEvent;
@@ -60,6 +63,7 @@ pub struct WorkerConfig {
     pub data_dir: PathBuf,
     pub writable: bool,
     pub initial_mode: TelemetryMode,
+    pub wizard_eligible: bool,
     pub app_version: String,
     pub channel: String,
     pub environment: String,
@@ -70,6 +74,7 @@ pub struct TelemetryWorkerCore {
     state_path: PathBuf,
     writable: bool,
     mode: TelemetryMode,
+    wizard_eligible: bool,
     applied_opt_outs: u64,
     generation: u64,
     app_version: String,
@@ -86,6 +91,7 @@ pub struct TelemetryWorkerCore {
     started_at_unix: u64,
     backoff_until_unix: Option<u64>,
     backoff_streak: u32,
+    recovered_gap_days: Option<i64>,
     dirty_since_unix: Option<u64>,
     preview_ring: Arc<Mutex<VecDeque<QueuedEvent>>>,
     preference: Arc<Mutex<TelemetryPreference>>,
@@ -100,34 +106,26 @@ impl TelemetryWorkerCore {
     ) -> Self {
         let state_path = cfg.data_dir.join(STATE_FILE_NAME);
         let kst_today = kst_date_from_unix(now_unix);
+        let day = kst_day(now_unix);
         let mut state = if cfg.initial_mode == TelemetryMode::Enabled && cfg.writable {
-            load_state(&state_path)
+            load_state(&state_path, cfg.wizard_eligible, day)
         } else {
-            TelemetryDiskState {
-                schema_version: TELEMETRY_SCHEMA_VERSION,
-                ..Default::default()
-            }
+            TelemetryDiskState::new(Origin::Reset, day)
         };
         if cfg.initial_mode == TelemetryMode::Enabled {
             if state.ephemeral_date_kst != kst_today || state.ephemeral_id.is_empty() {
+                state.ephemeral_id = generate_ephemeral_id(&kst_today);
                 state.ephemeral_date_kst = kst_today;
-                state.ephemeral_id = generate_ephemeral_id(&state.ephemeral_date_kst);
-                state.last_active_date_kst.clear();
             }
-        } else if cfg.initial_mode == TelemetryMode::Disabled {
-            state.queue.clear();
-            state.ephemeral_id.clear();
-            state.ephemeral_date_kst.clear();
-            state.last_active_date_kst.clear();
-            if cfg.writable {
-                delete_state_file(&state_path);
-            }
+        } else if cfg.initial_mode == TelemetryMode::Disabled && cfg.writable {
+            delete_state_file(&state_path);
         }
 
         Self {
             state_path,
             writable: cfg.writable,
             mode: cfg.initial_mode,
+            wizard_eligible: cfg.wizard_eligible,
             applied_opt_outs: 0,
             generation: 1,
             app_version: cfg.app_version,
@@ -144,6 +142,7 @@ impl TelemetryWorkerCore {
             started_at_unix: now_unix,
             backoff_until_unix: None,
             backoff_streak: 0,
+            recovered_gap_days: None,
             dirty_since_unix: None,
             preview_ring,
             preference,
@@ -179,7 +178,6 @@ impl TelemetryWorkerCore {
         if self.state.ephemeral_date_kst != today || self.state.ephemeral_id.is_empty() {
             self.state.ephemeral_date_kst = today.clone();
             self.state.ephemeral_id = generate_ephemeral_id(&today);
-            self.state.last_active_date_kst.clear();
             // KST 자정 교차 시 $session_id 동시 회전 + 분당 중복 방지 셋 초기화(전날 세션 분리)
             self.session_id = None;
             self.last_activity_unix = None;
@@ -206,22 +204,66 @@ impl TelemetryWorkerCore {
         props
     }
 
-    fn push_event(&mut self, name: &str, event_props: Map<String, Value>, now_unix: u64) {
+    fn make_event(
+        &self,
+        name: &str,
+        event_props: Map<String, Value>,
+        now_unix: u64,
+    ) -> QueuedEvent {
         let mut props = self.base_props();
         for (k, v) in event_props {
             props.insert(k, v);
         }
-        let item = QueuedEvent {
+        QueuedEvent {
             uuid: generate_event_uuid(),
             event: name.to_string(),
             distinct_id: self.state.ephemeral_id.clone(),
             timestamp: utc_iso_from_unix(now_unix),
             properties: props,
-        };
-        if self.state.queue.len() >= MAX_QUEUE_LEN {
-            self.state.queue.pop_front();
         }
+    }
+
+    fn push_event(&mut self, name: &str, event_props: Map<String, Value>, now_unix: u64) {
+        let item = self.make_event(name, event_props, now_unix);
         self.state.queue.push_back(item);
+        if self.state.queue.len() > MAX_QUEUE_LEN {
+            self.state.discard_lowest_priority();
+        }
+        self.dirty_since_unix.get_or_insert(now_unix);
+    }
+
+    fn queue_drop_reports(&mut self, now_unix: u64) {
+        if self.state.dropped_bulk == 0 && self.state.dropped_essential == 0 {
+            return;
+        }
+        self.ensure_kst_rotation(now_unix);
+        while self.state.queue.len()
+            + usize::from(self.state.dropped_bulk > 0)
+            + usize::from(self.state.dropped_essential > 0)
+            > MAX_QUEUE_LEN
+        {
+            self.state.discard_lowest_priority();
+        }
+        for (kind, count) in [
+            ("bulk", std::mem::take(&mut self.state.dropped_bulk)),
+            (
+                "essential",
+                std::mem::take(&mut self.state.dropped_essential),
+            ),
+        ] {
+            let bucket = match count {
+                0 => continue,
+                1..=9 => "1_9",
+                10..=99 => "10_99",
+                _ => "100p",
+            };
+            let props = Map::from_iter([
+                ("kind".into(), kind.into()),
+                ("dropped_bucket".into(), bucket.into()),
+            ]);
+            let report = self.make_event("queue_dropped", props, now_unix);
+            self.state.queue.push_front(report);
+        }
         self.dirty_since_unix.get_or_insert(now_unix);
     }
 
@@ -270,11 +312,7 @@ impl TelemetryWorkerCore {
                 }
             }
 
-            let kst_today = self.state.ephemeral_date_kst.clone();
-            if self.state.last_active_date_kst != kst_today {
-                self.state.last_active_date_kst = kst_today;
-                self.push_event("app_active", Map::new(), now_unix);
-            }
+            self.emit_daily(Stream::Active, now_unix);
 
             let minute_bucket = utc_minute_bucket(now_unix);
             if self.active_minutes_sent.insert(minute_bucket) {
@@ -294,6 +332,49 @@ impl TelemetryWorkerCore {
         }
 
         self.push_event(ev.name, clean_props, now_unix);
+    }
+
+    fn emit_daily(&mut self, stream: Stream, now_unix: u64) {
+        let date = &self.state.ephemeral_date_kst;
+        let (event, last_emitted) = match stream {
+            Stream::Active => ("app_active", &mut self.state.last_active_date_kst),
+            Stream::Alive => ("app_alive", &mut self.state.last_alive_date_kst),
+        };
+        if last_emitted == date {
+            return;
+        }
+        // 기록을 저장할 수 없는 기기는 실행마다 새 이력으로 시작한다. 간격 값을 보내면
+        // 실행할 때마다 신규 기기로 세어지므로 옛 판처럼 이력 없이 사용 사실만 보낸다.
+        if !self.writable {
+            last_emitted.clone_from(date);
+            if let Stream::Active = stream {
+                self.push_event(event, Map::new(), now_unix);
+            }
+            return;
+        }
+        if let Some(props) = self.state.history.record(stream, kst_day(now_unix)) {
+            last_emitted.clone_from(date);
+            self.push_event(event, props, now_unix);
+        }
+    }
+
+    fn observe_running(&mut self, now_unix: u64) {
+        if self.is_enabled() && self.consent_current() {
+            self.ensure_kst_rotation(now_unix);
+            self.emit_daily(Stream::Alive, now_unix);
+        }
+    }
+
+    fn next_wakeup(&self, now_unix: u64, jitter: u64) -> Option<Duration> {
+        if !self.is_enabled() {
+            return None;
+        }
+        let seconds = if self.state.queue.is_empty() && self.dirty_since_unix.is_none() {
+            midnight_delay(now_unix, jitter)
+        } else {
+            DISK_DEBOUNCE_SECS
+        };
+        Some(Duration::from_secs(seconds))
     }
 
     fn sync_preference(&mut self, now_unix: u64) {
@@ -316,10 +397,8 @@ impl TelemetryWorkerCore {
         self.mode = mode;
         self.generation = self.generation.saturating_add(1);
         if mode == TelemetryMode::Disabled {
-            self.state.queue.clear();
-            self.state.ephemeral_id.clear();
-            self.state.ephemeral_date_kst.clear();
-            self.state.last_active_date_kst.clear();
+            self.state = TelemetryDiskState::new(Origin::Reset, kst_day(now_unix));
+            self.wizard_eligible = false;
             self.session_id = None;
             self.last_activity_unix = None;
             self.active_minutes_sent.clear();
@@ -327,6 +406,7 @@ impl TelemetryWorkerCore {
             self.first_activity_seen = false;
             self.backoff_until_unix = None;
             self.backoff_streak = 0;
+            self.recovered_gap_days = None;
             self.dirty_since_unix = None;
             if let Ok(mut ring) = self.preview_ring.lock() {
                 ring.clear();
@@ -336,7 +416,9 @@ impl TelemetryWorkerCore {
             }
         } else if mode == TelemetryMode::Enabled {
             if was_held && self.writable {
-                self.state = load_state(&self.state_path);
+                self.state = load_state(&self.state_path, self.wizard_eligible, kst_day(now_unix));
+            } else {
+                self.state = TelemetryDiskState::new(Origin::Reset, kst_day(now_unix));
             }
             self.ensure_kst_rotation(now_unix);
             save_state_atomic(&self.state_path, &self.state, self.writable);
@@ -375,9 +457,10 @@ impl TelemetryWorkerCore {
     }
 
     fn send_if_enabled(
-        &self,
+        &mut self,
         transport: &mut dyn TelemetryTransport,
         batch: &[QueuedEvent],
+        now_unix: u64,
     ) -> Result<SendOutcome, ()> {
         if !self.consent_current() {
             return Err(());
@@ -387,6 +470,12 @@ impl TelemetryWorkerCore {
             return Err(());
         }
         if let SendOutcome::Accepted { transmitted: true } = outcome {
+            if let Some(start) = self.state.failure_start_kst.take() {
+                let days = kst_day(now_unix).saturating_sub(start);
+                if days > 0 {
+                    self.recovered_gap_days = Some(days);
+                }
+            }
             if let Ok(mut ring) = self.preview_ring.lock() {
                 for item in batch {
                     if ring.len() >= MAX_PREVIEW_ITEMS {
@@ -395,6 +484,8 @@ impl TelemetryWorkerCore {
                     ring.push_back(item.clone());
                 }
             }
+        } else if matches!(outcome, SendOutcome::Retryable { .. } | SendOutcome::BadRequestOrTooLarge(_)) {
+            self.state.failure_start_kst.get_or_insert(kst_day(now_unix));
         }
         Ok(outcome)
     }
@@ -406,7 +497,7 @@ impl TelemetryWorkerCore {
         now_unix: u64,
     ) -> Result<usize, ()> {
         let gen_at_start = self.generation;
-        match self.send_if_enabled(transport, &chunk)? {
+        match self.send_if_enabled(transport, &chunk, now_unix)? {
             SendOutcome::Accepted { .. } => {
                 if self.generation != gen_at_start {
                     return Ok(0);
@@ -427,7 +518,7 @@ impl TelemetryWorkerCore {
                 let left = chunk[..mid].to_vec();
                 let right = chunk[mid..].to_vec();
                 let mut popped = 0usize;
-                match self.send_if_enabled(transport, &left)? {
+                match self.send_if_enabled(transport, &left, now_unix)? {
                     SendOutcome::Accepted { .. } => {
                         self.backoff_until_unix = None;
                         self.backoff_streak = 0;
@@ -443,7 +534,7 @@ impl TelemetryWorkerCore {
                         return Err(());
                     }
                 }
-                match self.send_if_enabled(transport, &right)? {
+                match self.send_if_enabled(transport, &right, now_unix)? {
                     SendOutcome::Accepted { .. } => {
                         self.backoff_until_unix = None;
                         self.backoff_streak = 0;
@@ -478,6 +569,9 @@ impl TelemetryWorkerCore {
     }
 
     fn apply_backoff(&mut self, now_unix: u64, retry_after_secs: Option<u64>) {
+        self.state
+            .failure_start_kst
+            .get_or_insert(kst_day(now_unix));
         let wait = if let Some(explicit) = retry_after_secs {
             self.backoff_streak = 0;
             explicit.clamp(1, 86_400)
@@ -493,6 +587,7 @@ impl TelemetryWorkerCore {
         if !self.consent_current() || !self.should_flush(now_unix, force) {
             return;
         }
+        self.queue_drop_reports(now_unix);
         if self.dirty_since_unix.is_some() {
             save_state_atomic(&self.state_path, &self.state, self.writable);
             self.dirty_since_unix = None;
@@ -511,7 +606,8 @@ impl TelemetryWorkerCore {
             if chunk.is_empty() {
                 break;
             }
-            match self.send_with_halving_split(transport, chunk, now_unix) {
+            let outcome = self.send_with_halving_split(transport, chunk, now_unix);
+            match outcome {
                 Ok(0) => break,
                 Ok(popped) => {
                     if !self.is_enabled() || !self.consent_current() {
@@ -528,8 +624,24 @@ impl TelemetryWorkerCore {
                         return;
                     }
                     self.last_flush_unix = Some(now_unix);
-                    break;
                 }
+            }
+            // Remove the acknowledged prefix before adding a recovery report.
+            if let Some(days) = self.recovered_gap_days.take() {
+                let bucket = match days {
+                    1 => "1",
+                    2..=3 => "2_3",
+                    4..=7 => "4_7",
+                    8..=30 => "8_30",
+                    _ => "31p",
+                };
+                self.ensure_kst_rotation(now_unix);
+                let props = Map::from_iter([("days_bucket".into(), bucket.into())]);
+                self.push_event("telemetry_gap", props, now_unix);
+                save_state_atomic(&self.state_path, &self.state, self.writable);
+            }
+            if outcome.is_err() {
+                break;
             }
         }
         if self.is_enabled() && self.consent_current() {
@@ -553,6 +665,7 @@ impl TelemetryWorkerCore {
     pub fn flush_and_stop(&mut self, transport: &mut dyn TelemetryTransport, now_unix: u64) {
         self.sync_preference(now_unix);
         if self.is_enabled() {
+            self.observe_running(now_unix);
             self.flush_once(transport, now_unix, true);
             if self.consent_current() {
                 save_state_atomic(&self.state_path, &self.state, self.writable);
@@ -582,15 +695,18 @@ pub fn run_worker_loop_with_shutdown(
 ) {
     let mut core = TelemetryWorkerCore::new(cfg, preview_ring, preference, unix_now_secs());
     core.maybe_emit_app_version_seen(unix_now_secs());
+    let jitter = u64::from(random_bytes_16()[0]) % 121;
 
     loop {
-        core.sync_preference(unix_now_secs());
+        let now = unix_now_secs();
+        core.sync_preference(now);
+        core.observe_running(now);
         let pending_stop = shutdown_latch.lock().unwrap_or_else(|e| e.into_inner()).take();
         // 종료 명령을 넣을 공간이 없었다면 채널 안의 기존 이벤트부터 한 번 비운다.
         let wait_cmd = if pending_stop.is_some() {
             rx.try_recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Timeout)
-        } else if (core.is_enabled() && !core.state.queue.is_empty()) || core.dirty_since_unix.is_some() {
-            rx.recv_timeout(Duration::from_secs(5))
+        } else if let Some(timeout) = core.next_wakeup(now, jitter) {
+            rx.recv_timeout(timeout)
         } else {
             rx.recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected)
         };
@@ -688,6 +804,7 @@ mod tests {
             WorkerConfig {
                 data_dir: dir.to_path_buf(),
                 writable,
+                wizard_eligible: true,
                 initial_mode,
                 app_version: "1.7.0".into(),
                 channel: "win-store".into(),
@@ -698,6 +815,136 @@ mod tests {
             flag,
             now_unix,
         )
+    }
+
+    #[test]
+    fn unwritable_storage_sends_activity_without_history_claims() {
+        let dir = tmp_dir("unwritable-history");
+        let now = 1_796_100_000;
+        let mut core = mk_core(&dir, true, false, now);
+        core.handle_event(TelemetryEvent::activity("draw_restored", Some("draw")), now);
+        core.observe_running(now);
+        core.handle_event(TelemetryEvent::activity("draw_restored", Some("draw")), now + 60);
+        let daily: Vec<_> = core
+            .state
+            .queue
+            .iter()
+            .filter(|e| e.event == "app_active" || e.event == "app_alive")
+            .collect();
+        assert_eq!(daily.len(), 1);
+        assert_eq!(daily[0].event, "app_active");
+        assert!(daily[0].properties.get("prev_active_gap").is_none());
+        assert!(daily[0].properties.get("history_origin").is_none());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn overflow_preserves_daily_activity_and_reports_bulk_loss() {
+        let dir = tmp_dir("overflow");
+        let now = 1_796_100_000;
+        let mut core = mk_core(&dir, true, false, now);
+        core.handle_event(TelemetryEvent::activity("draw_restored", Some("draw")), now);
+        for _ in 0..600 {
+            core.handle_event(TelemetryEvent::passive("pin_action", None), now);
+        }
+        assert!(core.state.queue.iter().any(|e| e.event == "app_active"));
+        let mut tr = FakeTransport::new([]);
+        core.flush_once(&mut tr, now, true);
+        let reports: Vec<_> = tr
+            .sent_batches
+            .iter()
+            .flatten()
+            .filter(|e| e.event == "queue_dropped")
+            .collect();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].properties["kind"], "bulk");
+        assert_eq!(reports[0].properties["dropped_bucket"], "100p");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recovery_reports_a_persisted_gap_once_after_real_delivery() {
+        let dir = tmp_dir("delivery-gap");
+        let now = 1_796_100_000;
+        let mut core = mk_core(&dir, true, true, now);
+        core.handle_event(TelemetryEvent::passive("app_started", None), now);
+        let mut tr = FakeTransport::new([SendOutcome::Retryable {
+            status: None,
+            retry_after_secs: None,
+        }]);
+        core.flush_once(&mut tr, now, true);
+        let later = now + 3 * 86_400;
+        let mut restored = mk_core(&dir, true, true, later);
+        restored.flush_once(&mut tr, later, true);
+        restored.handle_event(TelemetryEvent::passive("app_started", None), later + 1);
+        restored.flush_once(&mut tr, later + 1, true);
+        let recovered: Vec<_> = tr
+            .sent_batches
+            .iter()
+            .flatten()
+            .filter(|e| e.event == "telemetry_gap")
+            .collect();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].properties["days_bucket"], "2_3");
+        assert!(recovered[0]
+            .distinct_id
+            .starts_with(&format!("eph-{}-", kst_date_from_unix(later))));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn running_days_are_independent_from_activity_and_survive_restart() {
+        let dir = tmp_dir("daily-signals");
+        let now = 1_796_137_199;
+        let mut core = mk_core(&dir, true, true, now);
+        assert_eq!(core.next_wakeup(now, 120), Some(Duration::from_secs(121)));
+        core.observe_running(now);
+        core.observe_running(now + 1);
+        core.observe_running(now + 1);
+        core.handle_event(TelemetryEvent::activity("draw_restored", None), now + 1);
+        core.maybe_debounce_save(now + 10);
+        let mut restored = mk_core(&dir, true, true, now + 20);
+        restored.observe_running(now + 20);
+        let running: Vec<_> = restored
+            .state
+            .queue
+            .iter()
+            .filter(|e| e.event == "app_alive")
+            .collect();
+        assert_eq!(running.len(), 2);
+        assert_eq!(running[0].properties["alive_origin"], "fresh");
+        assert_eq!(running[1].properties["prev_alive_gap"], 1);
+        assert_eq!(running[1].timestamp, utc_iso_from_unix(now + 1));
+        let active = restored
+            .state
+            .queue
+            .iter()
+            .find(|e| e.event == "app_active")
+            .unwrap();
+        assert_eq!(active.properties["prev_active_gap"], 0);
+        assert_eq!(active.properties["install_age_bucket"], "d1");
+        restored
+            .preference
+            .lock()
+            .unwrap()
+            .select(TelemetryMode::Disabled);
+        restored.sync_preference(now + 30);
+        restored
+            .preference
+            .lock()
+            .unwrap()
+            .select(TelemetryMode::Enabled);
+        restored.sync_preference(now + 31);
+        restored.handle_event(TelemetryEvent::activity("draw_restored", None), now + 31);
+        let active = restored
+            .state
+            .queue
+            .iter()
+            .find(|e| e.event == "app_active")
+            .unwrap();
+        assert_eq!(active.properties["history_origin"], "reset");
+        assert_eq!(active.properties["install_age_bucket"], "unknown");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1187,16 +1434,24 @@ mod tests {
         preference.select(TelemetryMode::Enabled);
         tx.try_send(TelemetryCmd::Event(TelemetryEvent::passive("app_started", None).prop("autostart", true), preference.opt_outs)).unwrap();
         let cfg = WorkerConfig {
-            data_dir: dir.clone(), writable: true, initial_mode: TelemetryMode::Enabled,
-            app_version: "test".into(), channel: "win-store".into(), environment: "test".into(), endpoint: String::new(),
+            data_dir: dir.clone(),
+            writable: true,
+            wizard_eligible: false,
+            initial_mode: TelemetryMode::Enabled,
+            app_version: "test".into(),
+            channel: "win-store".into(),
+            environment: "test".into(),
+            endpoint: String::new(),
         };
         let offline = FakeTransport::new([SendOutcome::Retryable { status: None, retry_after_secs: None }]);
         run_worker_loop_with_shutdown(cfg, rx, Arc::default(), Arc::new(Mutex::new(preference)),
             Arc::new(Mutex::new(Some(done))), Box::new(offline));
         assert_eq!(completion.try_recv(), Ok(()));
-        let saved = load_state(&dir.join(STATE_FILE_NAME));
-        assert_eq!(saved.queue.len(), 1);
-        assert_eq!(saved.queue[0].properties["autostart"], true);
+        let saved = load_state(&dir.join(STATE_FILE_NAME), false, kst_day(unix_now_secs()));
+        assert_eq!(saved.queue.len(), 2);
+        assert_eq!(saved.queue[0].event, "app_alive");
+        assert_eq!(saved.queue[0].properties["alive_origin"], "reset");
+        assert_eq!(saved.queue[1].properties["autostart"], true);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1287,6 +1542,7 @@ mod tests {
             WorkerConfig {
                 data_dir: dir.clone(),
                 writable: true,
+                wizard_eligible: false,
                 initial_mode: TelemetryMode::Enabled,
                 app_version: "1.8.4".into(),
                 channel: "win-nsis".into(),
@@ -1333,6 +1589,7 @@ mod tests {
         let cfg = WorkerConfig {
             data_dir: dir.clone(),
             writable: true,
+            wizard_eligible: false,
             initial_mode: TelemetryMode::Enabled,
             app_version: "1.9.1".into(),
             channel: "win-nsis".into(),

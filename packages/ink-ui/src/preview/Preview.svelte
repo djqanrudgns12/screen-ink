@@ -288,7 +288,11 @@
 
   // 트레이 미리보기에서 준비됨(겹침 없음) 상태를 보여 주기 위한 보조 클라이언트
   const rawCleanTrayClient = createFakeClient({ platform: initialPlatform, lang: initialLang, snipasteRunning: false });
-  const cleanTrayClient = wrapPreviewClient(rawCleanTrayClient, 'cleanTray');
+  // 준비됨 미리보기(골든 기준)는 업데이트 후보가 없는 상태로 고정한다 — 트레이 새 버전 줄이 섞이지 않게.
+  const cleanTrayClient = {
+    ...wrapPreviewClient(rawCleanTrayClient, 'cleanTray'),
+    getUpdateState: async () => ({ revision: 0, snapshot: null }),
+  };
 
   $effect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;

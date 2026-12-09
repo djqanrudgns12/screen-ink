@@ -43,7 +43,7 @@
     normalizeAnnotTool,
     shouldBlockCapturePointer,
     syncAnnotToolFromView,
-    wheelStep,
+    createAnnotSizeWheel,
   } from '../models/captureAnnotate.js';
   import { collectDocumentAttributions } from '../ink/elementParametric.js';
   import { buildDrawKeymap } from '../ink/drawKeys.js';
@@ -71,8 +71,7 @@
   } from '../models/fontPicker.js';
   import { computeBottomIslandRect, computeTopIslandRect, rectsOverlap } from '../models/popoverPlacement.js';
   import { TEXT_SIZE_MUL, createInkEngine, itemCount } from '../ink/inkEngine.js';
-  import { normalizeEventTimestamp } from '../ink/coords.js';
-  import { createWheelReader } from '../ink/zoomMotion.js';
+  import { CAPTURE_WHEEL_DIRECTION } from '../ink/wheelStepper.js';
   import { evidenceBoxes } from '../models/evidence.js';
   import { gripCursor } from '../models/selectionGrip.js';
   import { createCaptureSyncController, visualSignatureOf } from '../models/captureSync.js';
@@ -171,10 +170,11 @@
 
   /** @type {'hex' | 'rgb'} */
   let colorFormat = $state('hex');
-  // 마우스 휠 칸 판정은 판서와 같은 zoomMotion(맥 천천히 한 칸도 한 칸), 트랙패드 감도는 예전 그대로.
+  // 범위 휠·주석 크기 휠은 같은 변환기(ink/wheelStepper.js): 마우스 휠 칸 판정은 판서와 같고, 트랙패드 감도는 예전 그대로,
+  // 쓸기·관성 꼬리·가속 휠은 제스처마다 두 칸 남짓. 방향은 맥 설정을 따른다(CAPTURE_WHEEL_DIRECTION).
   // 플랫폼은 상태를 받은 뒤 정해지므로 읽을 때마다 묻는다
-  const wheelAccum = createWheelAccumulator({ platform: () => platform, notchPx: 36, idleResetMs: 180 });
-  const annotWheelReader = createWheelReader(() => platform);
+  const wheelAccum = createWheelAccumulator({ platform: () => platform, notchPx: 36, idleResetMs: 180, direction: CAPTURE_WHEEL_DIRECTION });
+  const annotSizeWheel = createAnnotSizeWheel({ platform: () => platform, direction: CAPTURE_WHEEL_DIRECTION });
   /** @type {{ x: number, y: number } | null} */
   let cursorCss = $state.raw(null);
   /** @type {{ x: number, y: number } | null} */
@@ -338,7 +338,6 @@
   let annotStyleChanged = false;
   let annotEyedropperUsed = false;
   let annotSessionTracked = false;
-  let annotWheel = 0;
   let optsW = $state(284);
   let optsH = $state(216);
   let overOpts = $state(false);
@@ -984,7 +983,7 @@
     annotStyleChanged = false;
     annotEyedropperUsed = false;
     annotSessionTracked = false;
-    annotWheel = 0;
+    annotSizeWheel.reset();
     annotFontPreview = null;
     panelOpen = false;
     elementPanelOpen = false;
@@ -1340,13 +1339,12 @@
    * @param {WheelEvent} e
    */
   function annotWheelStep(e) {
-    const r = wheelStep(annotWheel, annotWheelReader.read(e, normalizeEventTimestamp(e.timeStamp)), e.deltaY);
-    annotWheel = r.acc;
-    if (!r.dir) return;
+    const dir = annotSizeWheel.push(e);
+    if (!dir) return;
     const key = annotTool ?? 'pen';
     const spec = getToolSizeSpec(key);
     const cur = key === 'mosaic' ? annotBlock : annotStyle.tools[key]?.size ?? spec.defaultVal;
-    setAnnotSize(stepSize(cur, r.dir, spec, { large: e.shiftKey }));
+    setAnnotSize(stepSize(cur, dir, spec, { large: e.shiftKey }));
   }
 
   /**
@@ -3267,6 +3265,8 @@
         midY={displayFrame.a1?.midY}
         viewportWidth={viewportW}
         viewportHeight={viewportH}
+        bump={effectiveView?.phase === 'hover' ? (effectiveView.edgeBump ?? 0) : 0}
+        bumpDir={effectiveView?.edgeDir ?? 0}
       />
     {:else if showScrim}
       <div class="ink-overlay-scrim" aria-hidden="true"></div>

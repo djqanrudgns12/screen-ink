@@ -112,7 +112,7 @@
  *   |'captureToast.hidden'|'captureToast.pause'|'captureToast.resume'|'folder.pickQuick'|'folder.openQuick'|'folder.resetQuick'
  *   |'wizard.open'|'wizard.rendered'|'wizard.step'|'wizard.complete'|'wizard.close'|'wizard.openSettings'|'wizard.relaunchForPerm'
  *   |'desktopShortcut.set'|'desktopShortcut.remove'
- *   |'update.check'|'update.open'|'update.install'|'update.relaunch'|'update.retry'|'update.cancel'|'update.snooze'|'update.hide'|'update.openReleaseNotes'
+ *   |'update.check'|'update.open'|'update.install'|'update.relaunch'|'update.retry'|'update.cancel'|'update.snooze'|'update.hide'|'update.openReleaseNotes'|'update.openStore'
  *   |'pdf.open'|'diag.openFolder'
  *   |'timer.open'|'timer.new'|'timer.closeAll'
  *   |'settings.openShortcuts'|'shortcut.windowNotice.switch'|'shortcut.windowNotice.keep'
@@ -274,6 +274,8 @@
  * @property {boolean} magnet                       false = Alt로 자석 끔(섬에 "자석 끔")
  * @property {boolean} cursorIncluded               ` 키 — 크기 배지에 "커서 포함"
  * @property {boolean} help                         ? 키 — 섬 키 안내 둘째 줄을 강제로 보임
+ * @property {number} [edgeBump]                    휠이 인식 사슬 끝에 닿은 횟수(바뀌면 테두리를 한 번 튕김)
+ * @property {-1|1} [edgeDir]                       마지막 튕김 방향: -1 = 더 넓히려 함, 1 = 더 좁히려 함
  * @property {number[]} [targetMonitors]            이 view를 받아야 할 대상 모니터 id 목록(합집합)
  * @property {number} [seq]                         이 view에 반영된 마지막 입력 seq
  * @property {number} [gestureId]                   현재 또는 마지막으로 끝낸 누름의 식별자

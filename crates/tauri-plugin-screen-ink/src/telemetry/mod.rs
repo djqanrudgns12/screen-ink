@@ -1,4 +1,7 @@
+mod history;
 pub mod schema;
+#[cfg(test)]
+mod simulation;
 pub mod store;
 pub mod transport;
 pub mod worker;
@@ -47,7 +50,13 @@ pub struct NativeTelemetry {
 }
 
 impl NativeTelemetry {
-    pub fn start(data_dir: PathBuf, channel: String, app_version: String, initial_mode: TelemetryMode) -> Arc<Self> {
+    pub fn start(
+        data_dir: PathBuf,
+        channel: String,
+        app_version: String,
+        initial_mode: TelemetryMode,
+        wizard_eligible: bool,
+    ) -> Arc<Self> {
         let writable = ink_store::is_writable_dir(&data_dir);
         let preference = Arc::new(Mutex::new(TelemetryPreference::new(initial_mode)));
         let shutdown_latch = Arc::new(Mutex::new(None));
@@ -65,6 +74,7 @@ impl NativeTelemetry {
             data_dir,
             writable,
             initial_mode,
+            wizard_eligible,
             app_version,
             channel: channel.clone(),
             environment: environment.clone(),

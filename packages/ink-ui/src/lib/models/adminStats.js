@@ -1,8 +1,15 @@
 // 관리자 통계 탭 순수 모델 — 조회 조건 검사, HogQL 쿼리 문장 생성, 응답 행 → 화면 데이터 조립.
 // 네트워크 I/O는 하지 않는다(요청·캐시는 호출하는 쪽이 맡는다). 표시 글자는 UI가 i18n으로 붙인다.
 
-/** 조회 기간(일) */
-export const PERIODS = Object.freeze([1, 7, 30, 90]);
+/**
+ * 조회 기간: 오늘을 끝으로 하는 일수(1·7·30·90) 또는 전체 기간 'all'(숫자 0이 아니다 — 거짓 값으로 읽히지 않게).
+ * @type {readonly PeriodId[]}
+ */
+export const PERIODS = Object.freeze(/** @type {PeriodId[]} */ ([1, 7, 30, 90, 'all']));
+/** 전체 기간('all')의 시작일 — 운영 앱 이벤트가 처음 들어온 한국 날짜. 사이트 방문 이벤트도 같은 날부터 센다. */
+export const ALL_TIME_START_KST = '2026-12-01';
+/** 기간이 이 일수 이하면 일별 그래프·표를 하루 단위로, 넘으면 KST 월요일 시작 주 단위로 묶는다. */
+export const DAILY_MAX_DAYS = 92;
 /** 배포 채널 필터 */
 export const CHANNELS = Object.freeze(['all', 'win-store', 'win-nsis', 'win-portable', 'mac-app']);
 /** OS 필터 */
@@ -13,7 +20,7 @@ export const ARCH_FILTERS = Object.freeze(['all', 'x86_64', 'aarch64']);
 export const ENV_FILTERS = Object.freeze(['production', 'test']);
 
 /** 실패해도 화면 전체를 막지 않는 선택 섹션 */
-export const OPTIONAL_SECTIONS = Object.freeze(['hourly', 'workflowDetails', 'uxAndRelease', 'site']);
+export const OPTIONAL_SECTIONS = Object.freeze(['hourly', 'workflowDetails', 'uxAndRelease', 'site', 'audience']);
 /** 실패하면 통계 전체를 보여 줄 수 없는 핵심 섹션 */
 export const CORE_SECTIONS = Object.freeze(['summary', 'daily', 'breakdown']);
 
@@ -21,9 +28,21 @@ export const BREAKDOWN_LIMIT = 500;
 export const DETAIL_LIMIT = 600;
 export const UX_RELEASE_LIMIT = 800;
 export const SITE_LIMIT = 400;
+export const AUDIENCE_LIMIT = 100;
 
 /** 안내 사이트(shookshok.link) 방문 이벤트. 앱 지표에서는 빼고 site 섹션에서만 센다. */
 export const SITE_EVENTS = Object.freeze(['site_pageview', 'site_download_click']);
+
+/** 사이트 조회의 일별 묶음을 뺀 항목 행 상한 합(sum 1 + page 60 + ref 40 + utm 40 + dev 10 + dl 20 + dlp 20) */
+const SITE_ITEM_ROWS = 191;
+/**
+ * 사이트 조회 전체 행 상한: 기본 SITE_LIMIT, 일별(주별) 칸이 많아 넘칠 수 있으면 그만큼 늘린다.
+ * @param {number} bucketCount
+ */
+export const siteRowLimit = (bucketCount) => Math.max(SITE_LIMIT, SITE_ITEM_ROWS + bucketCount);
+
+/** 전체 기간처럼 이전 기간이 없을 때 비교 조건 자리에 두는 항상 거짓 조건 */
+const NO_PREVIOUS = '1 = 0';
 
 /** 이 시간 안의 집계는 새로 받지 않고 그대로 쓴다(5분). */
 export const FRESH_MS = 5 * 60_000;
@@ -125,9 +144,11 @@ export const EVENT_NAMES = Object.freeze(EVENT_SPECS.map((spec) => spec.name));
 
 // ───────────────────────── 타입 ─────────────────────────
 
+/** 조회 기간 식별자. @typedef {1 | 7 | 30 | 90 | 'all'} PeriodId */
+
 /**
  * @typedef {object} AdminStatsInput
- * @property {1 | 7 | 30 | 90} days
+ * @property {PeriodId} days
  * @property {string} version 'all' 또는 '1.9.9' 같은 버전
  * @property {'all' | 'win-store' | 'win-nsis' | 'win-portable' | 'mac-app'} channel
  * @property {'all' | 'windows' | 'macos'} os
@@ -139,8 +160,16 @@ export const EVENT_NAMES = Object.freeze(EVENT_SPECS.map((spec) => spec.name));
  * @typedef {object} PeriodBounds
  * @property {string} from 기간 시작(KST 자정, ISO)
  * @property {string} through 기간 마지막 날(KST 날짜 YYYY-MM-DD)
- * @property {string} previousFrom 직전 같은 길이 기간의 시작(ISO)
+ * @property {string | null} previousFrom 직전 같은 길이 기간의 시작(ISO). 전체 기간에는 이전 기간이 없어 null
  * @property {string} until 기간 끝(다음 날 KST 자정, ISO)
+ */
+
+/**
+ * 일별 그래프·표의 시간 칸.
+ * @typedef {object} TimeBuckets
+ * @property {'day' | 'week'} unit
+ * @property {number} dayCount 기간의 날짜 수(시작일 ~ 오늘 KST)
+ * @property {string[]} keys 칸의 시작 날짜(KST YYYY-MM-DD). 주 단위면 그 주의 월요일
  */
 
 /**
@@ -152,6 +181,7 @@ export const EVENT_NAMES = Object.freeze(EVENT_SPECS.map((spec) => spec.name));
  * @property {string} workflowDetails
  * @property {string} uxAndRelease
  * @property {string} site
+ * @property {string} audience
  */
 
 /**
@@ -185,9 +215,15 @@ export const EVENT_NAMES = Object.freeze(EVENT_SPECS.map((spec) => spec.name));
  * @property {unknown[][] | null} workflowDetails
  * @property {unknown[][] | null} uxAndRelease
  * @property {unknown[][] | null} [site]
+ * @property {unknown[][] | null} [audience]
  */
 
-/** @typedef {{ date: string, dau: number | null, minutes: number | null, sessions: number | null, appStarted: number, errors: number, events: number }} DailyRow */
+/**
+ * 일별(또는 주별) 행. 주 단위일 때 date는 그 주의 월요일, dau는 그 주에 활동이 있었던 날의 평균(일평균 DAU와 같은 정의)이고
+ * installDays·peakDau·activeDays·eventDays·days가 더 붙는다.
+ * @typedef {{ date: string, dau: number | null, minutes: number | null, sessions: number | null, appStarted: number, errors: number, events: number,
+ *   alive?: number | null, installDays?: number, peakDau?: number | null, activeDays?: number, eventDays?: number, days?: number }} DailyRow
+ */
 /** @typedef {{ hour: number, installDays: number, minutes: number, sessions: number }} HourlyRow */
 /** @typedef {{ key: string, minutes: number, installDays: number }} BreakdownRow */
 /** @typedef {{ key: string, channel: string, os: string, arch: string, minutes: number, installDays: number }} ChannelRow */
@@ -219,7 +255,7 @@ export const EVENT_NAMES = Object.freeze(EVENT_SPECS.map((spec) => spec.name));
  */
 /** @typedef {{ event: string, category: EventCategory, toolId: string | null, count: number, installDays: number, lastSeenAt: string | null, observed: boolean }} EventCoverageRow */
 /** @typedef {'ok' | 'stale' | 'error'} SectionStatus */
-/** 그날 사이트 이벤트가 하나도 없으면 값이 null(미관측). @typedef {{ date: string, pageviews: number | null, visits: number | null, downloadClicks: number | null, downloadVisits: number | null }} SiteDailyRow */
+/** 그날(주 단위면 그 주) 사이트 이벤트가 하나도 없으면 값이 null(미관측). @typedef {{ date: string, pageviews: number | null, visits: number | null, downloadClicks: number | null, downloadVisits: number | null }} SiteDailyRow */
 /** @typedef {{ key: string, count: number, visits: number }} SiteRow */
 /** @typedef {{ source: string, medium: string, campaign: string, count: number, visits: number }} SiteCampaignRow */
 /**
@@ -229,8 +265,8 @@ export const EVENT_NAMES = Object.freeze(EVENT_SPECS.map((spec) => spec.name));
  * @property {number} visits 방문 수(브라우저 탭마다 새로 만드는 임시 ID의 고유 수)
  * @property {number} downloadClicks 내려받기 단추 클릭 수
  * @property {number} downloadVisits 내려받기 단추를 한 번 이상 누른 방문 수
- * @property {number} prevPageviews 이전 같은 길이 기간(같은 경과 시점까지)의 조회 수
- * @property {number} prevVisits
+ * @property {number | null} prevPageviews 이전 같은 길이 기간(같은 경과 시점까지)의 조회 수. 전체 기간은 비교 없음(null)
+ * @property {number | null} prevVisits
  * @property {number} observedDays
  * @property {string | null} firstObservedDay
  * @property {SiteDailyRow[]} daily
@@ -249,7 +285,7 @@ export const EVENT_NAMES = Object.freeze(EVENT_SPECS.map((spec) => spec.name));
  * @property {number} avgDau
  * @property {number} peakDau
  * @property {number} activeInstallDays
- * @property {number} prevAvgDau
+ * @property {number | null} prevAvgDau 전체 기간은 이전 기간이 없어 null(비교 없음)
  * @property {number} minutes
  * @property {number} sessions
  * @property {number} versionSeen
@@ -261,6 +297,50 @@ export const EVENT_NAMES = Object.freeze(EVENT_SPECS.map((spec) => spec.name));
  * @property {number} appActiveDays
  */
 
+/** @typedef {{ key: string, count: number, installDays: number }} UpdateReasonRow */
+/**
+ * 업데이트 관측 집계(설치 실행·검증·실패 비율, 보류 사유, 재개 대기 시간, 미리 받기, Store 행동).
+ * @typedef {object} UpdateMetrics
+ * @property {number} launched
+ * @property {number} launchedV2
+ * @property {number} launchedLegacy
+ * @property {number} verified
+ * @property {number} failed
+ * @property {number | null} verifiedRate
+ * @property {number | null} failedRate
+ * @property {number} prefetchReady
+ * @property {{ reason: string, count: number, installDays: number }[]} deferReasons
+ * @property {{ bucket: string, count: number, installDays: number }[]} resumeWaits
+ * @property {{ action: string, count: number, installDays: number }[]} storeActions
+ */
+/**
+ * @typedef {object} CoverageStats
+ * @property {number} totalEvents
+ * @property {number} v2Events
+ * @property {number | null} pct
+ * @property {number | null} legacyPct
+ * @property {boolean} partial
+ */
+/** @typedef {{ key: 'fresh' | 'consecutive' | 'weekly' | 'monthly' | 'dormant' | 'long_dormant' | 'upgrade' | 'reset', count: number }} ReturnBreakdownRow */
+/** @typedef {{ day: number, cohortSize: number | null, retained: number | null, rate: number | null }} RetentionRow */
+/** @typedef {{ days: number, count: number }} FrequencyBucketRow */
+/**
+ * 집계 계약 v2 기반 고유 이용자·설치 기반·재방문·유지율·사용 빈도 지표.
+ * @typedef {object} AudienceStats
+ * @property {boolean} hasV2Data
+ * @property {number | null} uniqueActive
+ * @property {CoverageStats} coverage
+ * @property {{ fresh: number, upgrade: number, reset: number }} origins
+ * @property {number} clockSkewExcluded
+ * @property {{ weekStart: string, uniqueActive: number | null, coverage: CoverageStats }} calendarWeek
+ * @property {{ monthStart: string, uniqueActive: number | null, coverage: CoverageStats }} calendarMonth
+ * @property {number | null} rolling7Unique
+ * @property {{ todayActive: number, todayTotal: number, rolling28Unique: number | null, pct: number | null, coverage28: CoverageStats }} stickiness
+ * @property {{ hasData: boolean, uniqueDevices: number | null, totalEvents: number, v2Events: number, coverage: CoverageStats, origins: { fresh: number, upgrade: number, reset: number }, calendarWeekUnique: number | null, calendarMonthUnique: number | null, rolling28Unique: number | null, todayAlive: number }} alive
+ * @property {ReturnBreakdownRow[]} returnBreakdown
+ * @property {RetentionRow[]} retention
+ * @property {{ l7: FrequencyBucketRow[], l28: FrequencyBucketRow[], matureSampleCount: number, warmingSampleCount: number }} frequency
+ */
 /**
  * @typedef {object} AdminStatsCore
  * @property {AdminStatsInput['days']} days
@@ -271,8 +351,10 @@ export const EVENT_NAMES = Object.freeze(EVENT_SPECS.map((spec) => spec.name));
  * @property {AdminStatsInput['environment']} environment
  * @property {string} from
  * @property {string} through
- * @property {{ breakdown?: boolean, workflowDetails?: boolean, uxAndRelease?: boolean, site?: boolean }} [truncated]
- * @property {{ hourly: SectionStatus, workflowDetails: SectionStatus, uxAndRelease: SectionStatus, site: SectionStatus }} sections
+ * @property {number} dayCount 기간의 날짜 수(시작일 ~ 오늘 KST)
+ * @property {'day' | 'week'} granularity 일별 그래프·표의 칸(92일을 넘으면 주)
+ * @property {{ breakdown?: boolean, workflowDetails?: boolean, uxAndRelease?: boolean, site?: boolean, audience?: boolean }} [truncated]
+ * @property {{ hourly: SectionStatus, workflowDetails: SectionStatus, uxAndRelease: SectionStatus, site: SectionStatus, audience: SectionStatus }} sections
  * @property {AdminStatsSummary} summary
  * @property {DailyRow[]} daily
  * @property {HourlyRow[]} hourly
@@ -288,10 +370,12 @@ export const EVENT_NAMES = Object.freeze(EVENT_SPECS.map((spec) => spec.name));
  * @property {SettingRow[]} settingsActions
  * @property {ShortcutRow[]} shortcutActions
  * @property {UpdateRow[]} updateActions
+ * @property {UpdateMetrics} updateMetrics
  * @property {UpgradeRow[]} versionUpgrades
  * @property {FeatureAdoptions | null} featureAdoptions
  * @property {EventCoverageRow[]} eventCoverage
  * @property {SiteStats | null} site 섹션 조회에 실패하면 null(0으로 바꾸지 않는다)
+ * @property {AudienceStats | null} audience 섹션 조회에 실패하면 null(0으로 바꾸지 않는다)
  */
 
 /** @typedef {SnapshotMeta & AdminStatsCore} AdminStatsData */
@@ -349,22 +433,66 @@ export function parseAdminStatsInput(value) {
   };
 }
 
+const DAY_MS = 86400_000;
+
+/** ISO 시각(ms) → 한국 날짜 YYYY-MM-DD @param {number} ms */
+const kstDateOf = (ms) => new Date(ms + 9 * 3600_000).toISOString().slice(0, 10);
+/** 한국 날짜 → 그날 KST 자정(ms) @param {string} ymd */
+const kstMidnight = (ymd) => Date.parse(`${ymd}T00:00:00+09:00`);
+/** 날짜 더하기(달력 날짜끼리 계산) @param {string} ymd @param {number} n */
+const addDays = (ymd, n) => new Date(Date.parse(`${ymd}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
+/** 그 날짜가 든 주의 월요일 @param {string} ymd */
+const mondayOf = (ymd) => addDays(ymd, -((new Date(`${ymd}T00:00:00Z`).getUTCDay() + 6) % 7));
+
 /**
- * KST 기준 기간 경계. 오늘(KST)을 마지막 날로 days일.
- * @param {number} days
+ * KST 기준 기간 경계. 오늘(KST)을 마지막 날로 days일, 'all'이면 ALL_TIME_START_KST부터 오늘까지.
+ * 전체 기간에는 '이전 기간'이 없어 previousFrom이 null이다.
+ * @param {PeriodId} period
  * @param {Date} [now]
  * @returns {PeriodBounds}
  */
-export function periodBounds(days, now = new Date()) {
-  const kst = new Date(now.getTime() + 9 * 3600_000).toISOString().slice(0, 10);
-  const midnight = new Date(`${kst}T00:00:00+09:00`).getTime();
-  const start = midnight - (days - 1) * 86400_000;
+export function periodBounds(period, now = new Date()) {
+  const kst = kstDateOf(now.getTime());
+  const midnight = kstMidnight(kst);
+  const until = new Date(midnight + DAY_MS).toISOString();
+  if (period === 'all') {
+    // 시계가 시작일보다 앞서 있어도 기간이 비거나 거꾸로 되지 않게 오늘 하루로 줄인다.
+    const start = Math.min(kstMidnight(ALL_TIME_START_KST), midnight);
+    return { from: new Date(start).toISOString(), through: kst, previousFrom: null, until };
+  }
+  const start = midnight - (period - 1) * DAY_MS;
   return {
     from: new Date(start).toISOString(),
     through: kst,
-    previousFrom: new Date(start - days * 86400_000).toISOString(),
-    until: new Date(midnight + 86400_000).toISOString(),
+    previousFrom: new Date(start - period * DAY_MS).toISOString(),
+    until,
   };
+}
+
+/**
+ * 기간의 날짜 수(시작일 ~ 마지막 날, KST). 평균의 기간 길이·일별 칸 수에 쓴다.
+ * @param {PeriodBounds} bounds
+ * @returns {number}
+ */
+export function periodDayCount(bounds) {
+  return Math.max(1, Math.round((Date.parse(bounds.until) - Date.parse(bounds.from)) / DAY_MS));
+}
+
+/**
+ * 일별 그래프·표의 칸. DAILY_MAX_DAYS일 이하면 하루, 넘으면 KST 월요일 시작 주(ISO 주).
+ * @param {PeriodBounds} bounds
+ * @returns {TimeBuckets}
+ */
+export function timeBuckets(bounds) {
+  const dayCount = periodDayCount(bounds);
+  const firstDay = kstDateOf(Date.parse(bounds.from));
+  if (dayCount <= DAILY_MAX_DAYS) {
+    return { unit: 'day', dayCount, keys: Array.from({ length: dayCount }, (_, i) => addDays(firstDay, i)) };
+  }
+  /** @type {string[]} */
+  const keys = [];
+  for (let week = mondayOf(firstDay); week <= bounds.through; week = addDays(week, 7)) keys.push(week);
+  return { unit: 'week', dayCount, keys };
 }
 
 // ───────────────────────── HogQL 빌더 ─────────────────────────
@@ -425,6 +553,16 @@ export function hogqlNum(prop, fallback = 0) {
 }
 
 /**
+ * 정수 속성(없거나 정수 파싱 불가 → NULL). 옛 판(v1)과 새 판(v2)을 구분할 때 쓴다.
+ * @param {string} prop
+ * @returns {string}
+ */
+export function hogqlIntOrNull(prop) {
+  const ref = assertProp(prop);
+  return `toInt64OrNull(toString(${ref}))`;
+}
+
+/**
  * 배열 속성을 정렬한 CSV(['arrow','pen']과 ['pen','arrow']를 같게, 빈 배열/NULL → fallback).
  * @param {string} prop
  * @param {string} [fallback]
@@ -469,6 +607,8 @@ const WORKFLOW_EVENTS = Object.freeze([
  */
 export function buildAdminStatsQueries(input, now = new Date()) {
   const bounds = periodBounds(input.days, now);
+  const buckets = timeBuckets(bounds);
+  const weekly = buckets.unit === 'week';
   /** @param {string} s */
   const date = (s) => `toDateTime('${s.slice(0, 19).replace('T', ' ')}', 'UTC')`;
   const queryNow = 'toDateTime(now())';
@@ -500,8 +640,15 @@ export function buildAdminStatsQueries(input, now = new Date()) {
   const withoutPlatformClause = versionClause;
 
   const current = `timestamp >= ${date(bounds.from)}`;
-  const previous = `timestamp < ${date(bounds.from)} AND timestamp <= ${queryNow} - INTERVAL ${input.days} DAY`;
-  const kstDay = `toString(toDate(toTimeZone(timestamp, 'Asia/Seoul')))`;
+  // 전체 기간에는 이전 기간이 없다: 비교 열은 자리만 지키고 조건을 항상 거짓으로 둔다(조립에서 null로 읽는다).
+  const previous =
+    bounds.previousFrom === null
+      ? NO_PREVIOUS
+      : `timestamp < ${date(bounds.from)} AND timestamp <= ${queryNow} - INTERVAL ${input.days} DAY`;
+  /** 이전 기간 비교를 위해 기간 앞쪽까지 읽어야 하면 그 시작 조건 */
+  const previousWindow = bounds.previousFrom === null ? null : `timestamp >= ${date(bounds.previousFrom)}`;
+  const kstDate = `toDate(toTimeZone(timestamp, 'Asia/Seoul'))`;
+  const kstDay = `toString(${kstDate})`;
   const kstHour = `toHour(toTimeZone(timestamp, 'Asia/Seoul'))`;
   const where = `${base} AND ${current}${allFilterClause}`;
   const workflowEventList = WORKFLOW_EVENTS.map((e) => `'${e}'`).join(', ');
@@ -525,20 +672,50 @@ export function buildAdminStatsQueries(input, now = new Date()) {
     countIf(event = 'app_started' AND ${hogqlBool('autostart')} AND ${current}),
     uniqExactIf(tuple(${kstDay}, distinct_id), event = 'app_active' AND ${current})
     FROM events
-    WHERE ${base}${allFilterClause} AND timestamp >= ${date(bounds.previousFrom)} AND (${current} OR event = 'active_minute')`;
+    WHERE ${base}${allFilterClause} AND ${previousWindow ? `${previousWindow} AND (${current} OR event = 'active_minute')` : current}`;
 
-  const daily = `SELECT ${kstDay},
+  // 일별 행은 기간의 날짜 수만큼(주 단위면 주 수만큼) 나온다. 상한도 칸 수에 맞춰 잘리지 않게 한다.
+  const daily = weekly
+    ? `SELECT toString(toStartOfWeek(day_date, 1)) AS week_key,
+    sum(day_dau),
+    sum(day_minutes),
+    sum(day_sessions),
+    sum(day_started),
+    sum(day_errors),
+    sum(day_events),
+    max(day_dau),
+    countIf(day_dau > 0),
+    count(),
+    sum(day_alive)
+    FROM (
+      SELECT ${kstDate} AS day_date,
+        uniqExactIf(distinct_id, event = 'active_minute') AS day_dau,
+        countIf(event = 'active_minute') AS day_minutes,
+        countIf(event = 'session_started') AS day_sessions,
+        countIf(event = 'app_started') AS day_started,
+        countIf(event = 'app_error') AS day_errors,
+        count() AS day_events,
+        uniqExactIf(distinct_id, event = 'app_alive') AS day_alive
+        FROM events
+        WHERE ${where}
+        GROUP BY 1
+    )
+    GROUP BY 1
+    ORDER BY 1
+    LIMIT ${buckets.keys.length}`
+    : `SELECT ${kstDay} AS day_key,
     uniqExactIf(distinct_id, event = 'active_minute'),
     countIf(event = 'active_minute'),
     countIf(event = 'session_started'),
     countIf(event = 'app_started'),
     countIf(event = 'app_error'),
-    count()
+    count(),
+    uniqExactIf(distinct_id, event = 'app_alive')
     FROM events
     WHERE ${where}
     GROUP BY 1
     ORDER BY 1
-    LIMIT 90`;
+    LIMIT ${buckets.keys.length}`;
 
   const breakdown = `SELECT kind, item_key, cnt, idays FROM (
     SELECT kind, item_key, cnt, idays FROM (
@@ -761,7 +938,33 @@ export function buildAdminStatsQueries(input, now = new Date()) {
         WHERE ${where} AND event = 'update_action'
         GROUP BY 2, 5
         ORDER BY cnt DESC
-        LIMIT 50
+        LIMIT 80
+    )
+    UNION ALL
+    SELECT kind, item_key, cnt, idays, extra FROM (
+      SELECT 'upd_def' AS kind,
+        ${hogqlStr('reason', 'unknown')} AS item_key,
+        count() AS cnt,
+        uniqExact(tuple(${kstDay}, distinct_id)) AS idays,
+        ${normUpdateChannelExpr} AS extra
+        FROM events
+        WHERE ${where} AND event = 'update_action' AND ${hogqlStr('action', '')} = 'popup_deferred'
+        GROUP BY 2, 5
+        ORDER BY cnt DESC
+        LIMIT 30
+    )
+    UNION ALL
+    SELECT kind, item_key, cnt, idays, extra FROM (
+      SELECT 'upd_res' AS kind,
+        ${hogqlStr('waited_bucket', 'unknown')} AS item_key,
+        count() AS cnt,
+        uniqExact(tuple(${kstDay}, distinct_id)) AS idays,
+        ${normUpdateChannelExpr} AS extra
+        FROM events
+        WHERE ${where} AND event = 'update_action' AND ${hogqlStr('action', '')} = 'popup_resumed'
+        GROUP BY 2, 5
+        ORDER BY cnt DESC
+        LIMIT 30
     )
     UNION ALL
     SELECT kind, item_key, cnt, idays, extra FROM (
@@ -852,20 +1055,23 @@ export function buildAdminStatsQueries(input, now = new Date()) {
           toString(uniqExactIf(distinct_id, ${isView} AND ${previous}))
         ) AS extra
         FROM events
-        WHERE ${siteBase} AND timestamp >= ${date(bounds.previousFrom)}
+        WHERE ${siteBase} AND ${previousWindow ?? current}
     )
     UNION ALL
     SELECT kind, item_key, cnt, visits, extra FROM (
       SELECT 'day' AS kind,
-        ${kstDay} AS item_key,
+        ${weekly ? `toString(toStartOfWeek(${kstDate}, 1))` : kstDay} AS item_key,
         countIf(${isView}) AS cnt,
         uniqExactIf(distinct_id, ${isView}) AS visits,
-        concat(toString(countIf(${isClick})), ',', toString(uniqExactIf(distinct_id, ${isClick}))) AS extra
+        concat(toString(countIf(${isClick})), ',', toString(uniqExactIf(distinct_id, ${isClick}))${
+          // 주 단위면 그 주에 기록이 있던 날 수와 첫 기록일을 덧붙인다(관측 일수·첫 수집일을 날짜로 맞추려고)
+          weekly ? `, ',', toString(uniqExact(${kstDate})), ',', toString(min(${kstDate}))` : ''
+        }) AS extra
         FROM events
         WHERE ${siteWhere}
         GROUP BY 2
         ORDER BY 2
-        LIMIT 90
+        LIMIT ${buckets.keys.length}
     )
     UNION ALL${siteRows('page', hogqlStr('path', '/'), isView, 60)}
     UNION ALL${siteRows('ref', hogqlStr('referrer_host', 'direct'), isView, 40)}
@@ -879,7 +1085,164 @@ export function buildAdminStatsQueries(input, now = new Date()) {
     UNION ALL${siteRows('dev', hogqlStr('device', 'unknown'), isView, 10)}
     UNION ALL${siteRows('dl', hogqlStr('target', 'unknown'), isClick, 20)}
     UNION ALL${siteRows('dlp', hogqlStr('placement', 'other'), isClick, 20)}
-  ) LIMIT ${SITE_LIMIT}`;
+  ) LIMIT ${siteRowLimit(buckets.keys.length)}`;
+
+  // 고유 이용자·설치 기반·재방문·유지율·L7/L28 분포(집계 계약 v2)
+  const fromYmd = kstDateOf(Date.parse(bounds.from));
+  const throughYmd = bounds.through;
+  const weekStartYmd = mondayOf(throughYmd);
+  const monthStartYmd = `${throughYmd.slice(0, 8)}01`;
+  const rolling28StartYmd = addDays(throughYmd, -27);
+  const rolling7StartYmd = addDays(throughYmd, -6);
+  const scanStartYmd = [fromYmd, weekStartYmd, monthStartYmd, rolling28StartYmd].reduce((min, d) => (d < min ? d : min));
+  const scanStartIso = new Date(kstMidnight(scanStartYmd)).toISOString();
+  const audienceWhere = `${base}${allFilterClause} AND timestamp >= ${date(scanStartIso)} AND event IN ('app_active', 'app_alive')`;
+
+  const gActive = hogqlIntOrNull('prev_active_gap');
+  const gAlive = hogqlIntOrNull('prev_alive_gap');
+  const originActive = hogqlStr('history_origin', 'unknown');
+  const originAlive = hogqlStr('alive_origin', 'unknown');
+  const ad7Expr = hogqlIntOrNull('active_days_7');
+  const ad28Expr = hogqlIntOrNull('active_days_28');
+  const hdExpr = hogqlIntOrNull('history_days');
+  const milestoneExpr = hogqlIntOrNull('age_milestone');
+
+  /** @param {'app_active' | 'app_alive'} ev @param {string} gapExpr @param {string} startYmd @param {string} endYmd */
+  const uniqueWindowExpr = (ev, gapExpr, startYmd, endYmd) =>
+    `countIf(event = '${ev}' AND ${gapExpr} IS NOT NULL AND ${gapExpr} >= 0 AND ${kstDate} BETWEEN toDate('${startYmd}') AND toDate('${endYmd}') AND (${gapExpr} = 0 OR ${gapExpr} > dateDiff('day', toDate('${startYmd}'), ${kstDate})))`;
+  /** @param {'app_active' | 'app_alive'} ev @param {string} gapExpr */
+  const uniqueAllExpr = (ev, gapExpr) =>
+    `countIf(event = '${ev}' AND ${gapExpr} = 0 AND ${kstDate} BETWEEN toDate('${fromYmd}') AND toDate('${throughYmd}'))`;
+
+  const periodUniqueActiveExpr =
+    input.days === 'all'
+      ? uniqueAllExpr('app_active', gActive)
+      : uniqueWindowExpr('app_active', gActive, fromYmd, throughYmd);
+  const periodUniqueAliveExpr =
+    input.days === 'all'
+      ? uniqueAllExpr('app_alive', gAlive)
+      : uniqueWindowExpr('app_alive', gAlive, fromYmd, throughYmd);
+
+  const inPeriodActive = `event = 'app_active' AND ${kstDate} BETWEEN toDate('${fromYmd}') AND toDate('${throughYmd}')`;
+  const inPeriodAlive = `event = 'app_alive' AND ${kstDate} BETWEEN toDate('${fromYmd}') AND toDate('${throughYmd}')`;
+
+  const dnParts = [1, 2, 3, 7, 14, 30].map((n) => {
+    const cohortEnd = addDays(throughYmd, -n);
+    const retStart = addDays(fromYmd, n);
+    if (fromYmd > cohortEnd) return `'${n}:0:0'`;
+    const cohortSql = `toString(countIf(event = 'app_active' AND ${gActive} = 0 AND ${originActive} = 'fresh' AND ${kstDate} BETWEEN toDate('${fromYmd}') AND toDate('${cohortEnd}')))`;
+    const retSql = `toString(countIf(event = 'app_active' AND ${milestoneExpr} = ${n} AND ${kstDate} BETWEEN toDate('${retStart}') AND toDate('${throughYmd}')))`;
+    return `'${n}:', ${cohortSql}, ':', ${retSql}`;
+  });
+
+  const audience = `SELECT kind, item_key, cnt, extra FROM (
+    SELECT kind, item_key, cnt, extra FROM (
+      SELECT 'act_sum' AS kind,
+        '' AS item_key,
+        countIf(${inPeriodActive}) AS cnt,
+        concat(
+          toString(countIf(${inPeriodActive} AND ${gActive} IS NOT NULL)), ',',
+          toString(${periodUniqueActiveExpr}), ',',
+          toString(countIf(${inPeriodActive} AND ${gActive} = 0 AND ${originActive} = 'fresh')), ',',
+          toString(countIf(${inPeriodActive} AND ${gActive} = 0 AND ${originActive} = 'upgrade')), ',',
+          toString(countIf(${inPeriodActive} AND ${gActive} = 0 AND ${originActive} = 'reset')), ',',
+          toString(countIf(${inPeriodActive} AND ${gActive} = -1)), ',',
+          toString(${uniqueWindowExpr('app_active', gActive, weekStartYmd, throughYmd)}), ',',
+          toString(countIf(event = 'app_active' AND ${kstDate} BETWEEN toDate('${weekStartYmd}') AND toDate('${throughYmd}'))), ',',
+          toString(countIf(event = 'app_active' AND ${kstDate} BETWEEN toDate('${weekStartYmd}') AND toDate('${throughYmd}') AND ${gActive} IS NOT NULL)), ',',
+          toString(${uniqueWindowExpr('app_active', gActive, monthStartYmd, throughYmd)}), ',',
+          toString(countIf(event = 'app_active' AND ${kstDate} BETWEEN toDate('${monthStartYmd}') AND toDate('${throughYmd}'))), ',',
+          toString(countIf(event = 'app_active' AND ${kstDate} BETWEEN toDate('${monthStartYmd}') AND toDate('${throughYmd}') AND ${gActive} IS NOT NULL)), ',',
+          toString(${uniqueWindowExpr('app_active', gActive, rolling28StartYmd, throughYmd)}), ',',
+          toString(countIf(event = 'app_active' AND ${kstDate} BETWEEN toDate('${rolling28StartYmd}') AND toDate('${throughYmd}'))), ',',
+          toString(countIf(event = 'app_active' AND ${kstDate} BETWEEN toDate('${rolling28StartYmd}') AND toDate('${throughYmd}') AND ${gActive} IS NOT NULL)), ',',
+          toString(countIf(event = 'app_active' AND ${kstDate} = toDate('${throughYmd}') AND ${gActive} IS NOT NULL AND ${gActive} >= 0)), ',',
+          toString(countIf(event = 'app_active' AND ${kstDate} = toDate('${throughYmd}'))), ',',
+          toString(${uniqueWindowExpr('app_active', gActive, rolling7StartYmd, throughYmd)})
+        ) AS extra
+        FROM events
+        WHERE ${audienceWhere}
+    )
+    UNION ALL
+    SELECT kind, item_key, cnt, extra FROM (
+      SELECT 'ret_gap' AS kind,
+        multiIf(
+          ${gActive} = 0 AND ${originActive} = 'fresh', 'fresh',
+          ${gActive} = 0 AND ${originActive} = 'upgrade', 'upgrade',
+          ${gActive} = 0 AND ${originActive} = 'reset', 'reset',
+          ${gActive} = 1, 'consecutive',
+          ${gActive} BETWEEN 2 AND 7, 'weekly',
+          ${gActive} BETWEEN 8 AND 30, 'monthly',
+          ${gActive} BETWEEN 31 AND 90, 'dormant',
+          'long_dormant'
+        ) AS item_key,
+        count() AS cnt,
+        '' AS extra
+        FROM events
+        WHERE ${audienceWhere} AND ${inPeriodActive} AND ${gActive} IS NOT NULL AND ${gActive} >= 0
+        GROUP BY 2
+        LIMIT 10
+    )
+    UNION ALL
+    SELECT kind, item_key, cnt, extra FROM (
+      SELECT 'alive_sum' AS kind,
+        '' AS item_key,
+        countIf(${inPeriodAlive}) AS cnt,
+        concat(
+          toString(countIf(${inPeriodAlive} AND ${gAlive} IS NOT NULL)), ',',
+          toString(${periodUniqueAliveExpr}), ',',
+          toString(countIf(${inPeriodAlive} AND ${gAlive} = 0 AND ${originAlive} = 'fresh')), ',',
+          toString(countIf(${inPeriodAlive} AND ${gAlive} = 0 AND ${originAlive} = 'upgrade')), ',',
+          toString(countIf(${inPeriodAlive} AND ${gAlive} = 0 AND ${originAlive} = 'reset')), ',',
+          toString(${uniqueWindowExpr('app_alive', gAlive, weekStartYmd, throughYmd)}), ',',
+          toString(${uniqueWindowExpr('app_alive', gAlive, monthStartYmd, throughYmd)}), ',',
+          toString(${uniqueWindowExpr('app_alive', gAlive, rolling28StartYmd, throughYmd)}), ',',
+          toString(countIf(event = 'app_alive' AND ${kstDate} = toDate('${throughYmd}') AND ${gAlive} IS NOT NULL AND ${gAlive} >= 0))
+        ) AS extra
+        FROM events
+        WHERE ${audienceWhere}
+    )
+    UNION ALL
+    SELECT kind, item_key, cnt, extra FROM (
+      SELECT 'dn_ret' AS kind,
+        '' AS item_key,
+        count() * 0 AS cnt,
+        concat(${dnParts.join(", '|', ")}) AS extra
+        FROM events
+        WHERE ${audienceWhere} AND ${inPeriodActive}
+    )
+    UNION ALL
+    SELECT kind, item_key, cnt, extra FROM (
+      SELECT 'l7' AS kind,
+        toString(${ad7Expr}) AS item_key,
+        count() AS cnt,
+        '' AS extra
+        FROM events
+        WHERE ${audienceWhere} AND ${inPeriodActive} AND ${hdExpr} = 28 AND ${ad7Expr} BETWEEN 1 AND 7
+        GROUP BY 2
+        LIMIT 7
+    )
+    UNION ALL
+    SELECT kind, item_key, cnt, extra FROM (
+      SELECT 'l28' AS kind,
+        toString(${ad28Expr}) AS item_key,
+        count() AS cnt,
+        '' AS extra
+        FROM events
+        WHERE ${audienceWhere} AND ${inPeriodActive} AND ${hdExpr} = 28 AND ${ad28Expr} BETWEEN 1 AND 28
+        GROUP BY 2
+        LIMIT 28
+    )
+    UNION ALL
+    SELECT kind, item_key, cnt, extra FROM (
+      SELECT 'l_meta' AS kind,
+        '' AS item_key,
+        countIf(${hdExpr} = 28) AS cnt,
+        toString(countIf(${hdExpr} IS NOT NULL AND ${hdExpr} < 28)) AS extra
+        FROM events
+        WHERE ${audienceWhere} AND ${inPeriodActive}
+    )
+  ) LIMIT ${AUDIENCE_LIMIT}`;
 
   return {
     bounds,
@@ -891,6 +1254,7 @@ export function buildAdminStatsQueries(input, now = new Date()) {
       workflowDetails,
       uxAndRelease,
       site,
+      audience,
     },
   };
 }
@@ -948,8 +1312,65 @@ export function fillDays(from, days, rows) {
       appStarted: r ? numeric(r[4]) : 0,
       errors: r ? numeric(r[5]) : 0,
       events: r ? numeric(r[6]) : 0,
+      alive: r && r.length >= 8 ? numeric(r[7]) : null,
     };
   });
+}
+
+/**
+ * 주 단위 행을 기간의 모든 주로 채운다.
+ * 행: [주 시작(월), 설치·일, 활동 분, 세션, 앱 실행, 오류, 이벤트, 최고 DAU, 활동한 날 수, 기록 있는 날 수].
+ * dau는 그 주에 활동이 있었던 날의 평균(일평균 DAU와 같은 정의), 기록이 없는 주는 null.
+ * @param {string[]} keys 주 시작 날짜(KST 월요일)
+ * @param {string} from 기간 시작(ISO, KST 자정)
+ * @param {string} through 기간 마지막 날(KST)
+ * @param {unknown[][]} rows
+ * @returns {DailyRow[]}
+ */
+export function fillWeeks(keys, from, through, rows) {
+  const map = new Map(rows.map((row) => [String(row[0]), row]));
+  const firstDay = kstDateOf(Date.parse(from));
+  return keys.map((date) => {
+    const start = date < firstDay ? firstDay : date;
+    const weekEnd = addDays(date, 6);
+    const end = weekEnd > through ? through : weekEnd;
+    const days = Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / DAY_MS) + 1;
+    const r = map.get(date);
+    if (!r) {
+      return { date, dau: null, minutes: null, sessions: null, appStarted: 0, errors: 0, events: 0, installDays: 0, peakDau: null, activeDays: 0, eventDays: 0, days };
+    }
+    if (r.length < 10) throw new Error('주별 집계 행 형식이 올바르지 않습니다.');
+    const installDays = numeric(r[1]);
+    const activeDays = numeric(r[8]);
+    return {
+      date,
+      dau: activeDays > 0 ? Math.round((installDays / activeDays) * 10) / 10 : 0,
+      minutes: numeric(r[2]),
+      sessions: numeric(r[3]),
+      appStarted: numeric(r[4]),
+      errors: numeric(r[5]),
+      events: numeric(r[6]),
+      alive: r.length >= 11 ? numeric(r[10]) : null,
+      installDays,
+      peakDau: numeric(r[7]),
+      activeDays,
+      eventDays: numeric(r[9]),
+      days,
+    };
+  });
+}
+
+/**
+ * 기간 안에서 이벤트 기록이 하나도 없는 날 수(주 단위면 날짜로 환산).
+ * @param {{ granularity?: 'day' | 'week', dayCount?: number, daily: DailyRow[] }} data
+ * @returns {number}
+ */
+export function missingDayCount(data) {
+  if (data.granularity === 'week') {
+    const recorded = data.daily.reduce((n, w) => n + (w.eventDays ?? 0), 0);
+    return Math.max(0, (data.dayCount ?? 0) - recorded);
+  }
+  return data.daily.filter((d) => !d.events).length;
 }
 
 /**
@@ -1081,6 +1502,14 @@ export function splitToolDetails(rows) {
 }
 
 const ONBOARDING_ORDER = ['welcome', 'capture', 'tools', 'teach', 'shortcuts', 'ready', 'practice_capture', 'completed'];
+const WAITED_BUCKET_ORDER = ['lt1m', '1_10m', '10_60m', '1_6h', '6hp'];
+const STORE_UPDATE_ACTIONS = [
+  'store_update_available',
+  'store_install_started',
+  'store_install_succeeded',
+  'store_install_failed',
+  'store_opened',
+];
 
 /**
  * uxAndRelease 섹션 행을 종류별로 나눈다(섹션 실패 시 빈 목록, 이벤트 커버리지는 36종 모두 미관측).
@@ -1101,6 +1530,18 @@ export function splitUxAndRelease(rows) {
   const updateActions = [];
   /** @type {UpgradeRow[]} */
   const versionUpgrades = [];
+  /** @type {Map<string, { count: number, installDays: number }>} */
+  const deferMap = new Map();
+  /** @type {Map<string, { count: number, installDays: number }>} */
+  const resumeMap = new Map();
+  /** @type {Map<string, { count: number, installDays: number }>} */
+  const storeActionMap = new Map();
+  let launchedV2 = 0;
+  let launchedLegacy = 0;
+  let verified = 0;
+  let failed = 0;
+  let prefetchReady = 0;
+
   /** @type {CaptureFunnel} */
   const captureFunnel = {
     started: 0,
@@ -1138,21 +1579,46 @@ export function splitUxAndRelease(rows) {
         const rawChannel = idx >= 0 ? extra.slice(0, idx) : extra;
         const updateChannel = rawChannel === 'win-exe' ? 'win-nsis' : rawChannel || 'unknown';
         const errorCode = idx >= 0 ? extra.slice(idx + 1) : '';
+
+        if (itemKey === 'install_launched') launchedV2 += cnt;
+        else if (itemKey === 'install_succeeded') launchedLegacy += cnt;
+        else if (itemKey === 'install_verified') verified += cnt;
+        else if (itemKey === 'install_failed') failed += cnt;
+        else if (itemKey === 'prefetch_ready') prefetchReady += cnt;
+        else if (STORE_UPDATE_ACTIONS.includes(itemKey)) {
+          const prev = storeActionMap.get(itemKey) ?? { count: 0, installDays: 0 };
+          prev.count += cnt;
+          prev.installDays += idays;
+          storeActionMap.set(itemKey, prev);
+        }
+
+        // 옛 install_succeeded는 install_launched와 같은 뜻이므로 퍼널·표에서 합쳐 보여 준다.
+        const normAction = itemKey === 'install_succeeded' ? 'install_launched' : itemKey;
         const existing = updateActions.find(
-          (u) => u.action === itemKey && u.updateChannel === updateChannel && u.errorCode === errorCode,
+          (u) => u.action === normAction && u.updateChannel === updateChannel && u.errorCode === errorCode,
         );
         if (existing) {
           existing.count += cnt;
           existing.installDays += idays;
         } else {
           updateActions.push({
-            action: itemKey,
+            action: normAction,
             updateChannel,
             errorCode,
             count: cnt,
             installDays: idays,
           });
         }
+      } else if (kind === 'upd_def') {
+        const prev = deferMap.get(itemKey) ?? { count: 0, installDays: 0 };
+        prev.count += cnt;
+        prev.installDays += idays;
+        deferMap.set(itemKey, prev);
+      } else if (kind === 'upd_res') {
+        const prev = resumeMap.get(itemKey) ?? { count: 0, installDays: 0 };
+        prev.count += cnt;
+        prev.installDays += idays;
+        resumeMap.set(itemKey, prev);
       } else if (kind === 'upg') {
         // 이전 버전이 비어 있으면 새로 설치한 경우 — 표시 글자는 UI가 붙인다.
         versionUpgrades.push({
@@ -1203,6 +1669,38 @@ export function splitUxAndRelease(rows) {
     return b.count - a.count;
   });
 
+  const launched = launchedV2 + launchedLegacy;
+  // 옛 판(install_succeeded)만 관측된 구간은 재시작 검증 사건 자체가 없으므로 0% 대신 미계측(null)로 둔다.
+  const verifiedRate =
+    launched > 0 && (launchedV2 > 0 || verified > 0) ? Math.min(100, Math.round((verified / launched) * 1000) / 10) : null;
+  const failedRate = launched > 0 ? Math.min(100, Math.round((failed / launched) * 1000) / 10) : null;
+
+  /** @type {UpdateMetrics} */
+  const updateMetrics = {
+    launched,
+    launchedV2,
+    launchedLegacy,
+    verified,
+    failed,
+    verifiedRate,
+    failedRate,
+    prefetchReady,
+    deferReasons: [...deferMap.entries()]
+      .map(([reason, v]) => ({ reason, count: v.count, installDays: v.installDays }))
+      .sort((a, b) => b.count - a.count || (a.reason < b.reason ? -1 : 1)),
+    resumeWaits: [...resumeMap.entries()]
+      .map(([bucket, v]) => ({ bucket, count: v.count, installDays: v.installDays }))
+      .sort((a, b) => {
+        const ia = WAITED_BUCKET_ORDER.indexOf(a.bucket);
+        const ib = WAITED_BUCKET_ORDER.indexOf(b.bucket);
+        return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib) || b.count - a.count;
+      }),
+    storeActions: STORE_UPDATE_ACTIONS.filter((act) => storeActionMap.has(act)).map((action) => ({
+      action,
+      ...(storeActionMap.get(action) ?? { count: 0, installDays: 0 }),
+    })),
+  };
+
   /** @type {EventCoverageRow[]} */
   const eventCoverage = EVENT_SPECS.map((spec) => {
     const hit = observedMap.get(spec.name);
@@ -1225,6 +1723,7 @@ export function splitUxAndRelease(rows) {
     settingsActions: settingsActions.sort((a, b) => b.count - a.count),
     shortcutActions: shortcutActions.sort((a, b) => b.count - a.count),
     updateActions: updateActions.sort((a, b) => b.count - a.count),
+    updateMetrics,
     versionUpgrades: versionUpgrades.sort((a, b) => b.count - a.count),
     featureAdoptions,
     eventCoverage,
@@ -1237,13 +1736,14 @@ export function splitUxAndRelease(rows) {
  * @param {string} from 기간 시작(ISO, KST 자정)
  * @param {number} days
  * @param {unknown[][] | null | undefined} rows
+ * @param {{ weeks?: string[], previous?: boolean }} [options] weeks: 주 단위 칸(월요일 날짜). previous: false면 이전 기간 비교 없음
  * @returns {SiteStats | null}
  */
-export function splitSite(from, days, rows) {
+export function splitSite(from, days, rows, options = {}) {
   if (!rows) return null;
   /** @type {{ pageviews: number, visits: number, extra: string } | null} */
   let sum = null;
-  /** @type {Map<string, { pageviews: number, visits: number, clicks: number, clickVisits: number }>} */
+  /** @type {Map<string, { pageviews: number, visits: number, clicks: number, clickVisits: number, recordDays: number, firstDay: string }>} */
   const dayMap = new Map();
   /** @type {SiteRow[]} */ const pages = [];
   /** @type {SiteRow[]} */ const referrers = [];
@@ -1264,8 +1764,16 @@ export function splitSite(from, days, rows) {
     if (kind === 'sum') {
       sum = { pageviews: count, visits, extra };
     } else if (kind === 'day') {
-      const [clicks = 0, clickVisits = 0] = extra.split(',').map((v) => numeric(v));
-      dayMap.set(key, { pageviews: count, visits, clicks, clickVisits });
+      // 주 단위면 extra 끝에 '그 주에 기록이 있던 날 수, 첫 기록일'이 더 붙는다.
+      const [rawClicks = '0', rawClickVisits = '0', rawDays = '1', firstDay = key] = extra.split(',');
+      dayMap.set(key, {
+        pageviews: count,
+        visits,
+        clicks: numeric(rawClicks),
+        clickVisits: numeric(rawClickVisits),
+        recordDays: numeric(rawDays),
+        firstDay,
+      });
     } else if (kind === 'page') {
       pages.push({ key, count, visits });
     } else if (kind === 'ref') {
@@ -1287,10 +1795,13 @@ export function splitSite(from, days, rows) {
   const [downloadClicks = 0, downloadVisits = 0, prevPageviews = 0, prevVisits = 0] = sum.extra
     .split(',')
     .map((v) => numeric(v));
+  const hasPrevious = options.previous !== false;
 
+  const keys =
+    options.weeks ??
+    Array.from({ length: days }, (_, i) => new Date(new Date(from).getTime() + i * 86400_000 + 9 * 3600_000).toISOString().slice(0, 10));
   /** @type {SiteDailyRow[]} */
-  const daily = Array.from({ length: days }, (_, i) => {
-    const date = new Date(new Date(from).getTime() + i * 86400_000 + 9 * 3600_000).toISOString().slice(0, 10);
+  const daily = keys.map((date) => {
     const d = dayMap.get(date);
     return {
       date,
@@ -1300,7 +1811,9 @@ export function splitSite(from, days, rows) {
       downloadVisits: d ? d.clickVisits : null,
     };
   });
-  const observed = daily.filter((d) => d.pageviews !== null);
+  const observedKeys = keys.filter((k) => dayMap.has(k));
+  const firstKey = observedKeys[0];
+  const firstObservedDay = firstKey === undefined ? null : options.weeks ? (dayMap.get(firstKey)?.firstDay ?? firstKey) : firstKey;
   /** @param {{ count: number, visits: number }} a @param {{ count: number, visits: number }} b */
   const bySiteCount = (a, b) => b.count - a.count || b.visits - a.visits;
 
@@ -1309,10 +1822,10 @@ export function splitSite(from, days, rows) {
     visits: sum.visits,
     downloadClicks,
     downloadVisits,
-    prevPageviews,
-    prevVisits,
-    observedDays: observed.length,
-    firstObservedDay: observed[0]?.date ?? null,
+    prevPageviews: hasPrevious ? prevPageviews : null,
+    prevVisits: hasPrevious ? prevVisits : null,
+    observedDays: options.weeks ? observedKeys.reduce((n, k) => n + (dayMap.get(k)?.recordDays ?? 0), 0) : observedKeys.length,
+    firstObservedDay,
     daily,
     pages: pages.sort(bySiteCount),
     referrers: referrers.sort(bySiteCount),
@@ -1320,12 +1833,222 @@ export function splitSite(from, days, rows) {
     devices: devices.sort(bySiteCount),
     downloadTargets: downloadTargets.sort(bySiteCount),
     downloadPlacements: downloadPlacements.sort(bySiteCount),
-    truncated: rows.length >= SITE_LIMIT,
+    truncated: rows.length >= siteRowLimit(keys.length),
+  };
+}
+
+/** @param {number} totalEvents @param {number} v2Events @returns {CoverageStats} */
+function calcCoverage(totalEvents, v2Events) {
+  if (totalEvents <= 0) {
+    return { totalEvents: 0, v2Events: 0, pct: null, legacyPct: null, partial: false };
+  }
+  const boundedV2 = Math.min(totalEvents, v2Events);
+  const pct = Math.min(100, Math.round((boundedV2 / totalEvents) * 1000) / 10);
+  const legacyPct = Math.max(0, Math.round(((totalEvents - boundedV2) / totalEvents) * 100));
+  return {
+    totalEvents,
+    v2Events: boundedV2,
+    pct,
+    legacyPct,
+    partial: boundedV2 < totalEvents,
+  };
+}
+
+const RETURN_GAP_ORDER = /** @type {const} */ ([
+  'fresh',
+  'consecutive',
+  'weekly',
+  'monthly',
+  'dormant',
+  'long_dormant',
+  'upgrade',
+  'reset',
+]);
+const RETENTION_DAYS = [1, 2, 3, 7, 14, 30];
+
+/**
+ * `audience` 섹션 행(kind, item_key, cnt, extra)을 조립한다.
+ * 섹션 실패(null)나 종합 행(`act_sum`) 누락은 null로 돌려 섹션 오류로 표시한다.
+ * @param {string} from
+ * @param {string} through
+ * @param {unknown[][] | null | undefined} rows
+ * @returns {{ data: AudienceStats | null, truncated: boolean }}
+ */
+export function splitAudience(from, through, rows) {
+  if (!rows) return { data: null, truncated: false };
+  const truncated = rows.length >= AUDIENCE_LIMIT;
+
+  /** @type {{ total: number, vals: number[] } | null} */
+  let actSum = null;
+  /** @type {{ total: number, vals: number[] } | null} */
+  let aliveSum = null;
+  /** @type {Map<string, number>} */
+  const retGapMap = new Map();
+  /** @type {Map<number, { cohort: number, retained: number }>} */
+  const dnMap = new Map();
+  /** @type {Map<number, number>} */
+  const l7Map = new Map();
+  /** @type {Map<number, number>} */
+  const l28Map = new Map();
+  let matureSampleCount = 0;
+  let warmingSampleCount = 0;
+
+  for (const row of rows) {
+    if (!Array.isArray(row) || row.length < 4) {
+      throw new Error('고유 이용자 집계 행 형식이 올바르지 않습니다.');
+    }
+    const kind = String(row[0]);
+    const itemKey = String(row[1]);
+    const cnt = numeric(row[2]);
+    const extra = String(row[3] ?? '');
+
+    if (kind === 'act_sum') {
+      const vals = extra.split(',').map((v) => numeric(v));
+      if (vals.length < 18) throw new Error('고유 이용자 요약 형식이 올바르지 않습니다.');
+      actSum = { total: cnt, vals };
+    } else if (kind === 'alive_sum') {
+      const vals = extra.split(',').map((v) => numeric(v));
+      if (vals.length < 9) throw new Error('설치 기반 요약 형식이 올바르지 않습니다.');
+      aliveSum = { total: cnt, vals };
+    } else if (kind === 'ret_gap') {
+      retGapMap.set(itemKey, (retGapMap.get(itemKey) ?? 0) + cnt);
+    } else if (kind === 'dn_ret') {
+      for (const seg of extra.split('|').filter(Boolean)) {
+        const [dRaw, cRaw, rRaw] = seg.split(':');
+        const dayN = Number(dRaw);
+        if (Number.isFinite(dayN)) {
+          dnMap.set(dayN, { cohort: numeric(cRaw ?? 0), retained: numeric(rRaw ?? 0) });
+        }
+      }
+    } else if (kind === 'l7') {
+      const bucket = Number(itemKey);
+      if (Number.isInteger(bucket) && bucket >= 1 && bucket <= 7) {
+        l7Map.set(bucket, (l7Map.get(bucket) ?? 0) + cnt);
+      }
+    } else if (kind === 'l28') {
+      const bucket = Number(itemKey);
+      if (Number.isInteger(bucket) && bucket >= 1 && bucket <= 28) {
+        l28Map.set(bucket, (l28Map.get(bucket) ?? 0) + cnt);
+      }
+    } else if (kind === 'l_meta') {
+      matureSampleCount = cnt;
+      warmingSampleCount = numeric(extra || '0');
+    }
+  }
+
+  if (!actSum) return { data: null, truncated };
+
+  const [
+    v2Events,
+    periodUnique,
+    originFresh,
+    originUpgrade,
+    originReset,
+    clockSkewExcluded,
+    calWeekUnique,
+    calWeekTotal,
+    calWeekV2,
+    calMonthUnique,
+    calMonthTotal,
+    calMonthV2,
+    rolling28UniqueRaw,
+    rolling28Total,
+    rolling28V2,
+    todayActiveV2,
+    todayActiveTotal,
+    rolling7UniqueRaw,
+  ] = actSum.vals;
+
+  const [
+    v2AliveEvents = 0,
+    alivePeriodUnique = 0,
+    aliveFresh = 0,
+    aliveUpgrade = 0,
+    aliveReset = 0,
+    aliveCalWeek = 0,
+    aliveCalMonth = 0,
+    aliveRolling28 = 0,
+    todayAlive = 0,
+  ] = aliveSum?.vals ?? [];
+  const aliveTotalEvents = aliveSum?.total ?? 0;
+
+  const hasV2Data = v2Events > 0 || v2AliveEvents > 0 || calWeekV2 > 0 || calMonthV2 > 0 || rolling28V2 > 0;
+  const rolling28Unique = rolling28V2 > 0 ? rolling28UniqueRaw : null;
+  const stickinessPct =
+    rolling28Unique !== null && rolling28Unique > 0
+      ? Math.min(100, Math.round((todayActiveV2 / rolling28Unique) * 1000) / 10)
+      : null;
+
+  const fromYmd = kstDateOf(Date.parse(from));
+  const retention = RETENTION_DAYS.map((dayN) => {
+    const cohortEnd = addDays(through, -dayN);
+    if (fromYmd > cohortEnd) {
+      return { day: dayN, cohortSize: null, retained: null, rate: null };
+    }
+    const pair = dnMap.get(dayN) ?? { cohort: 0, retained: 0 };
+    if (pair.cohort <= 0) {
+      return { day: dayN, cohortSize: 0, retained: 0, rate: null };
+    }
+    return {
+      day: dayN,
+      cohortSize: pair.cohort,
+      retained: pair.retained,
+      rate: Math.min(100, Math.round((pair.retained / pair.cohort) * 1000) / 10),
+    };
+  });
+
+  return {
+    truncated,
+    data: {
+      hasV2Data,
+      uniqueActive: v2Events > 0 ? periodUnique : null,
+      coverage: calcCoverage(actSum.total, v2Events),
+      origins: { fresh: originFresh, upgrade: originUpgrade, reset: originReset },
+      clockSkewExcluded,
+      calendarWeek: {
+        weekStart: mondayOf(through),
+        uniqueActive: calWeekV2 > 0 ? calWeekUnique : null,
+        coverage: calcCoverage(calWeekTotal, calWeekV2),
+      },
+      calendarMonth: {
+        monthStart: `${through.slice(0, 8)}01`,
+        uniqueActive: calMonthV2 > 0 ? calMonthUnique : null,
+        coverage: calcCoverage(calMonthTotal, calMonthV2),
+      },
+      rolling7Unique: v2Events > 0 ? rolling7UniqueRaw : null,
+      stickiness: {
+        todayActive: todayActiveV2,
+        todayTotal: todayActiveTotal,
+        rolling28Unique,
+        pct: stickinessPct,
+        coverage28: calcCoverage(rolling28Total, rolling28V2),
+      },
+      alive: {
+        hasData: v2AliveEvents > 0 || aliveTotalEvents > 0,
+        uniqueDevices: v2AliveEvents > 0 ? alivePeriodUnique : null,
+        totalEvents: aliveTotalEvents,
+        v2Events: v2AliveEvents,
+        coverage: calcCoverage(aliveTotalEvents, v2AliveEvents),
+        origins: { fresh: aliveFresh, upgrade: aliveUpgrade, reset: aliveReset },
+        calendarWeekUnique: v2AliveEvents > 0 ? aliveCalWeek : null,
+        calendarMonthUnique: v2AliveEvents > 0 ? aliveCalMonth : null,
+        rolling28Unique: rolling28V2 > 0 || v2AliveEvents > 0 ? aliveRolling28 : null,
+        todayAlive,
+      },
+      returnBreakdown: RETURN_GAP_ORDER.map((key) => ({ key, count: retGapMap.get(key) ?? 0 })),
+      retention,
+      frequency: {
+        l7: Array.from({ length: 7 }, (_, i) => ({ days: i + 1, count: l7Map.get(i + 1) ?? 0 })),
+        l28: Array.from({ length: 28 }, (_, i) => ({ days: i + 1, count: l28Map.get(i + 1) ?? 0 })),
+        matureSampleCount,
+        warmingSampleCount,
+      },
+    },
   };
 }
 
 /**
- * 7개 섹션 응답 행을 화면 데이터로 조립한다.
+ * 8개 섹션 응답 행을 화면 데이터로 조립한다.
  * 선택 섹션 결과가 null이면 그 섹션은 'error', 관련 목록은 비운다.
  * @param {AdminStatsInput} input
  * @param {PeriodBounds} bounds
@@ -1339,10 +2062,12 @@ export function assembleAdminStats(input, bounds, results, meta) {
     throw new Error('종합 집계 응답 형식이 올바르지 않습니다.');
   }
 
+  // 전체 기간에는 이전 기간이 없다: 비교 열(항상 0)은 읽지 않고 '비교 없음'(null)으로 둔다.
+  const hasPrevious = bounds.previousFrom !== null;
   const todayDau = numeric(r[0]);
   const activeInstallDays = numeric(r[1]);
-  const prevInstallDays = numeric(r[2]);
-  const prevObservedDays = numeric(r[3]);
+  const prevInstallDays = hasPrevious ? numeric(r[2]) : 0;
+  const prevObservedDays = hasPrevious ? numeric(r[3]) : 0;
   const minutes = numeric(r[4]);
   const sessions = numeric(r[5]);
   const versionSeen = numeric(r[6]);
@@ -1353,11 +2078,18 @@ export function assembleAdminStats(input, bounds, results, meta) {
   const appAutostart = numeric(r[11]);
   const appActiveDays = numeric(r[12]);
 
-  const daily = fillDays(bounds.from, input.days, results.daily);
-  const peakDau = daily.reduce((max, d) => Math.max(max, d.dau ?? 0), 0);
-  const observedDays = daily.filter((d) => (d.dau ?? 0) > 0).length;
+  const buckets = timeBuckets(bounds);
+  const weekly = buckets.unit === 'week';
+  const daily = weekly
+    ? fillWeeks(buckets.keys, bounds.from, bounds.through, results.daily)
+    : fillDays(bounds.from, buckets.dayCount, results.daily);
+  const peakDau = daily.reduce((max, d) => Math.max(max, (weekly ? d.peakDau : d.dau) ?? 0), 0);
+  // 일평균 DAU = 활성 설치·일 ÷ 활동이 관측된 날 수(모든 기간 같은 정의, 주 단위여도 날짜로 센다)
+  const observedDays = weekly
+    ? daily.reduce((n, d) => n + (d.activeDays ?? 0), 0)
+    : daily.filter((d) => (d.dau ?? 0) > 0).length;
   const avgDau = observedDays > 0 ? Math.round((activeInstallDays / observedDays) * 10) / 10 : 0;
-  const prevAvgDau = prevObservedDays > 0 ? Math.round((prevInstallDays / prevObservedDays) * 10) / 10 : 0;
+  const prevAvgDau = !hasPrevious ? null : prevObservedDays > 0 ? Math.round((prevInstallDays / prevObservedDays) * 10) / 10 : 0;
 
   const bd = splitBreakdown(results.breakdown);
   const wf = splitToolDetails(results.workflowDetails);
@@ -1365,15 +2097,29 @@ export function assembleAdminStats(input, bounds, results, meta) {
   /** @type {SiteStats | null} */
   let site = null;
   try {
-    site = splitSite(bounds.from, input.days, results.site);
+    site = splitSite(bounds.from, buckets.dayCount, results.site, {
+      ...(weekly ? { weeks: buckets.keys } : {}),
+      previous: hasPrevious,
+    });
   } catch {
     // 보조 섹션의 응답 형식 오류는 핵심 지표를 막지 않고 사이트 섹션 오류로만 표시한다.
     site = null;
   }
 
+  /** @type {AudienceStats | null} */
+  let audience = null;
+  let audienceTruncated = false;
+  try {
+    const parsedAudience = splitAudience(bounds.from, bounds.through, results.audience);
+    audience = parsedAudience.data;
+    audienceTruncated = parsedAudience.truncated;
+  } catch {
+    audience = null;
+  }
+
   const errMap = meta.sectionErrors ?? {};
   /**
-   * @param {'hourly' | 'workflowDetails' | 'uxAndRelease' | 'site'} name
+   * @param {'hourly' | 'workflowDetails' | 'uxAndRelease' | 'site' | 'audience'} name
    * @param {boolean} hasData
    * @returns {SectionStatus}
    */
@@ -1385,12 +2131,13 @@ export function assembleAdminStats(input, bounds, results, meta) {
   };
 
   const truncated =
-    bd.truncated || wf.truncated || ux.truncated || site?.truncated
+    bd.truncated || wf.truncated || ux.truncated || site?.truncated || audienceTruncated
       ? {
           ...(bd.truncated ? { breakdown: true } : {}),
           ...(wf.truncated ? { workflowDetails: true } : {}),
           ...(ux.truncated ? { uxAndRelease: true } : {}),
           ...(site?.truncated ? { site: true } : {}),
+          ...(audienceTruncated ? { audience: true } : {}),
         }
       : undefined;
 
@@ -1403,6 +2150,8 @@ export function assembleAdminStats(input, bounds, results, meta) {
     environment: input.environment,
     from: bounds.from,
     through: bounds.through,
+    dayCount: buckets.dayCount,
+    granularity: buckets.unit,
     ...meta,
     ...(truncated ? { truncated } : {}),
     sections: {
@@ -1410,6 +2159,7 @@ export function assembleAdminStats(input, bounds, results, meta) {
       workflowDetails: sectionStatus('workflowDetails', results.workflowDetails !== null),
       uxAndRelease: sectionStatus('uxAndRelease', results.uxAndRelease !== null),
       site: sectionStatus('site', site !== null),
+      audience: sectionStatus('audience', audience !== null),
     },
     summary: {
       todayDau,
@@ -1441,9 +2191,11 @@ export function assembleAdminStats(input, bounds, results, meta) {
     settingsActions: ux.settingsActions,
     shortcutActions: ux.shortcutActions,
     updateActions: ux.updateActions,
+    updateMetrics: ux.updateMetrics,
     versionUpgrades: ux.versionUpgrades,
     featureAdoptions: ux.featureAdoptions,
     eventCoverage: ux.eventCoverage,
     site,
+    audience,
   };
 }

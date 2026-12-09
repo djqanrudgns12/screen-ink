@@ -9,7 +9,7 @@ publish = false
 
 [features]
 default = []
-store-build = []
+store-build = ["windows/ApplicationModel", "windows/Services_Store", "dep:windows-future", "dep:windows-collections"]
 exe-updater = [
   "dep:serde",
   "dep:reqwest",
@@ -21,6 +21,8 @@ exe-updater = [
   "windows/Win32_Security_Cryptography",
   "windows/Win32_Security_Cryptography_Catalog",
   "windows/Win32_Security_Cryptography_Sip",
+  # 미리 받기: 데이터 요금(계량) 연결이면 받지 않는다
+  "windows/Networking_Connectivity",
 ]
 require-authenticode = ["exe-updater"]
 
@@ -38,6 +40,8 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 minisign-verify = { version = "0.2", optional = true }
 sha2 = { version = "0.10", optional = true }
 uiautomation = "0.25"
+windows-future = { version = "0.3", optional = true }
+windows-collections = { version = "0.3", optional = true }
 windows = { version = "0.62", features = [
   "Win32_UI_Accessibility",
   "Win32_System_Com",

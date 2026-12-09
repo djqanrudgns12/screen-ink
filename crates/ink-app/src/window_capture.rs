@@ -115,7 +115,7 @@ impl InkService {
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| self.t("island.window.pathWindow"));
         self.ports.overlay.highlight(session, rect);
-        let view = SelectionView { phase: Phase::Hover, rect, path: vec![name], level: 0, guides: Vec::new(), magnet: true, cursor_included: false, help: false, evidence: Vec::new() };
+        let view = SelectionView { phase: Phase::Hover, rect, path: vec![name], level: 0, guides: Vec::new(), magnet: true, cursor_included: false, help: false, evidence: Vec::new(), edge_bump: 0, edge_dir: 0 };
         let view_seq = self.next_capture_view_seq();
         self.ports.notifier.capture(&CaptureView {
             island_monitor,

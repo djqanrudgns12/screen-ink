@@ -689,6 +689,18 @@ fn 미래_스키마_readonly에서는_창_배치를_디스크에_쓰지_않고_�
 }
 
 #[test]
+fn 미루기_기록은_날짜와_미룬_판을_함께_저장한다() {
+    use ink_app::package::UpdateRecord::Snooze;
+
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    s.save_update_record(Snooze("2026-12-09|1.9.9".into())).unwrap();
+    assert_eq!(s.settings().str("update.snooze"), "2026-12-09|1.9.9");
+    s.save_update_record(Snooze("2026-12-09|10.20.30.40".into())).unwrap();
+    assert_eq!(s.settings().str("update.snooze"), "2026-12-09|10.20.30.40");
+}
+
+#[test]
 fn 가져오기와_되돌리기와_초기화_뒤에도_업데이트_순번과_저널은_보존된다() {
     use ink_app::package::UpdateRecord::{Checked, CoexistenceNotified, Inflight, Snooze};
 

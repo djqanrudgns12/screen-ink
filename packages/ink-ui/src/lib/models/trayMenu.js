@@ -159,6 +159,26 @@ export function resolveTrayStatus(state) {
   };
 }
 
+const TRAY_UPDATE_LINE_STATUSES = new Set(['available', 'downloading', 'verifying', 'ready', 'applying', 'error']);
+
+/**
+ * 트레이 팝오버 맨 위 "새 버전" 줄을 결정한다.
+ * 업데이트 스냅샷만 본다 — 자동 팝업이 억제·보류·미루기 중이어도 후보가 있으면 늘 보인다.
+ * @param {any} snapshot 업데이트 상태 봉투에서 꺼낸 스냅샷(`extractUpdateEnvelope(...).snapshot`)
+ * @returns {{ version: string, status: string } | null}  version이 빈 문자열이면 판을 모르는 Store 후보
+ */
+export function resolveTrayUpdateLine(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return null;
+  const status = typeof snapshot.status === 'string' ? snapshot.status : '';
+  if (!TRAY_UPDATE_LINE_STATUSES.has(status)) return null;
+  const raw = typeof snapshot.nextVersion === 'string' ? snapshot.nextVersion.trim() : '';
+  const version = raw.replace(/^[vV]/, '').trim();
+  if (/\d/.test(version)) return { version, status };
+  // Store는 대상 판을 알려 주지 않을 수 있다(`—`). 후보는 있으니 판 없이 보인다.
+  if (snapshot.channel === 'win-store') return { version: '', status };
+  return null;
+}
+
 /**
  * 한글 완성형 음절의 초성을 반환한다. 완성형 음절이 아니면 null.
  * @param {string} ch

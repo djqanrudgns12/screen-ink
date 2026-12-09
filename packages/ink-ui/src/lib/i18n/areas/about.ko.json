@@ -22,7 +22,7 @@
   "about.telemetry.sheetTitle": "개인정보 · 앱 품질 개선",
   "about.telemetry.sheetDesc": "무료로 더 잘 다듬는 데 큰 도움이 됩니다. 화면·글자·창 제목·IP는 수집하지 않습니다.",
   "about.telemetry.toggleLabel": "앱 품질 개선 참여 (익명)",
-  "about.telemetry.toggleSub": "기능 사용 횟수·앱 버전·오류 코드만 일일 임시 ID(KST 자정 초기화)로 집계함",
+  "about.telemetry.toggleSub": "기능 사용 횟수·버전·오류 코드와 함께, 하루 첫 사용·실행 때 직전 날짜와의 간격(최대 91일), 최근 7·28일 사용 일수, 설치 후 경과 구간과 특정 경과일의 사용 여부를 보냅니다. 날짜 이력은 기기에만 남고 ID는 매일 바뀝니다. 끄면 기기의 통계 기록도 지웁니다.",
   "about.telemetry.recentHeading": "최근 보낸 항목 (최대 20건)",
   "about.telemetry.sheetEmpty": "이번 실행에서 아직 기록된 항목이 없음.",
   "about.telemetry.sheetOff": "앱 품질 개선 참여가 꺼져 있어 아무 항목도 기록·전송하지 않음.",

@@ -16,7 +16,9 @@
     formatElapsed,
     resolveQuickTile,
     resolveTrayStatus,
+    resolveTrayUpdateLine,
   } from '../models/trayMenu.js';
+  import { resolveIncomingUpdate } from '../models/updatePopup.js';
   import { exportShortcutSheetPdf } from '../pdf/download.js';
 
   /**
@@ -35,6 +37,9 @@
   /** @type {import('@screen-ink/client').VaultSnapshot | null} */
   let vault = $state.raw(null);
   let moreOpen = $state(false);
+  /** 업데이트 후보 스냅샷(`screen-ink://update`) — 팝업 억제·보류·미루기와 무관하게 늘 보여 준다 */
+  let updateSnapshot = $state.raw(null);
+  let updateRevision = 0;
   /** @type {number | null} */
   let moreBodyHeight = $state(null);
   let exportingPdf = $state(false);
@@ -83,6 +88,22 @@
         })
         .catch(() => {});
     }
+    /** @param {any} raw */
+    const applyUpdate = (raw) => {
+      // 철회(`snapshot: null`) 뒤에 늦게 온 옛 리비전이 줄을 되살리지 않게 리비전 역행을 막는다.
+      const next = resolveIncomingUpdate(updateRevision, raw);
+      if (!next.accept) return;
+      updateRevision = next.revision;
+      updateSnapshot = next.snapshot;
+    };
+    if (typeof client.getUpdateState === 'function') {
+      Promise.resolve(client.whenUpdateReady?.())
+        .then(() => client.getUpdateState?.())
+        .then((env) => {
+          if (alive) applyUpdate(env);
+        })
+        .catch(() => {});
+    }
     const off = client.subscribe((e) => {
       if (!alive) return;
       if (e.type === 'state') {
@@ -91,6 +112,8 @@
         syncLang(e.state);
       } else if (e.type === 'vault' && e.vault) {
         vault = e.vault;
+      } else if (e.type === 'update') {
+        applyUpdate(e.update);
       }
     });
     return () => {
@@ -118,6 +141,10 @@
   let quickTile = $derived(resolveQuickTile(state?.settings?.['capture.quickMode']));
   let vaultPreview = $derived((vault?.entries ?? []).slice(0, 2));
   let settingsCombo = $derived(primaryShortcut(',', platform));
+  let updateLine = $derived(resolveTrayUpdateLine(updateSnapshot));
+  let updateLineText = $derived(
+    updateLine?.version ? t('tray.update.line', { version: updateLine.version }) : t('tray.update.lineUnknown'),
+  );
 
   function resolvedThemeName() {
     const pref = state?.settings?.['general.theme'] ?? state?.theme;
@@ -258,6 +285,32 @@
 
   {#if !moreOpen}
     <div bind:this={mainBodyEl} class="ink-tray-main" data-view="main">
+      <!-- 0. 새 버전 줄 (후보가 없으면 0px · 누르면 업데이트 창을 연다 — Store판도 창 열기까지만) -->
+      {#if updateLine}
+        <div class="ink-tray-cond-row" data-update-line={updateLine.status} data-self-role="rowItem">
+          <button
+            type="button"
+            role="menuitem"
+            class="ink-tray-cond-main ink-focus"
+            data-self-role="interactiveControl"
+            data-menu-label={updateLineText}
+            onclick={() => runAction('update.open', 'update', 'main')}
+          >
+            <Icon name="refresh-cw" size={13} strokeWidth={1.6} accent={true} />
+            <span class="ink-tray-cond-text">{updateLineText}</span>
+          </button>
+          <button
+            type="button"
+            class="ink-tray-cond-chip ink-focus"
+            data-tone="accent"
+            data-self-role="interactiveControl"
+            onclick={() => runAction('update.open', 'update', 'main')}
+          >
+            {t('tray.update.action')}
+          </button>
+        </div>
+      {/if}
+
       <!-- 1. 듀얼 히어로 (16:10 · 영역 캡처 F1 | 화면 그리기 ⌥1/Alt+1) -->
       <div class="ink-tray-heroes" role="group" aria-label={t('tray.menu.aria')} data-self-role="cardGroup">
         <button
@@ -1209,6 +1262,18 @@
   .ink-tray-cond-chip:hover {
     background: var(--ink-tray-pdf-hover);
     color: var(--ink-text);
+  }
+
+  .ink-tray-cond-chip[data-tone='accent'] {
+    background: var(--ink-accent-soft);
+    color: var(--ink-accent-text);
+    font-weight: 600;
+  }
+
+  .ink-tray-cond-chip[data-tone='accent']:hover {
+    background: var(--ink-accent-soft);
+    color: var(--ink-accent-text);
+    filter: brightness(0.96);
   }
 
   /* 6. 고정 높이 내부 하위 뷰 (더 보기) */

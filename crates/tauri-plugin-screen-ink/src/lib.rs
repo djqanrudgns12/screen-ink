@@ -169,7 +169,7 @@ pub(crate) const EVT_CAPTURE: &str = "screen-ink://capture";
 pub(crate) const EVT_CAPTURE_GESTURE: &str = "screen-ink://capture-gesture";
 pub(crate) const EVT_CAPTURE_COMMAND: &str = "screen-ink://capture-command";
 pub(crate) const EVT_DRAW: &str = "screen-ink://draw";
-#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+#[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build"))))]
 pub(crate) const EVT_UPDATE: &str = "screen-ink://update";
 
 pub(crate) const EVT_DRAW_COMMAND: &str = "screen-ink://draw-command";

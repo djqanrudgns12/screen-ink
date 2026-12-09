@@ -1204,9 +1204,81 @@ fn shell_quote(p: &Path) -> String {
     format!("'{}'", p.to_string_lossy().replace('\'', r"'\''"))
 }
 
+// ───────────────────────── 계량(데이터 요금) 연결 판정 ─────────────────────────
+
+/// 지금 경로가 고비용(휴대폰 테더링·셀룰러)이거나 저데이터 모드면 계량 연결로 본다.
+pub fn path_is_metered(expensive: bool, constrained: bool) -> bool {
+    expensive || constrained
+}
+
+#[link(name = "Network", kind = "framework")]
+extern "C" {
+    fn nw_path_monitor_create() -> *mut std::ffi::c_void;
+    fn nw_path_monitor_set_queue(monitor: *mut std::ffi::c_void, queue: *mut std::ffi::c_void);
+    fn nw_path_monitor_set_update_handler(monitor: *mut std::ffi::c_void, handler: &block2::Block<dyn Fn(*mut std::ffi::c_void)>);
+    fn nw_path_monitor_start(monitor: *mut std::ffi::c_void);
+    fn nw_path_monitor_cancel(monitor: *mut std::ffi::c_void);
+    fn nw_path_is_expensive(path: *mut std::ffi::c_void) -> bool;
+    fn nw_path_is_constrained(path: *mut std::ffi::c_void) -> bool;
+    fn nw_release(obj: *mut std::ffi::c_void);
+}
+
+extern "C" {
+    fn dispatch_get_global_queue(identifier: isize, flags: usize) -> *mut std::ffi::c_void;
+}
+
+/// 경로 감시는 비동기 콜백이라 첫 갱신 하나만 짧게 기다린다. 늦거나 실패하면 계량 아님으로 본다.
+const PATH_PROBE_WAIT: Duration = Duration::from_millis(800);
+/// `QOS_CLASS_UTILITY`
+const QOS_CLASS_UTILITY: isize = 0x11;
+
+/// 지금 기본 네트워크 경로가 계량 연결인지(Network.framework의 고비용·저데이터 모드 표시).
+/// 경로 감시가 첫 갱신을 시간 안에 주지 않거나 만들 수 없으면 `false`(계량 아님) — 미리 받지 않아도
+/// 사용자가 [업데이트]를 누를 때 받는 지금 흐름은 그대로다. 서비스 잠금 밖 뒤 스레드에서 부른다.
+pub fn is_metered_connection() -> bool {
+    let (tx, rx) = std::sync::mpsc::channel::<bool>();
+    let handler = block2::RcBlock::new(move |path: *mut std::ffi::c_void| {
+        if path.is_null() {
+            return;
+        }
+        // SAFETY: 처리기가 불리는 동안 `path`는 유효한 `nw_path_t`다. 읽기만 한다.
+        let metered = unsafe { path_is_metered(nw_path_is_expensive(path), nw_path_is_constrained(path)) };
+        let _ = tx.send(metered);
+    });
+    // SAFETY: Network.framework C API. 감시기는 처리기를 복사해 붙잡고, 취소·해제 뒤에는 더 부르지 않는다.
+    unsafe {
+        let monitor = nw_path_monitor_create();
+        if monitor.is_null() {
+            return false;
+        }
+        nw_path_monitor_set_queue(monitor, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+        nw_path_monitor_set_update_handler(monitor, &handler);
+        nw_path_monitor_start(monitor);
+        let metered = rx.recv_timeout(PATH_PROBE_WAIT).unwrap_or(false);
+        nw_path_monitor_cancel(monitor);
+        nw_release(monitor);
+        metered
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 고비용이나_저데이터_모드_경로는_계량이다() {
+        assert!(!path_is_metered(false, false));
+        assert!(path_is_metered(true, false));
+        assert!(path_is_metered(false, true));
+        assert!(path_is_metered(true, true));
+    }
+
+    #[test]
+    fn 계량_판정은_멈추지_않고_돌아온다() {
+        let started = Instant::now();
+        let _ = is_metered_connection();
+        assert!(started.elapsed() < Duration::from_secs(5), "path probe hung: {:?}", started.elapsed());
+    }
 
     #[test]
     fn 회귀_설치한_판까지의_캐시만_지운다() {
