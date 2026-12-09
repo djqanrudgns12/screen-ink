@@ -286,6 +286,33 @@ describe('ElementPanel.svelte', () => {
     expect(narrowTop + narrowH).toBeLessThanOrEqual(480 - 8);
   });
 
+  test('가려선 안 되는 툴바가 화면 맨 위에 있으면 툴바를 덮지 않는 자리에 연다', async () => {
+    ioMock = installMockIntersectionObserver();
+    const client = createFakeClient();
+    const toolbar = { x: 600, y: 12, w: 700, h: 44 };
+    const { container } = renderWithClient(ElementPanel, {
+      client,
+      props: {
+        open: true,
+        viewport: { w: 1920, h: 1080 },
+        initialX: 600,
+        initialY: 12,
+        avoidRects: [toolbar],
+      },
+    });
+    await flushClientState();
+
+    const panel = /** @type {HTMLElement} */ (container.querySelector('.ink-el-panel'));
+    const left = parseFloat(panel.style.left);
+    const top = parseFloat(panel.style.top);
+    // 위에는 자리가 없고 툴바 바로 아래는 상단 섬과 겹치므로 툴바 옆에 연다. 어느 쪽이든 툴바를 덮지 않는다.
+    const overlaps =
+      left < toolbar.x + toolbar.w && left + 520 > toolbar.x && top < toolbar.y + toolbar.h && top + 680 > toolbar.y;
+    expect(overlaps).toBe(false);
+    expect(left + 520).toBeLessThanOrEqual(1920 - 8);
+    expect(top + 680).toBeLessThanOrEqual(1080 - 8);
+  });
+
   test('교실 안전 필터로 숨은 결과 수를 알리고, 누르면 필터를 끄고 다시 찾는다', async () => {
     ioMock = installMockIntersectionObserver();
     const base = createFakeClient();
