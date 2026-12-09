@@ -10,6 +10,11 @@ const KST_OFFSET_SECS: u64 = 9 * 3600;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QueuedEvent {
+    /// 이벤트마다 큐에 넣을 때 한 번 뽑는 무작위 UUID(v4). 수집 서버가 업스트림 응답 전에 끊겨
+    /// 이미 저장된 묶음을 다시 보내도 PostHog가 같은 uuid를 한 건으로 합치게 하는 중복 제거 키라
+    /// 재전송 사이에 바뀌면 안 된다. 날짜·이벤트 사이를 잇지 않는 값이다.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub uuid: String,
     pub event: String,
     pub distinct_id: String,
     pub timestamp: String,
@@ -93,6 +98,15 @@ pub fn generate_ephemeral_id(kst_date: &str) -> String {
 }
 
 pub fn generate_session_id() -> String {
+    generate_uuid_v4()
+}
+
+/// 이벤트 중복 제거 키(`QueuedEvent::uuid`)용 무작위 UUID.
+pub fn generate_event_uuid() -> String {
+    generate_uuid_v4()
+}
+
+fn generate_uuid_v4() -> String {
     let mut b = random_bytes_16();
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
@@ -118,6 +132,12 @@ pub fn load_state(path: &Path) -> TelemetryDiskState {
     while state.queue.len() > MAX_QUEUE_LEN {
         state.queue.pop_front();
     }
+    // uuid 도입 전 판이 남긴 큐 항목에도 키를 채운다. 다음 저장부터는 이 값으로 다시 보낸다.
+    for item in state.queue.iter_mut() {
+        if item.uuid.is_empty() {
+            item.uuid = generate_event_uuid();
+        }
+    }
     state
 }
 
@@ -136,4 +156,30 @@ pub fn save_state_atomic(path: &Path, state: &TelemetryDiskState, writable: bool
 pub fn delete_state_file(path: &Path) {
     let _ = fs::remove_file(path);
     let _ = fs::remove_file(path.with_extension("json.tmp"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uuid_없는_옛_큐_항목은_읽을_때_채우고_다시_읽어도_같은_값을_쓴다() {
+        let dir = std::env::temp_dir().join(format!("shookshok-tel-store-{}", generate_session_id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(STATE_FILE_NAME);
+        let legacy = r#"{"schemaVersion":1,"ephemeralDateKst":"2026-12-09","ephemeralId":"eph-2026-12-09-00","lastSeenVersion":"2.0.5","lastActiveDateKst":"2026-12-09","queue":[{"event":"app_started","distinct_id":"eph-2026-12-09-00","timestamp":"2026-12-09T00:00:00Z","properties":{}},{"event":"app_active","distinct_id":"eph-2026-12-09-00","timestamp":"2026-12-09T00:00:01Z","properties":{}}]}"#;
+        fs::write(&path, legacy).unwrap();
+
+        let first = load_state(&path);
+        assert_eq!(first.queue.len(), 2);
+        assert!(first.queue.iter().all(|e| e.uuid.len() == 36));
+        assert_ne!(first.queue[0].uuid, first.queue[1].uuid);
+
+        save_state_atomic(&path, &first, true);
+        let second = load_state(&path);
+        let _ = fs::remove_dir_all(&dir);
+        let a: Vec<&str> = first.queue.iter().map(|e| e.uuid.as_str()).collect();
+        let b: Vec<&str> = second.queue.iter().map(|e| e.uuid.as_str()).collect();
+        assert_eq!(a, b, "저장 뒤 다시 읽어도 같은 uuid로 보내야 한다");
+    }
 }
