@@ -418,7 +418,6 @@ mod golden_tests {
     /// 실제 요소 팩에서 골든 질의의 정밀도·필수·금지 항목을 잰다.
     /// `ELEMENTS_GOLDEN_BASELINE=1`이면 단언 없이 보고만 한다(현재 판 측정용).
     #[test]
-    #[ignore = "전수 재라벨을 팩에 적용한 뒤 켠다"]
     fn 골든_질의로_실제_팩의_검색_정확도를_잰다() {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../apps/screen-ink/src-tauri/resources/elements");
