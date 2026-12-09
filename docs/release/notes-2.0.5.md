@@ -25,7 +25,7 @@
 ### 바뀐 점 (v1.9.9 → 2.0.5)
 
 - **클립보드 보관함**: 최근 복사한 글과 그림을 이 PC에만 모아 두고 `Alt+V`(맥 `⌥V`)로 열어 다시 복사합니다. 1~8 숫자로 바로 고르고, 검색·고정·삭제·화면에 고정·판서로 열기를 지원합니다. 암호 관리자처럼 비밀로 표시된 항목은 기본으로 저장하지 않고, 제외할 앱을 정할 수 있습니다. 설정의 '클립보드 보관함' 탭에서 끄거나 모두 지울 수 있습니다.
-- **요소 라이브러리**: 캡처·판서·확대판서·칠판에서 도형·스티커·이모지·아이콘을 한/영으로 검색해 넣고, 크기를 자유롭게 조절합니다. 인터넷 없이 동작하고, 출처 표시가 필요한 요소는 저장·복사한 그림에 출처 정보를 함께 담습니다.
+- **요소 라이브러리**: 캡처·판서·확대판서·칠판에서 도형·스티커·이모지·아이콘을 한/영으로 검색해 넣고, 크기를 자유롭게 조절합니다. 모든 요소의 한·영 이름을 다시 달아 '칼'·'sword'처럼 어느 말로 쳐도 정확히 찾고, 관련 없는 결과와 글자뿐인 요소는 뺐습니다. 패널을 키워 한 번에 더 많이 보여 줍니다. 인터넷 없이 동작하고, 출처 표시가 필요한 요소는 저장·복사한 그림에 출처 정보를 함께 담습니다.
 - **타이머 위젯**: 타이머(`Alt+4`)를 테두리 없는 위젯으로 띄워 원하는 크기로 바꾸고, 시간을 직접 입력할 수 있습니다. 캡처에 타이머를 포함할지도 고를 수 있습니다.
 - **텍스트 핀 글자 수정**: 클립보드에서 붙여 넣은 텍스트 핀을 '글자 수정' 단추(`Ctrl+E`, 맥 `⌘E`)나 오른쪽 클릭 '텍스트 수정'으로 바로 고칩니다. 실행 취소·다시 실행과 한글 입력을 지원합니다.
 - **Windows 빠른 캡처 기본 키 `Ctrl+F1`**: 다른 프로그램과 겹치기 쉬운 `F2` 대신 `Ctrl+F1`이 새 기본값입니다. 기존 `F2` 사용자는 그대로 쓰고, 한 번 안내를 받아 원하면 바꿀 수 있습니다. 맥은 그대로 `F2`입니다.
@@ -46,7 +46,7 @@
 ### What's Changed (v1.9.9 → 2.0.5)
 
 - **Clipboard Vault**: Keeps your recent copied text and images on this PC only. Press `Alt+V` (`⌥V` on Mac) to copy them again, pick with 1–8, search, pin, delete, pin to screen or open in Draw. Items marked as secret, such as from password managers, are not saved by default, and you can exclude apps. Turn it off or clear it in the Clipboard Vault tab in Settings.
-- **Elements library**: Search shapes, stickers, emoji and icons in Korean or English and place them in Capture, Draw, Zoom Draw and Board, then resize freely. Works offline, and elements that need attribution carry it in saved or copied images.
+- **Elements library**: Search shapes, stickers, emoji and icons in Korean or English and place them in Capture, Draw, Zoom Draw and Board, then resize freely. Every element was relabeled in Korean and English so searches like "knife" or "칼" find exactly what you mean, without unrelated or text-only results, and the larger panel shows more at once. Works offline, and elements that need attribution carry it in saved or copied images.
 - **Timer widget**: Show the Timer (`Alt+4`) as a borderless widget, resize it freely and type the time directly. You can choose whether captures include the timer.
 - **Edit text pins**: Use the Edit text button (`Ctrl+E`, `⌘E` on Mac) or right-click and choose Edit text to fix a text pin pasted from the clipboard in place, with undo, redo and IME input.
 - **New Windows quick capture key `Ctrl+F1`**: `Ctrl+F1` replaces `F2`, which often conflicts with other apps. Existing `F2` users keep their key and get a one-time notice to switch if they like. Mac stays on `F2`.
