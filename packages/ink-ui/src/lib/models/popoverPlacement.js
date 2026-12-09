@@ -107,15 +107,12 @@ export function rectsOverlap(a, b, margin = 0) {
 }
 
 /**
- * 현재 모니터/뷰포트 기준 상단 섬(결과·안내 섬 560×88)의 CSS 회피 영역을 계산한다.
- * - `monitor.work`가 있으면 메뉴 막대·작업 표시줄을 반영한 작업 영역 위 가운데에 놓는다.
- * - 여러 모니터·혼합 배율(예: 오른쪽 모니터, 음수 좌표 모니터, 1.5x/2x DPI)에서도 현재 창 좌표로 변환해 잘라낸다.
- * @param {{ left?: number, top?: number, x?: number, y?: number, w?: number, h?: number, width?: number, height?: number } | null | undefined} viewport
- * @param {MonitorBoundsLike | null | undefined} [monitor=null]
- * @param {{ width?: number, height?: number, topOffset?: number, margin?: number }} [opts]
- * @returns {BoxRect | null}
+ * 화면(viewport) 안의 작업 영역(작업 표시줄·메뉴 막대를 뺀 부분)을 논리 좌표로 구한다.
+ * @param {any} viewport
+ * @param {any} [monitor]
+ * @returns {{ bx: number, by: number, vw: number, vh: number, workLeft: number, workTop: number, workRight: number, workBottom: number } | null}
  */
-export function computeTopIslandRect(viewport, monitor = null, opts = {}) {
+function computeWorkArea(viewport, monitor = null) {
   if (!viewport) return null;
   const bx = Number.isFinite(viewport.left)
     ? /** @type {number} */ (viewport.left)
@@ -158,6 +155,22 @@ export function computeTopIslandRect(viewport, monitor = null, opts = {}) {
     }
   }
 
+  return { bx, by, vw, vh, workLeft, workTop, workRight, workBottom };
+}
+
+/**
+ * 현재 모니터/뷰포트 기준 상단 섬(결과·안내 섬 560×88)의 CSS 회피 영역을 계산한다.
+ * - `monitor.work`가 있으면 메뉴 막대·작업 표시줄을 반영한 작업 영역 위 가운데에 놓는다.
+ * - 여러 모니터·혼합 배율(예: 오른쪽 모니터, 음수 좌표 모니터, 1.5x/2x DPI)에서도 현재 창 좌표로 변환해 잘라낸다.
+ * @param {{ left?: number, top?: number, x?: number, y?: number, w?: number, h?: number, width?: number, height?: number } | null | undefined} viewport
+ * @param {MonitorBoundsLike | null | undefined} [monitor=null]
+ * @param {{ width?: number, height?: number, topOffset?: number, margin?: number }} [opts]
+ * @returns {BoxRect | null}
+ */
+export function computeTopIslandRect(viewport, monitor = null, opts = {}) {
+  const area = computeWorkArea(viewport, monitor);
+  if (!area) return null;
+  const { bx, by, vw, vh, workLeft, workTop, workRight, workBottom } = area;
   const workW = workRight - workLeft;
   const workH = workBottom - workTop;
   const targetW = Number.isFinite(opts.width) ? Math.max(0, /** @type {number} */ (opts.width)) : TOP_ISLAND_WIDTH;
@@ -178,6 +191,31 @@ export function computeTopIslandRect(viewport, monitor = null, opts = {}) {
   const right = Math.min(bx + vw, rawLeft + w + margin);
   const bottom = Math.min(by + vh, rawTop + h + margin);
   return { left, top, right, bottom, width: right - left, height: bottom - top };
+}
+
+/** 섬 본체 최대 크기(CSS px, Tauri `ISLAND_BODY_MAX_SIZE`). */
+export const ISLAND_BODY_WIDTH = 520;
+export const ISLAND_BODY_HEIGHT = 68;
+/** 아래에 붙은 섬 본체 윗변이 작업 영역 아래 끝에서 떨어진 거리(창 176 - 위 그림자 여백 40, Tauri `island_placement`). */
+export const BOTTOM_ISLAND_BODY_OFFSET = 136;
+
+/**
+ * 캡처 영역이 위쪽 섬 자리를 덮어 섬이 화면 아래에 붙었을 때, 그 섬 본체(안내 카드)의 CSS 사각형.
+ * Tauri `island_placement`의 하단 도킹 자리와 같은 규칙이다.
+ * @param {{ left?: number, top?: number, x?: number, y?: number, w?: number, h?: number, width?: number, height?: number } | null | undefined} viewport
+ * @param {MonitorBoundsLike | null | undefined} [monitor=null]
+ * @returns {BoxRect | null}
+ */
+export function computeBottomIslandRect(viewport, monitor = null) {
+  const area = computeWorkArea(viewport, monitor);
+  if (!area) return null;
+  const workW = area.workRight - area.workLeft;
+  const w = Math.min(ISLAND_BODY_WIDTH, workW);
+  const h = Math.min(ISLAND_BODY_HEIGHT, area.workBottom - area.workTop);
+  if (w <= 0 || h <= 0) return null;
+  const left = area.workLeft + (workW - w) / 2;
+  const top = Math.max(area.workTop, area.workBottom - BOTTOM_ISLAND_BODY_OFFSET);
+  return { left, top, right: left + w, bottom: top + h, width: w, height: h };
 }
 
 /**

@@ -313,6 +313,33 @@ describe('ElementPanel.svelte', () => {
     expect(top + 680).toBeLessThanOrEqual(1080 - 8);
   });
 
+  test('섬이 아래에 붙으면 그 안내 카드와 툴바를 모두 피해 연다', async () => {
+    ioMock = installMockIntersectionObserver();
+    const client = createFakeClient();
+    const toolbar = { x: 641, y: 208, w: 660, h: 40 };
+    const island = { x: 700, y: 896, w: 520, h: 68 };
+    const { container } = renderWithClient(ElementPanel, {
+      client,
+      props: {
+        open: true,
+        viewport: { w: 1920, h: 1080 },
+        initialX: 641,
+        initialY: 12,
+        avoidRects: [toolbar, island],
+        islandDock: 'bottom',
+      },
+    });
+    await flushClientState();
+
+    const panel = /** @type {HTMLElement} */ (container.querySelector('.ink-el-panel'));
+    const left = parseFloat(panel.style.left);
+    const top = parseFloat(panel.style.top);
+    /** @param {{ x: number, y: number, w: number, h: number }} r */
+    const hits = (r) => left < r.x + r.w && left + 520 > r.x && top < r.y + r.h && top + 680 > r.y;
+    expect(hits(toolbar)).toBe(false);
+    expect(hits(island)).toBe(false);
+  });
+
   test('교실 안전 필터로 숨은 결과 수를 알리고, 누르면 필터를 끄고 다시 찾는다', async () => {
     ioMock = installMockIntersectionObserver();
     const base = createFakeClient();

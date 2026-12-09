@@ -5,6 +5,7 @@ import {
   TOP_ISLAND_HEIGHT,
   TOP_ISLAND_TOP_OFFSET,
   TOP_ISLAND_WIDTH,
+  computeBottomIslandRect,
   computeTopIslandRect,
   normalizeRect,
   placeAnchoredPopover,
@@ -295,3 +296,28 @@ test('placeAvoidingRects: 둘 곳이 없으면 툴바와 덜 겹치는 자리를
   assert.equal(p.side, 'below');
   assert.equal(p.y, 700 - 640 - POPOVER_EDGE);
 });
+
+// 4K 200% 주 모니터, 작업 표시줄 96px(물리) — Windows 실기(2026-12-09)에서 잰 섬 창 y=1712(물리) = 856(논리)
+const MON_4K_200 = { bounds: { x: 0, y: 0, w: 3840, h: 2160 }, work: { x: 0, y: 0, w: 3840, h: 2064 }, scale: 2 };
+
+test('computeBottomIslandRect: 아래에 붙은 섬 본체 자리가 Tauri 하단 도킹 규칙과 같다', () => {
+  const r = computeBottomIslandRect({ w: 1920, h: 1080 }, MON_4K_200);
+  // 창 윗변 1032-176=856, 본체는 그 아래 40 → 896..964, 가운데 520 폭
+  assert.deepEqual(r, { left: 700, top: 896, right: 1220, bottom: 964, width: 520, height: 68 });
+});
+
+for (const [name, toolbar, preferredY] of [
+  ['맨 위 작은 영역(툴바가 영역 아래)', { x: 641, y: 208, w: 660, h: 40 }, 12],
+  ['위에서 아래로 긴 영역(툴바가 화면 아래)', { x: 641, y: 958, w: 660, h: 40 }, 958 - 688],
+]) {
+  test(`placeAvoidingRects: ${name}에서 패널이 툴바와 아래 안내 카드를 모두 피한다`, () => {
+    const vp = { w: 1920, h: 1080 };
+    const size = { w: 520, h: 680 };
+    const island = computeBottomIslandRect(vp, MON_4K_200);
+    const p = placeAvoidingRects({ x: toolbar.x, y: preferredY }, size, vp, [toolbar, island]);
+    const box = { x: p.x, y: p.y, w: size.w, h: size.h };
+    assert.equal(rectsOverlap(box, toolbar), false, JSON.stringify(p));
+    assert.equal(rectsOverlap(box, island), false, JSON.stringify(p));
+    assert.ok(p.x + size.w <= 1920 - POPOVER_EDGE && p.y + size.h <= 1080 - POPOVER_EDGE);
+  });
+}

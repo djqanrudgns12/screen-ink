@@ -69,7 +69,7 @@
     pushRecentFont,
     serializeFontSetting,
   } from '../models/fontPicker.js';
-  import { computeTopIslandRect, rectsOverlap } from '../models/popoverPlacement.js';
+  import { computeBottomIslandRect, computeTopIslandRect, rectsOverlap } from '../models/popoverPlacement.js';
   import { TEXT_SIZE_MUL, createInkEngine, itemCount } from '../ink/inkEngine.js';
   import { normalizeEventTimestamp } from '../ink/coords.js';
   import { createWheelReader } from '../ink/zoomMotion.js';
@@ -2985,6 +2985,8 @@
     }),
   );
   let islandAtBottom = $derived(Boolean(activeFrame && islandBodyRect && rectsOverlap(activeFrame, islandBodyRect)));
+  // 섬이 아래에 붙으면 그 안내 카드가 요소 패널 아래쪽을 덮지 않게 패널이 피할 자리
+  let bottomIslandRect = $derived(islandAtBottom ? computeBottomIslandRect({ w: viewportW, h: viewportH }, monitor) : null);
   let workTopPx = $derived.by(() => {
     if (!monitor?.bounds || !monitor?.work) return 0;
     const scale = monitor.scale > 0 ? monitor.scale : 1;
@@ -3449,7 +3451,11 @@
           viewport={{ w: viewportW, h: viewportH }}
           initialX={Math.max(12, Math.min(viewportW - 532, toolbarPos.x))}
           initialY={Math.max(12, toolbarPos.y - Math.min(680, viewportH - 96) - 8)}
-          avoidRects={[{ x: toolbarPos.x, y: toolbarPos.y, w: toolbarSize.w, h: toolbarSize.h }]}
+          avoidRects={[
+            { x: toolbarPos.x, y: toolbarPos.y, w: toolbarSize.w, h: toolbarSize.h },
+            ...(bottomIslandRect ? [{ x: bottomIslandRect.left, y: bottomIslandRect.top, w: bottomIslandRect.width, h: bottomIslandRect.height }] : []),
+          ]}
+          islandDock={islandAtBottom ? 'bottom' : 'top'}
           {stampMode}
           {stampCounter}
           focusDetail="annot-elements"
