@@ -291,6 +291,7 @@ fn spawn_live_filter_sync(display_id: u32, stream: Hold<Retained<SCStream>>, exc
         if !still_same_stream {
             return;
         }
+        log::info!("recording filter updated live (excluded windows {})", excludes.ids().len());
         // SAFETY: 직렬화 잠금 및 세대·스트림 일치 확인 아래 최신 필터만 반영한다.
         unsafe {
             holder.0.updateContentFilter_completionHandler(&filter, None);
@@ -324,6 +325,21 @@ pub fn set_timer_recorder_exclude_windows(ids: Vec<u32>) {
 
 pub fn set_popover_recorder_exclude_window(id: Option<u32>) {
     update_recorder_excludes(|state| state.popover = id);
+}
+
+/// 작성기 오류를 "도메인 코드 <- 하위 도메인 하위 코드 (실패 이유)"로 적는다(-11800만으로는 원인을 가릴 수 없다).
+fn error_detail(e: &NSError) -> String {
+    let mut out = format!("{} {}", e.domain(), e.code());
+    let info = e.userInfo();
+    if let Some(u) = info.objectForKey(&NSString::from_str("NSUnderlyingError")) {
+        if let Ok(u) = u.downcast::<NSError>() {
+            out.push_str(&format!(" <- {} {}", u.domain(), u.code()));
+        }
+    }
+    if let Some(r) = e.localizedFailureReason() {
+        out.push_str(&format!(" ({r})"));
+    }
+    out
 }
 
 fn classify_writer_failure(frames_written: u64, err: &str) -> String {
@@ -502,6 +518,11 @@ impl Sink {
         log::warn!("recorder: {why}");
         let mut f = self.failure.lock().unwrap_or_else(|e| e.into_inner());
         if f.is_none() {
+            // 첫 실패만 작성기 오류 전체(하위 오류 코드 포함)를 남긴다: -11800만으로는 원인을 가릴 수 없다.
+            // SAFETY: 읽기 전용 상태 조회.
+            if let Some(e) = unsafe { self.writer.0.error() } {
+                log::warn!("recorder: writer error detail: {}", error_detail(&e));
+            }
             *f = Some(why);
         }
     }
@@ -1032,7 +1053,14 @@ impl MacRecorder {
                     let bytes = std::fs::metadata(&live.temp).map(|m| m.len()).unwrap_or(0);
                     Ok(RecStats { elapsed_ms, bytes, frames, width: live.width, height: live.height })
                 }
-                Ok(()) => Err(format!("finish failed: {}", unsafe { writer.error() }.map(|e| e.code()).unwrap_or(0))),
+                Ok(()) => {
+                    // SAFETY: 마무리가 끝난 작성기의 읽기 전용 오류 조회.
+                    let err = unsafe { writer.error() };
+                    if let Some(e) = &err {
+                        log::warn!("recorder: finish error detail: {}", error_detail(e));
+                    }
+                    Err(format!("finish failed: {}", err.map(|e| e.code()).unwrap_or(0)))
+                }
                 Err(_) => Err("finish timed out".into()),
             },
             Ok(WriterFinishDecision::FailAndCleanup) => Err("writer not writing".into()),
