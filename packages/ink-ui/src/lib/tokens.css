@@ -580,13 +580,31 @@
   --ink-wiz-check-fg: #FFFFFF;
 
   /* 클립보드 보관함(Studio Craft · Contact Sheet & Glass Modal) */
+  --ink-card: var(--ink-surface);
+  --ink-r-tile: 10px;
+  --ink-tile-ink: var(--ink-text);
+  --ink-banner-info-border: rgba(15, 23, 42, 0.14);
   --ink-vault-glass: rgba(255, 255, 255, 0.94);
   --ink-vault-glass-solid: #FFFFFF;
   --ink-vault-cell-hover: #F8F8F9;
   --ink-vault-cell-selected: rgba(217, 119, 6, 0.08);
   --ink-vault-pin-bg: rgba(217, 119, 6, 0.055);
   --ink-vault-mark-bg: rgba(217, 119, 6, 0.13);
+  --ink-vault-mark-fg: #8A4500;
   --ink-vault-drawer-bg: #F9F9FB;
+  --ink-vault-menu-bg: #FCFCFA;
+  --ink-vault-menu-border: rgba(15, 23, 42, 0.11);
+  --ink-vault-menu-shadow: 0 14px 36px rgba(15, 23, 42, 0.18), 0 3px 10px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --ink-vault-menu-head-bg: #F5F4F0;
+  --ink-vault-menu-icon-bg: #F1EFEA;
+  --ink-vault-actions-bg: #FBFBF9;
+  --ink-vault-actions-shadow: 0 2px 8px rgba(15, 23, 42, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --ink-vault-dir-bg: #FFFFFF;
+  --ink-vault-dir-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --ink-vault-checker-bg: #F4F5F7;
+  --ink-vault-checker-cell: rgba(15, 23, 42, 0.08);
+  --ink-vault-swatch-fg-light: #FFFFFF;
+  --ink-vault-swatch-fg-dark: #141416;
 }
 
 [data-theme='dark'] {
@@ -904,13 +922,31 @@
   --ink-wiz-check-fg: #111315;
 
   /* 클립보드 보관함(다크) */
+  --ink-card: var(--ink-surface);
+  --ink-r-tile: 10px;
+  --ink-tile-ink: var(--ink-text);
+  --ink-banner-info-border: rgba(255, 255, 255, 0.14);
   --ink-vault-glass: rgba(28, 28, 30, 0.94);
   --ink-vault-glass-solid: #1C1C1E;
   --ink-vault-cell-hover: #27272A;
   --ink-vault-cell-selected: rgba(245, 158, 11, 0.14);
   --ink-vault-pin-bg: rgba(245, 158, 11, 0.09);
   --ink-vault-mark-bg: rgba(245, 158, 11, 0.28);
+  --ink-vault-mark-fg: #FFD080;
   --ink-vault-drawer-bg: #222226;
+  --ink-vault-menu-bg: #24252B;
+  --ink-vault-menu-border: rgba(255, 255, 255, 0.12);
+  --ink-vault-menu-shadow: 0 18px 44px rgba(0, 0, 0, 0.52), 0 4px 12px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --ink-vault-menu-head-bg: #1D1E23;
+  --ink-vault-menu-icon-bg: #2E3038;
+  --ink-vault-actions-bg: #2B2D34;
+  --ink-vault-actions-shadow: 0 4px 12px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --ink-vault-dir-bg: #262830;
+  --ink-vault-dir-shadow: 0 2px 6px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --ink-vault-checker-bg: #1B1C21;
+  --ink-vault-checker-cell: rgba(255, 255, 255, 0.08);
+  --ink-vault-swatch-fg-light: #FFFFFF;
+  --ink-vault-swatch-fg-dark: #141416;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -1229,13 +1265,31 @@
     --ink-wiz-check-fg: #111315;
 
     /* 클립보드 보관함(시스템 다크) */
+    --ink-card: var(--ink-surface);
+    --ink-r-tile: 10px;
+    --ink-tile-ink: var(--ink-text);
+    --ink-banner-info-border: rgba(255, 255, 255, 0.14);
     --ink-vault-glass: rgba(28, 28, 30, 0.94);
     --ink-vault-glass-solid: #1C1C1E;
     --ink-vault-cell-hover: #27272A;
     --ink-vault-cell-selected: rgba(245, 158, 11, 0.14);
     --ink-vault-pin-bg: rgba(245, 158, 11, 0.09);
     --ink-vault-mark-bg: rgba(245, 158, 11, 0.28);
+    --ink-vault-mark-fg: #FFD080;
     --ink-vault-drawer-bg: #222226;
+    --ink-vault-menu-bg: #24252B;
+    --ink-vault-menu-border: rgba(255, 255, 255, 0.12);
+    --ink-vault-menu-shadow: 0 18px 44px rgba(0, 0, 0, 0.52), 0 4px 12px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    --ink-vault-menu-head-bg: #1D1E23;
+    --ink-vault-menu-icon-bg: #2E3038;
+    --ink-vault-actions-bg: #2B2D34;
+    --ink-vault-actions-shadow: 0 4px 12px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    --ink-vault-dir-bg: #262830;
+    --ink-vault-dir-shadow: 0 2px 6px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    --ink-vault-checker-bg: #1B1C21;
+    --ink-vault-checker-cell: rgba(255, 255, 255, 0.08);
+    --ink-vault-swatch-fg-light: #FFFFFF;
+    --ink-vault-swatch-fg-dark: #141416;
   }
 }
 

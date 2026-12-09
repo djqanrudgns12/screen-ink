@@ -64,13 +64,13 @@
     gap: 10px;
     padding: 8px 10px 8px 12px;
     border-radius: var(--ink-r-group);
-    border: 1px solid var(--ink-banner-warn-border);
+    border: 1px solid var(--ink-banner-conflict-border);
     background: var(--ink-group-bg);
     box-shadow: var(--ink-group-ring);
   }
 
   .ink-banner[data-kind='problem'] {
-    border-color: var(--ink-banner-danger-border);
+    border-color: var(--ink-banner-problem-border);
   }
 
   .ink-banner[data-kind='info'] {
