@@ -140,7 +140,7 @@ pub(crate) struct PopoverAnchor(pub(crate) Mutex<Option<ink_platform_macos::coor
 #[cfg(target_os = "macos")]
 const POPOVER_PAD: f64 = 0.0;
 #[cfg(target_os = "macos")]
-const POPOVER_GAP: f64 = 5.0;
+const POPOVER_GAP: f64 = 6.0;
 
 #[cfg(target_os = "macos")]
 pub(crate) fn anchor_popover<R: Runtime>(app: &AppHandle<R>) {
@@ -154,8 +154,8 @@ pub(crate) fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Res
     let dark = chrome::is_dark_for_app(app);
     let mut pop_builder = app_window(app, POPOVER, WebviewUrl::App("index.html?view=popover".into()))
         .title(tr(app, "plugin.window.popover"))
-        // 네이티브 라운드+그림자(Class A): 창 = 카드 영역(Windows 불투명 · macOS AppKit 레이어 라운드)
-        .inner_size(252.0, 440.0)
+        // 네이티브 라운드+그림자(Class A): 창 = 카드 영역(Windows 불투명 · macOS AppKit 연속 레이어 라운드)
+        .inner_size(236.0, 294.0)
         .resizable(false)
         .decorations(false)
         .shadow(true)

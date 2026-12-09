@@ -179,6 +179,7 @@ pub fn allowed_props_for(event: &str) -> Option<&'static [&'static str]> {
         "ui_surface_opened" => &["surface", "key"],
         "update_action" => &["action", "channel", "update_channel", "error_code"],
         "element_placed" => &["pack_kind", "mode"],
+        "tray_item_clicked" => &["item", "view", "platform", "theme", "hotkeys_enabled"],
 
         _ => return None,
     })

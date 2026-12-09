@@ -19,7 +19,7 @@ test('TrayPopoverScreen은 비식별 SelfDOM 레이아웃을 수집해 reportSel
   const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
     idx += 1;
     if (this.classList?.contains('ink-popover')) {
-      return /** @type {DOMRect} */ ({ left: 0, top: 0, width: 252, height: 440, right: 252, bottom: 440, x: 0, y: 0, toJSON: () => ({}) });
+      return /** @type {DOMRect} */ ({ left: 0, top: 0, width: 236, height: 294, right: 236, bottom: 294, x: 0, y: 0, toJSON: () => ({}) });
     }
     return /** @type {DOMRect} */ ({
       left: 8,
@@ -66,8 +66,8 @@ test('TrayPopoverScreen은 비식별 SelfDOM 레이아웃을 수집해 reportSel
     }
 
     const countBeforeResize = reports.length;
-    const nextW = window.innerWidth === 252 ? 260 : 252;
-    const nextH = window.innerHeight === 440 ? 460 : 440;
+    const nextW = window.innerWidth === 236 ? 256 : 236;
+    const nextH = window.innerHeight === 294 ? 322 : 294;
     Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: nextW });
     Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: nextH });
     window.dispatchEvent(new Event('resize'));

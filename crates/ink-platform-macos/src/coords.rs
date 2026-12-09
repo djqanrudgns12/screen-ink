@@ -127,6 +127,13 @@ impl Placed {
         let (x1, y1) = unmap(self, ox + r.right() as f64, oy + r.bottom() as f64);
         RectF::new(x0 - self.pt.x, y0 - self.pt.y, x1 - x0, y1 - y0)
     }
+
+    /// 메뉴 막대·Dock을 제외한 작업 영역(`s.work`)을 CG 전역 포인트 사각형으로 돌려준다.
+    pub fn work_pt(&self) -> RectF {
+        let (x0, y0) = unmap(self, self.work.x as f64, self.work.y as f64);
+        let (x1, y1) = unmap(self, self.work.right() as f64, self.work.bottom() as f64);
+        RectF::new(x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0))
+    }
 }
 
 /// `w × h` 판에서 `hole`만 비우고 둘레를 덮는 사각형 4개(위·아래·왼쪽·오른쪽, 왼쪽 위 원점).
