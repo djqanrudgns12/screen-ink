@@ -317,6 +317,63 @@ pub fn store_vfs_settings_exist() -> bool {
         .is_some_and(|dir| store_vfs_settings_exist_in(&dir))
 }
 
+/// `SHQueryUserNotificationState`의 `QUNS_BUSY`(전체 화면 앱 실행 중 또는 발표 설정 적용).
+const QUNS_BUSY: i32 = 2;
+
+/// 화면 좌표 사각형(왼쪽·위·오른쪽·아래, 오른쪽·아래는 끝 바로 다음 픽셀).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScreenRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+/// 전경 창이 모니터를 덮는 모양. 판정 근거를 관측·시험할 수 있게 사실만으로 나눈다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForegroundCover {
+    /// 모니터를 다 덮지 않는다(일반 창, 제목 표시줄이 있는 최대화 창).
+    None,
+    /// 최대화가 아닌 창(또는 작업 영역을 넘어 늘린 최대화 창)이 모니터 전체를 덮는다 — 발표·영상·브라우저 전체 화면.
+    Fullscreen,
+    /// 제목 표시줄 없는 최대화 창이 작업 표시줄 자동 숨김(작업 영역 = 모니터 영역) 때문에 모니터를 덮는다.
+    /// 모양만으로는 진짜 전체 화면과 구별되지 않아 셸 상태로 한 번 더 가린다([`presentation_from`]).
+    ZoomedBorderless,
+}
+
+/// 전경 창의 사실(최대화 여부·제목 표시줄 유무·화면 좌표 내용 영역·모니터 영역·작업 영역)로 덮는 모양을 판정한다.
+pub fn classify_foreground_cover(zoomed: bool, has_caption: bool, client: ScreenRect, monitor: ScreenRect, work: ScreenRect) -> ForegroundCover {
+    if zoomed && has_caption {
+        return ForegroundCover::None;
+    }
+    let covers = client.left <= monitor.left && client.top <= monitor.top && client.right >= monitor.right && client.bottom >= monitor.bottom;
+    if !covers {
+        return ForegroundCover::None;
+    }
+    // 작업 표시줄이 보이면 최대화 창은 작업 영역까지만 커진다. 그런데도 모니터를 덮었다면 앱이 일부러 늘린 전체 화면이다.
+    if zoomed && work == monitor {
+        ForegroundCover::ZoomedBorderless
+    } else {
+        ForegroundCover::Fullscreen
+    }
+}
+
+/// 셸 알림 상태와 전경 창 덮음으로 발표 상태를 정한다(Option A Fail-Open: 명백한 `Blocked`만 보류).
+/// - 셸이 발표·전체 화면(D3D)·발표 모드(1·3·4)라고 하면 보류한다.
+/// - 모니터를 덮는 비최대화 창은 셸 상태와 무관하게 보류한다(셸이 분류하지 않는 브라우저 영상·슬라이드 쇼).
+/// - 자동 숨김 작업 표시줄 위의 제목 없는 최대화 창은 셸도 전체 화면(`QUNS_BUSY`)이라고 할 때만 보류한다.
+///   셸이 알림을 받는 상태라고 하면 평범한 최대화 앱으로 보고 업데이트 안내를 막지 않는다.
+pub fn presentation_from(shell_state: i32, cover: Option<ForegroundCover>) -> PresentationState {
+    if matches!(shell_state, 1 | 3 | 4) {
+        return PresentationState::Blocked;
+    }
+    match cover {
+        Some(ForegroundCover::Fullscreen) => PresentationState::Blocked,
+        Some(ForegroundCover::ZoomedBorderless) if shell_state == QUNS_BUSY => PresentationState::Blocked,
+        Some(ForegroundCover::ZoomedBorderless | ForegroundCover::None) | None => PresentationState::Clear,
+    }
+}
+
 /// 발표·전체 화면 앱이 앞에 있는지 3상태로 판정한다(Option A Fail-Open: 명백한 `Blocked`만 보류).
 pub fn presentation_state() -> PresentationState {
     use windows_sys::Win32::UI::Shell::SHQueryUserNotificationState;
@@ -330,10 +387,11 @@ pub fn presentation_state() -> PresentationState {
         return PresentationState::Blocked;
     }
     // `QUNS_BUSY(2)`는 교실 복제 화면 등 오탐이 잦으므로 전경 모니터 덮음과 교차 판정한다.
-    match foreground_covers_monitor_state() {
-        Some(true) => PresentationState::Blocked,
-        Some(false) | None => PresentationState::Clear,
+    let cover = foreground_cover();
+    if cover == Some(ForegroundCover::ZoomedBorderless) {
+        log::debug!("event=presentation_probe cover=zoomed_borderless shell_state={state}");
     }
+    presentation_from(state, cover)
 }
 
 /// 발표·전체 화면 앱이 앞에 있는지(`SHQueryUserNotificationState`).
@@ -341,23 +399,23 @@ pub fn fullscreen_app_active() -> bool {
     presentation_state() == PresentationState::Blocked
 }
 
-/// 셸이 발표 모드로 분류하지 않은 브라우저 영상·슬라이드 쇼도 확인한다.
-fn foreground_covers_monitor_state() -> Option<bool> {
+/// 셸이 발표 모드로 분류하지 않은 브라우저 영상·슬라이드 쇼도 확인한다. 판정은 [`classify_foreground_cover`]가 한다.
+fn foreground_cover() -> Option<ForegroundCover> {
     use windows_sys::Win32::{
         Foundation::{POINT, RECT},
         Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL},
         UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow, GetShellWindow, GetWindowLongW, GetWindowThreadProcessId, IsZoomed, GWL_STYLE, WS_CAPTION},
     };
-    // 전경 창의 내용 영역만 읽는다. 자체 창·작업 표시줄·제목 표시줄이 있는 일반 최대화 창·바탕 화면·NULL 전경은 제외한다.
+    // 전경 창의 내용 영역만 읽는다. 자체 창·작업 표시줄·바탕 화면·NULL 전경은 제외한다.
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_null() {
-            return Some(false);
+            return Some(ForegroundCover::None);
         }
         let mut pid: u32 = 0;
         GetWindowThreadProcessId(hwnd, &mut pid);
         if pid == std::process::id() {
-            return Some(false);
+            return Some(ForegroundCover::None);
         }
         if hwnd == GetShellWindow()
             || matches!(
@@ -365,25 +423,38 @@ fn foreground_covers_monitor_state() -> Option<bool> {
                 "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
             )
         {
-            return Some(false);
+            return Some(ForegroundCover::None);
         }
         let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-        if IsZoomed(hwnd) != 0 && (style & WS_CAPTION) == WS_CAPTION {
-            return Some(false);
+        let zoomed = IsZoomed(hwnd) != 0;
+        let has_caption = (style & WS_CAPTION) == WS_CAPTION;
+        if zoomed && has_caption {
+            return Some(ForegroundCover::None);
         }
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
         if monitor.is_null() {
-            return Some(false);
+            return Some(ForegroundCover::None);
         }
         let mut info: MONITORINFO = std::mem::zeroed();
         info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
         let mut client: RECT = std::mem::zeroed();
         let mut origin = POINT { x: 0, y: 0 };
         if GetMonitorInfoW(monitor, &mut info) == 0 || GetClientRect(hwnd, &mut client) == 0 || ClientToScreen(hwnd, &mut origin) == 0 {
-            return Some(false);
+            return Some(ForegroundCover::None);
         }
-        let screen = info.rcMonitor;
-        Some(origin.x <= screen.left && origin.y <= screen.top && origin.x + client.right >= screen.right && origin.y + client.bottom >= screen.bottom)
+        let rect = |r: RECT| ScreenRect {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        };
+        let client_screen = ScreenRect {
+            left: origin.x,
+            top: origin.y,
+            right: origin.x + client.right,
+            bottom: origin.y + client.bottom,
+        };
+        Some(classify_foreground_cover(zoomed, has_caption, client_screen, rect(info.rcMonitor), rect(info.rcWork)))
     }
 }
 
@@ -965,6 +1036,73 @@ pub fn is_startup_task_activation() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MONITOR: ScreenRect = ScreenRect {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    /// 작업 표시줄이 아래에 보이는 작업 영역
+    const WORK_WITH_TASKBAR: ScreenRect = ScreenRect {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1040,
+    };
+
+    #[test]
+    fn 제목_표시줄이_있는_최대화_창은_전체_화면이_아니다() {
+        // 자동 숨김이라 작업 영역이 모니터와 같아도 제목 표시줄이 있으면 평범한 최대화 창이다.
+        assert_eq!(classify_foreground_cover(true, true, MONITOR, MONITOR, MONITOR), ForegroundCover::None);
+        assert_eq!(classify_foreground_cover(true, true, WORK_WITH_TASKBAR, MONITOR, WORK_WITH_TASKBAR), ForegroundCover::None);
+    }
+
+    #[test]
+    fn 자동_숨김_작업_표시줄_위의_제목_없는_최대화_창은_따로_구분하고_셸이_전체_화면이라_할_때만_보류한다() {
+        let cover = classify_foreground_cover(true, false, MONITOR, MONITOR, MONITOR);
+        assert_eq!(cover, ForegroundCover::ZoomedBorderless);
+        // 셸이 알림을 받는 상태(5)면 평범한 최대화 앱으로 본다.
+        assert_eq!(presentation_from(5, Some(cover)), PresentationState::Clear);
+        // 셸도 전체 화면 앱 실행 중(QUNS_BUSY)이라고 하면 보류한다.
+        assert_eq!(presentation_from(QUNS_BUSY, Some(cover)), PresentationState::Blocked);
+    }
+
+    #[test]
+    fn 작업_표시줄이_보일_때_작업_영역만_채운_제목_없는_최대화_창은_전체_화면이_아니다() {
+        assert_eq!(classify_foreground_cover(true, false, WORK_WITH_TASKBAR, MONITOR, WORK_WITH_TASKBAR), ForegroundCover::None);
+    }
+
+    #[test]
+    fn 작업_표시줄이_보이는데도_모니터를_덮게_늘린_최대화_창은_전체_화면이다() {
+        assert_eq!(classify_foreground_cover(true, false, MONITOR, MONITOR, WORK_WITH_TASKBAR), ForegroundCover::Fullscreen);
+    }
+
+    #[test]
+    fn 모니터를_덮는_비최대화_창은_셸_상태와_무관하게_전체_화면으로_보류한다() {
+        let cover = classify_foreground_cover(false, false, MONITOR, MONITOR, WORK_WITH_TASKBAR);
+        assert_eq!(cover, ForegroundCover::Fullscreen);
+        assert_eq!(presentation_from(5, Some(cover)), PresentationState::Blocked);
+        assert_eq!(presentation_from(QUNS_BUSY, Some(cover)), PresentationState::Blocked);
+        // 자동 숨김이어도 최대화가 아니면 그대로 전체 화면이다.
+        assert_eq!(classify_foreground_cover(false, false, MONITOR, MONITOR, MONITOR), ForegroundCover::Fullscreen);
+    }
+
+    #[test]
+    fn 셸의_발표_상태는_전경_창과_무관하게_보류하고_덮지_않으면_통과한다() {
+        for shell in [1, 3, 4] {
+            assert_eq!(presentation_from(shell, Some(ForegroundCover::None)), PresentationState::Blocked);
+        }
+        assert_eq!(presentation_from(QUNS_BUSY, Some(ForegroundCover::None)), PresentationState::Clear);
+        assert_eq!(presentation_from(QUNS_BUSY, None), PresentationState::Clear);
+        let partial = ScreenRect {
+            left: 100,
+            top: 100,
+            right: 900,
+            bottom: 700,
+        };
+        assert_eq!(classify_foreground_cover(false, false, partial, MONITOR, MONITOR), ForegroundCover::None);
+    }
 
     #[test]
     fn 비패키지_환경에서_패키지_아님으로_판정한다() {

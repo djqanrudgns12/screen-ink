@@ -1230,6 +1230,8 @@ fn open_settings_on_main<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
 
 fn open_settings_on_main_with<R: Runtime>(app: &AppHandle<R>, first_run: bool, initial_tab: Option<&str>) {
     crate::windows::hide_popover(app);
+    // 설정을 연 순간도 사용자가 돌아온 신호다(오래 확인하지 않았으면 업데이트를 바로 확인한다).
+    crate::update::note_user_return(app);
     let dark = chrome::is_dark_for_app(app);
     if let Some(w) = app.get_webview_window(SETTINGS) {
         let closing = if let Some(tracker) = app.try_state::<SettingsTracker>() {

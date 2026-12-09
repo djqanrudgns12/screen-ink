@@ -25,7 +25,7 @@ function exportRequest(action, bytes, meta) {
 }
 
 const VIEW_EVENTS = Object.freeze({
-  popover: ['screen-ink://state'],
+  popover: ['screen-ink://state', 'screen-ink://update'],
   settings: ['screen-ink://state', 'screen-ink://update', 'screen-ink://update-check-finished', 'screen-ink://vault', 'screen-ink://settings-tab'],
   clipboard: ['screen-ink://state', 'screen-ink://vault'],
   wizard: ['screen-ink://state', 'screen-ink://afterimage', 'screen-ink://island', 'screen-ink://capture-toast'],
