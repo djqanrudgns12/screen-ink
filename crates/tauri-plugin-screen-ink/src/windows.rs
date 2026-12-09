@@ -41,17 +41,31 @@ fn sync_macos_popover_surfaces_now<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// Windows: 팝오버의 캡처 제외(표시 친화도)를 지금 바꿔도 되는지.
+/// 숨긴 창의 표시 친화도를 바꾸면 DWM이 빈 표면을 캡처 합성에 남겨, 녹화를 끝낸 뒤 모든 캡처의
+/// 팝오버 자리에 흰 사각형이 찍혔다(2026-12-09 실기). 보이는 창만 바꾸고, 숨긴 창은 띄우기 직전(`force`)에
+/// 녹화 제외를 켜는 경우만 허용한다(첫 프레임이 녹화에 새지 않게). 해제는 띄운 뒤 다시 맞춘다.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn should_apply_popover_affinity_now(force: bool, visible: bool, exclude: bool) -> bool {
+    visible || (force && exclude)
+}
+
 fn sync_popover_recording_exclusion_inner<R: Runtime>(app: &AppHandle<R>, recording_active: bool, force: bool) {
     let target = resolve_popover_recording_exclude(recording_active, crate::qa_capturable());
     POPOVER_RECORDING_EXCLUDED.store(target, Ordering::Release);
-    let prev = POPOVER_APPLIED_EXCLUDE.swap(target, Ordering::AcqRel);
+    let prev = POPOVER_APPLIED_EXCLUDE.load(Ordering::Acquire);
     if !force && prev == target {
         return;
     }
+    #[cfg(not(windows))]
+    POPOVER_APPLIED_EXCLUDE.store(target, Ordering::Release);
     if let Some(w) = app.get_webview_window(POPOVER) {
         #[cfg(windows)]
         if let Ok(h) = w.hwnd() {
-            ink_platform_windows::events::exclude_from_capture(h.0 as isize, target);
+            if should_apply_popover_affinity_now(force, w.is_visible().unwrap_or(false), target) {
+                ink_platform_windows::events::exclude_from_capture(h.0 as isize, target);
+                POPOVER_APPLIED_EXCLUDE.store(target, Ordering::Release);
+            }
         }
         #[cfg(target_os = "macos")]
         if let Ok(ns) = w.ns_window() {
@@ -376,6 +390,8 @@ pub(crate) fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
     }
     #[cfg(windows)]
     if shown.is_ok() {
+        // 숨긴 창에서 미뤄 둔 녹화 제외 해제를 보이는 지금 맞춘다.
+        sync_popover_recording_exclusion_inner(app, recording_active, true);
         // 표시 직후 유효해진 DWMWA_EXTENDED_FRAME_BOUNDS 기준으로 보이는 테두리(V)를 최종 수렴시킨다.
         place_popover_near(&w, tray_rect);
         log::info!("트레이 팝오버 표시 [{:.1} ms]", clicked.elapsed().as_secs_f64() * 1000.0);
@@ -458,7 +474,22 @@ pub(crate) fn place_popover_near<R: Runtime>(w: &tauri::WebviewWindow<R>, tray_r
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_popover_recording_exclude;
+    use super::{resolve_popover_recording_exclude, should_apply_popover_affinity_now};
+
+    #[test]
+    fn 숨긴_팝오버는_녹화_제외를_해제하지_않고_띄울_때_맞춘다() {
+        // 녹화 종료 시 숨긴 팝오버: 해제하지 않는다(흰 잔상 방지).
+        assert!(!should_apply_popover_affinity_now(false, false, false));
+        // 녹화 시작 시 숨긴 팝오버: 바꾸지 않는다(띄울 때 맞춘다).
+        assert!(!should_apply_popover_affinity_now(false, false, true));
+        // 녹화 중 띄우기 직전: 제외를 먼저 켠다.
+        assert!(should_apply_popover_affinity_now(true, false, true));
+        // 녹화 아닐 때 띄우기 직전: 해제는 띄운 뒤로 미룬다.
+        assert!(!should_apply_popover_affinity_now(true, false, false));
+        // 보이는 창은 언제든 맞춘다.
+        assert!(should_apply_popover_affinity_now(false, true, false));
+        assert!(should_apply_popover_affinity_now(true, true, false));
+    }
 
     #[test]
     fn 팝오버_녹화_제외는_녹화중이면서_qa모드가_아닐때만_켜진다() {
