@@ -226,8 +226,9 @@
       return;
     }
 
-    // 비검색 상태이고 검색창 밖(또는 숫자 검색 중이 아닐 때) 1~8 즉시 복사
-    if (!searchActive && !inSearch && e.key >= '1' && e.key <= '8' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    // 검색어가 비어 있으면(창을 열면 검색 칸에 포커스가 가 있어도) 1~8은 즉시 복사한다.
+    // 검색어를 입력하기 시작한 뒤의 숫자는 검색 칸에 그대로 들어간다.
+    if (!searchActive && e.key >= '1' && e.key <= '8' && !e.ctrlKey && !e.altKey && !e.metaKey) {
       const idx = Number(e.key) - 1;
       const item = paged.items[idx];
       if (item) {

@@ -170,18 +170,22 @@ test('ClipboardVaultWindow는 우클릭 Blur Guard와 Esc 3단계 닫힘 계층�
   expect(calls.vaultClose).toBe(1);
 });
 
-test('ClipboardVaultWindow는 검색창 포커스 중에는 숫자 입력을 허용하고, 비포커스 시 1~8 즉시 복사한다', async () => {
+test('ClipboardVaultWindow는 검색어가 비어 있으면 검색 칸 포커스 중에도 1~8을 즉시 복사하고, 검색어 입력 중에는 숫자를 검색어로 둔다', async () => {
   const { client, calls } = createSpiedWidgetClient();
   const { container } = renderWithClient(ClipboardVaultWindow, { client });
   await flushClientState();
 
   const searchInput = /** @type {HTMLInputElement} */ (container.querySelector('.vw-search-input'));
   searchInput.focus();
+  await fireEvent.input(searchInput, { target: { value: 'a' } });
+  await flushClientState();
   await fireEvent.keyDown(window, { key: '2' });
   await flushClientState();
   expect(calls.vaultCopy.length).toBe(0);
 
-  searchInput.blur();
+  await fireEvent.input(searchInput, { target: { value: '' } });
+  await flushClientState();
+  searchInput.focus();
   await fireEvent.keyDown(window, { key: '2' });
   await flushClientState();
   expect(calls.vaultCopy.length).toBe(1);
