@@ -49,7 +49,10 @@ fn asset_base_url() -> &'static str {
 const MIN_FREE_DISK_BYTES_FOR_IMAGE: u64 = 1_073_741_824;
 
 pub(crate) fn has_enough_disk_space_for_image(free_bytes: Option<u64>) -> bool {
-    free_bytes.is_none_or(|b| b >= MIN_FREE_DISK_BYTES_FOR_IMAGE)
+    match free_bytes {
+        Some(b) => b >= MIN_FREE_DISK_BYTES_FOR_IMAGE,
+        None => true,
+    }
 }
 
 fn free_disk_bytes_for_vault(dir: &std::path::Path) -> Option<u64> {
@@ -326,6 +329,15 @@ fn push_pending_deletes(queue: &mut Vec<String>, ids: Vec<String>) {
         if !queue.iter().any(|existing| existing == &id) {
             queue.push(id);
         }
+    }
+}
+
+fn touch_used_locked(rt: &mut VaultRuntime, id: &str, now_ms: u64) -> bool {
+    if rt.index.touch_used(id, now_ms) {
+        rt.dirty_index = true;
+        true
+    } else {
+        false
     }
 }
 
@@ -1439,11 +1451,11 @@ pub(crate) fn copy_entry<R: Runtime>(app: &AppHandle<R>, id: &str, from_widget: 
             0
         }
     };
-    mgr.rt
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .self_copy
-        .mark_after_write(current_seq);
+    {
+        let mut rt = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
+        rt.self_copy.mark_after_write(current_seq);
+        touch_used_locked(&mut rt, id, now_epoch_ms());
+    }
 
     if !from_widget {
         return Ok(VaultCopyResult {
@@ -1650,6 +1662,10 @@ pub(crate) fn run_action<R: Runtime>(app: &AppHandle<R>, id: &str, action: &str)
                     ink.lock().pin_from_vault(pin_read);
                 }
             });
+            {
+                let mut rt = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
+                touch_used_locked(&mut rt, id, now_epoch_ms());
+            }
             Ok(())
         }
         "openDraw" => {
@@ -1663,6 +1679,10 @@ pub(crate) fn run_action<R: Runtime>(app: &AppHandle<R>, id: &str, action: &str)
                     ink.lock().start_draw_with_image(w, h, bgra);
                 }
             });
+            {
+                let mut rt = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
+                touch_used_locked(&mut rt, id, now_epoch_ms());
+            }
             Ok(())
         }
         "saveFile" => {
@@ -2098,5 +2118,45 @@ mod tests {
         assert!(matches!(outcome, IngestOutcome::Inserted { .. }));
         assert_eq!(idx.entries.len(), 1);
         assert_eq!(idx.entries[0].id, "keep-txt");
+    }
+
+    #[test]
+    fn 사용_기록_touch_used는_즉시_저장하지_않고_주기_정산에서_지연_플러시된다() {
+        let app = tauri::test::mock_app();
+        let dir = std::env::temp_dir().join(format!(
+            "shookshok-vault-touch-used-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mgr = Arc::new(VaultManager::new(&dir));
+        let txt = prepare_text_entry("txt-1".into(), "hello", 1000).unwrap();
+        let store = {
+            let mut rt = mgr.rt.lock().unwrap();
+            rt.index.entries.push(txt);
+            rt.store.save_index(&rt.index).unwrap();
+            rt.store.clone()
+        };
+        app.manage(mgr.clone());
+
+        {
+            let mut rt = mgr.rt.lock().unwrap();
+            assert!(touch_used_locked(&mut rt, "txt-1", 5000));
+            assert!(!touch_used_locked(&mut rt, "deleted-id", 6000));
+            assert!(rt.dirty_index);
+            assert_eq!(rt.index.entries[0].last_used_at, 5000);
+        }
+        // 즉시 디스크 저장(sync_all)이 일어나지 않았으므로 디스크상 last_used_at은 아직 0이다.
+        assert_eq!(store.load_index().entries[0].last_used_at, 0);
+
+        // ExpireCheck가 지연 플래그(dirty_index)를 보고 디스크에 일괄 플러시한다.
+        handle_expire_check(app.handle(), &mgr);
+        {
+            let rt = mgr.rt.lock().unwrap();
+            assert!(!rt.dirty_index);
+        }
+        assert_eq!(store.load_index().entries[0].last_used_at, 5000);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

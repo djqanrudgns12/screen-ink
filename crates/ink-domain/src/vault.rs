@@ -324,6 +324,10 @@ pub struct VaultEntry {
     pub created_at: u64,
     pub updated_at: u64,
     pub pinned: bool,
+    #[serde(default)]
+    pub pinned_at: u64,
+    #[serde(default)]
+    pub last_used_at: u64,
     pub bytes: u64,
     pub preview: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -469,6 +473,8 @@ pub fn prepare_text_entry(id: String, raw_text: &str, now_ms: u64) -> Option<Vau
         created_at: now_ms,
         updated_at: now_ms,
         pinned: false,
+        pinned_at: 0,
+        last_used_at: 0,
         bytes,
         preview,
         text: Some(stored_string),
@@ -499,6 +505,8 @@ pub fn prepare_image_entry(
         created_at: now_ms,
         updated_at: now_ms,
         pinned: false,
+        pinned_at: 0,
+        last_used_at: 0,
         bytes: blob_bytes.saturating_add(thumb_bytes),
         preview,
         text: None,
@@ -570,6 +578,13 @@ pub fn is_excluded_app(excluded: &[String], current_app: Option<&str>) -> bool {
     })
 }
 
+impl VaultEntry {
+    /// 최근 사용(`last_used_at`)과 최근 수집·승격(`updated_at`) 중 더 최근인 activity 시각을 반환한다.
+    pub fn effective_activity(&self) -> u64 {
+        self.updated_at.max(self.last_used_at)
+    }
+}
+
 impl VaultIndex {
     /// 현재 보관된 모든 항목의 합계 바이트를 반환한다.
     pub fn total_bytes(&self) -> u64 {
@@ -597,15 +612,34 @@ impl VaultIndex {
         false
     }
 
-    /// 잠긴 항목 우선 + 최신 `updated_at` 내림차순으로 정렬한다.
+    /// 잠긴 항목 우선 + 잠긴 항목은 `pinned_at.max(updated_at)` · 비잠금 항목은 최신 `updated_at` 내림차순으로 정렬한다.
     pub fn sort_entries(&mut self) {
         self.entries.sort_by(|a, b| {
             b.pinned
                 .cmp(&a.pinned)
-                .then_with(|| b.updated_at.cmp(&a.updated_at))
+                .then_with(|| {
+                    if b.pinned && a.pinned {
+                        b.pinned_at
+                            .max(b.updated_at)
+                            .cmp(&a.pinned_at.max(a.updated_at))
+                    } else {
+                        b.updated_at.cmp(&a.updated_at)
+                    }
+                })
                 .then_with(|| b.created_at.cmp(&a.created_at))
                 .then_with(|| b.id.cmp(&a.id))
         });
+    }
+
+    /// 항목을 다시 꺼내 썼을 때 표시 순서(`updated_at`)는 유지하고 스마트 LRU·수명용 `last_used_at`만 갱신한다.
+    pub fn touch_used(&mut self, id: &str, now_ms: u64) -> bool {
+        let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) else {
+            return false;
+        };
+        if now_ms > entry.last_used_at {
+            entry.last_used_at = now_ms;
+        }
+        true
     }
 
     /// 동일한 SHA-256 항목이 있으면 새 슬롯을 쓰지 않고 `updated_at`을 갱신해 최상단으로 승격한다.
@@ -619,14 +653,14 @@ impl VaultIndex {
         Some(id)
     }
 
-    /// 수명(TTL)이 지난 비잠금 항목만 제거하고 제거된 ID를 반환한다.
+    /// 수명(TTL)이 지난 비잠금 항목만 제거하고 제거된 ID를 반환한다(최근 재사용 `last_used_at` 포함 기준).
     pub fn prune_expired(&mut self, retention: VaultRetention, now_ms: u64) -> Vec<String> {
         let Some(ttl_ms) = retention.ttl_ms() else {
             return Vec::new();
         };
         let mut removed = Vec::new();
         self.entries.retain(|e| {
-            if !e.pinned && now_ms.saturating_sub(e.updated_at) >= ttl_ms {
+            if !e.pinned && now_ms.saturating_sub(e.effective_activity()) >= ttl_ms {
                 removed.push(e.id.clone());
                 false
             } else {
@@ -690,12 +724,13 @@ impl VaultIndex {
         }
         let excess = unpinned_count - max_unpinned_items;
 
-        // 가장 오래된 비잠금 항목 순서대로 인덱스를 모은다.
+        // 가장 오래 미사용된(effective_activity 오름차순) 비잠금 항목 순서대로 인덱스를 모은다.
         unpinned_indices.sort_by(|&ia, &ib| {
             let a = &self.entries[ia];
             let b = &self.entries[ib];
-            a.updated_at
-                .cmp(&b.updated_at)
+            a.effective_activity()
+                .cmp(&b.effective_activity())
+                .then_with(|| a.updated_at.cmp(&b.updated_at))
                 .then_with(|| a.created_at.cmp(&b.created_at))
                 .then_with(|| a.id.cmp(&b.id))
         });
@@ -718,14 +753,13 @@ impl VaultIndex {
         evicted_ids
     }
 
-    /// 잠금(상단 고정) 상태를 토글한다. 최대 `MAX_PINNED_ITEMS`(10)개 제한.
+    /// 잠금(상단 고정) 상태를 토글한다. 고정 시 원복 순서를 지키기 위해 `updated_at`을 보존하고 `pinned_at`만 기록한다.
     pub fn toggle_pin(&mut self, id: &str, now_ms: u64) -> TogglePinOutcome {
         let Some(pos) = self.entries.iter().position(|e| e.id == id) else {
             return TogglePinOutcome::NotFound;
         };
         if self.entries[pos].pinned {
             self.entries[pos].pinned = false;
-            self.entries[pos].updated_at = now_ms;
             self.sort_entries();
             return TogglePinOutcome::Pinned(false);
         }
@@ -735,7 +769,7 @@ impl VaultIndex {
             };
         }
         self.entries[pos].pinned = true;
-        self.entries[pos].updated_at = now_ms;
+        self.entries[pos].pinned_at = now_ms;
         self.sort_entries();
         TogglePinOutcome::Pinned(true)
     }
@@ -1049,5 +1083,96 @@ mod tests {
         assert!(!p1.ignore_concealed);
         assert_eq!(p1.excluded_apps, vec!["1Password", "Bitwarden.exe"]);
         assert!(p1.clear_os_on_purge);
+    }
+
+    #[test]
+    fn 고정_해제는_updated_at을_보존하고_해제_시_즉시_퇴거하지_않는다() {
+        let mut idx = VaultIndex::default();
+        let policy = VaultPolicy {
+            max_items: 5,
+            ..Default::default()
+        };
+        idx.ingest(text_entry("old", "old", 100), &policy, 100);
+        assert_eq!(idx.toggle_pin("old", 900), TogglePinOutcome::Pinned(true));
+        let pinned_entry = idx.entries.iter().find(|e| e.id == "old").unwrap();
+        assert_eq!(pinned_entry.updated_at, 100);
+        assert_eq!(pinned_entry.pinned_at, 900);
+
+        for i in 1..=5 {
+            idx.ingest(text_entry(&format!("u{i}"), &format!("u{i}"), 200 + i * 10), &policy, 200 + i * 10);
+        }
+        assert_eq!(idx.entries.len(), 6);
+
+        // 잠금 해제 순간에는 즉시 apply_policy로 항목을 날리지 않는다(비잠금 6개 공존 허용).
+        assert_eq!(idx.toggle_pin("old", 1000), TogglePinOutcome::Pinned(false));
+        assert_eq!(idx.entries.len(), 6);
+        assert_eq!(idx.entries.iter().find(|e| e.id == "old").unwrap().updated_at, 100);
+    }
+
+    #[test]
+    fn 최근_재사용_항목은_표시_순서를_유지한_채_스마트_lru_퇴거에서_생존한다() {
+        let mut idx = VaultIndex::default();
+        let policy = VaultPolicy {
+            max_items: 5,
+            ..Default::default()
+        };
+        for i in 1..=5 {
+            idx.ingest(text_entry(&format!("e{i}"), &format!("text-{i}"), i * 100), &policy, i * 100);
+        }
+        // e1(updated_at=100)을 시각 900에 재사용 -> 표시 순서는 여전히 updated_at 기준(맨 뒤)이지만, LRU에서 e2(200)보다 생존한다.
+        assert!(idx.touch_used("e1", 900));
+        assert_eq!(idx.entries[0].id, "e5");
+        assert_eq!(idx.entries.last().unwrap().id, "e1");
+
+        let outcome = idx.ingest(text_entry("e6", "text-6", 1000), &policy, 1000);
+        assert_eq!(
+            outcome,
+            IngestOutcome::Inserted {
+                entry_id: "e6".into(),
+                evicted_ids: vec!["e2".into()],
+            }
+        );
+        assert!(idx.entries.iter().any(|e| e.id == "e1"));
+        assert!(!idx.entries.iter().any(|e| e.id == "e2"));
+    }
+
+    #[test]
+    fn 최근_재사용은_수명_만료에서도_항목을_보호하고_v1_스키마와_양방향_호환된다() {
+        let mut idx = VaultIndex::default();
+        let policy = VaultPolicy {
+            retention: VaultRetention::Hours24,
+            ..Default::default()
+        };
+        let ttl = VaultRetention::Hours24.ttl_ms().unwrap();
+        idx.ingest(text_entry("reused", "a", 1000), &policy, 1000);
+        idx.ingest(text_entry("idle", "b", 2000), &policy, 2000);
+        assert!(idx.touch_used("reused", ttl - 100));
+
+        let removed = idx.prune_expired(VaultRetention::Hours24, 2000 + ttl);
+        assert_eq!(removed, vec!["idle".to_string()]);
+        assert_eq!(idx.entries.len(), 1);
+        assert_eq!(idx.entries[0].id, "reused");
+
+        // pinnedAt/lastUsedAt이 없는 구 v1 JSON도 역직렬화 가능
+        let v1_json = serde_json::json!({
+            "id": "v1-1",
+            "kind": "text",
+            "sha256": "abc",
+            "createdAt": 10,
+            "updatedAt": 20,
+            "pinned": false,
+            "bytes": 5,
+            "preview": "hello",
+            "text": "hello",
+            "truncated": false
+        });
+        let parsed: VaultEntry = serde_json::from_value(v1_json).unwrap();
+        assert_eq!(parsed.pinned_at, 0);
+        assert_eq!(parsed.last_used_at, 0);
+
+        // 신규 필드가 포함된 JSON도 미지 필드 무시(구버전 호환 계약) 전제를 만족한다.
+        let v2_val = serde_json::to_value(&parsed).unwrap();
+        assert!(v2_val.get("pinnedAt").is_some());
+        assert!(v2_val.get("lastUsedAt").is_some());
     }
 }
