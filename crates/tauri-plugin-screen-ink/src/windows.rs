@@ -19,6 +19,19 @@ pub(crate) fn resolve_popover_recording_exclude(recording_active: bool, qa_captu
     recording_active && !qa_capturable
 }
 
+/// 맥: 녹화 필터(`excludingWindows`)에 둘 팝오버 창 번호. 녹화 여부와 상관없이 창이 있으면 늘 넣는다.
+/// 녹화를 시작하거나 녹화 중 메뉴를 열 때 목록이 바뀌면 도는 `SCStream`의 필터를 갈아 끼우게 되고,
+/// 그 순간 마이크 오디오 쓰기가 -11800으로 깨져 녹화 파일이 마무리되지 않는다(2026-12-09 맥 실기).
+/// 이 목록은 녹화 필터에만 쓰이므로 평소 캡처에는 영향이 없다. QA 캡처 모드에서는 넣지 않는다.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn popover_recorder_exclude_id(qa_capturable: bool, window_number: Option<u32>) -> Option<u32> {
+    if qa_capturable {
+        None
+    } else {
+        window_number
+    }
+}
+
 pub(crate) fn is_popover_recording_excluded() -> bool {
     POPOVER_RECORDING_EXCLUDED.load(Ordering::Acquire)
 }
@@ -70,10 +83,10 @@ fn sync_popover_recording_exclusion_inner<R: Runtime>(app: &AppHandle<R>, record
         #[cfg(target_os = "macos")]
         if let Ok(ns) = w.ns_window() {
             ink_platform_macos::window::set_capture_excluded(ns, target);
-            let wid = target
-                .then(|| ink_platform_macos::window::window_number(ns))
-                .flatten();
-            ink_platform_macos::recorder::set_popover_recorder_exclude_window(wid);
+            ink_platform_macos::recorder::set_popover_recorder_exclude_window(popover_recorder_exclude_id(
+                crate::qa_capturable(),
+                ink_platform_macos::window::window_number(ns),
+            ));
         }
         #[cfg(all(not(windows), not(target_os = "macos")))]
         let _ = w;
@@ -370,9 +383,10 @@ pub(crate) fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
         let active_before = mw::app_active();
         mw::order_front(ns);
         mw::make_key(ns);
-        if resolve_popover_recording_exclude(recording_active, crate::qa_capturable()) {
-            ink_platform_macos::recorder::set_popover_recorder_exclude_window(mw::window_number(ns));
-        }
+        ink_platform_macos::recorder::set_popover_recorder_exclude_window(popover_recorder_exclude_id(
+            crate::qa_capturable(),
+            mw::window_number(ns),
+        ));
         crate::surfaces::sync_macos_app_surfaces(app);
         log::info!(
             "tray click: show (was visible {visible}, on space {on_space}, app active {active_before}->{}, key {}, on space now {}, level {})",
@@ -474,7 +488,15 @@ pub(crate) fn place_popover_near<R: Runtime>(w: &tauri::WebviewWindow<R>, tray_r
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_popover_recording_exclude, should_apply_popover_affinity_now};
+    use super::{popover_recorder_exclude_id, resolve_popover_recording_exclude, should_apply_popover_affinity_now};
+
+    #[test]
+    fn 팝오버_녹화_제외_번호는_녹화_여부와_상관없이_고정된다() {
+        // 녹화 시작·중 메뉴 열기로 목록이 바뀌면 도는 스트림 필터를 갈아 끼워 맥 오디오가 깨진다.
+        assert_eq!(popover_recorder_exclude_id(false, Some(42)), Some(42));
+        assert_eq!(popover_recorder_exclude_id(true, Some(42)), None);
+        assert_eq!(popover_recorder_exclude_id(false, None), None);
+    }
 
     #[test]
     fn 숨긴_팝오버는_녹화_제외를_해제하지_않고_띄울_때_맞춘다() {
