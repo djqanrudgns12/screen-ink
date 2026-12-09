@@ -178,7 +178,7 @@ fn fields() -> &'static [Field] {
             // 자동 업데이트(R2-UPD·PRD 12 Phase 1.5): 시작(3~8초/15~45초)·약 1시간마다(끄면 자동 통신 0), 스누즈 날짜/마지막 확인/순번/진행 저널/공존 안내(숨은 값)
             f("update.auto", Bool, json!(true)),
             f("telemetry.enabled", Bool, json!(default_telemetry_enabled())),
-            f("update.snooze", Text(10), json!("")),
+            f("update.snooze", Text(32), json!("")),
             f("update.lastCheckAt", Text(32), json!("")),
             f("update.lastReleaseSeq", IntRange(0, 1_000_000_000), json!(0)),
             f("update.inflight", Text(2000), json!("")),

@@ -8,6 +8,10 @@
 
   /** @type {((o: any) => any) | null} */
   let computePopoverFitFn = null;
+  let trayWidthNormal = 236;
+  let trayWidthLarge = 256;
+  /** @type {() => void} */
+  let refitPopover = () => {};
 
   const VIEW_LOADERS = {
     popover: () => import('@screen-ink/ui/screens/TrayPopoverScreen.svelte'),
@@ -280,8 +284,9 @@
   });
 
   $effect(() => {
-    if (view === 'settings' || view === 'wizard') {
+    if (view === 'settings' || view === 'wizard' || view === 'popover') {
       applyTextScale(document.documentElement, textScale);
+      if (view === 'popover') refitPopover();
     } else {
       applyTextScale(document.documentElement, 'normal');
     }
@@ -396,6 +401,9 @@
         if (!computePopoverFitFn) {
           try {
             computePopoverFitFn = (await import('@screen-ink/ui/models/popoverFit.js')).computePopoverFit;
+            const trayMod = await import('@screen-ink/ui/models/trayMenu.js');
+            if (trayMod.TRAY_POPOVER_WIDTH_PX) trayWidthNormal = trayMod.TRAY_POPOVER_WIDTH_PX;
+            if (trayMod.TRAY_POPOVER_WIDTH_LARGE_PX) trayWidthLarge = trayMod.TRAY_POPOVER_WIDTH_LARGE_PX;
           } catch (err) {
             logUiError(client, 'app.popoverFit.load', err);
             return;
@@ -409,6 +417,7 @@
         const next = computePopoverFitFn({
           cardWidth: card.offsetWidth,
           cardHeight: card.offsetHeight,
+          baseWidth: textScale === 'large' ? trayWidthLarge : trayWidthNormal,
           bodyScrollHeight: body?.scrollHeight ?? 0,
           bodyClientHeight: body?.clientHeight ?? 0,
           availWidth: window.screen?.availWidth ?? 0,
@@ -458,6 +467,7 @@
       lastRequest = null;
       fit();
     };
+    refitPopover = refitOnOpen;
     const onVisibility = () => {
       if (!document.hidden) refitOnOpen();
     };

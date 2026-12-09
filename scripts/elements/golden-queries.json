@@ -10,7 +10,8 @@
         "칼|검"
       ],
       "forbid": [
-        "셔츠|옷|좀비|칸다|티셔츠"
+        "셔츠|옷|좀비|칸다|티셔츠",
+        "칼럼|칼슘"
       ],
       "safe": false
     },
@@ -21,7 +22,8 @@
         "sword"
       ],
       "forbid": [
-        "shirt|zombie"
+        "shirt|zombie",
+        "password|비밀번호"
       ],
       "safe": false
     },

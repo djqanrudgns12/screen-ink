@@ -150,6 +150,8 @@ mod tier {
     pub const CHOSUNG: u8 = 54;
     pub const KEYWORD_PREFIX: u8 = 50;
     pub const NAME_INFIX: u8 = 36;
+    /// 한글 한 음절 접두 일치(칼 → 칼럼). 정확히 맞는 결과가 있으면 결과에서 뺀다.
+    pub const SYLLABLE_PREFIX: u8 = 42;
     /// 유의어·자판 오타 교정으로 찾은 것은 이만큼 낮춘다.
     pub const SYNONYM_PENALTY: u8 = 30;
     pub const TYPO_PENALTY: u8 = 20;
@@ -368,7 +370,8 @@ impl SearchEngine {
         let mut scored: Vec<(usize, usize, u8, u32, f32)> = Vec::new();
         let mut used_alt: Option<String> = None;
         let mut any_direct = false;
-        let mut hidden_unsafe = 0usize;
+        // 교실 안전 필터로 숨긴 일치 항목의 등급(숨김 수 안내와 한 음절 접두 판단에 쓴다).
+        let mut hidden_tiers: Vec<u8> = Vec::new();
 
         // 1차는 친 그대로, 직접 일치가 하나도 없을 때만 2차로 자판 오타 대안을 쓴다
         // (초성만 친 'ㅅㄱ'이 영문 'tr'로 번지지 않게).
@@ -378,7 +381,7 @@ impl SearchEngine {
         }
         if pass == 1 {
             scored.clear();
-            hidden_unsafe = 0;
+            hidden_tiers.clear();
         }
         for (idx, item) in self.items.iter().enumerate() {
             if q.attribution_free_only && item.dto.attribution.requires_user_attribution {
@@ -441,7 +444,7 @@ impl SearchEngine {
             }
             if hidden_by_safe {
                 if best.0 == terms.len() {
-                    hidden_unsafe += 1;
+                    hidden_tiers.push(best.1);
                 }
                 continue;
             }
@@ -449,6 +452,13 @@ impl SearchEngine {
         }
         }
 
+        // 한 음절 질의('칼')에서 정확히 맞는 결과가 있으면(안전 필터로 숨긴 것 포함) '칼럼'·'칼슘' 같은 접두 일치는 뺀다.
+        let drop_syllable = terms.len() == 1
+            && (scored.iter().any(|s| s.2 > tier::SYLLABLE_PREFIX) || hidden_tiers.iter().any(|t| *t > tier::SYLLABLE_PREFIX));
+        if drop_syllable {
+            scored.retain(|s| s.2 != tier::SYLLABLE_PREFIX);
+        }
+        let hidden_unsafe = hidden_tiers.iter().filter(|t| !drop_syllable || **t != tier::SYLLABLE_PREFIX).count();
         if !terms.is_empty() {
             // 모든 낱말을 맞힌 것이 하나라도 있으면 그것만 보인다(여러 낱말 질의의 잡음 제거).
             let full = scored.iter().any(|s| s.1 == terms.len());
@@ -581,8 +591,15 @@ fn match_tier(item: &IndexedElement, term: &str) -> u8 {
         return 0;
     }
     // 접두 일치는 두 글자 이상, 또는 한글 한 음절(별 → 별자리)만.
-    let prefix_ok = n >= 2 || is_hangul_syllable(chars[0]);
-    if prefix_ok {
+    if n == 1 && is_hangul_syllable(chars[0]) {
+        if item.kw_terms.contains(term) {
+            return tier::KEYWORD;
+        }
+        let syllable_prefix = item.name_whole.iter().chain(item.alias_whole.iter()).any(|w| w.starts_with(term))
+            || item.name_tokens.iter().chain(item.alias_tokens.iter()).any(|w| w.starts_with(term));
+        return if syllable_prefix { tier::SYLLABLE_PREFIX } else { 0 };
+    }
+    if n >= 2 {
         if item.name_whole.iter().any(|w| starts_with_loose(w, term)) {
             return tier::NAME_PREFIX;
         }
@@ -603,7 +620,8 @@ fn match_tier(item: &IndexedElement, term: &str) -> u8 {
         return tier::KEYWORD_PREFIX;
     }
     // 이름 안쪽 일치: 한글 두 글자 이상(빨간사과의 사과) 또는 영문 네 글자 이상.
-    let infix_ok = (n >= 2 && chars.iter().all(|c| is_hangul_syllable(*c))) || (n >= 4 && chars.iter().all(|c| c.is_ascii_alphabetic()));
+    // 영문은 안쪽 일치를 쓰지 않는다(sword → password).
+    let infix_ok = n >= 2 && chars.iter().all(|c| is_hangul_syllable(*c));
     if infix_ok && item.name_whole.iter().any(|w| w.contains(term)) {
         return tier::NAME_INFIX;
     }
@@ -1132,6 +1150,43 @@ mod tests {
         assert_eq!(ids(&engine, "ㅅㄱ"), vec!["e:apple".to_string()]);
         // 직접 일치가 없을 때만 대안을 쓴다: 'tkrhk' → 사과
         assert_eq!(ids(&engine, "tkrhk"), vec!["e:apple".to_string()]);
+    }
+
+    #[test]
+    fn 영문은_단어_안쪽_일치로_번지지_않는다() {
+        let engine = engine_of(vec![
+            mk_entry("e:sword", "검", "sword", &[], "general", "color", None, false, true),
+            mk_entry("e:password", "비밀번호", "password", &[], "general", "color", None, false, true),
+        ]);
+        assert_eq!(ids(&engine, "sword"), vec!["e:sword".to_string()]);
+    }
+
+    #[test]
+    fn 한_음절_접두_일치는_정확히_맞는_결과가_있으면_빠진다() {
+        let mut rows = vec![
+            mk_entry("e:knife", "식칼", "kitchen knife", &[], "general", "color", None, false, true),
+            mk_entry("e:column", "신문 칼럼", "newspaper column", &[], "general", "color", None, false, true),
+            mk_entry("e:calcium", "칼슘", "calcium", &[], "general", "color", None, false, true),
+            mk_entry("e:cat", "고양이", "cat", &[], "general", "color", None, false, true),
+        ];
+        rows[0].1.aliases = vec!["칼".into()];
+        let engine = engine_of(rows);
+        assert_eq!(ids(&engine, "칼"), vec!["e:knife".to_string()]);
+        // 정확히 맞는 것이 없으면(입력 중) 한 음절 접두 일치를 그대로 보인다.
+        assert_eq!(ids(&engine, "고"), vec!["e:cat".to_string()]);
+    }
+
+    #[test]
+    fn 정확히_맞는_결과가_모두_안전_필터로_숨어도_한_음절_접두_일치는_빠진다() {
+        let mut rows = vec![
+            mk_entry("e:knife", "식칼", "kitchen knife", &[], "general", "color", None, false, false),
+            mk_entry("e:column", "신문 칼럼", "newspaper column", &[], "general", "color", None, false, true),
+        ];
+        rows[0].1.aliases = vec!["칼".into()];
+        let engine = engine_of(rows);
+        let res = engine.search(&ElementSearchQuery { query: "칼".into(), classroom_safe_only: true, ..Default::default() });
+        assert_eq!(res.total, 0);
+        assert_eq!(res.hidden_unsafe, 1);
     }
 
     #[test]

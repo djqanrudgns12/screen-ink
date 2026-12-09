@@ -1,7 +1,9 @@
 // 트레이 팝오버 순수 모델(R2-UI-TRAY · §6.5, D3)
 // 상태 요약(녹화·권한·단축키 꺼짐·겹침·준비됨), 4칸 동작 타일, 키보드 이동(↑↓·Home·End·Enter·Esc·첫 글자/초성).
 
-export const TRAY_POPOVER_WIDTH_PX = 252;
+export const TRAY_POPOVER_WIDTH_PX = 236;
+export const TRAY_POPOVER_WIDTH_LARGE_PX = 256;
+export const TRAY_POPOVER_HEIGHT_PX = 294;
 export const TRAY_ROW_HEIGHT_PX = 28;
 
 const HANGUL_CHOSEONG = [
@@ -15,18 +17,66 @@ const HANGUL_CHOSEONG = [
  * @param {'screen' | 'active' | 'pick' | string} [quickMode='screen']
  */
 export function resolveTrayTiles(quickMode = 'screen') {
-  const quickTile =
-    quickMode === 'pick'
-      ? { id: 'quick', icon: 'window', labelKey: 'tray.tile.windowPick', action: 'capture.window', slotId: 'window' }
-      : quickMode === 'active'
-        ? { id: 'quick', icon: 'window', labelKey: 'tray.tile.active', action: 'capture.window', slotId: 'window' }
-        : { id: 'quick', icon: 'monitor', labelKey: 'tray.tile.full', action: 'capture.window', slotId: 'window' };
+  const { id, icon, labelKey, action, slotId } = resolveQuickTile(quickMode);
   return [
     { id: 'region', icon: 'region', labelKey: 'tray.tile.region', action: 'capture.region', slotId: 'region' },
-    quickTile,
+    { id, icon, labelKey, action, slotId },
     { id: 'active', icon: 'window', labelKey: 'tray.tile.active', action: 'capture.active', slotId: 'active' },
     { id: 'record', icon: 'record', labelKey: 'tray.tile.record', action: 'record.toggle', slotId: 'record' },
   ];
+}
+
+/**
+ * F2 빠른 캡처 설정(`capture.quickMode`)에 맞는 빠른 캡처 1칸을 돌려준다(C02-A 4열 타일 1번 칸용).
+ * @param {'screen' | 'active' | 'pick' | string} [quickMode='screen']
+ */
+export function resolveQuickTile(quickMode = 'screen') {
+  if (quickMode === 'pick') {
+    return {
+      id: 'quick',
+      icon: 'window',
+      labelKey: 'tray.tile.windowPick',
+      shortLabelKey: 'tray.tile.windowPickShort',
+      action: 'capture.window',
+      slotId: 'window',
+    };
+  }
+  if (quickMode === 'active') {
+    return {
+      id: 'quick',
+      icon: 'window',
+      labelKey: 'tray.tile.active',
+      shortLabelKey: 'tray.tile.activeShort',
+      action: 'capture.window',
+      slotId: 'window',
+    };
+  }
+  return {
+    id: 'quick',
+    icon: 'monitor',
+    labelKey: 'tray.tile.full',
+    shortLabelKey: 'tray.tile.fullShort',
+    action: 'capture.window',
+    slotId: 'window',
+  };
+}
+
+/**
+ * 좁은 4열·3열 타일 안에서 사용자 지정 3키 이상 단축키가 넘치지 않게 간결 표기한다.
+ * 기본 키(`F1`, `Ctrl+F1`, `Alt+2`, `⌥2` 등)는 그대로 유지한다.
+ * @param {string} combo
+ * @param {'windows' | 'macos'} [platform='windows']
+ * @param {number} [maxChars=8]
+ */
+export function compactTrayShortcut(combo, platform = 'windows', maxChars = 8) {
+  const raw = String(combo ?? '').trim();
+  if (!raw || raw.length <= maxChars || platform === 'macos') return raw;
+  const parts = raw.split('+').map((p) => p.trim()).filter(Boolean);
+  if (parts.length <= 2) return raw;
+  const shortMod = { Ctrl: 'C', Control: 'C', Alt: 'A', Shift: 'S', Meta: 'W', Win: 'W', Super: 'W' };
+  return parts
+    .map((p, idx) => (idx < parts.length - 1 ? (shortMod[p] ?? p.slice(0, 1)) : p))
+    .join('+');
 }
 
 /** 트레이 [캡처 더 보기] 펼침 목록 — id = 전역 단축키 칸 = `capture.<id>` 액션. */
@@ -107,6 +157,26 @@ export function resolveTrayStatus(state) {
     tone: 'ok',
     clickable: false,
   };
+}
+
+const TRAY_UPDATE_LINE_STATUSES = new Set(['available', 'downloading', 'verifying', 'ready', 'applying', 'error']);
+
+/**
+ * 트레이 팝오버 맨 위 "새 버전" 줄을 결정한다.
+ * 업데이트 스냅샷만 본다 — 자동 팝업이 억제·보류·미루기 중이어도 후보가 있으면 늘 보인다.
+ * @param {any} snapshot 업데이트 상태 봉투에서 꺼낸 스냅샷(`extractUpdateEnvelope(...).snapshot`)
+ * @returns {{ version: string, status: string } | null}  version이 빈 문자열이면 판을 모르는 Store 후보
+ */
+export function resolveTrayUpdateLine(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return null;
+  const status = typeof snapshot.status === 'string' ? snapshot.status : '';
+  if (!TRAY_UPDATE_LINE_STATUSES.has(status)) return null;
+  const raw = typeof snapshot.nextVersion === 'string' ? snapshot.nextVersion.trim() : '';
+  const version = raw.replace(/^[vV]/, '').trim();
+  if (/\d/.test(version)) return { version, status };
+  // Store는 대상 판을 알려 주지 않을 수 있다(`—`). 후보는 있으니 판 없이 보인다.
+  if (snapshot.channel === 'win-store') return { version: '', status };
+  return null;
 }
 
 /**
@@ -208,13 +278,14 @@ export function imeChoseongOf(event) {
 }
 
 /**
- * 메뉴 키보드 이벤트에 대한 동작(↑↓·Home·End·Enter·Esc·첫 글자 이동)을 계산한다.
+ * 메뉴 키보드 이벤트에 대한 동작(↑↓·←→·Home·End·Enter·Esc·첫 글자 이동·하위 뷰 뒤로)을 계산한다.
  * @param {{ key?: string, code?: string, isComposing?: boolean, shiftKey?: boolean, ctrlKey?: boolean, metaKey?: boolean, altKey?: boolean }} event
  * @param {{ label: string, disabled?: boolean }[]} items
  * @param {number} currentIndex
- * @returns {{ type: 'close' } | { type: 'focus', index: number } | { type: 'activate', index: number } | { type: 'noop' }}
+ * @param {{ inSubView?: boolean }} [opts]
+ * @returns {{ type: 'close' } | { type: 'back' } | { type: 'settings' } | { type: 'focus', index: number } | { type: 'activate', index: number } | { type: 'noop' }}
  */
-export function resolveMenuKeyAction(event, items, currentIndex) {
+export function resolveMenuKeyAction(event, items, currentIndex, opts = {}) {
   if (!event) {
     return { type: 'noop' };
   }
@@ -227,7 +298,10 @@ export function resolveMenuKeyAction(event, items, currentIndex) {
     return { type: 'noop' };
   }
   if (key === 'Escape' || (code === 'Escape' && isImeKey(event))) {
-    return { type: 'close' };
+    return opts?.inSubView ? { type: 'back' } : { type: 'close' };
+  }
+  if (opts?.inSubView && (key === 'ArrowLeft' || code === 'ArrowLeft')) {
+    return { type: 'back' };
   }
   if (!Array.isArray(items) || items.length === 0) {
     return { type: 'noop' };
@@ -239,11 +313,11 @@ export function resolveMenuKeyAction(event, items, currentIndex) {
     const item = items[currentIndex];
     return item && !item.disabled ? { type: 'activate', index: currentIndex } : { type: 'noop' };
   }
-  if (key === 'ArrowDown' || code === 'ArrowDown') {
+  if (key === 'ArrowDown' || code === 'ArrowDown' || key === 'ArrowRight' || code === 'ArrowRight') {
     const idx = stepEnabledIndex(items, currentIndex, 1);
     return idx >= 0 ? { type: 'focus', index: idx } : { type: 'noop' };
   }
-  if (key === 'ArrowUp' || code === 'ArrowUp') {
+  if (key === 'ArrowUp' || code === 'ArrowUp' || key === 'ArrowLeft' || code === 'ArrowLeft') {
     const idx = stepEnabledIndex(items, currentIndex, -1);
     return idx >= 0 ? { type: 'focus', index: idx } : { type: 'noop' };
   }

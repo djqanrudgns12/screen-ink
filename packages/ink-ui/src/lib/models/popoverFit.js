@@ -7,6 +7,7 @@ import { TRAY_POPOVER_WIDTH_PX } from './trayMenu.js';
  * @param {{
  *   cardWidth: number,
  *   cardHeight: number,
+ *   baseWidth?: number,
  *   bodyScrollHeight?: number,
  *   bodyClientHeight?: number,
  *   dpr?: number,
@@ -25,6 +26,7 @@ export function computePopoverFit(input) {
   const {
     cardWidth,
     cardHeight,
+    baseWidth = TRAY_POPOVER_WIDTH_PX,
     bodyScrollHeight = 0,
     bodyClientHeight = 0,
     dpr = 1,
@@ -41,7 +43,8 @@ export function computePopoverFit(input) {
   }
   const extraBody = Math.max(0, (bodyScrollHeight || 0) - (bodyClientHeight || 0));
   // 100vw에 잘린 offsetWidth를 창 너비로 되먹이면 다시 열어도 좁은 폭에 고정된다.
-  const naturalW = Math.max(TRAY_POPOVER_WIDTH_PX, Math.ceil(cardWidth));
+  const floorW = Number.isFinite(baseWidth) && baseWidth > 0 ? baseWidth : TRAY_POPOVER_WIDTH_PX;
+  const naturalW = Math.max(floorW, Math.ceil(cardWidth));
   const naturalH = Math.ceil(cardHeight + extraBody);
   const clampLimit = (avail, minFloor) => {
     if (!Number.isFinite(avail) || avail <= 0) return Infinity;

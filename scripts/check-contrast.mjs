@@ -238,6 +238,8 @@ export const CONTRAST_PAIRS = Object.freeze([
   { fg: '--ink-upd-err-btn-fg', bg: '--ink-upd-err-btn', min: 4.5, kind: 'text' },
   { fg: '--ink-upd-verify-fg', bg: '--ink-upd-verify-bg', under: '--ink-upd-bg-solid', min: 4.5, kind: 'text' },
   { fg: '--ink-upd-err-fg', bg: '--ink-upd-err-bg', under: '--ink-upd-bg-solid', min: 4.5, kind: 'text' },
+  { fg: '--ink-upd-warn-fg', bg: '--ink-upd-warn-bg', under: '--ink-upd-bg-solid', min: 4.5, kind: 'text' },
+  { fg: '--ink-upd-okcard-fg', bg: '--ink-upd-okcard-bg', under: '--ink-upd-bg-solid', min: 4.5, kind: 'text' },
 
   // 클립보드 보관함(Studio Craft · 글자 4.5:1 · UI 3.0:1)
   { fg: '--ink-text', bg: '--ink-vault-glass-solid', min: 4.5, kind: 'text' },

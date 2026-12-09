@@ -17,7 +17,7 @@ VERSION=$(sed -n 's/.*"version": *"\([0-9][0-9.]*\)".*/\1/p' apps/screen-ink/src
 TAG="v$VERSION"
 REPO="djqanrudgns12/screen-ink"
 
-sh scripts/mac-build-dmg.sh
+SHOOKSHOK_TELEMETRY_ENV=production sh scripts/mac-build-dmg.sh
 
 APP=$(ls -d target/release/bundle/macos/*.app 2>/dev/null | head -1)
 DMG=$(ls -t target/release/bundle/dmg/*"_${VERSION}_"*.dmg 2>/dev/null | head -1 || true)

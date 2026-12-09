@@ -14,7 +14,7 @@ use objc2::{sel, ClassType};
 use objc2_app_kit::NSPanel;
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSScreen;
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use std::ffi::c_void;
 
 /// `patches/tao` `create_window`가 키 획득 가능 `TaoPanel`을 생성하도록 알리는 센티넬 태그.
@@ -168,7 +168,7 @@ pub fn configure_native_chrome_with_border(ns_window: *mut c_void, corner_radius
                     let _: () = msg_send![layer, setCornerRadius: corner_radius];
                     let has_curve: Bool = msg_send![layer, respondsToSelector: sel!(setCornerCurve:)];
                     if has_curve.as_bool() {
-                        let curve = objc2_foundation::NSString::from_str("continuous");
+                        let curve = NSString::from_str("continuous");
                         let _: () = msg_send![layer, setCornerCurve: &*curve];
                     }
                     let _: () = msg_send![layer, setMasksToBounds: true];
@@ -222,6 +222,11 @@ pub fn configure_timer_chrome(ns_window: *mut c_void, corner_radius: f64, has_sh
                 let layer: *mut AnyObject = msg_send![cv, layer];
                 if !layer.is_null() {
                     let _: () = msg_send![layer, setCornerRadius: corner_radius];
+                    let has_curve: Bool = msg_send![layer, respondsToSelector: sel!(setCornerCurve:)];
+                    if has_curve.as_bool() {
+                        let curve = NSString::from_str("continuous");
+                        let _: () = msg_send![layer, setCornerCurve: &*curve];
+                    }
                     let _: () = msg_send![layer, setMasksToBounds: true];
                 }
             }
@@ -403,22 +408,46 @@ pub(crate) fn screen_frame(mtm: MainThreadMarker, s: &Placed) -> Option<NSRect> 
     finite_ns_rect(x, primary_h - (y + h), w, h)
 }
 
+/// 팝오버 윗변 왼쪽 위 CG 전역 포인트 `(x, top)`를 작업 영역(`work_pt`) 안에서 계산한다(순수 함수 · 시험용).
+pub fn compute_place_below_origin(
+    screen_pt: RectF,
+    work_pt: RectF,
+    icon: RectF,
+    fw: f64,
+    fh: f64,
+    pad: f64,
+    gap: f64,
+) -> (f64, f64) {
+    const EDGE: f64 = 8.0; // 카드와 작업 영역 가장자리 사이 여유
+    let cx = icon.x + icon.w / 2.0;
+    let vis_left = work_pt.x.max(screen_pt.x);
+    let vis_right = work_pt.right().min(screen_pt.right());
+    let lo = vis_left + EDGE - pad;
+    let hi = (vis_right - EDGE + pad - fw).max(lo);
+    let x = (cx - fw / 2.0).clamp(lo, hi);
+
+    let vis_top = work_pt.y.max(screen_pt.y);
+    let vis_bottom = work_pt.bottom().min(screen_pt.bottom());
+    let min_top = screen_pt.y - pad;
+    let max_top = (vis_bottom - EDGE + pad - fh).max(vis_top - pad).max(min_top);
+    let top = (icon.bottom() + gap - pad).clamp(min_top, max_top);
+    (x, top)
+}
+
 /// 팝오버를 메뉴 막대 아이콘 바로 아래에 붙인다(CG 전역 포인트 `icon`). `pad` = 카드 둘레 투명 여백,
-/// `gap` = 메뉴 막대 아래와 카드 윗변 사이. 창 크기는 지금 것을 쓰고, 가로는 아이콘 가운데에 맞춰 화면 안으로 가둔다.
+/// `gap` = 메뉴 막대 아래와 카드 윗변 사이. 창 크기는 지금 것을 쓰고, 가로·세로 모두 `visibleFrame` 안으로 가둔다.
 /// 맥은 창 크기를 바꿀 때 왼쪽 아래를 고정하므로, 크기가 바뀔 때마다 다시 불러 윗변을 붙든다.
 pub fn place_below(ns_window: *mut c_void, space: &Space, icon: RectF, pad: f64, gap: f64) -> bool {
     let (Some(w), Some(mtm)) = (window(ns_window), MainThreadMarker::new()) else { return false };
     let Some(primary_h) = primary_h_for_space(mtm, space) else { return false };
     let (cx, cy) = (icon.x + icon.w / 2.0, icon.y + icon.h / 2.0);
-    let Some(s) = space.screens.iter().find(|s| cx >= s.pt.x && cx < s.pt.right() && cy >= s.pt.y && cy < s.pt.bottom()).or(space.screens.first()) else { return false };
+    let Some(s) = space.screen_at_pt(cx, cy) else {
+        return false;
+    };
     // SAFETY: NSWindow 공개 메서드.
     let frame: NSRect = unsafe { msg_send![w, frame] };
-    let (fw, _) = (frame.size.width, frame.size.height);
-    const EDGE: f64 = 8.0; // 카드와 화면 가장자리 사이
-    let lo = s.pt.x + EDGE - pad;
-    let hi = (s.pt.right() - EDGE + pad - fw).max(lo);
-    let x = (cx - fw / 2.0).clamp(lo, hi);
-    let top = icon.bottom() + gap - pad;
+    let (fw, fh) = (frame.size.width, frame.size.height);
+    let (x, top) = compute_place_below_origin(s.pt, s.work_pt(), icon, fw, fh, pad, gap);
     let y_cocoa = primary_h - top;
     if !x.is_finite() || !y_cocoa.is_finite() {
         log::warn!("window::place_below skipped non-finite point: ({x}, {y_cocoa})");
@@ -510,6 +539,82 @@ pub fn show_non_activating(ns_window: *mut c_void) -> bool {
         }
     })
     .is_some()
+}
+
+/// 표시한 패널이 다른 Space에 남았을 때 한 번만 현재 Space로 옮긴다.
+pub fn rejoin_active_space(ns_window: *mut c_void) -> bool {
+    let (Some(w), Some(_mtm)) = (window(ns_window), MainThreadMarker::new()) else {
+        return false;
+    };
+    if on_active_space(ns_window) {
+        return true;
+    }
+    let joined = crate::guard::objc_guard("window::rejoin_active_space", || {
+        // SAFETY: 메인 스레드의 살아 있는 NSWindow에 공개 메서드를 호출한다.
+        unsafe {
+            let _: () =
+                msg_send![w, setCollectionBehavior: SpacePolicy::MoveToActive.behavior_bits()];
+            let _: () = msg_send![w, orderOut: Option::<&AnyObject>::None];
+            let _: () = msg_send![w, orderFrontRegardless];
+            let _: () = msg_send![w, makeKeyWindow];
+        }
+        on_active_space(ns_window)
+    });
+    // 재합류 중 예외가 나도 다음 Space 전환을 위한 원래 정책을 되돌린다.
+    crate::guard::objc_guard("window::restore_popover_spaces", || unsafe {
+        let _: () = msg_send![w, setCollectionBehavior: SpacePolicy::AllSpaces.behavior_bits()];
+    });
+    log::info!("tray popover: rejoined active space {joined:?}");
+    joined == Some(true)
+}
+
+/// 마법사가 화면에 떠 있는 동안에는 Dock 정책을 유지한다.
+pub fn prepare_popover_activation(wizard_visible: bool) -> Option<isize> {
+    use objc2_app_kit::NSApplicationActivationPolicy;
+    let app = app()?;
+    let policy = app.activationPolicy();
+    if policy != NSApplicationActivationPolicy::Accessory {
+        if wizard_visible {
+            log::info!("tray popover: keeping activation policy {} for visible wizard; fullscreen join may be unavailable", policy.0);
+        } else {
+            let changed = app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+            log::info!(
+                "tray popover: changing activation policy {} to accessory, accepted {changed}",
+                policy.0
+            );
+        }
+    }
+    Some(app.activationPolicy().0)
+}
+
+/// 팝오버가 실제 표시된 화면 번호와 비활성화 패널 여부.
+pub fn popover_screen_and_style(ns_window: *mut c_void) -> (Option<u32>, bool) {
+    use objc2::rc::Retained;
+    use objc2_app_kit::NSWindowStyleMask;
+    use objc2_foundation::NSNumber;
+    let (Some(w), Some(_mtm)) = (window(ns_window), MainThreadMarker::new()) else {
+        return (None, false);
+    };
+    // SAFETY: 메인 스레드의 NSWindow에서 화면과 스타일을 읽는다.
+    let (screen, mask): (Option<Retained<NSScreen>>, NSWindowStyleMask) =
+        unsafe { (msg_send![w, screen], msg_send![w, styleMask]) };
+    let display = screen
+        .and_then(|s| {
+            s.deviceDescription()
+                .objectForKey(&NSString::from_str("NSScreenNumber"))
+        })
+        .and_then(|n| n.downcast::<NSNumber>().ok())
+        .map(|n| n.unsignedIntValue());
+    (
+        display,
+        mask.contains(NSWindowStyleMask::NonactivatingPanel),
+    )
+}
+
+pub fn frontmost_pid() -> Option<i32> {
+    objc2_app_kit::NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .map(|app| app.processIdentifier())
 }
 
 fn app() -> Option<objc2::rc::Retained<objc2_app_kit::NSApplication>> {
@@ -702,7 +807,8 @@ pub fn deactivate() {
 
 #[cfg(test)]
 mod tests {
-    use super::SpacePolicy;
+    use super::{compute_place_below_origin, SpacePolicy};
+    use crate::coords::RectF;
 
     #[test]
     fn space_policy는_상호배타_비트를_동시에_세우지_않는다() {
@@ -716,5 +822,26 @@ mod tests {
         assert_eq!(SpacePolicy::MoveToActive.behavior_bits() & CAN_JOIN_ALL_SPACES, 0);
         assert_ne!(SpacePolicy::AllSpaces.behavior_bits() & CAN_JOIN_ALL_SPACES, 0);
         assert_eq!(SpacePolicy::AllSpaces.behavior_bits() & MOVE_TO_ACTIVE_SPACE, 0);
+    }
+
+    #[test]
+    fn 팝오버_배치는_좌우_dock과_하단_dock을_모두_피한다() {
+        let screen = RectF::new(0.0, 0.0, 1440.0, 900.0);
+        // 1. 일반 하단 Dock(70pt), 메뉴 막대 아래 우측 트레이
+        let work = RectF::new(0.0, 24.0, 1440.0, 806.0);
+        let icon = RectF::new(1380.0, 0.0, 26.0, 24.0);
+        let (x, top) = compute_place_below_origin(screen, work, icon, 236.0, 294.0, 0.0, 6.0);
+        assert_eq!(x, 1440.0 - 8.0 - 236.0);
+        assert_eq!(top, 30.0);
+
+        // 2. 오른쪽 Dock(80pt)이 있을 때 X가 Dock을 침범하지 않는다
+        let work_right_dock = RectF::new(0.0, 24.0, 1360.0, 876.0);
+        let (xr, _) = compute_place_below_origin(screen, work_right_dock, icon, 236.0, 294.0, 0.0, 6.0);
+        assert_eq!(xr, 1360.0 - 8.0 - 236.0);
+
+        // 3. 짧은 화면 + 큰 Dock으로 아래 공간이 부족할 때 하단 Dock 위로 클램프된다
+        let cramped_work = RectF::new(0.0, 24.0, 1440.0, 280.0); // bottom = 304
+        let (_, top_clamped) = compute_place_below_origin(screen, cramped_work, icon, 236.0, 270.0, 0.0, 6.0);
+        assert_eq!(top_clamped, 26.0); // (304 - 8 - 270).max(24) = 26
     }
 }

@@ -1007,6 +1007,46 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     },
     error: null,
   };
+  // 개발 미리보기: ?updatePreview=<채널>:<상태>[:busy][:unknown]
+  // 예) win-store:available, win-store:applying, win-exe:downloading, mac-app:error:busy
+  // busy는 핀 하나를 연 상태(Store 판 설치 막힘), unknown은 새 판 번호를 모르는 Store 제안.
+  const updatePreview = String(new URLSearchParams(globalThis.location?.search).get('updatePreview') ?? '');
+  if (updatePreview) {
+    const [pvChannel, pvStatus = 'available', ...pvFlags] = updatePreview.split(':');
+    const isStorePreview = pvChannel === 'win-store';
+    const total = Number(updateState.sizeBytes) || defaultTotalBytes;
+    const pct = { available: 0, downloading: 48, verifying: 100, ready: 100, applying: isStorePreview ? 47 : 100, error: 38 }[pvStatus] ?? 0;
+    const steps = {
+      available: { feed: 'done', download: 'wait', verify: 'wait', apply: 'wait' },
+      downloading: { feed: 'done', download: 'active', verify: 'wait', apply: 'wait' },
+      verifying: { feed: 'done', download: 'done', verify: 'active', apply: 'wait' },
+      ready: { feed: 'done', download: 'done', verify: 'done', apply: 'wait' },
+      applying: { feed: 'done', download: 'done', verify: 'done', apply: 'active' },
+      error: { feed: 'done', download: 'error', verify: 'wait', apply: 'wait' },
+    }[pvStatus];
+    updateState = {
+      ...updateState,
+      channel: pvChannel || updateState.channel,
+      offerId: isStorePreview ? (pvFlags.includes('unavailable') ? 'store:unavailable' : 'store:2.0.6') : updateState.offerId,
+      status: pvStatus,
+      nextVersion: isStorePreview && pvFlags.includes('unknown') ? '—' : '2.0.6',
+      sizeBytes: isStorePreview ? null : total,
+      releaseUrl: isStorePreview ? null : updateState.releaseUrl,
+      notes: isStorePreview ? { highlights: [], changes: [] } : updateState.notes,
+      progress: {
+        percent: pct,
+        downloadedBytes: isStorePreview ? 0 : Math.round((total * pct) / 100),
+        totalBytes: isStorePreview ? 0 : total,
+        speedBytesPerSec: pvStatus === 'downloading' ? 3565158 : 0,
+        etaSeconds: pvStatus === 'downloading' ? 2 : null,
+      },
+      steps: steps ?? updateState.steps,
+      error: pvStatus === 'error' ? { step: isStorePreview ? 'store' : 'download', message: '' } : null,
+    };
+    if (pvFlags.includes('busy')) {
+      pins.set(9999, { kind: 'image', w: 320, h: 200, visible: true });
+    }
+  }
   const checkResults = new Map();
   /** @type {ReturnType<typeof setTimeout>[]} */
   const updateTimers = [];
@@ -2455,7 +2495,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         emitCaptureToast({ kind: settings['capture.quickResult'] || 'copy', source: 'quickScreen', rect: r });
         return;
       }
-      if (action === 'settings.reveal' || action === 'settings.open' || action === 'settings.openShortcuts' || action === 'settings.close' || action === 'popover.close' || action === 'snipaste.howto' || action === 'firstRun.open' || action === 'firstRun.closed' || action === 'wizard.open' || action === 'wizard.close' || action === 'wizard.openSettings' || action === 'wizard.relaunchForPerm') return;
+      if (action === 'settings.reveal' || action === 'settings.open' || action === 'settings.openShortcuts' || action === 'settings.close' || action === 'popover.close' || action === 'vault.toggle' || action === 'snipaste.howto' || action === 'firstRun.open' || action === 'firstRun.closed' || action === 'wizard.open' || action === 'wizard.close' || action === 'wizard.openSettings' || action === 'wizard.relaunchForPerm') return;
       if (action === 'shortcut.windowNotice.switch') {
         if (!noticeState) return;
         const target = noticeState.recommendedCombo;
@@ -2541,6 +2581,18 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       }
       if (action === 'update.install' || action === 'update.retry') {
         if (opts?.offerId && updateState.offerId && opts.offerId !== updateState.offerId) return;
+        if (updateState.channel === 'win-store') {
+          clearUpdateTimers();
+          const stage = (/** @type {number} */ percent, /** @type {string} */ status) => {
+            updateState = { ...updateState, status, error: null, progress: { ...updateState.progress, percent } };
+            emitUpdate();
+          };
+          stage(0, 'applying');
+          for (const [delay, percent] of [[400, 32], [900, 71], [1400, 100]]) {
+            updateTimers.push(setTimeout(() => stage(percent, percent === 100 ? 'ready' : 'applying'), delay));
+          }
+          return;
+        }
         startFakeUpdateSequence();
         return;
       }
@@ -2578,7 +2630,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         changed();
         return;
       }
-      if (action === 'update.hide' || action === 'update.openReleaseNotes') {
+      if (action === 'update.hide' || action === 'update.openReleaseNotes' || action === 'update.openStore') {
         return;
       }
       if (action === 'fkey.verify') {

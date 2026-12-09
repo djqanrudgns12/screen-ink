@@ -24,8 +24,8 @@ const EN = plainExportLabels('en');
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-/** 원본 보고서와 같은 시트 구성 */
-const ORIGINAL_SHEETS = ['요약', '일별추이', '시간대별', '12대도구', '세부워크플로', '버전및채널', 'UX및설정', '36종커버리지', '사이트유입'];
+/** 보고서 시트 구성(고유이용자·업데이트관측 포함 11장) */
+const ORIGINAL_SHEETS = ['요약', '일별추이', '고유이용자', '시간대별', '12대도구', '세부워크플로', '버전및채널', '업데이트관측', 'UX및설정', '36종커버리지', '사이트유입'];
 
 /** 미리보기용 가짜 조회로 만든 실제 모양의 통계(7일, 운영) */
 async function demoData() {
@@ -86,18 +86,18 @@ test('CSV: BOM + 원본과 같은 첫 줄, 일수만큼 행, CRLF, 따옴표 처
   const csv = buildAdminStatsCsv(data, KO);
   assert.ok(csv.startsWith('﻿'));
   const lines = csv.slice(1).split('\r\n');
-  assert.equal(lines[0], '"날짜(한국 시간)","일일 활성 설치(DAU)","활동 분","사용 세션","앱 실행","앱 오류","기록 상태"');
+  assert.equal(lines[0], '"날짜(한국 시간)","일일 활성 설치(DAU)","설치 기반(app_alive)","활동 분","사용 세션","앱 실행","앱 오류","기록 상태"');
   assert.equal(lines.length, 1 + data.daily.length);
   assert.equal(data.daily.length, 7);
   assert.ok(!csv.includes('\n\n') && !/[^\r]\n/.test(csv), '줄바꿈은 CRLF만');
   assert.match(lines[1], /^"2026-12-02",/);
 
   const odd = buildAdminStatsCsv(
-    { ...data, daily: [{ date: 'a"b', dau: null, minutes: 3, sessions: null, appStarted: 1, errors: 0, events: 0 }] },
+    { ...data, daily: [{ date: 'a"b', dau: null, alive: null, minutes: 3, sessions: null, appStarted: 1, errors: 0, events: 0 }] },
     KO,
   );
-  assert.equal(odd.slice(1).split('\r\n')[1], '"a""b","","3","","1","0","기록 없음"');
-  assert.match(buildAdminStatsCsv(data, EN).slice(1), /^"Date \(KST\)","Daily active installs \(DAU\)"/);
+  assert.equal(odd.slice(1).split('\r\n')[1], '"a""b","","","3","","1","0","기록 없음"');
+  assert.match(buildAdminStatsCsv(data, EN).slice(1), /^"Date \(KST\)","Daily active installs \(DAU\)","Installed base \(app_alive\)"/);
 });
 
 test('JSON: 화면 자료를 그대로 담고 되읽으면 같다', async () => {
@@ -126,9 +126,11 @@ test('시트 구성·첫 줄이 원본과 같고, 기간 시작은 한국 날짜
   assert.deepEqual(byName['요약'][0], ['항목', '값']);
   assert.deepEqual(byName['요약'][1], ['조회 기간', '2026-12-02 ~ 2026-12-08 (7일, KST)']);
   assert.deepEqual(byName['요약'][3], ['필터(버전/채널/OS/Arch)', 'all / all / all / all']);
-  assert.equal(byName['요약'].length, 15);
-  assert.deepEqual(byName['일별추이'][0], ['날짜(KST)', 'DAU', '활동 분', '세션', '앱 실행', '오류', '전체 이벤트']);
+  assert.equal(byName['요약'].length, 20);
+  assert.deepEqual(byName['일별추이'][0], ['날짜(KST)', 'DAU', '설치 기반', '활동 분', '세션', '앱 실행', '오류', '전체 이벤트']);
   assert.equal(byName['일별추이'].length, 1 + data.daily.length);
+  assert.ok(byName['고유이용자'].length > 5);
+  assert.ok(byName['업데이트관측'].length > 5);
   assert.deepEqual(byName['시간대별'][0], ['KST 시간대', '활성 설치·일', '활동 분', '세션']);
   assert.equal(byName['시간대별'][1][0], '00시');
   assert.equal(byName['시간대별'].length, 1 + 24);
@@ -239,4 +241,45 @@ test('exportAdminStats: 형식별 파일을 만들어 클라이언트 저장으�
 
   await assert.rejects(exportAdminStats(client, data, /** @type {any} */ ('pdf'), KO), (/** @type {any} */ e) => e.code === 'BAD_FORMAT');
   await assert.rejects(exportAdminStats(/** @type {any} */ ({}), data, 'csv', KO), (/** @type {any} */ e) => e.code === 'UNSUPPORTED');
+});
+
+/** 미리보기용 가짜 조회로 만든 전체 기간 통계(운영) */
+async function allTimeData(now = NOW) {
+  const client = createFakeClient({ adminStatsDemo: true });
+  return fetchAdminStats(client, { days: 'all', version: 'all', channel: 'all', os: 'all', arch: 'all', environment: 'production' }, { now });
+}
+
+test('전체 기간 내보내기: 파일 이름·조회 기간(2026-12-01 ~ 오늘)·이전 기간 비교 없음', async () => {
+  const data = await allTimeData();
+  assert.equal(data.days, 'all');
+  assert.equal(adminStatsFileName(data, 'csv', KO), 'Shookshok-통계-2026-12-08-전체-production.csv');
+  assert.equal(adminStatsFileName(data, 'json', KO), 'Shookshok-스냅샷-2026-12-08-전체-production.json');
+  assert.equal(adminStatsFileName(data, 'xlsx', KO), 'Shookshok-리포트-2026-12-08-전체-production.xlsx');
+  assert.equal(adminStatsFileName(data, 'xlsx', EN), 'Shookshok-report-2026-12-08-all-production.xlsx');
+
+  const byName = Object.fromEntries(adminStatsSheets(data, KO).map((s) => [s.name, s.rows]));
+  assert.deepEqual(byName['요약'][1], ['조회 기간', '2026-12-01 ~ 2026-12-08 (전체 8일, KST)']);
+  assert.deepEqual(adminStatsSheets(data, EN)[0].rows[1], ['Period', '2026-12-01 ~ 2026-12-08 (all time, 8 days, KST)']);
+  assert.equal(byName['일별추이'].length, 1 + 8);
+  assert.equal(byName['일별추이'][1][0], '2026-12-01');
+  // 이전 기간이 없으니 'null'이나 0을 적지 않는다
+  assert.equal(byName['사이트유입'][1][4], '이전 기간 비교 없음(전체 기간)');
+  assert.ok(!JSON.stringify(byName['사이트유입']).includes('null'));
+  assert.equal(buildAdminStatsCsv(data, KO).slice(1).split('\r\n').length, 1 + 8);
+});
+
+test('92일을 넘는 전체 기간은 주별 시트·CSV로 내보낸다', async () => {
+  const data = await allTimeData(() => new Date('2027-06-01T03:00:00Z'));
+  assert.equal(data.granularity, 'week');
+  assert.equal(adminStatsFileName(data, 'csv', KO), 'Shookshok-통계-2027-06-01-전체-production.csv');
+  const sheets = adminStatsSheets(data, KO);
+  assert.deepEqual(sheets.map((s) => s.name), ORIGINAL_SHEETS.map((n) => (n === '일별추이' ? '주별추이' : n)));
+  const weekly = sheets[1].rows;
+  assert.deepEqual(weekly[0], ['주 시작일(KST, 월요일)', '일평균 DAU', '최고 DAU', '활성 설치·일', '설치 기반', '활동 분', '세션', '앱 실행', '오류', '전체 이벤트']);
+  assert.equal(weekly.length, 1 + 27);
+  assert.equal(weekly[1][0], '2026-11-30');
+  assert.deepEqual(sheets[0].rows[1], ['조회 기간', '2026-12-01 ~ 2027-06-01 (전체 183일, KST)']);
+  const lines = buildAdminStatsCsv(data, KO).slice(1).split('\r\n');
+  assert.equal(lines[0], '"주 시작일(한국 시간, 월요일)","일평균 활성 설치(DAU)","최고 DAU","활성 설치·일","설치 기반(app_alive)","활동 분","사용 세션","앱 실행","앱 오류","기록 상태"');
+  assert.equal(lines.length, 1 + 27);
 });

@@ -3,7 +3,7 @@
   import { locale, t } from '../i18n/index.svelte.js';
   import { PARAMETRIC_CATALOG } from '../ink/elementParametric.js';
   import { resolveElementUrl, setElementAssetBase } from '../ink/elementAssetCache.js';
-  import { POPOVER_EDGE, computeTopIslandRect, rectsOverlap } from '../models/popoverPlacement.js';
+  import { POPOVER_EDGE, computeTopIslandRect, placeAvoidingRects, rectsOverlap } from '../models/popoverPlacement.js';
 
   const PREFS_KEY = 'shookshok.elements.prefs.v1';
   const PAGE_SIZE = 96;
@@ -22,6 +22,8 @@
    *   viewport?: { w: number, h: number },
    *   initialX?: number | null,
    *   initialY?: number | null,
+   *   avoidRects?: Array<{ x: number, y: number, w: number, h: number }>,
+   *   islandDock?: 'top' | 'bottom',
    *   stampMode?: 'none' | 'number' | 'check',
    *   stampCounter?: number,
    *   onClose?: () => void,
@@ -39,6 +41,8 @@
     viewport = { w: 1280, h: 800 },
     initialX = null,
     initialY = null,
+    avoidRects = [],
+    islandDock = 'top',
     stampMode = 'none',
     stampCounter = 1,
     onClose = () => {},
@@ -134,13 +138,27 @@
    * @param {{ w: number, h: number, vw: number, vh: number }} dims
    * @param {number | null} ix
    * @param {number | null} iy
+   * @param {Array<{ x: number, y: number, w: number, h: number }>} [avoid]
    */
-  function computeInitialPos(vp, dims, ix, iy) {
+  function computeInitialPos(vp, dims, ix, iy, avoid = []) {
     const edge = POPOVER_EDGE;
     const maxX = Math.max(edge, dims.vw - dims.w - edge);
     const maxY = Math.max(edge, dims.vh - dims.h - edge);
     const rawX = ix != null ? ix : dims.vw - dims.w - 20;
     const rawY = iy != null ? iy : 76;
+    if (avoid.length > 0) {
+      // 가려선 안 되는 사각형(캡처 툴바)이 있으면 그 위·아래·옆 중 겹치지 않는 자리에 연다.
+      // 섬이 아래에 붙었으면 위쪽 섬 자리는 비어 있다(아래 섬은 호출한 쪽이 avoid에 넣는다).
+      const island = islandDock === 'top' ? computeTopIslandRect(vp) : null;
+      const placed = placeAvoidingRects(
+        { x: rawX, y: rawY },
+        { w: dims.w, h: dims.h },
+        { w: dims.vw, h: dims.vh },
+        island ? [...avoid, island] : avoid,
+        { edge },
+      );
+      return { x: placed.x, y: placed.y };
+    }
     const x = Math.round(Math.max(edge, Math.min(maxX, rawX)));
     let y = Math.round(Math.max(edge, Math.min(maxY, rawY)));
     const island = computeTopIslandRect(vp);
@@ -361,7 +379,7 @@
       untrack(() => {
         if (!pos.dragged) {
           const dims = computePanelBounds(viewport);
-          const next = computeInitialPos(viewport, dims, initialX, initialY);
+          const next = computeInitialPos(viewport, dims, initialX, initialY, avoidRects);
           pos = { x: next.x, y: next.y, dragged: false };
         }
         client?.elementsTouchIdle?.(true).catch(() => {});

@@ -10,9 +10,9 @@ const SETTINGS_BG_LIGHT: Color = Color(244, 244, 241, 255); // #F4F4F1
 #[cfg(windows)]
 const SETTINGS_BG_DARK: Color = Color(28, 29, 33, 255); // #1C1D21
 #[cfg(windows)]
-const POPOVER_BG_LIGHT: Color = Color(250, 250, 248, 255); // #FAFAF8
+const POPOVER_BG_LIGHT: Color = Color(247, 246, 243, 255); // #F7F6F3
 #[cfg(windows)]
-const POPOVER_BG_DARK: Color = Color(22, 23, 26, 255); // #16171A
+const POPOVER_BG_DARK: Color = Color(22, 23, 27, 255); // #16171B
 #[cfg(windows)]
 const UPDATE_BG_LIGHT: Color = Color(255, 255, 255, 255); // #FFFFFF
 #[cfg(windows)]
@@ -64,16 +64,28 @@ pub fn apply_class_a<R: Runtime>(w: &WebviewWindow<R>, is_popover: bool, dark: b
     #[cfg(windows)]
     {
         if let Ok(h) = w.hwnd() {
-            ink_platform_windows::chrome::apply_native_chrome(h.0 as isize, dark, is_popover);
+            if is_popover {
+                ink_platform_windows::chrome::apply_popover_chrome(h.0 as isize, dark);
+            } else {
+                ink_platform_windows::chrome::apply_native_chrome(h.0 as isize, dark, false);
+            }
         }
         let _ = w.set_background_color(Some(class_a_bg(is_popover, dark)));
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = is_popover;
-        let radius = if dark { 18.0 } else { 12.0 };
+        let radius = if is_popover {
+            16.0
+        } else if dark {
+            18.0
+        } else {
+            12.0
+        };
         if let Ok(ns) = w.ns_window() {
             ink_platform_macos::window::configure_native_chrome(ns, radius);
+        }
+        if is_popover {
+            let _ = w.set_background_color(Some(TRANSPARENT_BG));
         }
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
@@ -190,7 +202,11 @@ pub fn sync_class_a_theme<R: Runtime>(app: &AppHandle<R>, dark: bool) {
         #[cfg(windows)]
         {
             if let Ok(h) = w.hwnd() {
-                ink_platform_windows::chrome::sync_native_chrome_theme(h.0 as isize, dark);
+                if is_popover {
+                    ink_platform_windows::chrome::sync_popover_chrome_theme(h.0 as isize, dark);
+                } else {
+                    ink_platform_windows::chrome::sync_native_chrome_theme(h.0 as isize, dark);
+                }
             }
             let bg = if label == crate::WIZARD {
                 wizard_bg(dark)

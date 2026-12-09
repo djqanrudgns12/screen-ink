@@ -112,10 +112,12 @@ pub(crate) fn hide_popover<R: Runtime>(app: &AppHandle<R>) -> bool {
         #[cfg(target_os = "macos")]
         {
             was_visible = was_visible
-                && (!ink_platform_macos::freeze::on_main_thread()
-                    || w.ns_window().is_ok_and(ink_platform_macos::window::on_active_space));
+                && ink_platform_macos::freeze::on_main_thread()
+                && w.ns_window()
+                    .is_ok_and(ink_platform_macos::window::on_active_space);
         }
-        let _ = w.hide();
+        let hidden = w.hide().is_ok();
+        was_visible &= hidden;
     }
     #[cfg(target_os = "macos")]
     sync_macos_popover_surfaces_now(app);
@@ -125,6 +127,36 @@ pub(crate) fn hide_popover<R: Runtime>(app: &AppHandle<R>) -> bool {
 /// 팝오버가 포커스를 잃어 막 닫혔는지(트레이 아이콘 클릭이 곧바로 다시 여는 것 막기).
 #[derive(Default)]
 pub(crate) struct PopoverClock(pub(crate) Mutex<Option<Instant>>);
+
+impl PopoverClock {
+    fn record_focus_hide(&self, hid_visible_on_space: bool, now: Instant) {
+        let mut previous = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        *previous = reopen_guard_after_hide(*previous, hid_visible_on_space, now);
+    }
+}
+
+fn reopen_guard_after_hide(
+    previous: Option<Instant>,
+    hid_visible_on_space: bool,
+    now: Instant,
+) -> Option<Instant> {
+    if hid_visible_on_space {
+        Some(now)
+    } else {
+        previous
+    }
+}
+
+#[test]
+fn tray_popover_duplicate_focus_loss_keeps_original_close_time() {
+    let clock = PopoverClock::default();
+    let first = Instant::now();
+    clock.record_focus_hide(false, first);
+    assert_eq!(*clock.0.lock().unwrap(), None);
+    clock.record_focus_hide(true, first);
+    clock.record_focus_hide(false, first + Duration::from_millis(200));
+    assert_eq!(*clock.0.lock().unwrap(), Some(first));
+}
 
 /// Windows: 마지막으로 팝오버를 연 트레이 아이콘 사각형(창 크기·배율 바뀔 때 재정렬용).
 #[cfg(windows)]
@@ -140,7 +172,7 @@ pub(crate) struct PopoverAnchor(pub(crate) Mutex<Option<ink_platform_macos::coor
 #[cfg(target_os = "macos")]
 const POPOVER_PAD: f64 = 0.0;
 #[cfg(target_os = "macos")]
-const POPOVER_GAP: f64 = 5.0;
+const POPOVER_GAP: f64 = 6.0;
 
 #[cfg(target_os = "macos")]
 pub(crate) fn anchor_popover<R: Runtime>(app: &AppHandle<R>) {
@@ -154,8 +186,8 @@ pub(crate) fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Res
     let dark = chrome::is_dark_for_app(app);
     let mut pop_builder = app_window(app, POPOVER, WebviewUrl::App("index.html?view=popover".into()))
         .title(tr(app, "plugin.window.popover"))
-        // 네이티브 라운드+그림자(Class A): 창 = 카드 영역(Windows 불투명 · macOS AppKit 레이어 라운드)
-        .inner_size(252.0, 440.0)
+        // 네이티브 라운드+그림자(Class A): 창 = 카드 영역(Windows 불투명 · macOS AppKit 연속 레이어 라운드)
+        .inner_size(236.0, 294.0)
         .resizable(false)
         .decorations(false)
         .shadow(true)
@@ -196,8 +228,19 @@ pub(crate) fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Res
                     }
                 }
                 if let WindowEvent::Focused(false) = e {
-                    let _ = hide_popover(&handle);
-                    *handle.state::<PopoverClock>().0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                    // Space 복구의 orderOut에서 늦게 도착한 이벤트는 다시 키 창이 된 팝오버를 닫지 않는다.
+                    #[cfg(target_os = "macos")]
+                    if handle
+                        .get_webview_window(POPOVER)
+                        .and_then(|w| w.ns_window().ok())
+                        .is_some_and(ink_platform_macos::window::is_key)
+                    {
+                        return;
+                    }
+                    let hidden = hide_popover(&handle);
+                    handle
+                        .state::<PopoverClock>()
+                        .record_focus_hide(hidden, Instant::now());
                 } else if matches!(e, WindowEvent::Destroyed) {
                     set_popover_open(false);
                     if let Some(sls) = handle.try_state::<crate::surfaces::SelfLayoutStore>() {
@@ -306,7 +349,13 @@ pub(crate) fn popover_active_or_just_closed<R: Runtime>(app: &AppHandle<R>) -> b
 }
 
 /// 트레이 팝오버 열기·닫기. 위치: Windows = 아이콘 위(작업 표시줄이 위면 아래), 맥 = 메뉴 막대 아이콘 바로 아래.
-pub(crate) fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
+pub(crate) fn toggle_popover<R: Runtime>(
+    app: &AppHandle<R>,
+    tray_rect: Rect,
+    click_pt: Option<(f64, f64)>,
+) {
+    #[cfg(not(target_os = "macos"))]
+    let _ = click_pt;
     #[cfg(windows)]
     let clicked = std::time::Instant::now();
     let Some(w) = app.get_webview_window(POPOVER) else { return };
@@ -332,23 +381,36 @@ pub(crate) fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
     }
     // 맥: tray-icon 사각형은 OS/Tauri 위치 표현(Logical vs Physical)을 안전하게 포인트로 정규화한다
     #[cfg(target_os = "macos")]
-    {
+    let (cursor, display, hint_matches) = {
         let cursor = ink_platform_macos::display::cursor_pt();
+        let hint = click_pt.unwrap_or(cursor);
         let space = ink_platform_macos::space();
+        let hint_screen = space.screen_at_pt(hint.0, hint.1);
         let icon = match (tray_rect.position, tray_rect.size) {
             (tauri::Position::Logical(p), tauri::Size::Logical(z)) => {
                 ink_platform_macos::coords::RectF::new(p.x, p.y, z.width, z.height)
             }
             _ => {
-                let scale = space.scale_for_rect(ink_platform_macos::coords::RectF::new(cursor.0, cursor.1, 1.0, 1.0));
+                let scale = hint_screen.map_or(1.0, |s| s.scale);
                 let p = tray_rect.position.to_physical::<f64>(scale);
                 let z = tray_rect.size.to_physical::<f64>(scale);
-                space.unscale_rect(p.x, p.y, z.width, z.height, Some(cursor))
+                space.unscale_rect(p.x, p.y, z.width, z.height, Some(hint))
             }
         };
         *app.state::<PopoverAnchor>().0.lock().unwrap_or_else(|e| e.into_inner()) = Some(icon);
-        anchor_popover(app);
-    }
+        if let Ok(ns) = w.ns_window() {
+            ink_platform_macos::window::place_below(ns, &space, icon, POPOVER_PAD, POPOVER_GAP);
+        }
+        let display = space
+            .screen_at_pt(icon.x + icon.w / 2.0, icon.y + icon.h / 2.0)
+            .map(|s| s.display);
+        let hint_display = hint_screen.map(|s| s.display);
+        (
+            cursor,
+            display,
+            display.is_some() && display == hint_display,
+        )
+    };
     #[cfg(not(target_os = "macos"))]
     place_popover_near(&w, tray_rect);
     #[cfg(windows)]
@@ -380,20 +442,28 @@ pub(crate) fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
     if let Ok(ns) = w.ns_window() {
         use ink_platform_macos::window as mw;
         set_popover_open(true);
+        let wizard_visible = app
+            .get_webview_window(crate::WIZARD)
+            .is_some_and(|w| w.is_visible().unwrap_or(true));
         let active_before = mw::app_active();
+        let front_before = mw::frontmost_pid();
+        let policy = mw::prepare_popover_activation(wizard_visible);
         mw::order_front(ns);
         mw::make_key(ns);
+        mw::rejoin_active_space(ns);
+        let (window_display, nonactivating) = mw::popover_screen_and_style(ns);
         ink_platform_macos::recorder::set_popover_recorder_exclude_window(popover_recorder_exclude_id(
             crate::qa_capturable(),
             mw::window_number(ns),
         ));
         crate::surfaces::sync_macos_app_surfaces(app);
         log::info!(
-            "tray click: show (was visible {visible}, on space {on_space}, app active {active_before}->{}, key {}, on space now {}, level {})",
+            "tray click: show (was visible {visible}, on space {on_space}, app active {active_before}->{}, key {}, on space now {}, level {}, click pt {click_pt:?}, toggle pt {cursor:?}, display {display:?}, hint matches {hint_matches}, window display {window_display:?}, activation policy {policy:?}, nonactivating {nonactivating}, front pid {front_before:?}->{:?})",
             mw::app_active(),
             mw::is_key(ns),
             mw::on_active_space(ns),
-            mw::level(ns)
+            mw::level(ns),
+            mw::frontmost_pid()
         );
         return;
     }

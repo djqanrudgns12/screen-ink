@@ -1,5 +1,5 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import studioDarkUrl from '../assets/update-studio-dark.webp';
   import studioLightUrl from '../assets/update-studio-light.webp';
   import UpdateCategoryIcon from '../icons/UpdateCategoryIcon.svelte';
@@ -18,11 +18,13 @@
     trackDownloadFailureCount,
   } from '../models/updatePopup.js';
   import { attachSelfLayoutReporter } from '../models/selfLayoutReporter.js';
+  import { knownVersion, storeDockView } from '../models/updateStore.js';
 
   /**
    * 이동형 업데이트 플로팅 도크 (Tahoe Floating Studio Dock · 548×304 가로 2단).
    * - 좌측 스튜디오 스테이지(194px): 공식 아이콘 3D 스튜디오 WebP + 버전·검증 메타.
    * - 우측 에디토리얼 페인(354px): 핵심 3건(1줄 요약) 또는 4분절 진행·검증·완료·오류 뷰.
+   * - Microsoft Store 판(`win-store`)은 같은 칸을 Store 안내·설치 진행·두 단추([지금 업데이트]·[Store 열기])로 채운다.
    * - OS 네이티브 단일 클리핑(macOS continuous 20pt + 1px 림 / Windows DWM 세라믹 림)과
    *   블러 0% 불투명 표면으로 테두리 잔상·셰이더 할로를 원천 차단한다.
    *
@@ -53,6 +55,11 @@
   let retryCooldownTimer = null;
   /** @type {HTMLElement | null} */
   let panelEl = $state(null);
+  /** 앱 상태(Store 판 설치 전에 핀·녹화·판서가 열려 있는지 본다). 읽기 전에는 null. @type {any} */
+  let appState = $state.raw(null);
+  /** Store 판: 설치 요청이 거절된 제안 ID(이 제안은 Store 열기로 안내한다). */
+  let storeRejectedOffer = $state('');
+  let storeOpenFailed = $state(false);
 
   function clearRetryCooldown() {
     if (retryCooldownTimer !== null) {
@@ -80,6 +87,7 @@
       const off = client.subscribe((e) => {
         if (!alive) return;
         if (e.type === 'state') {
+          appState = e.state;
           syncLang(e.state);
           if (!platformProp && (e.state.platform === 'windows' || e.state.platform === 'macos')) {
             platform = e.state.platform;
@@ -91,6 +99,7 @@
       if (typeof client.getState === 'function') {
         void client.getState().then((s) => {
           if (!alive || !s) return;
+          if (!appState) appState = s;
           syncLang(s);
           if (!platformProp && (s.platform === 'windows' || s.platform === 'macos')) {
             platform = s.platform;
@@ -158,8 +167,11 @@
     }
   });
 
+  // 속성으로 받은 스냅숏에만 반응한다. 적용 중에 읽고 쓰는 상태(실패 횟수 등)까지 의존하면
+  // 같은 판 번호를 다시 받아들이는 규칙 때문에 효과가 끝없이 다시 돈다.
   $effect(() => {
-    if (update) applyIncomingUpdate(update);
+    const incoming = update;
+    if (incoming) untrack(() => applyIncomingUpdate(incoming));
   });
 
   let ui = $derived.by(() => {
@@ -176,7 +188,9 @@
   let etaLabel = $derived(formatEta(ui.progress.etaSeconds, t));
 
   let trustKind = $derived(
-    ui.status === 'error' || ui.signatureState === 'failed'
+    isStore
+      ? 'signed'
+      : ui.status === 'error' || ui.signatureState === 'failed'
       ? 'error'
       : ui.status === 'verifying'
         ? 'verifying'
@@ -187,6 +201,7 @@
 
   let trustText = $derived.by(() => {
     void locale.lang;
+    if (isStore) return t('updateUi.store.trust');
     if (trustKind === 'error') return t('updateUi.popup.trustFailed');
     if (trustKind === 'verifying') return t('updateUi.popup.trustVerifying');
     if (trustKind === 'verified') return t('updateUi.popup.trustVerified');
@@ -195,6 +210,12 @@
 
   let headTitle = $derived.by(() => {
     void locale.lang;
+    if (isStore) {
+      if (store.phase === 'installing') return t('updateUi.store.installingTitle');
+      if (store.phase === 'done') return t('updateUi.store.doneTitle');
+      if (store.phase === 'failed') return t('updateUi.store.failedTitle');
+      return t('updateUi.popup.headlineAvailable');
+    }
     switch (ui.status) {
       case 'downloading':
         return t('updateUi.popup.phaseDownloading');
@@ -269,8 +290,11 @@
         errorText: '',
       };
     }
+    // 오류: 맨 위 줄은 받은 양(없으면 검증 방식)만 적고, 무엇이 잘못됐는지는 아래 안내 카드가 맡는다.
+    // 긴 안내문을 고정폭 글꼴 한 줄에 넣으면 영어에서 잘려 뜻이 사라진다.
+    const errTransfer = ui.progress.downloadedBytes > 0 && totalLabel ? `${downloadedLabel} / ${totalLabel}` : '';
     return {
-      metrics: t('updateUi.popup.subErrorFallback'),
+      metrics: errTransfer || verifyStepLabel,
       readout: t('updateUi.popup.badgeError'),
       tone: 'error',
       percent: ui.progress.percent > 0 ? ui.progress.percent : 38,
@@ -315,6 +339,19 @@
   });
 
   let hasLiveOffer = $derived(Boolean(update ?? rawState));
+  // Store 채널은 화면 정규화에서 다른 채널로 바뀌므로 원본 스냅숏으로 판별한다.
+  let isStore = $derived((update ?? rawState)?.channel === 'win-store');
+  let store = $derived(
+    storeDockView({
+      status: ui.status,
+      offerId: ui.offerId,
+      percent: ui.progress.percent,
+      appState,
+      rejected: Boolean(ui.offerId) && storeRejectedOffer === ui.offerId,
+    }),
+  );
+  /** 새 판 번호(Store가 모르면 빈 문자열). */
+  let nextVersionLabel = $derived(knownVersion(ui.nextVersion));
   let emphasizeManualDownload = $derived(shouldEmphasizeManualDownload(ui, downloadFailTracker.count));
   let showManualDownload = $derived(ui.status === 'error' && canOfferManualDownload(ui, hasLiveOffer));
   let retryDisabled = $derived(!hasLiveOffer || retryCoolingDown);
@@ -377,6 +414,48 @@
     dispatch('update.openReleaseNotes');
   }
 
+  function storeInstall() {
+    if (!client || !store.canInstall) return;
+    const requested = ui.offerId;
+    storeRejectedOffer = '';
+    void Promise.resolve(client.run('update.install', undefined, requested ? { offerId: requested } : undefined)).catch(() => {
+      storeRejectedOffer = requested;
+    });
+  }
+
+  function storeOpen() {
+    if (!client) return;
+    storeOpenFailed = false;
+    void Promise.resolve(client.run('update.openStore')).catch(() => {
+      storeOpenFailed = true;
+    });
+  }
+
+  /** @param {import('../models/updateStore.js').StoreActionId} id */
+  function runStoreAction(id) {
+    if (id === 'install' || id === 'retry') storeInstall();
+    else if (id === 'openStore') storeOpen();
+    else if (id === 'confirm' || id === 'close') handleClose();
+  }
+
+  /** @param {import('../models/updateStore.js').StoreActionId} id */
+  function storeActionLabel(id) {
+    switch (id) {
+      case 'install':
+        return t('updateUi.store.installNow');
+      case 'retry':
+        return t('updateUi.popup.retry');
+      case 'openStore':
+        return t('updateUi.store.openStore');
+      case 'installing':
+        return t('updateUi.store.installingBtn', { pct: store.percent });
+      case 'confirm':
+        return t('common.confirm');
+      default:
+        return t('updateUi.popup.close');
+    }
+  }
+
   /** @param {KeyboardEvent} e */
   function handleKeydown(e) {
     if (e.key === 'Escape') {
@@ -385,6 +464,14 @@
       return;
     }
     if (e.key === 'Enter' && e.target instanceof HTMLElement && e.target.tagName !== 'BUTTON') {
+      if (isStore) {
+        const enter = store.actions.find((a) => a.enter && !a.disabled);
+        if (enter) {
+          e.preventDefault();
+          runStoreAction(enter.id);
+        }
+        return;
+      }
       if (ui.status === 'available' && hasLiveOffer) {
         e.preventDefault();
         handleInstall();
@@ -397,6 +484,152 @@
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
+
+{#snippet noteRow(category, uid, title, desc)}
+  <div class="ink-upd-note-row">
+    <UpdateCategoryIcon {category} {uid} size={28} />
+    <div class="ink-upd-note-copy">
+      <div class="ink-upd-note-title">{title}</div>
+      {#if desc}
+        <div class="ink-upd-note-desc">{desc}</div>
+      {/if}
+    </div>
+  </div>
+{/snippet}
+
+{#snippet notesList()}
+  <div class="ink-upd-notes-list">
+    {#each ui.notes.displayItems as item, idx (`${idx}-${item.title}`)}
+      {#if idx > 0}
+        <div class="ink-upd-note-divider" aria-hidden="true"></div>
+      {/if}
+      {@render noteRow(item.category, `row-${idx}`, item.title, item.summary)}
+    {/each}
+  </div>
+{/snippet}
+
+{#snippet notice(kind, text, live, sub = '')}
+  <div class="ink-upd-notice-card is-{kind}" role={live}>
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      {#if kind === 'ok'}
+        <circle cx="8" cy="8" r="6.2" />
+        <path d="M5.4 8.2l1.8 1.8 3.5-3.7" />
+      {:else if kind === 'verify'}
+        <path d="M8 1.8l5 2v4c0 3.2-2.1 5.6-5 6.5-2.9-.9-5-3.3-5-6.5v-4l5-2z" />
+        <path d="M5.7 8.1l1.6 1.6 3.1-3.2" />
+      {:else}
+        <path d="M8 2.2L1.9 13.1h12.2L8 2.2z" />
+        <path d="M8 6.3v3.2M8 11.3h.01" />
+      {/if}
+    </svg>
+    <span class="ink-upd-notice-text">
+      {#if sub}
+        <b>{text}</b>
+        <span>{sub}</span>
+      {:else}
+        {text}
+      {/if}
+    </span>
+  </div>
+{/snippet}
+
+<!-- Microsoft Store 판 본문: 안내(대기) · 설치 진행 · 완료 · 실패 -->
+{#snippet storeBody()}
+  {#if store.phase === 'available'}
+    {#if ui.notes.displayItems.length > 0}
+      {@render notesList()}
+    {:else}
+      <div class="ink-upd-notes-list">
+        {@render noteRow('fix', 'store-0', t('updateUi.store.rowStoreTitle'), t('updateUi.store.rowStoreDesc'))}
+        {#if !store.busy}
+          <div class="ink-upd-note-divider" aria-hidden="true"></div>
+          {@render noteRow('speed', 'store-1', t('updateUi.store.rowRestartTitle'), t('updateUi.store.rowRestartDesc'))}
+        {/if}
+      </div>
+    {/if}
+    {#if store.busy || storeOpenFailed}
+      <div class="ink-upd-store-notes">
+        {#if store.busy}
+          {@render notice('warn', t('updateUi.store.busyTitle'), 'status', t('updateUi.store.rowRestartTitle'))}
+        {/if}
+        {#if storeOpenFailed}
+          {@render notice('error', t('updateUi.store.openFailed'), 'alert')}
+        {/if}
+      </div>
+    {/if}
+  {:else if store.phase === 'failed'}
+    <div class="ink-upd-store-notes">
+      {@render notice('error', t('updateUi.store.failedHint'), 'alert')}
+      {#if store.busy}
+        {@render notice('warn', t('updateUi.store.busyTitle'), 'status', t('updateUi.store.rowRestartTitle'))}
+      {/if}
+      {#if storeOpenFailed}
+        {@render notice('error', t('updateUi.store.openFailed'), 'alert')}
+      {/if}
+    </div>
+  {:else}
+    <div class="ink-upd-progress-wrap">
+      <div class="ink-upd-prog-top">
+        <span class="ink-upd-prog-metrics">{t('updateUi.store.metric')}</span>
+        <span
+          class="ink-upd-prog-pct"
+          class:is-ok={store.phase === 'done'}
+          class:is-verify={store.indeterminate}
+        >
+          {store.indeterminate ? t('updateUi.popup.badgeChecking') : `${store.percent}%`}
+        </span>
+      </div>
+      <div
+        class="ink-upd-store-track"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={store.indeterminate ? undefined : store.percent}
+        aria-label={headTitle}
+      >
+        <div
+          class="ink-upd-store-fill"
+          class:is-ok={store.phase === 'done'}
+          class:is-indeterminate={store.indeterminate}
+          style:width="{store.indeterminate ? 34 : Math.max(4, store.percent)}%"
+        ></div>
+      </div>
+      {#if store.phase === 'done'}
+        {@render notice('ok', t('updateUi.store.doneHint'), 'status')}
+      {:else}
+        <div class="ink-upd-footnote">{t('updateUi.store.installingHint')}</div>
+      {/if}
+      {#if storeOpenFailed}
+        {@render notice('error', t('updateUi.store.openFailed'), 'alert')}
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet storeActions()}
+  {#each store.actions as action (action.id)}
+    <button
+      type="button"
+      class="ink-focus"
+      class:ink-upd-btn-ghost={action.tone === 'ghost'}
+      class:ink-upd-btn-primary={action.tone === 'primary'}
+      class:ink-upd-btn-ok={action.tone === 'ok'}
+      disabled={action.disabled}
+      aria-busy={action.id === 'installing' ? 'true' : undefined}
+      onclick={() => runStoreAction(action.id)}
+    >
+      <span>{storeActionLabel(action.id)}</span>
+      {#if action.enter && !action.disabled && action.tone !== 'ghost'}
+        <span class="ink-upd-kbd" class:is-ok={action.tone === 'ok'} aria-hidden="true">
+          <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12.5 3.8v4.6a2 2 0 0 1-2 2H4" />
+                <path d="M6.5 7.9L3.9 10.4 6.5 12.9" />
+              </svg>
+        </span>
+      {/if}
+    </button>
+  {/each}
+{/snippet}
 
 <article
   bind:this={panelEl}
@@ -414,15 +647,21 @@
     <div class="ink-upd-left-meta" data-tauri-drag-region="deep">
       <div class="ink-upd-brand-row" data-tauri-drag-region="deep">
         <span class="ink-upd-brand-name">{t('updateUi.popup.title')}</span>
-        <span class="ink-upd-ver-tag ink-mono">v{ui.nextVersion}</span>
+        {#if nextVersionLabel}
+          <span class="ink-upd-ver-tag ink-mono">v{nextVersionLabel}</span>
+        {/if}
       </div>
       <div class="ink-upd-transit ink-mono" data-tauri-drag-region="deep">
         <span>{ui.currentVersion}</span>
         <svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M2.8 8h9.8M8.9 4.3L12.8 8l-3.9 3.7" />
         </svg>
-        <span>{ui.nextVersion}</span>
-        {#if sizeLabel}
+        {#if nextVersionLabel}
+          <span>{nextVersionLabel}</span>
+        {:else}
+          <span class="ink-upd-transit-word">{t('updateUi.store.nextUnknown')}</span>
+        {/if}
+        {#if sizeLabel && !isStore}
           <span aria-hidden="true">·</span>
           <span>{sizeLabel}</span>
         {/if}
@@ -467,26 +706,13 @@
     </header>
 
     <div class="ink-upd-body">
-      {#if ui.status === 'available'}
+      {#if isStore}
+        {@render storeBody()}
+      {:else if ui.status === 'available'}
         {#if ui.notes.displayItems.length === 0}
           <p class="ink-upd-empty">{t('updateUi.popup.emptyNotes')}</p>
         {:else}
-          <div class="ink-upd-notes-list">
-            {#each ui.notes.displayItems as item, idx (`${idx}-${item.title}`)}
-              {#if idx > 0}
-                <div class="ink-upd-note-divider" aria-hidden="true"></div>
-              {/if}
-              <div class="ink-upd-note-row">
-                <UpdateCategoryIcon category={item.category} uid={`row-${idx}`} size={28} />
-                <div class="ink-upd-note-copy">
-                  <div class="ink-upd-note-title">{item.title}</div>
-                  {#if item.summary}
-                    <div class="ink-upd-note-desc">{item.summary}</div>
-                  {/if}
-                </div>
-              </div>
-            {/each}
-          </div>
+          {@render notesList()}
         {/if}
       {:else}
         <div class="ink-upd-progress-wrap">
@@ -547,23 +773,9 @@
           </div>
 
           {#if ui.status === 'error'}
-            <div class="ink-upd-notice-card is-error">
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M8 2.2L1.9 13.1h12.2L8 2.2z" />
-                <path d="M8 6.3v3.2M8 11.3h.01" />
-              </svg>
-              <span>
-                {emphasizeManualDownload ? t('updateUi.popup.downloadBlockedHint') : telemetry.errorText}
-              </span>
-            </div>
+            {@render notice('error', emphasizeManualDownload ? t('updateUi.popup.downloadBlockedHint') : telemetry.errorText, 'alert')}
           {:else if ui.status === 'verifying'}
-            <div class="ink-upd-notice-card is-verify">
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M8 1.8l5 2v4c0 3.2-2.1 5.6-5 6.5-2.9-.9-5-3.3-5-6.5v-4l5-2z" />
-                <path d="M5.7 8.1l1.6 1.6 3.1-3.2" />
-              </svg>
-              <span>{telemetry.footnote}</span>
-            </div>
+            {@render notice('verify', telemetry.footnote, undefined)}
           {:else if telemetry.footnote}
             <div class="ink-upd-footnote">{telemetry.footnote}</div>
           {/if}
@@ -573,7 +785,7 @@
 
     <footer class="ink-upd-footer">
       <div class="ink-upd-foot-left">
-        {#if ui.releaseUrl}
+        {#if !isStore && ui.releaseUrl}
           <button type="button" class="ink-upd-link-quiet ink-focus" onclick={handleOpenReleaseNotes}>
             <span>{historyButtonLabel}</span>
             <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -584,7 +796,9 @@
       </div>
 
       <div class="ink-upd-foot-actions">
-        {#if ui.status === 'available'}
+        {#if isStore}
+          {@render storeActions()}
+        {:else if ui.status === 'available'}
           <button type="button" class="ink-upd-btn-ghost ink-focus" disabled={!hasLiveOffer} onclick={handleSnooze}>
             {t('updateUi.popup.snooze')}
           </button>
@@ -1071,6 +1285,19 @@
     margin-top: 2px;
   }
 
+  /* 두 줄로 넘칠 때 마지막 낱말 하나만 아래로 떨어지지 않게 줄 길이를 고른다. */
+  .ink-upd-notice-text {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    text-wrap: balance;
+  }
+
+  .ink-upd-notice-text b {
+    font-weight: 600;
+  }
+
   .ink-upd-notice-card.is-verify {
     background: var(--ink-upd-verify-bg);
     border: 1px solid var(--ink-upd-verify-border);
@@ -1081,6 +1308,66 @@
     background: var(--ink-upd-err-bg);
     border: 1px solid var(--ink-upd-err-border);
     color: var(--ink-upd-err-fg);
+  }
+
+  .ink-upd-notice-card.is-warn {
+    background: var(--ink-upd-warn-bg);
+    border: 1px solid var(--ink-upd-warn-border);
+    color: var(--ink-upd-warn-fg);
+  }
+
+  .ink-upd-notice-card.is-ok {
+    background: var(--ink-upd-okcard-bg);
+    border: 1px solid var(--ink-upd-okcard-border);
+    color: var(--ink-upd-okcard-fg);
+  }
+
+  /* ── Microsoft Store 판 ── */
+  .ink-upd-store-notes {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .ink-upd-notes-list + .ink-upd-store-notes {
+    margin-top: 10px;
+  }
+
+  .ink-upd-store-track {
+    position: relative;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--ink-upd-track);
+    overflow: hidden;
+  }
+
+  .ink-upd-store-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--ink-upd-orange);
+    transition: width 220ms var(--ink-ease);
+  }
+
+  .ink-upd-store-fill.is-ok {
+    background: var(--ink-upd-ok-text);
+  }
+
+  .ink-upd-store-fill.is-indeterminate {
+    background: var(--ink-upd-indigo);
+    animation: ink-upd-slide 1.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+  }
+
+  @keyframes ink-upd-slide {
+    0% {
+      transform: translateX(-105%);
+    }
+    100% {
+      transform: translateX(300%);
+    }
+  }
+
+  .ink-upd-transit-word {
+    font-family: var(--ink-font-body);
   }
 
   /* ── 하단 푸터 (52px 고정) ── */
@@ -1219,7 +1506,8 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .ink-upd-seg4-fill.is-indeterminate {
+    .ink-upd-seg4-fill.is-indeterminate,
+    .ink-upd-store-fill.is-indeterminate {
       animation: none;
     }
   }

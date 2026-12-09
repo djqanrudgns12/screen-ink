@@ -4,13 +4,16 @@
   import { pullPopoverMenuFocus, resolveMenuKeyAction, resolvePopoverEscape } from '../models/trayMenu.js';
 
   /**
-   * 메뉴 막대 / 작업 표시줄 팝오버 컨테이너(F03 · R2-UI-TRAY · D3).
-   * - 너비 252pt, Paperlogy 기반 표시 글꼴, macOS vibrancy / Windows Mica 반투명 표면.
-   * - ↑↓·Home·End·Enter·Esc·첫 글자(한글 초성/음절·영어) 키보드 이동을 지원한다.
+   * 메뉴 막대 / 작업 표시줄 팝오버 컨테이너(C02-A · Pure Ceramic Slim).
+   * - 너비 236pt(글자 크게 256pt), 4슬롯 시맨틱 타이포, macOS 연속 곡률 세라믹 유리 / Windows Class A 세라믹.
+   * - ↑↓·←→·Home·End·Enter·Esc·첫 글자(한글 초성/음절·영어) 및 하위 뷰 뒤로가기를 지원한다.
    * @type {{
    *   open?: boolean,
    *   label?: string,
    *   platform?: 'windows' | 'macos',
+   *   textScale?: 'normal' | 'large',
+   *   inSubView?: boolean,
+   *   onBack?: () => void,
    *   onClose?: () => void,
    *   onOpenChange?: (open: boolean) => void,
    *   onOpenSettings?: () => void,
@@ -26,6 +29,9 @@
     open = $bindable(true),
     label = '',
     platform = 'windows',
+    textScale = 'normal',
+    inSubView = false,
+    onBack = undefined,
     onClose = undefined,
     onOpenChange = undefined,
     onOpenSettings = undefined,
@@ -97,9 +103,13 @@
       },
       items,
       currentIdx,
+      { inSubView },
     );
 
-    if (result.type === 'close') {
+    if (result.type === 'back') {
+      e.preventDefault();
+      onBack?.();
+    } else if (result.type === 'close') {
       e.preventDefault();
       const next = resolvePopoverEscape({ hasTrigger: Boolean(trigger), open });
       open = next.open;
@@ -151,8 +161,9 @@
       <DropdownMenu.Content
         class="ink-popover {className}"
         data-platform={platform}
+        data-text-scale={textScale}
         aria-label={resolvedLabel}
-        sideOffset={8}
+        sideOffset={6}
       >
         {#if header}
           <div class="ink-popover-head" data-self-role="titleHeader">{@render header()}</div>
@@ -160,7 +171,7 @@
         {/if}
         <div class="ink-popover-body">{@render children?.()}</div>
         {#if footer}
-          <Separator.Root class="ink-popover-sep" />
+          <Separator.Root class="ink-popover-sep ink-popover-sep-foot" />
           <div class="ink-popover-foot" data-self-role="cardGroup">{@render footer()}</div>
         {/if}
       </DropdownMenu.Content>
@@ -172,6 +183,7 @@
     role="menu"
     aria-label={resolvedLabel}
     data-platform={platform}
+    data-text-scale={textScale}
     tabindex="-1"
     onkeydown={handleMenuKeydown}
     class="ink-popover ink-popover-open {className}"
@@ -182,103 +194,102 @@
     {/if}
     <div class="ink-popover-body">{@render children?.()}</div>
     {#if footer}
-      <Separator.Root class="ink-popover-sep" />
+      <Separator.Root class="ink-popover-sep ink-popover-sep-foot" />
       <div class="ink-popover-foot" data-self-role="cardGroup">{@render footer()}</div>
     {/if}
   </div>
 {/if}
 
 <style>
-  /* 라이트·다크: macOS vibrancy / Windows Mica 반투명 + 흐림 기본값 (tokens.css에서 자동 전환) */
+  /* 라이트(C02-A)·다크(C02-E): 236px 초슬림 세라믹 표면 + OS별 반경/글래스 조율 */
   :global(.ink-popover) {
-    width: 252px;
+    width: 236px;
     box-sizing: border-box;
     padding: 8px;
-    border-radius: var(--ink-r-popover);
-    background: var(--ink-tray-glass-bg);
-    backdrop-filter: blur(22px) saturate(1.35);
-    -webkit-backdrop-filter: blur(22px) saturate(1.35);
+    border-radius: var(--ink-tray-r-shell);
+    background: var(--ink-tray-shell-solid);
     color: var(--ink-text);
     box-shadow: var(--ink-tray-glass-shadow);
-    font-family: var(--ink-font-display);
-    font-size: var(--ink-text-base);
+    font-family: var(--ink-tray-font-label);
+    font-size: calc(12px + var(--ink-font-bump));
     letter-spacing: var(--ink-tracking-ko);
     outline: none;
   }
 
+  :global(.ink-popover[data-text-scale='large']) {
+    width: 256px;
+  }
+
   :global(.ink-popover[data-platform='macos']) {
-    background: var(--ink-tray-glass-mac);
-    backdrop-filter: blur(28px) saturate(1.6);
-    -webkit-backdrop-filter: blur(28px) saturate(1.6);
+    background: var(--ink-tray-shell-mac);
+    backdrop-filter: blur(28px) saturate(165%);
+    -webkit-backdrop-filter: blur(28px) saturate(165%);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   :global(.ink-popover[data-platform='windows']) {
-    background: var(--ink-tray-glass-win);
-    backdrop-filter: blur(18px) saturate(1.18);
-    -webkit-backdrop-filter: blur(18px) saturate(1.18);
-  }
-
-  :global([data-theme='dark'] .ink-popover[data-platform='macos']) {
-    backdrop-filter: blur(28px) saturate(1.55);
-    -webkit-backdrop-filter: blur(28px) saturate(1.55);
-  }
-
-  :global([data-theme='dark'] .ink-popover[data-platform='windows']) {
-    backdrop-filter: blur(18px) saturate(1.15);
-    -webkit-backdrop-filter: blur(18px) saturate(1.15);
+    --ink-tray-r-shell: 8px;
+    --ink-tray-r-major: 8px;
+    --ink-tray-r-tile: 7px;
+    --ink-tray-r-chip: 5px;
+    background: var(--ink-tray-shell-solid);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    font-weight: 500;
   }
 
   @media (prefers-reduced-transparency: reduce) {
     :global(.ink-popover),
     :global(.ink-popover[data-platform='macos']),
-    :global(.ink-popover[data-platform='windows']),
-    :global([data-theme='dark'] .ink-popover),
-    :global([data-theme='dark'] .ink-popover[data-platform='macos']),
-    :global([data-theme='dark'] .ink-popover[data-platform='windows']) {
-      background: var(--ink-popover-bg);
+    :global(.ink-popover[data-platform='windows']) {
+      background: var(--ink-tray-shell-solid);
       backdrop-filter: none;
       -webkit-backdrop-filter: none;
     }
   }
 
   .ink-popover-open {
-    animation: ink-popover-in 140ms cubic-bezier(0.2, 0, 0, 1);
+    animation: ink-popover-in 120ms var(--ink-ease);
   }
 
   @keyframes ink-popover-in {
     from {
       opacity: 0;
-      transform: translateY(4px) scale(0.98);
     }
     to {
       opacity: 1;
-      transform: translateY(0) scale(1);
     }
   }
 
   .ink-popover-head {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 3px 6px 5px;
+    gap: 6px;
+    min-height: 24px;
+    padding: 0 2px;
   }
 
   .ink-popover-body {
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 6px;
   }
 
   .ink-popover-foot {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 0;
   }
 
   :global(.ink-popover-sep) {
     height: 1px;
-    background: var(--ink-line-soft);
-    margin: 5px 6px;
+    background: var(--ink-tray-sep);
+    margin: 5px 2px;
     border: 0;
+  }
+
+  :global(.ink-popover-sep-foot) {
+    margin: 6px 2px 5px;
   }
 </style>

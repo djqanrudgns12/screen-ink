@@ -62,6 +62,7 @@
   "adminStats.qualityTab.section.workflowDetails": "Tool workflow details (workflowDetails)",
   "adminStats.qualityTab.section.uxAndRelease": "Onboarding·UX·coverage (uxAndRelease)",
   "adminStats.qualityTab.section.site": "Website visits (site)",
+  "adminStats.qualityTab.section.audience": "Unique users & retention (audience)",
   "adminStats.qualityTab.status.ok": "OK",
   "adminStats.qualityTab.status.stale": "Showing last good cache",
   "adminStats.qualityTab.status.error": "Query failed",

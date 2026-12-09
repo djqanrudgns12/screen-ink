@@ -4,10 +4,10 @@
 //!   진행 상태는 `screen-ink://update` (`UpdateSnapshot`) 및 `screen-ink://update-check-finished` 이벤트로 발행한다.
 //! - 맥: `ink_platform_macos::updater` (`/usr/bin/curl` · `shasum` · `codesign` · DR/Info.plist 일치 검증).
 //! - Windows (`exe-updater` feature): `ink_platform_windows::updater` (`latest-win-exe.json` · minisign · SHA-256 · WinVerifyTrust · NSIS).
-//! - Windows Store (`!exe-updater` 기본): 네트워크·스케줄러·외부 업데이터 코드가 전혀 컴파일되지 않는 무통신 스텁.
+//! - Windows Store: Store 패키지 신원이 있으면 운영체제의 업데이트 API를 쓴다.
 
 use crate::{tr, Ink, UPDATE};
-#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+#[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build"))))]
 use crate::EVT_UPDATE;
 use ink_app::ports::PresentationProbe;
 #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
-#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
-use tauri::{LogicalSize, PhysicalPosition, WebviewUrl, WindowEvent};
+#[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build"))))]
+use tauri::{LogicalSize, WebviewUrl, WindowEvent};
 
 pub const ACTION_CHECK: &str = "update.check";
 pub const ACTION_OPEN: &str = "update.open";
@@ -32,14 +32,16 @@ pub const ACTION_CANCEL: &str = "update.cancel";
 pub const ACTION_SNOOZE: &str = "update.snooze";
 pub const ACTION_HIDE: &str = "update.hide";
 pub const ACTION_OPEN_NOTES: &str = "update.openReleaseNotes";
+/// Microsoft Store 판: Store 앱의 상품 페이지를 연다.
+pub const ACTION_OPEN_STORE: &str = "update.openStore";
 pub const EVT_UPDATE_CHECK_FINISHED: &str = "screen-ink://update-check-finished";
 
-#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
+#[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build")), test))]
 const UPDATE_WINDOW_W: f64 = 548.0;
-#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
+#[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build")), test))]
 const UPDATE_WINDOW_H: f64 = 304.0;
 
-#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
+#[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build")), test))]
 pub(crate) fn compute_update_window_size(work: ink_domain::geometry::PhysRect, scale: f64) -> (f64, f64) {
     let s = if scale.is_finite() && scale > 0.25 && scale <= 8.0 { scale } else { 1.0 };
     let avail_w = (f64::from(work.w.max(0)) / s).floor().max(1.0);
@@ -65,10 +67,10 @@ pub(crate) fn compute_update_window_size(work: ink_domain::geometry::PhysRect, s
     (w, h)
 }
 
-#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
+#[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build")), test))]
 use crate::settings_window::window_fits_in_work_area;
 
-#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+#[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build"))))]
 fn position_update_window<R: Runtime>(w: &tauri::WebviewWindow<R>, rect: ink_domain::geometry::PhysRect) {
     #[cfg(target_os = "macos")]
     if let Ok(ns) = w.ns_window() {
@@ -77,7 +79,7 @@ fn position_update_window<R: Runtime>(w: &tauri::WebviewWindow<R>, rect: ink_dom
             return;
         }
     }
-    let _ = w.set_position(PhysicalPosition::new(rect.x, rect.y));
+    let _ = w.set_position(tauri::PhysicalPosition::new(rect.x, rect.y));
 }
 const CHECK_RESULTS_CAPACITY: usize = 16;
 
@@ -137,6 +139,10 @@ mod windows;
 
 #[cfg(all(windows, not(feature = "exe-updater")))]
 mod windows_store_stub;
+
+// Store 판 앱 안 업데이트(공식 Store API). 상태 기계는 모든 OS에서 시험한다.
+#[cfg(any(all(windows, feature = "store-build"), test))]
+mod store;
 
 #[cfg(any(all(windows, feature = "exe-updater"), test))]
 fn verify_staged_hash(
@@ -398,7 +404,7 @@ pub struct UpdateCheckFinishedPayload {
 }
 
 impl UpdateSteps {
-    #[cfg(any(not(windows), feature = "exe-updater", test))]
+    #[cfg(any(not(windows), feature = "exe-updater", feature = "store-build", test))]
     pub fn for_status(status: &str, percent: u8) -> Self {
         match status {
             "downloading" => Self {
@@ -478,7 +484,7 @@ pub(super) fn record_and_emit_check_finished<R: Runtime>(app: &AppHandle<R>, pay
     }
 }
 
-#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+#[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build"))))]
 pub(super) fn publish<R: Runtime>(app: &AppHandle<R>, revision: u64, snap: Option<UpdateSnapshot>) {
     let envelope = UpdateStateEnvelope {
         revision,
@@ -488,6 +494,63 @@ pub(super) fn publish<R: Runtime>(app: &AppHandle<R>, revision: u64, snap: Optio
     if let Err(e) = app.emit(EVT_UPDATE, envelope) {
         log::warn!("event=update_snapshot_emit outcome=failed err={}", e.to_string().chars().count());
     }
+    // 트레이 툴팁 첫 줄(새 버전)도 업데이트 상태가 바뀔 때 다시 계산한다.
+    crate::notifier::refresh_tray_tooltip(app);
+}
+
+/// 트레이 툴팁·팝오버에 보일 새 버전. 후보가 있으면 팝업 억제·보류·미루기와 무관하게 돌려준다.
+/// 빈 문자열은 "후보는 있지만 판을 모름"(Store가 대상 판을 알려 주지 않을 때)이다.
+pub(crate) fn tray_update_version() -> Option<String> {
+    let guard = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+    let snap = guard.snapshot.as_ref()?;
+    tray_version_of(&snap.status, &snap.channel, &snap.next_version)
+}
+
+/// 팝오버 `resolveTrayUpdateLine`과 같은 상태 목록.
+const TRAY_LINE_STATUSES: [&str; 6] = ["available", "downloading", "verifying", "ready", "applying", "error"];
+
+fn tray_version_of(status: &str, channel: &str, next_version: &str) -> Option<String> {
+    if !TRAY_LINE_STATUSES.contains(&status) {
+        return None;
+    }
+    let version = next_version.trim().trim_start_matches(['v', 'V']).trim();
+    if version.bytes().any(|b| b.is_ascii_digit()) {
+        Some(version.to_string())
+    } else if channel == "win-store" {
+        Some(String::new())
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn 트레이_새_버전은_판을_모르는_store_후보도_보인다() {
+    assert_eq!(tray_version_of("available", "win-nsis", "v2.0.6"), Some("2.0.6".into()));
+    assert_eq!(tray_version_of("applying", "win-store", "2.0.6"), Some("2.0.6".into()));
+    assert_eq!(tray_version_of("available", "win-store", "—"), Some(String::new()));
+    assert_eq!(tray_version_of("available", "mac", "—"), None);
+    assert_eq!(tray_version_of("error", "win-nsis", ""), None);
+    assert_eq!(tray_version_of("latest", "mac", "2.0.6"), None);
+}
+
+/// 트레이 클릭·설정 열기 같은 사용자 복귀 신호. 마지막 확인에서 5분이 지났으면 바로 조건부 확인을 한다.
+pub fn note_user_return<R: Runtime>(_app: &AppHandle<R>) {
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::note_user_return();
+}
+
+/// 트레이 아이콘 클릭(누름 해제·두 번 누름)인지. 마우스가 지나가기만 한 것은 아니다.
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
+fn is_tray_user_click(event: &tauri::tray::TrayIconEvent) -> bool {
+    use tauri::tray::{MouseButtonState, TrayIconEvent};
+    matches!(
+        event,
+        TrayIconEvent::Click {
+            button_state: MouseButtonState::Up,
+            ..
+        } | TrayIconEvent::DoubleClick { .. }
+    )
 }
 
 fn island<R: Runtime>(app: &AppHandle<R>, ev: IslandEvent) {
@@ -566,117 +629,8 @@ pub(super) fn open_window_with_focus<R: Runtime>(
             }
         }
 
-        let dark = crate::chrome::is_dark_for_app(&h);
-        let monitors = crate::current_monitors();
-        if let Some(w) = h.get_webview_window(UPDATE) {
-            crate::chrome::apply_update_chrome(&w, dark);
-            let _ = h.emit_to(UPDATE, EVT_UPDATE, current_state_envelope());
-            let target_mon = match (w.outer_position(), w.outer_size()) {
-                (Ok(pos), Ok(sz)) => monitors
-                    .nearest(ink_domain::geometry::PhysPoint {
-                        x: pos.x + sz.width as i32 / 2,
-                        y: pos.y + sz.height as i32 / 2,
-                    })
-                    .or_else(|| monitors.primary()),
-                _ => monitors.primary(),
-            };
-            if let Some(mon) = target_mon {
-                let (want_w, want_h) = compute_update_window_size(mon.work, mon.scale);
-                let _ = w.set_size(LogicalSize::new(want_w, want_h));
-                let fits = w.is_visible().unwrap_or(false)
-                    && match (w.outer_position(), w.outer_size()) {
-                        (Ok(pos), Ok(sz)) => {
-                            window_fits_in_work_area(pos.x, pos.y, sz.width as i32, sz.height as i32, mon.work)
-                        }
-                        _ => false,
-                    };
-                if !fits {
-                    let rect = crate::settings_window::centered_work_rect_phys(mon.work, want_w, want_h, mon.scale);
-                    position_update_window(&w, rect);
-                }
-            } else {
-                let _ = w.center();
-            }
-            let shown = show_update_window(&w, focus);
-            coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult {
-                ticket,
-                shown,
-                blocked_gate: None,
-            });
-            return;
-        }
-        let (win_w, win_h, work_rect) = if let Some(mon) = monitors.primary() {
-            let (ww, wh) = compute_update_window_size(mon.work, mon.scale);
-            let rect = crate::settings_window::centered_work_rect_phys(mon.work, ww, wh, mon.scale);
-            (ww, wh, Some(rect))
-        } else {
-            (UPDATE_WINDOW_W, UPDATE_WINDOW_H, None)
-        };
-        let mut builder = crate::app_window(&h, UPDATE, WebviewUrl::App("index.html?view=update".into()))
-            .title(tr(&h, "plugin.window.update"))
-            .inner_size(win_w, win_h)
-            .resizable(false)
-            .minimizable(false)
-            .maximizable(false)
-            .decorations(false)
-            .shadow(true)
-            .always_on_top(true)
-            .visible(false);
-        if work_rect.is_none() {
-            builder = builder.center();
-        }
-        #[cfg(target_os = "macos")]
-        {
-            builder = builder.transparent(true);
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            builder = builder.transparent(false);
-        }
-        match builder.build() {
-            Ok(w) => {
-                if coordinator::is_stopping() || ACTIVE_SHOW_TICKET.load(Ordering::Acquire) != ticket.0 {
-                    let _ = w.destroy();
-                    coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult {
-                        ticket,
-                        shown: false,
-                        blocked_gate: None,
-                    });
-                    return;
-                }
-                if let Some(rect) = work_rect {
-                    position_update_window(&w, rect);
-                }
-                crate::chrome::apply_update_chrome(&w, dark);
-                let win_ref = w.clone();
-                w.on_window_event(move |e| {
-                    if let WindowEvent::CloseRequested { api, .. } = e {
-                        // 다운로드 중 닫기(X/Esc) 시에도 백그라운드 작업이 끊기지 않도록 숨김 처리하고 스케줄러에 알린다.
-                        api.prevent_close();
-                        hide_window(win_ref.app_handle());
-                    } else if matches!(e, WindowEvent::Destroyed) {
-                        UPDATE_WINDOW_OPEN.store(false, Ordering::Release);
-                        if let Some(sls) = win_ref.app_handle().try_state::<crate::surfaces::SelfLayoutStore>() {
-                            sls.remove_label(crate::UPDATE);
-                        }
-                    }
-                });
-                let shown = show_update_window(&w, focus);
-                coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult {
-                    ticket,
-                    shown,
-                    blocked_gate: None,
-                });
-            }
-            Err(e) => {
-                log::warn!("event=update_window_build outcome=failed err={}", e.to_string().chars().count());
-                coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult {
-                    ticket,
-                    shown: false,
-                    blocked_gate: None,
-                });
-            }
-        }
+        let shown = show_offer_window(&h, focus, || !coordinator::is_stopping() && ACTIVE_SHOW_TICKET.load(Ordering::Acquire) == ticket.0);
+        coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult { ticket, shown, blocked_gate: None });
     }) {
         log::warn!("event=update_window_dispatch outcome=failed err={}", e.to_string().chars().count());
         coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult {
@@ -687,7 +641,102 @@ pub(super) fn open_window_with_focus<R: Runtime>(
     }
 }
 
-#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+#[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build"))))]
+fn show_offer_window<R: Runtime>(h: &AppHandle<R>, focus: bool, valid: impl Fn() -> bool) -> bool {
+    let dark = crate::chrome::is_dark_for_app(h);
+    let monitors = crate::current_monitors();
+    if let Some(w) = h.get_webview_window(UPDATE) {
+        crate::chrome::apply_update_chrome(&w, dark);
+        let _ = h.emit_to(UPDATE, EVT_UPDATE, current_state_envelope());
+        let target_mon = match (w.outer_position(), w.outer_size()) {
+            (Ok(pos), Ok(sz)) => monitors
+                .nearest(ink_domain::geometry::PhysPoint {
+                    x: pos.x + sz.width as i32 / 2,
+                    y: pos.y + sz.height as i32 / 2,
+                })
+                .or_else(|| monitors.primary()),
+            _ => monitors.primary(),
+        };
+        if let Some(mon) = target_mon {
+            let (want_w, want_h) = compute_update_window_size(mon.work, mon.scale);
+            let _ = w.set_size(LogicalSize::new(want_w, want_h));
+            let fits = w.is_visible().unwrap_or(false)
+                && match (w.outer_position(), w.outer_size()) {
+                    (Ok(pos), Ok(sz)) => {
+                        window_fits_in_work_area(pos.x, pos.y, sz.width as i32, sz.height as i32, mon.work)
+                    }
+                    _ => false,
+                };
+            if !fits {
+                let rect = crate::settings_window::centered_work_rect_phys(mon.work, want_w, want_h, mon.scale);
+                position_update_window(&w, rect);
+            }
+        } else {
+            let _ = w.center();
+        }
+        return show_update_window(&w, focus);
+    }
+    let (win_w, win_h, work_rect) = if let Some(mon) = monitors.primary() {
+        let (ww, wh) = compute_update_window_size(mon.work, mon.scale);
+        let rect = crate::settings_window::centered_work_rect_phys(mon.work, ww, wh, mon.scale);
+        (ww, wh, Some(rect))
+    } else {
+        (UPDATE_WINDOW_W, UPDATE_WINDOW_H, None)
+    };
+    let mut builder = crate::app_window(h, UPDATE, WebviewUrl::App("index.html?view=update".into()))
+        .title(tr(h, "plugin.window.update"))
+        .inner_size(win_w, win_h)
+        .resizable(false)
+        .minimizable(false)
+        .maximizable(false)
+        .decorations(false)
+        .shadow(true)
+        .always_on_top(true)
+        .visible(false);
+    if work_rect.is_none() {
+        builder = builder.center();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.transparent(true);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.transparent(false);
+    }
+    match builder.build() {
+        Ok(w) => {
+            if !valid() {
+                let _ = w.destroy();
+                return false;
+            }
+            if let Some(rect) = work_rect {
+                position_update_window(&w, rect);
+            }
+            crate::chrome::apply_update_chrome(&w, dark);
+            let win_ref = w.clone();
+            w.on_window_event(move |e| {
+                if let WindowEvent::CloseRequested { api, .. } = e {
+                    // 다운로드 중 닫기(X/Esc) 시에도 백그라운드 작업이 끊기지 않도록 숨김 처리하고 스케줄러에 알린다.
+                    api.prevent_close();
+                    hide_window(win_ref.app_handle());
+                } else if matches!(e, WindowEvent::Destroyed) {
+                    UPDATE_WINDOW_OPEN.store(false, Ordering::Release);
+                    if let Some(sls) = win_ref.app_handle().try_state::<crate::surfaces::SelfLayoutStore>() {
+                        sls.remove_label(crate::UPDATE);
+                    }
+                }
+            });
+            show_update_window(&w, focus)
+        }
+        Err(e) => {
+            log::warn!("event=update_window_build outcome=failed err={}", e.to_string().chars().count());
+            false
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build"))))]
 fn show_update_window<R: Runtime>(w: &tauri::WebviewWindow<R>, focus: bool) -> bool {
     if !focus {
         #[cfg(windows)]
@@ -752,7 +801,7 @@ pub(super) fn hide_window_only<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
-/// 수동으로 업데이트 창을 연다. Store 판이거나 활성 후보가 없으면 빈 창을 열지 않는다(`B-22`).
+/// 수동으로 현재 업데이트 제안이나 Store 안내를 연다.
 pub fn open_window<R: Runtime>(_app: &AppHandle<R>) {
     #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
     {
@@ -760,6 +809,8 @@ pub fn open_window<R: Runtime>(_app: &AppHandle<R>) {
             coordinator::push_msg(coordinator::CoordMsg::OpenManualWindow);
         }
     }
+    #[cfg(all(windows, feature = "store-build"))]
+    store::open_window(_app);
 }
 
 pub fn hide_window<R: Runtime>(app: &AppHandle<R>) {
@@ -792,6 +843,9 @@ pub(super) fn prune_installed_updates<R: Runtime>(app: &AppHandle<R>) {
 pub fn schedule<R: Runtime>(app: &AppHandle<R>, probe: Arc<dyn PresentationProbe>) {
     #[cfg(all(windows, not(feature = "exe-updater")))]
     {
+        #[cfg(feature = "store-build")]
+        store::start(app, probe);
+        #[cfg(not(feature = "store-build"))]
         let _ = probe;
         let app = app.clone();
         std::thread::Builder::new()
@@ -805,12 +859,22 @@ pub fn schedule<R: Runtime>(app: &AppHandle<R>, probe: Arc<dyn PresentationProbe
     #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
     {
         coordinator::start(app.clone(), probe);
+        // 트레이 아이콘 처리기(팝오버·설정)는 그대로 두고, 전역 듣기로 클릭만 사용자 복귀 신호로 받는다.
+        app.on_tray_icon_event(|_, event| {
+            if is_tray_user_click(&event) {
+                coordinator::note_user_return();
+            }
+        });
     }
 }
 
 pub fn check_with_request<R: Runtime>(app: &AppHandle<R>, manual: bool, request_id: Option<String>) {
     #[cfg(all(windows, not(feature = "exe-updater")))]
-    windows_store_stub::check(app, manual, request_id);
+    {
+        #[cfg(feature = "store-build")]
+        if manual && store::manual_check(request_id.clone()) { return; }
+        windows_store_stub::check(app, manual, request_id);
+    }
 
     #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
     {
@@ -825,6 +889,16 @@ pub fn install<R: Runtime>(_app: &AppHandle<R>, expected_offer_id: Option<String
     let _ = &expected_offer_id;
     #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
     coordinator::push_msg(coordinator::CoordMsg::RequestTransfer { expected_offer_id });
+    #[cfg(all(windows, feature = "store-build"))]
+    store::request_install(_app, expected_offer_id);
+}
+
+/// Microsoft Store 판의 [Store 열기]. 다른 판에서는 아무것도 하지 않는다.
+pub fn open_store<R: Runtime>(_app: &AppHandle<R>) -> Result<(), String> {
+    #[cfg(all(windows, feature = "store-build"))]
+    { store::open_store(_app) }
+    #[cfg(not(all(windows, feature = "store-build")))]
+    { Ok(()) }
 }
 
 pub fn relaunch<R: Runtime>(_app: &AppHandle<R>, expected_offer_id: Option<String>) {
@@ -864,12 +938,16 @@ pub fn set_onboarding_open<R: Runtime>(_app: &AppHandle<R>, open: bool) {
     let _ = open;
     #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
     coordinator::set_onboarding_open_flag(open);
+    #[cfg(all(windows, feature = "store-build"))]
+    store::ONBOARDING_OPEN.store(open, Ordering::Release);
 }
 
 pub fn set_shortcut_capture<R: Runtime>(_app: &AppHandle<R>, active: bool) {
     let _ = active;
     #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
     coordinator::set_shortcut_capture_flag(active);
+    #[cfg(all(windows, feature = "store-build"))]
+    store::SHORTCUT_CAPTURE.store(active, Ordering::Release);
 }
 
 pub fn on_mode_idle<R: Runtime>(_app: &AppHandle<R>, idle: bool) {
@@ -887,6 +965,8 @@ pub fn on_system_event<R: Runtime>(_app: &AppHandle<R>, ev: SystemEvent) {
 pub fn begin_shutdown<R: Runtime>(_app: &AppHandle<R>) {
     #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
     coordinator::begin_shutdown();
+    #[cfg(all(windows, feature = "store-build"))]
+    store::stop();
 }
 
 pub fn flush_shutdown<R: Runtime>(_app: &AppHandle<R>) {
@@ -914,6 +994,30 @@ fn allow_auto_popup(snooze: &str, today: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 트레이_아이콘을_누르면_사용자_복귀로_보고_지나가기는_무시한다() {
+        use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent, TrayIconId};
+        let id = TrayIconId::new("main");
+        let position = tauri::PhysicalPosition::new(0.0, 0.0);
+        let rect = tauri::Rect::default();
+        let click = |button_state| TrayIconEvent::Click {
+            id: id.clone(),
+            position,
+            rect,
+            button: MouseButton::Left,
+            button_state,
+        };
+        assert!(is_tray_user_click(&click(MouseButtonState::Up)));
+        assert!(!is_tray_user_click(&click(MouseButtonState::Down)));
+        assert!(is_tray_user_click(&TrayIconEvent::DoubleClick {
+            id: id.clone(),
+            position,
+            rect,
+            button: MouseButton::Left,
+        }));
+        assert!(!is_tray_user_click(&TrayIconEvent::Enter { id, position, rect }));
+    }
 
     #[test]
     fn 설치_파일은_읽기_오류에서_보존하고_해시가_달라야_삭제한다() {

@@ -127,6 +127,13 @@ impl Placed {
         let (x1, y1) = unmap(self, ox + r.right() as f64, oy + r.bottom() as f64);
         RectF::new(x0 - self.pt.x, y0 - self.pt.y, x1 - x0, y1 - y0)
     }
+
+    /// 메뉴 막대·Dock을 제외한 작업 영역(`s.work`)을 CG 전역 포인트 사각형으로 돌려준다.
+    pub fn work_pt(&self) -> RectF {
+        let (x0, y0) = unmap(self, self.work.x as f64, self.work.y as f64);
+        let (x1, y1) = unmap(self, self.work.right() as f64, self.work.bottom() as f64);
+        RectF::new(x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0))
+    }
 }
 
 /// `w × h` 판에서 `hole`만 비우고 둘레를 덮는 사각형 4개(위·아래·왼쪽·오른쪽, 왼쪽 위 원점).
@@ -246,7 +253,8 @@ impl Space {
         MonitorLayout::new(self.screens.iter().map(|p| Monitor { id: p.id, bounds: p.phys, work: p.work, scale: p.scale, primary: p.primary }).collect())
     }
 
-    fn screen_at_pt(&self, x: f64, y: f64) -> Option<&Placed> {
+    /// 전역 포인트를 포함한 화면, 화면 사이 틈이면 가장 가까운 화면.
+    pub fn screen_at_pt(&self, x: f64, y: f64) -> Option<&Placed> {
         self.screens.iter().find(|s| s.pt.contains(x, y)).or_else(|| self.screens.iter().min_by(|a, b| a.pt.distance2(x, y).total_cmp(&b.pt.distance2(x, y))))
     }
 
@@ -320,16 +328,20 @@ impl Space {
 
     /// "포인트 × 그 화면 배율"로 받은 사각형(tray-icon·tao 물리 좌표) → CG 전역 포인트.
     /// 혼합 배율에서는 숫자만으로 정해지지 않는다(3000 = 배율 2의 1500pt도, 배율 1의 3000pt도 됨).
-    /// `hint` = 그 사각형 안에 있던 점(클릭 순간 커서, 포인트)이 들어가는 쪽을 고르고, 없으면 그 화면 안에 드는 쪽.
+    /// 클릭 위치가 있으면 그 화면의 배율을 쓴다. 위치를 모를 때만 아이콘 중심으로 추정한다.
     pub fn unscale_rect(&self, x: f64, y: f64, w: f64, h: f64, hint: Option<(f64, f64)>) -> RectF {
-        let cands: Vec<(RectF, &Placed)> = self.screens.iter().map(|s| (RectF::new(x / s.scale, y / s.scale, w / s.scale, h / s.scale), s)).collect();
-        let near = |r: &RectF, (hx, hy): (f64, f64)| hx >= r.x - 2.0 && hx <= r.right() + 2.0 && hy >= r.y - 2.0 && hy <= r.bottom() + 2.0;
-        if let Some(hint) = hint {
-            if let Some((r, _)) = cands.iter().find(|(r, s)| near(r, hint) && s.pt.contains(r.center().0, r.center().1)) {
-                return *r;
-            }
+        let unscale = |scale| RectF::new(x / scale, y / scale, w / scale, h / scale);
+        if let Some(screen) = hint.and_then(|(hx, hy)| self.screen_at_pt(hx, hy)) {
+            return unscale(screen.scale);
         }
-        cands.iter().find(|(r, s)| s.pt.contains(r.center().0, r.center().1)).map(|(r, _)| *r).unwrap_or(RectF::new(x, y, w, h))
+        self.screens
+            .iter()
+            .find_map(|s| {
+                let rect = unscale(s.scale);
+                let (cx, cy) = rect.center();
+                s.pt.contains(cx, cy).then_some(rect)
+            })
+            .unwrap_or_else(|| unscale(1.0))
     }
 
     pub fn screen_by_display(&self, display: u32) -> Option<&Placed> {
@@ -449,6 +461,22 @@ mod tests {
         assert_eq!(s.unscale_rect(3000.0, 0.0, 60.0, 60.0, Some((1510.0, 10.0))), RectF::new(1500.0, 0.0, 30.0, 30.0));
         // 힌트가 없으면 그 화면 안에 드는 첫 쪽
         assert_eq!(s.unscale_rect(2400.0, 0.0, 60.0, 60.0, None), RectF::new(1200.0, 0.0, 30.0, 30.0));
+    }
+
+    #[test]
+    fn tray_popover_uses_hint_screen_even_below_the_icon() {
+        let s = Space::new(&[
+            scr(3, 0.0, 0.0, 1920.0, 1080.0, 2.0, true),
+            scr(1, 1920.0, 0.0, 1920.0, 1080.0, 1.0, false),
+        ]);
+        assert_eq!(
+            s.unscale_rect(3600.0, 0.0, 30.0, 24.0, Some((3610.0, 60.0))),
+            RectF::new(3600.0, 0.0, 30.0, 24.0)
+        );
+        assert_eq!(
+            s.unscale_rect(3600.0, 0.0, 30.0, 24.0, Some((3900.0, 60.0))),
+            RectF::new(3600.0, 0.0, 30.0, 24.0)
+        );
     }
 
     #[test]

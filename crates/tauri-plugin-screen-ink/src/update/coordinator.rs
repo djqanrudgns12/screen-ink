@@ -10,7 +10,7 @@ use super::scheduler::OfferActionKind;
 use super::scheduler::{
     parse_retry_after, reduce, ApplyOutcome, CheckId, CheckOutcome, CheckTrigger, ClockAndDate, ClockSample, Effect, Event,
     FetchMode, GatePresentation, GateSnapshot, JobId, ManualFinishReason, Offer, OfferLifecycle, PlatformKind, PollState,
-    SchedulerConfig, SchedulerCore, ShowTicket, Step, SuppressionPolicy, TransferOutcome,
+    Prefetch, SchedulerConfig, SchedulerCore, ShowTicket, Step, SuppressionPolicy, TransferOutcome, UpdateActionRecord,
 };
 use super::state_file::{self, UpdateCheckState, STATE_FILE_NAME};
 use super::*;
@@ -142,6 +142,8 @@ pub(super) enum CoordMsg {
     SnoozeToday,
     OpenManualWindow,
     OpenReleaseNotes,
+    /// 사용자가 돌아온 신호(트레이 클릭·설정 열기·도구 시작) — 5분이 지났으면 바로 조건부 확인
+    UserReturn,
     ShutdownBegin,
 }
 
@@ -212,6 +214,17 @@ pub(super) fn set_mode_idle_flag(idle: bool) {
             onboarding_open: None,
             shortcut_capture: None,
         });
+        // 쉬다가 도구를 시작한 순간도 사용자가 돌아온 신호로 본다.
+        if prev && !idle {
+            push_msg(CoordMsg::UserReturn);
+        }
+    }
+}
+
+/// 트레이 클릭·설정 열기 같은 사용자 복귀 신호를 조정 스레드에 넣는다(시작 전이면 버린다).
+pub(super) fn note_user_return() {
+    if START_ONCE.is_completed() && !STOPPING.load(Ordering::Acquire) {
+        push_msg(CoordMsg::UserReturn);
     }
 }
 
@@ -350,6 +363,8 @@ struct RuntimeContext {
     current_offer: Option<PlatformOffer>,
     staged_artifact: Option<PlatformArtifact>,
     transfer_cancel: Option<(JobId, Arc<AtomicBool>)>,
+    /// 미리 받기로 시작한 작업들(끝나기 전까지). 화면 전송으로 넘어간 작업은 보통 전송으로 처리한다.
+    prefetch_jobs: Vec<JobId>,
     check_cancel: Arc<AtomicBool>,
     last_check_state: UpdateCheckState,
 }
@@ -453,7 +468,7 @@ fn run_loop<R: Runtime>(app: AppHandle<R>, probe: Arc<dyn PresentationProbe>, ib
             delay_override_secs: delay_override,
         },
         SuppressionPolicy {
-            snooze_date: (!snooze_raw.is_empty()).then_some(snooze_raw),
+            snooze: super::scheduler::parse_snooze_setting(&snooze_raw, &app.package_info().version.to_string()),
             session_hide: None,
             inflight_blocked_version: blocked_version,
         },
@@ -476,6 +491,7 @@ fn run_loop<R: Runtime>(app: AppHandle<R>, probe: Arc<dyn PresentationProbe>, ib
         current_offer: None,
         staged_artifact: None,
         transfer_cancel: None,
+        prefetch_jobs: Vec::new(),
         check_cancel: Arc::new(AtomicBool::new(false)),
         last_check_state: check_state,
     };
@@ -591,22 +607,7 @@ fn can_probe_for_offer(core: &SchedulerCore, gate: GateSnapshot, now: &ClockAndD
     ) {
         return false;
     }
-    if core.suppression.inflight_blocked_version.as_deref() == Some(offer.version.as_str()) {
-        return false;
-    }
-    if core.suppression.snooze_date.as_deref() == Some(now.local_date.as_str()) {
-        return false;
-    }
-    if let Some(hide) = &core.suppression.session_hide {
-        if hide.local_date == now.local_date {
-            if let Some(offer_norm) = super::scheduler::normalize_version(&offer.version) {
-                if offer_norm <= hide.max_version {
-                    return false;
-                }
-            }
-        }
-    }
-    true
+    super::scheduler::suppression_reason(&core.suppression, offer, &now.local_date).is_none()
 }
 
 fn should_probe_external_presentation(core: &SchedulerCore, gate: GateSnapshot, now: &ClockAndDate) -> bool {
@@ -818,7 +819,28 @@ fn handle_msg<R: Runtime>(
             job_id,
             outcome,
             artifact,
+        } if ctx.prefetch_jobs.contains(&job_id) && core.offer.active_transfer_job() != Some(job_id) => {
+            // 미리 받기 결과: 화면·실패 통계에 드러내지 않는다. 지금 후보의 작업이 검증까지 끝났을 때만 쓴다.
+            ctx.prefetch_jobs.retain(|j| *j != job_id);
+            if ctx.transfer_cancel.as_ref().is_some_and(|(id, _)| *id == job_id) {
+                ctx.transfer_cancel = None;
+            }
+            let current = matches!(core.prefetch, Prefetch::Running { job_id: j, .. } if j == job_id);
+            let ready = current && matches!(outcome, TransferOutcome::Ready) && artifact.is_some();
+            if ready {
+                ctx.staged_artifact = artifact;
+            } else {
+                discard_prefetched(artifact);
+            }
+            let eff = reduce(core, Event::PrefetchFinished { job_id, ready }, now.clone());
+            execute_effects(app, probe, core, ctx, eff, now);
+        }
+        CoordMsg::TransferFinished {
+            job_id,
+            outcome,
+            artifact,
         } => {
+            ctx.prefetch_jobs.retain(|j| *j != job_id);
             if core.offer.active_transfer_job() == Some(job_id) {
                 match &outcome {
                     TransferOutcome::Ready => {
@@ -844,7 +866,7 @@ fn handle_msg<R: Runtime>(
             }
             match &outcome {
                 TransferOutcome::PortableCompleted => {
-                    record_update_action(app, "install_succeeded", false, update_telemetry_channel(core, ctx), None);
+                    record_update_action(app, "install_launched", false, update_telemetry_channel(core, ctx), None);
                 }
                 TransferOutcome::Error { step, .. } => {
                     let code = match step {
@@ -912,6 +934,10 @@ fn handle_msg<R: Runtime>(
             let eff = reduce(core, Event::OpenManualWindow, now.clone());
             execute_effects(app, probe, core, ctx, eff, now);
         }
+        CoordMsg::UserReturn => {
+            let eff = reduce(core, Event::UserReturn, now.clone());
+            execute_effects(app, probe, core, ctx, eff, now);
+        }
         CoordMsg::OpenReleaseNotes => {
             if let Some(payload) = &ctx.current_offer {
                 record_update_action(app, "release_notes", true, update_telemetry_channel(core, ctx), None);
@@ -951,7 +977,8 @@ fn update_telemetry_channel(core: &SchedulerCore, ctx: &RuntimeContext) -> &'sta
 fn apply_finished_telemetry(outcome: &ApplyOutcome) -> Option<(&'static str, Option<&'static str>)> {
     match outcome {
         // LaunchedExit는 app.exit(0) 직전에 먼저 기록해 종료 flush와 경합하지 않는다.
-        ApplyOutcome::PortableCompleted => Some(("install_succeeded", None)),
+        // 설치 프로그램을 실행·넘겨준 순간이라 "성공"이 아니라 "실행"이다. 실제 설치 확인은 재시작 판정(install_verified)이 남긴다.
+        ApplyOutcome::PortableCompleted => Some(("install_launched", None)),
         ApplyOutcome::Failed { .. } => Some(("install_failed", Some("apply"))),
         _ => None,
     }
@@ -964,6 +991,48 @@ pub(super) fn record_update_action<R: Runtime>(
     update_channel: &'static str,
     error_code: Option<&'static str>,
 ) {
+    record_update_action_with(app, action, counts_as_activity, update_channel, error_code, &[]);
+}
+
+/// 스케줄러가 남긴 통계를 `update_action` 행동 이름과 속성(`reason`·`waited_bucket`)으로 옮긴다.
+fn update_action_record_parts(rec: UpdateActionRecord) -> (&'static str, Option<(&'static str, &'static str)>) {
+    match rec {
+        UpdateActionRecord::PopupDeferred { reason } => ("popup_deferred", Some(("reason", reason))),
+        UpdateActionRecord::PopupResumed { waited_bucket } => ("popup_resumed", Some(("waited_bucket", waited_bucket))),
+        UpdateActionRecord::PrefetchReady => ("prefetch_ready", None),
+    }
+}
+
+/// 데이터 요금이 붙는 연결(계량·저데이터)인지. 판정할 수 없으면 계량이 아닌 것으로 본다.
+#[cfg(all(windows, feature = "exe-updater"))]
+fn on_metered_connection() -> bool {
+    ink_platform_windows::updater::is_metered_connection()
+}
+
+#[cfg(target_os = "macos")]
+fn on_metered_connection() -> bool {
+    ink_platform_macos::updater::is_metered_connection()
+}
+
+/// 쓰지 않을 미리 받기 결과를 버린다(Windows 설치 파일은 지운다).
+fn discard_prefetched(artifact: Option<PlatformArtifact>) {
+    #[cfg(all(windows, feature = "exe-updater"))]
+    if let Some(PlatformArtifact::Windows(path)) = artifact {
+        let _ = std::fs::remove_file(path);
+    }
+    #[cfg(not(all(windows, feature = "exe-updater")))]
+    drop(artifact);
+}
+
+/// `update_action` 한 건에 열거형 문자열 속성을 더해 기록한다.
+pub(super) fn record_update_action_with<R: Runtime>(
+    app: &AppHandle<R>,
+    action: &'static str,
+    counts_as_activity: bool,
+    update_channel: &'static str,
+    error_code: Option<&'static str>,
+    extra: &[(&'static str, &'static str)],
+) {
     let mut ev = if counts_as_activity {
         ink_app::TelemetryEvent::activity("update_action", Some("system_ui"))
     } else {
@@ -973,6 +1042,9 @@ pub(super) fn record_update_action<R: Runtime>(
     .prop("update_channel", update_channel);
     if let Some(code) = error_code {
         ev = ev.prop("error_code", code);
+    }
+    for (key, value) in extra {
+        ev = ev.prop(key, *value);
     }
     crate::telemetry::record_app(app, ev);
 }
@@ -1150,6 +1222,57 @@ fn execute_effects<R: Runtime>(
                     });
                 }
             }
+            Effect::StartPrefetch { job_id, .. } => {
+                let finish_skipped = move || {
+                    push_msg(CoordMsg::TransferFinished {
+                        job_id,
+                        outcome: TransferOutcome::Cancelled,
+                        artifact: None,
+                    })
+                };
+                ctx.prefetch_jobs.push(job_id);
+                let Some(payload) = ctx.current_offer.clone() else {
+                    finish_skipped();
+                    continue;
+                };
+                let cancel = Arc::new(AtomicBool::new(false));
+                ctx.transfer_cancel = Some((job_id, cancel.clone()));
+                let app_h = app.clone();
+                let abort_message = tr(app, "update.error.downloadAborted");
+                let spawned = std::thread::Builder::new().name(format!("ink-upd-pre-{}", job_id.0)).spawn(move || {
+                    // 사용자가 받기를 이어받은 뒤 작업이 죽어도 화면이 "받는 중"에 멈추지 않게 실패로 끝낸다.
+                    struct PrefetchPanicGuard {
+                        job_id: JobId,
+                        abort_message: String,
+                    }
+                    impl Drop for PrefetchPanicGuard {
+                        fn drop(&mut self) {
+                            if std::thread::panicking() {
+                                push_msg(CoordMsg::TransferFinished {
+                                    job_id: self.job_id,
+                                    outcome: TransferOutcome::Error {
+                                        step: Step::Download,
+                                        retry: super::scheduler::RetryAction::Redownload,
+                                        message: std::mem::take(&mut self.abort_message),
+                                    },
+                                    artifact: None,
+                                });
+                            }
+                        }
+                    }
+                    let _guard = PrefetchPanicGuard { job_id, abort_message };
+                    // 데이터 요금이 붙는 연결이면 미리 받지 않는다 — 누를 때 받는 지금 흐름으로 돌아간다.
+                    if on_metered_connection() {
+                        finish_skipped();
+                        return;
+                    }
+                    run_transfer_worker(&app_h, job_id, payload, cancel);
+                });
+                if let Err(err) = spawned {
+                    log::warn!("event=prefetch_spawn outcome=failed err={}", err.to_string().chars().count());
+                    finish_skipped();
+                }
+            }
             Effect::CancelTransfer { job_id } => {
                 if let Some((cur, tok)) = &ctx.transfer_cancel {
                     if *cur == job_id {
@@ -1211,8 +1334,12 @@ fn execute_effects<R: Runtime>(
                     ctx.persisted_release_seq = seq;
                 }
             }
-            Effect::SaveSnoozeDate(date) => {
-                let _ = super::save_update_record_off_lock(app, ink_app::package::UpdateRecord::Snooze(date));
+            Effect::SaveSnooze(value) => {
+                let _ = super::save_update_record_off_lock(app, ink_app::package::UpdateRecord::Snooze(value));
+            }
+            Effect::RecordAction(rec) => {
+                let (action, extra) = update_action_record_parts(rec);
+                record_update_action_with(app, action, false, update_telemetry_channel(core, ctx), None, extra.as_slice());
             }
             Effect::ProbePresentation => {
                 let next_gate = GateSnapshot {
@@ -1562,7 +1689,7 @@ fn run_apply_worker<R: Runtime>(
                             match updater::install(&staged, &bundle) {
                                 Ok(()) => {
                                     // app.exit(0)이 텔레메트리 flush_shutdown을 바로 트리거하므로 종료 직전에 먼저 기록한다.
-                                    record_update_action(&h, "install_succeeded", false, "mac-app", None);
+                                    record_update_action(&h, "install_launched", false, "mac-app", None);
                                     crate::clipboard_vault::mark_update_handoff(&h);
                                     h.exit(0);
                                     ApplyOutcome::LaunchedExit
@@ -1834,10 +1961,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn 보류_통계는_행동_이름과_속성_키를_계약대로_옮긴다() {
+        assert_eq!(
+            update_action_record_parts(UpdateActionRecord::PopupDeferred { reason: "fullscreen" }),
+            ("popup_deferred", Some(("reason", "fullscreen")))
+        );
+        assert_eq!(
+            update_action_record_parts(UpdateActionRecord::PopupResumed { waited_bucket: "lt1m" }),
+            ("popup_resumed", Some(("waited_bucket", "lt1m")))
+        );
+        assert_eq!(update_action_record_parts(UpdateActionRecord::PrefetchReady), ("prefetch_ready", None));
+    }
+
+    #[test]
     fn apply_finished_텔레메트리는_종료전_기록된_launched_exit를_중복_기록하지_않는다() {
         assert_eq!(apply_finished_telemetry(&ApplyOutcome::LaunchedExit), None);
         assert_eq!(apply_finished_telemetry(&ApplyOutcome::BusyKeepReady), None);
-        assert_eq!(apply_finished_telemetry(&ApplyOutcome::PortableCompleted), Some(("install_succeeded", None)));
+        assert_eq!(apply_finished_telemetry(&ApplyOutcome::PortableCompleted), Some(("install_launched", None)));
         assert_eq!(
             apply_finished_telemetry(&ApplyOutcome::Failed {
                 message: "locked".into(),

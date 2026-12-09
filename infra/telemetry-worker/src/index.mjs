@@ -9,6 +9,9 @@ export const UPSTREAM_TIMEOUT_MS = 8500;
 const DISTINCT_ID_RE = /^[a-zA-Z0-9_-]{8,128}$/;
 const ISO_TIMESTAMP_RE =
   /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+// 앱이 이벤트마다 한 번 뽑는 무작위 UUID(v4, 소문자). 업스트림 응답 전에 끊겨 앱이 같은 묶음을 다시 보내도
+// PostHog가 같은 uuid를 한 건으로 합치도록 그대로 넘긴다. 형식이 다르면 버리고 PostHog가 새로 매긴다.
+const EVENT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: false });
@@ -26,7 +29,10 @@ export const ALLOWED_EVENT_PROPS = Object.freeze({
   app_version_seen: new Set(['prev_version']),
   app_started: new Set(['autostart']),
   session_started: new Set([]),
-  app_active: new Set([]),
+  app_active: new Set(['prev_active_gap', 'history_origin', 'active_days_7', 'active_days_28', 'history_days', 'install_age_bucket', 'age_milestone']),
+  app_alive: new Set(['prev_alive_gap', 'alive_origin', 'alive_days_28', 'history_days']),
+  queue_dropped: new Set(['dropped_bucket', 'kind']),
+  telemetry_gap: new Set(['days_bucket']),
   active_minute: new Set(['tool_id']),
   tool_active_minute: new Set(['tool_id']),
   app_error: new Set(['area', 'code']),
@@ -115,8 +121,9 @@ export const ALLOWED_EVENT_PROPS = Object.freeze({
   onboarding_state: new Set(['stage']),
   onboarding_step: new Set(['step']),
   ui_surface_opened: new Set(['surface', 'key']),
-  update_action: new Set(['action', 'channel', 'update_channel', 'error_code']),
+  update_action: new Set(['action', 'channel', 'update_channel', 'error_code', 'reason', 'waited_bucket']),
   element_placed: new Set(['pack_kind', 'mode']),
+  tray_item_clicked: new Set(['item', 'view', 'platform', 'theme', 'hotkeys_enabled']),
 });
 
 export const ALLOWED_EVENTS = new Set(Object.keys(ALLOWED_EVENT_PROPS));
@@ -175,6 +182,31 @@ function sanitizePropValue(value) {
   return undefined;
 }
 
+const integerRanges = new Map([
+  ['prev_active_gap', [-1, 91]], ['prev_alive_gap', [-1, 91]],
+  ['active_days_7', [1, 7]], ['active_days_28', [1, 28]],
+  ['alive_days_28', [1, 28]], ['history_days', [1, 28]],
+]);
+
+const origins = new Set(['fresh', 'upgrade', 'reset']);
+const allowedValues = new Map([
+  ['app_active.history_origin', origins], ['app_alive.alive_origin', origins],
+  ['app_active.install_age_bucket', new Set(['d0', 'd1', 'd2_6', 'd7_13', 'd14_29', 'd30_89', 'd90p', 'unknown'])],
+  ['app_active.age_milestone', new Set([0, 1, 2, 3, 7, 14, 30, 60, 90])],
+  ['queue_dropped.kind', new Set(['bulk', 'essential'])],
+  ['queue_dropped.dropped_bucket', new Set(['1_9', '10_99', '100p'])],
+  ['telemetry_gap.days_bucket', new Set(['1', '2_3', '4_7', '8_30', '31p'])],
+  ['update_action.reason', new Set(['fullscreen', 'presentation', 'locked', 'onboarding', 'shortcut', 'busy'])],
+  ['update_action.waited_bucket', new Set(['lt1m', '1_10m', '10_60m', '1_6h', '6hp'])],
+]);
+
+function sanitizeEventValue(event, key, value) {
+  const range = integerRanges.get(key);
+  if (range) return Number.isInteger(value) && value >= range[0] && value <= range[1] ? value : undefined;
+  const values = allowedValues.get(`${event}.${key}`);
+  return values ? (values.has(value) ? value : undefined) : sanitizePropValue(value);
+}
+
 function sanitizeProperties(eventName, rawProps) {
   const allowedEventKeys = ALLOWED_EVENT_PROPS[eventName];
   const out = Object.create(null);
@@ -183,7 +215,7 @@ function sanitizeProperties(eventName, rawProps) {
       if (!ALLOWED_COMMON_PROPS.has(key) && !allowedEventKeys.has(key)) {
         continue;
       }
-      const clean = sanitizePropValue(val);
+      const clean = sanitizeEventValue(eventName, key, val);
       if (clean !== undefined) {
         out[key] = clean;
       }
@@ -193,7 +225,9 @@ function sanitizeProperties(eventName, rawProps) {
   out.$ip = '0.0.0.0';
   out.$geoip_disable = true;
   out.$process_person_profile = false;
-  out.schema_version = 1;
+  out.schema_version = rawProps?.schema_version === 2 ? 2 : 1;
+  if (out.prev_active_gap !== 0) delete out.history_origin;
+  if (out.prev_alive_gap !== 0) delete out.alive_origin;
   return out;
 }
 
@@ -218,6 +252,9 @@ function sanitizeEventItem(raw) {
     distinct_id: distinctId,
     properties: sanitizeProperties(raw.event, raw.properties),
   };
+  if (typeof raw.uuid === 'string' && EVENT_UUID_RE.test(raw.uuid)) {
+    entry.uuid = raw.uuid;
+  }
   if (
     typeof raw.timestamp === 'string' &&
     ISO_TIMESTAMP_RE.test(raw.timestamp) &&

@@ -52,8 +52,8 @@
 
   /* 시안(v5 Studio Graphite) 세부 면·내측 경계·상태 토큰 */
   --ink-window-bg: #F6F6F3;
-  --ink-popover-bg: #FAFAF8;
-  --ink-popover-solid: #FAFAF8;
+  --ink-popover-bg: #F7F6F3;
+  --ink-popover-solid: #F7F6F3;
   --ink-group-bg: #FFFFFF;
   --ink-card-border: rgba(15, 23, 42, 0.09);
   --ink-card-border-hover: rgba(15, 23, 42, 0.16);
@@ -192,7 +192,7 @@
   --ink-r-group: 12px;
   --ink-r-card: 12px;
   --ink-r-ctrl: 8px;
-  --ink-r-popover: 12px;
+  --ink-r-popover: 16px;
   --ink-r-window: 14px;
   --ink-r-modal: 16px;
   --ink-r-btn: 8px;
@@ -220,6 +220,18 @@
   --ink-font-display: 'Paperlogy', 'Freesentation', -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Segoe UI', 'Malgun Gothic', system-ui, sans-serif;
   --ink-font-mono: 'IBM Plex Mono', -apple-system, BlinkMacSystemFont, 'Segoe UI Symbol', 'Apple Symbols', monospace;
   --ink-font-sans: var(--ink-font-body);
+
+  /* 트레이 전용 4슬롯 타이포그래피 · 동심원 반경 토큰 (C02-A · Phase 1) */
+  --ink-tray-font-brand: var(--ink-font-display);
+  --ink-tray-font-hero: var(--ink-font-display);
+  --ink-tray-font-label: var(--ink-font-body);
+  --ink-tray-font-shortcut: var(--ink-font-mono);
+  --ink-tray-font-symbol: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Apple Symbols', 'Segoe UI Symbol', sans-serif;
+  --ink-tray-r-shell: 16px;
+  --ink-tray-r-major: 10px;
+  --ink-tray-r-tile: 9px;
+  --ink-tray-r-chip: 6px;
+  --ink-tray-r-thumb: 4px;
 
   /* 글자 크기·줄 높이·자간 표 (11·12·13·15·20) */
   --ink-text-xs: 11px;
@@ -250,11 +262,47 @@
   --ink-on-accent: #111315;
   --ink-glass-solid: #FAFAF8;
 
-  /* 트레이 팝오버 반투명 재질 */
-  --ink-tray-glass-bg: rgba(250, 250, 248, 0.88);
-  --ink-tray-glass-mac: rgba(250, 250, 248, 0.82);
-  --ink-tray-glass-win: rgba(246, 246, 243, 0.9);
-  --ink-tray-glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 0 0 1px rgba(18, 18, 18, 0.09), 0 14px 36px rgba(0, 0, 0, 0.16);
+  /* 트레이 팝오버 C02-A (Pure Ceramic Slim) 반투명 · 세라믹 표면 토큰 */
+  --ink-tray-glass-bg: rgba(247, 246, 243, 0.90);
+  --ink-tray-glass-mac: rgba(247, 246, 243, 0.90);
+  --ink-tray-glass-win: #F7F6F3;
+  --ink-tray-glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 0 0 1px rgba(20, 20, 22, 0.085), 0 14px 36px rgba(0, 0, 0, 0.16);
+  --ink-tray-shell-solid: #F7F6F3;
+  --ink-tray-shell-mac: rgba(247, 246, 243, 0.90);
+  --ink-tray-shell-rim: rgba(20, 20, 22, 0.085);
+  --ink-tray-shell-specular: rgba(255, 255, 255, 0.88);
+  --ink-tray-hero-primary-bg: linear-gradient(180deg, #1E1E22 0%, #141416 100%);
+  --ink-tray-hero-primary-hover: linear-gradient(180deg, #27272C 0%, #1B1B1F 100%);
+  --ink-tray-hero-primary-fg: #FAFAFA;
+  --ink-tray-hero-primary-sub: rgba(250, 250, 250, 0.56);
+  --ink-tray-hero-primary-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 6px rgba(20, 20, 22, 0.16);
+  --ink-tray-hero-dot: #FF9F0A;
+  --ink-tray-hero-secondary-bg: #FFFFFF;
+  --ink-tray-hero-secondary-hover: #F5F4F0;
+  --ink-tray-hero-secondary-fg: #141416;
+  --ink-tray-draw-accent: #FF5E1A;
+  --ink-tray-tile-bg: #FFFFFF;
+  --ink-tray-tile-hover: #F3F2EE;
+  --ink-tray-tile-press: #EAE8E2;
+  --ink-tray-tile-border: rgba(20, 20, 22, 0.07);
+  --ink-tray-tile-border-hover: rgba(20, 20, 22, 0.14);
+  --ink-tray-tile-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 1px 2px rgba(20, 20, 22, 0.04);
+  --ink-tray-shortcut-fg: #84837E;
+  --ink-tray-vault-bg: #EFECE6;
+  --ink-tray-vault-hover: #E7E3DB;
+  --ink-tray-vault-border: rgba(20, 20, 22, 0.06);
+  --ink-tray-vault-shadow: inset 0 1px 2px rgba(20, 20, 22, 0.03);
+  --ink-tray-vault-chip-bg: #FFFFFF;
+  --ink-tray-vault-chip-border: rgba(20, 20, 22, 0.09);
+  --ink-tray-pdf-bg: rgba(20, 20, 22, 0.048);
+  --ink-tray-pdf-hover: rgba(20, 20, 22, 0.09);
+  --ink-tray-pdf-border: rgba(20, 20, 22, 0.06);
+  --ink-tray-switch-on: #F05A1A;
+  --ink-tray-switch-thumb: #FFFFFF;
+  --ink-tray-sep: rgba(20, 20, 22, 0.075);
+  --ink-tray-rec-bg: rgba(217, 56, 62, 0.10);
+  --ink-tray-rec-border: rgba(217, 56, 62, 0.32);
+  --ink-tray-rec-fg: #B9252B;
 
   /* 캡처·그리기 도구 막대 */
   --ink-tb-bg: rgba(250, 250, 248, 0.86);
@@ -418,6 +466,13 @@
   --ink-upd-err-bg: #FDF4F4;
   --ink-upd-err-border: rgba(201, 42, 48, 0.16);
   --ink-upd-err-fg: #6B2326;
+  /* Store판 안내 카드: 작업 중 경고(호박) · 설치 완료(초록) */
+  --ink-upd-warn-bg: #FFF8EC;
+  --ink-upd-warn-border: rgba(196, 107, 0, 0.2);
+  --ink-upd-warn-fg: #6B3A06;
+  --ink-upd-okcard-bg: #F1FAF4;
+  --ink-upd-okcard-border: rgba(21, 128, 61, 0.18);
+  --ink-upd-okcard-fg: #14532D;
   --ink-upd-jewel-well-top: #FFFFFF;
   --ink-upd-jewel-well-mid: #F5F7FA;
   --ink-upd-jewel-well-bot: #EAECEF;
@@ -627,8 +682,8 @@
   --ink-scrim-capture: rgba(0, 0, 0, 0.5);
 
   --ink-window-bg: #1C1D21;
-  --ink-popover-bg: rgba(22, 23, 26, 0.96);
-  --ink-popover-solid: #16171A;
+  --ink-popover-bg: rgba(22, 23, 27, 0.96);
+  --ink-popover-solid: #16171B;
   --ink-group-bg: #232429;
   --ink-card-border: rgba(255, 255, 255, 0.085);
   --ink-card-border-hover: rgba(255, 255, 255, 0.16);
@@ -710,7 +765,7 @@
   --ink-r-row: 8px;
   --ink-r-group: 12px;
   --ink-r-ctrl: 8px;
-  --ink-r-popover: 18px;
+  --ink-r-popover: 16px;
   --ink-r-window: 14px;
   --ink-r-modal: 22px;
   --ink-r-btn: 8px;
@@ -733,10 +788,46 @@
 
   --ink-glass-solid: #18191D;
 
-  --ink-tray-glass-bg: rgba(26, 27, 31, 0.86);
-  --ink-tray-glass-mac: rgba(24, 25, 29, 0.8);
-  --ink-tray-glass-win: rgba(30, 31, 36, 0.91);
-  --ink-tray-glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 0 1px rgba(255, 255, 255, 0.09), 0 20px 48px rgba(0, 0, 0, 0.52);
+  --ink-tray-glass-bg: rgba(22, 23, 27, 0.88);
+  --ink-tray-glass-mac: rgba(22, 23, 27, 0.88);
+  --ink-tray-glass-win: #16171B;
+  --ink-tray-glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 0 0 1px rgba(255, 255, 255, 0.10), 0 20px 48px rgba(0, 0, 0, 0.52);
+  --ink-tray-shell-solid: #16171B;
+  --ink-tray-shell-mac: rgba(22, 23, 27, 0.88);
+  --ink-tray-shell-rim: rgba(255, 255, 255, 0.10);
+  --ink-tray-shell-specular: rgba(255, 255, 255, 0.14);
+  --ink-tray-hero-primary-bg: linear-gradient(180deg, #F7F6F2 0%, #EEEDE8 100%);
+  --ink-tray-hero-primary-hover: linear-gradient(180deg, #FFFFFF 0%, #F4F3EE 100%);
+  --ink-tray-hero-primary-fg: #141416;
+  --ink-tray-hero-primary-sub: rgba(20, 20, 22, 0.52);
+  --ink-tray-hero-primary-shadow: inset 0 1px 0 #FFFFFF, 0 2px 8px rgba(0, 0, 0, 0.35);
+  --ink-tray-hero-dot: #FF9F0A;
+  --ink-tray-hero-secondary-bg: #23252A;
+  --ink-tray-hero-secondary-hover: #2B2E35;
+  --ink-tray-hero-secondary-fg: #F5F6F8;
+  --ink-tray-draw-accent: #FF6B2B;
+  --ink-tray-tile-bg: #23252A;
+  --ink-tray-tile-hover: #2B2E35;
+  --ink-tray-tile-press: #32363F;
+  --ink-tray-tile-border: rgba(255, 255, 255, 0.075);
+  --ink-tray-tile-border-hover: rgba(255, 255, 255, 0.14);
+  --ink-tray-tile-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.25);
+  --ink-tray-shortcut-fg: #8E9098;
+  --ink-tray-vault-bg: #1C1D22;
+  --ink-tray-vault-hover: #24262C;
+  --ink-tray-vault-border: rgba(255, 255, 255, 0.07);
+  --ink-tray-vault-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22);
+  --ink-tray-vault-chip-bg: #2A2C33;
+  --ink-tray-vault-chip-border: rgba(255, 255, 255, 0.10);
+  --ink-tray-pdf-bg: rgba(255, 255, 255, 0.07);
+  --ink-tray-pdf-hover: rgba(255, 255, 255, 0.12);
+  --ink-tray-pdf-border: rgba(255, 255, 255, 0.08);
+  --ink-tray-switch-on: #FF6B2B;
+  --ink-tray-switch-thumb: #FFFFFF;
+  --ink-tray-sep: rgba(255, 255, 255, 0.08);
+  --ink-tray-rec-bg: rgba(255, 90, 95, 0.16);
+  --ink-tray-rec-border: rgba(255, 90, 95, 0.36);
+  --ink-tray-rec-fg: #FF7A7F;
 
   --ink-tb-bg: rgba(20, 21, 25, 0.8);
   --ink-dtb-bg: rgba(20, 21, 25, 0.82);
@@ -841,6 +932,13 @@
   --ink-upd-err-bg: rgba(255, 115, 120, 0.12);
   --ink-upd-err-border: rgba(255, 115, 120, 0.28);
   --ink-upd-err-fg: #FFE1E3;
+  /* Store판 안내 카드: 작업 중 경고(호박) · 설치 완료(초록) */
+  --ink-upd-warn-bg: rgba(252, 211, 77, 0.1);
+  --ink-upd-warn-border: rgba(252, 211, 77, 0.26);
+  --ink-upd-warn-fg: #FDEBC0;
+  --ink-upd-okcard-bg: rgba(70, 224, 150, 0.1);
+  --ink-upd-okcard-border: rgba(70, 224, 150, 0.26);
+  --ink-upd-okcard-fg: #D5F7E5;
   --ink-upd-jewel-well-top: #303542;
   --ink-upd-jewel-well-mid: #272B36;
   --ink-upd-jewel-well-bot: #1F232C;
@@ -975,8 +1073,8 @@
     --ink-scrim-capture: rgba(0, 0, 0, 0.5);
 
     --ink-window-bg: #1C1D21;
-    --ink-popover-bg: rgba(22, 23, 26, 0.96);
-    --ink-popover-solid: #16171A;
+    --ink-popover-bg: rgba(22, 23, 27, 0.96);
+    --ink-popover-solid: #16171B;
     --ink-group-bg: #232429;
     --ink-card-border: rgba(255, 255, 255, 0.085);
     --ink-card-border-hover: rgba(255, 255, 255, 0.16);
@@ -1058,7 +1156,7 @@
     --ink-r-row: 8px;
     --ink-r-group: 12px;
     --ink-r-ctrl: 8px;
-    --ink-r-popover: 18px;
+    --ink-r-popover: 16px;
     --ink-r-window: 14px;
     --ink-r-modal: 22px;
     --ink-r-btn: 8px;
@@ -1081,10 +1179,46 @@
 
     --ink-glass-solid: #18191D;
 
-    --ink-tray-glass-bg: rgba(26, 27, 31, 0.86);
-    --ink-tray-glass-mac: rgba(24, 25, 29, 0.8);
-    --ink-tray-glass-win: rgba(30, 31, 36, 0.91);
-    --ink-tray-glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 0 1px rgba(255, 255, 255, 0.09), 0 20px 48px rgba(0, 0, 0, 0.52);
+    --ink-tray-glass-bg: rgba(22, 23, 27, 0.88);
+    --ink-tray-glass-mac: rgba(22, 23, 27, 0.88);
+    --ink-tray-glass-win: #16171B;
+    --ink-tray-glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 0 0 1px rgba(255, 255, 255, 0.10), 0 20px 48px rgba(0, 0, 0, 0.52);
+    --ink-tray-shell-solid: #16171B;
+    --ink-tray-shell-mac: rgba(22, 23, 27, 0.88);
+    --ink-tray-shell-rim: rgba(255, 255, 255, 0.10);
+    --ink-tray-shell-specular: rgba(255, 255, 255, 0.14);
+    --ink-tray-hero-primary-bg: linear-gradient(180deg, #F7F6F2 0%, #EEEDE8 100%);
+    --ink-tray-hero-primary-hover: linear-gradient(180deg, #FFFFFF 0%, #F4F3EE 100%);
+    --ink-tray-hero-primary-fg: #141416;
+    --ink-tray-hero-primary-sub: rgba(20, 20, 22, 0.52);
+    --ink-tray-hero-primary-shadow: inset 0 1px 0 #FFFFFF, 0 2px 8px rgba(0, 0, 0, 0.35);
+    --ink-tray-hero-dot: #FF9F0A;
+    --ink-tray-hero-secondary-bg: #23252A;
+    --ink-tray-hero-secondary-hover: #2B2E35;
+    --ink-tray-hero-secondary-fg: #F5F6F8;
+    --ink-tray-draw-accent: #FF6B2B;
+    --ink-tray-tile-bg: #23252A;
+    --ink-tray-tile-hover: #2B2E35;
+    --ink-tray-tile-press: #32363F;
+    --ink-tray-tile-border: rgba(255, 255, 255, 0.075);
+    --ink-tray-tile-border-hover: rgba(255, 255, 255, 0.14);
+    --ink-tray-tile-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.25);
+    --ink-tray-shortcut-fg: #8E9098;
+    --ink-tray-vault-bg: #1C1D22;
+    --ink-tray-vault-hover: #24262C;
+    --ink-tray-vault-border: rgba(255, 255, 255, 0.07);
+    --ink-tray-vault-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22);
+    --ink-tray-vault-chip-bg: #2A2C33;
+    --ink-tray-vault-chip-border: rgba(255, 255, 255, 0.10);
+    --ink-tray-pdf-bg: rgba(255, 255, 255, 0.07);
+    --ink-tray-pdf-hover: rgba(255, 255, 255, 0.12);
+    --ink-tray-pdf-border: rgba(255, 255, 255, 0.08);
+    --ink-tray-switch-on: #FF6B2B;
+    --ink-tray-switch-thumb: #FFFFFF;
+    --ink-tray-sep: rgba(255, 255, 255, 0.08);
+    --ink-tray-rec-bg: rgba(255, 90, 95, 0.16);
+    --ink-tray-rec-border: rgba(255, 90, 95, 0.36);
+    --ink-tray-rec-fg: #FF7A7F;
 
     --ink-tb-bg: rgba(20, 21, 25, 0.8);
     --ink-dtb-bg: rgba(20, 21, 25, 0.82);
@@ -1188,6 +1322,13 @@
     --ink-upd-err-bg: rgba(255, 115, 120, 0.12);
     --ink-upd-err-border: rgba(255, 115, 120, 0.28);
     --ink-upd-err-fg: #FFE1E3;
+    /* Store판 안내 카드: 작업 중 경고(호박) · 설치 완료(초록) */
+    --ink-upd-warn-bg: rgba(252, 211, 77, 0.1);
+    --ink-upd-warn-border: rgba(252, 211, 77, 0.26);
+    --ink-upd-warn-fg: #FDEBC0;
+    --ink-upd-okcard-bg: rgba(70, 224, 150, 0.1);
+    --ink-upd-okcard-border: rgba(70, 224, 150, 0.26);
+    --ink-upd-okcard-fg: #D5F7E5;
     --ink-upd-jewel-well-top: #303542;
     --ink-upd-jewel-well-mid: #272B36;
     --ink-upd-jewel-well-bot: #1F232C;

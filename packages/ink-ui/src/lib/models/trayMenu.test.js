@@ -5,25 +5,38 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   EXTRA_CAPTURE_ACTIONS,
+  TRAY_POPOVER_HEIGHT_PX,
+  TRAY_POPOVER_WIDTH_LARGE_PX,
   TRAY_POPOVER_WIDTH_PX,
   TRAY_ROW_HEIGHT_PX,
   TRAY_TILES,
+  compactTrayShortcut,
   findTypeaheadIndex,
   formatElapsed,
   getHangulChoseong,
   pullPopoverMenuFocus,
   resolveMenuKeyAction,
   resolvePopoverEscape,
+  resolveQuickTile,
   imeChoseongOf,
   resolveTrayStatus,
   resolveTrayTiles,
+  resolveTrayUpdateLine,
 } from './trayMenu.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 test('트레이 치수와 4칸 동작 타일 명세', () => {
-  assert.ok(TRAY_POPOVER_WIDTH_PX >= 248 && TRAY_POPOVER_WIDTH_PX <= 260);
+  assert.equal(TRAY_POPOVER_WIDTH_PX, 236);
+  assert.equal(TRAY_POPOVER_WIDTH_LARGE_PX, 256);
+  assert.equal(TRAY_POPOVER_HEIGHT_PX, 294);
   assert.equal(TRAY_ROW_HEIGHT_PX, 28);
+  assert.equal(resolveQuickTile('screen').shortLabelKey, 'tray.tile.fullShort');
+  assert.equal(resolveQuickTile('active').shortLabelKey, 'tray.tile.activeShort');
+  assert.equal(resolveQuickTile('pick').shortLabelKey, 'tray.tile.windowPickShort');
+  assert.equal(compactTrayShortcut('Ctrl+F1', 'windows', 7), 'Ctrl+F1');
+  assert.equal(compactTrayShortcut('Ctrl+Alt+Shift+F10', 'windows', 8), 'C+A+S+F10');
+  assert.equal(compactTrayShortcut('⌥⇧⌘F10', 'macos', 7), '⌥⇧⌘F10');
   assert.deepEqual(
     TRAY_TILES.map((t) => [t.id, t.icon, t.action]),
     [
@@ -117,6 +130,10 @@ test('키보드 ↑↓·Home·End·Enter·Esc 이동 및 비활성 건너뛰기'
   ];
 
   assert.deepEqual(resolveMenuKeyAction({ key: 'Escape' }, items, 0), { type: 'close' });
+  assert.deepEqual(resolveMenuKeyAction({ key: 'Escape' }, items, 0, { inSubView: true }), { type: 'back' });
+  assert.deepEqual(resolveMenuKeyAction({ key: 'ArrowLeft' }, items, 2, { inSubView: true }), { type: 'back' });
+  assert.deepEqual(resolveMenuKeyAction({ key: 'ArrowRight' }, items, 0), { type: 'focus', index: 2 });
+  assert.deepEqual(resolveMenuKeyAction({ key: 'ArrowLeft' }, items, 2), { type: 'focus', index: 0 });
   assert.deepEqual(resolveMenuKeyAction({ key: 'ArrowDown' }, items, -1), { type: 'focus', index: 0 });
   assert.deepEqual(resolveMenuKeyAction({ key: 'ArrowDown' }, items, 0), { type: 'focus', index: 2 });
   assert.deepEqual(resolveMenuKeyAction({ key: 'ArrowDown' }, items, 3), { type: 'focus', index: 0 });
@@ -306,5 +323,36 @@ test('트레이 캡처 더 보기 7항목이 고유 ID·아이콘·i18n 키를 �
   for (const { id } of EXTRA_CAPTURE_ACTIONS) {
     assert.ok(ko[`tray.capture.${id}`], `tray.ko.json에 tray.capture.${id} 없음`);
     assert.ok(en[`tray.capture.${id}`], `tray.en.json에 tray.capture.${id} 없음`);
+  }
+});
+
+test('트레이 새 버전 줄은 진행 중인 업데이트 스냅샷에서만 보이고 앞 v를 떼어 보여 준다', () => {
+  for (const status of ['available', 'downloading', 'verifying', 'ready', 'applying', 'error']) {
+    assert.deepEqual(resolveTrayUpdateLine({ status, nextVersion: 'v2.0.6' }), { version: '2.0.6', status });
+  }
+  assert.deepEqual(resolveTrayUpdateLine({ status: 'available', nextVersion: ' 2.1.0 ' }), { version: '2.1.0', status: 'available' });
+  assert.equal(resolveTrayUpdateLine(null), null);
+  assert.equal(resolveTrayUpdateLine(undefined), null);
+  assert.equal(resolveTrayUpdateLine({ status: 'available', nextVersion: '' }), null);
+  assert.equal(resolveTrayUpdateLine({ status: 'available', nextVersion: 'v' }), null);
+  assert.equal(resolveTrayUpdateLine({ status: 'available' }), null);
+  assert.equal(resolveTrayUpdateLine({ status: 'idle', nextVersion: '2.0.6' }), null);
+  assert.equal(resolveTrayUpdateLine({ status: 'latest', nextVersion: '2.0.6' }), null);
+  assert.equal(resolveTrayUpdateLine({ status: 'checking', nextVersion: '2.0.6' }), null);
+  // Store는 대상 판을 알려 주지 않을 수 있다: 후보는 보이고 판은 비운다. 다른 채널은 그대로 숨긴다.
+  assert.deepEqual(resolveTrayUpdateLine({ status: 'available', channel: 'win-store', nextVersion: '—' }), {
+    version: '',
+    status: 'available',
+  });
+  assert.equal(resolveTrayUpdateLine({ status: 'available', channel: 'mac', nextVersion: '—' }), null);
+  assert.equal(resolveTrayUpdateLine({ status: 'latest', channel: 'win-store', nextVersion: '—' }), null);
+});
+
+test('트레이 새 버전 줄 문구 키가 두 언어에 있고 자리표시자 version을 쓴다', () => {
+  const ko = JSON.parse(readFileSync(join(HERE, '..', 'i18n', 'areas', 'tray.ko.json'), 'utf8'));
+  const en = JSON.parse(readFileSync(join(HERE, '..', 'i18n', 'areas', 'tray.en.json'), 'utf8'));
+  for (const dict of [ko, en]) {
+    assert.ok(dict['tray.update.line']?.includes('{version}'));
+    assert.ok(dict['tray.update.action']);
   }
 });

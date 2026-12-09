@@ -713,6 +713,10 @@ pub const HOOK_REINSTALL_COOLDOWN_MS: u64 = 3000;
 const DRAIN_WAIT_MS: u64 = 100;
 #[cfg(windows)]
 const DRAIN_TICK_MS: u32 = 10;
+/// 비우기 상한을 넘긴 작업자에게 `WM_QUIT`를 보낸 뒤 언훅·종료 표시를 기다리는 추가 상한(ms).
+/// 타이머 해상도(약 15.6 ms)와 스케줄링 지연 때문에 비우기 마감 직후의 종료가 첫 대기 상한을 넘을 수 있다.
+#[cfg(windows)]
+const QUIT_GRACE_MS: u32 = 50;
 /// `ZoomDraw → LiveZoom` 복귀 직후 지연 도착하는 우클릭·더블 우클릭 흡수 시간(P0-1).
 pub const RIGHT_DEBOUNCE_MS: u64 = 220;
 
@@ -1368,11 +1372,16 @@ impl MouseHook {
         };
         if unsafe { WaitForSingleObject(worker.as_raw_handle(), budget) } == WAIT_OBJECT_0 {
             let _ = worker.join();
+            return;
+        }
+        self.aborted.store(true, Ordering::Release);
+        // 비우기 마감은 작업자의 다음 메시지에서야 판정되므로 첫 상한을 조금 넘길 수 있다.
+        // 큐가 살아 있으면 WM_QUIT로 깨워 언훅·종료 표시까지 한 번 더 상한 있게 기다린다.
+        let quit = posted && !self.dead.load(Ordering::Acquire)
+            && unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0) } != 0;
+        if quit && unsafe { WaitForSingleObject(worker.as_raw_handle(), QUIT_GRACE_MS) } == WAIT_OBJECT_0 {
+            let _ = worker.join();
         } else {
-            self.aborted.store(true, Ordering::Release);
-            if posted && !self.dead.load(Ordering::Acquire) {
-                unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0) };
-            }
             let _ = self.reaper.send(worker);
         }
     }
@@ -2927,6 +2936,30 @@ mod host_tests {
     fn 확대회귀_훅_종료는_정상_작업자의_언훅까지_기다린다() {
         let hook = spawn_mouse_hook(PhysRect::new(0, 0, 0, 0), Arc::default(), Arc::new(|_| {}), 1).unwrap();
         let dead = hook.retired_flag();
+        hook.stop();
+        assert!(dead.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn 확대회귀_비우기_상한을_넘긴_작업자도_종료_표시까지_기다린다() {
+        // 비우기 마감을 넘겨서야 메시지 루프를 빠져나오는 작업자: WM_QUIT 전까지는 끝나지 않는다.
+        let dead = Arc::new(AtomicBool::new(false));
+        let dead_bg = dead.clone();
+        let (tid_tx, tid_rx) = mpsc::channel();
+        let join = std::thread::spawn(move || {
+            let _exit = WorkerExit(&dead_bg);
+            unsafe {
+                let mut msg: MSG = std::mem::zeroed();
+                PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+                tid_tx.send(GetCurrentThreadId()).unwrap();
+                while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {}
+            }
+            // 언훅에 걸리는 시간.
+            std::thread::sleep(Duration::from_millis(5));
+        });
+        let mut hook = MouseHook::with_worker(join);
+        hook.thread_id = tid_rx.recv().unwrap();
+        hook.dead = dead.clone();
         hook.stop();
         assert!(dead.load(Ordering::Acquire));
     }

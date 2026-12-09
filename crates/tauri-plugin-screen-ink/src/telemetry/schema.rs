@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 
 pub const DEFAULT_TELEMETRY_ENDPOINT: &str = "https://telemetry.ssamuniverse.com/v1/batch";
 pub const TELEMETRY_MARKER_EVENT: &str = "tool_active_minute";
-pub const TELEMETRY_SCHEMA_VERSION: u8 = 1;
+pub const TELEMETRY_SCHEMA_VERSION: u8 = 2;
 pub const MAX_PREVIEW_ITEMS: usize = 20;
 
 #[cfg(test)]
@@ -51,20 +51,14 @@ pub fn resolve_endpoint() -> String {
 }
 
 pub fn resolve_environment() -> &'static str {
-    if let Some(raw) = option_env!("SHOOKSHOK_TELEMETRY_ENV") {
-        let trimmed = raw.trim();
-        if trimmed.eq_ignore_ascii_case("production") {
-            return "production";
-        }
-        if trimmed.eq_ignore_ascii_case("test") {
-            return "test";
-        }
-    }
-    if cfg!(any(test, debug_assertions)) {
-        "test"
-    } else {
-        "production"
-    }
+    // Keep the selected configuration visible in stripped release artifacts.
+    let marker = match option_env!("SHOOKSHOK_TELEMETRY_ENV") {
+        Some("production") => "shookshok-telemetry-env=production",
+        _ => "shookshok-telemetry-env=test",
+    };
+    std::hint::black_box(marker)
+        .strip_prefix("shookshok-telemetry-env=")
+        .unwrap()
 }
 
 pub fn current_os() -> &'static str {
@@ -88,7 +82,23 @@ pub fn allowed_props_for(event: &str) -> Option<&'static [&'static str]> {
         "app_version_seen" => &["prev_version"],
         "app_started" => &["autostart"],
         "session_started" => &[],
-        "app_active" => &[],
+        "app_active" => &[
+            "prev_active_gap",
+            "history_origin",
+            "active_days_7",
+            "active_days_28",
+            "history_days",
+            "install_age_bucket",
+            "age_milestone",
+        ],
+        "app_alive" => &[
+            "prev_alive_gap",
+            "alive_origin",
+            "alive_days_28",
+            "history_days",
+        ],
+        "queue_dropped" => &["dropped_bucket", "kind"],
+        "telemetry_gap" => &["days_bucket"],
         "active_minute" => &["tool_id"],
         "tool_active_minute" => &["tool_id"],
         "app_error" => &["area", "code"],
@@ -167,18 +177,39 @@ pub fn allowed_props_for(event: &str) -> Option<&'static [&'static str]> {
         "topmost_action" => &["action", "source"],
 
         "timer_window_action" => &["action"],
-        "timer_run_action" => &["action", "mode", "face", "layout", "always_on_top", "sound_on"],
+        "timer_run_action" => &[
+            "action",
+            "mode",
+            "face",
+            "layout",
+            "always_on_top",
+            "sound_on",
+        ],
 
         "hotkeys_paused_toggled" => &["enabled"],
         "shortcut_changed" => &["kind"],
         "shortcut_pdf_exported" => &[],
         "settings_action" => &["action", "setting_key"],
-        "onboarding_decision" => &["reason", "channel", "portable", "readonly", "autostart_launch"],
+        "onboarding_decision" => &[
+            "reason",
+            "channel",
+            "portable",
+            "readonly",
+            "autostart_launch",
+        ],
         "onboarding_state" => &["stage"],
         "onboarding_step" => &["step"],
         "ui_surface_opened" => &["surface", "key"],
-        "update_action" => &["action", "channel", "update_channel", "error_code"],
+        "update_action" => &[
+            "action",
+            "channel",
+            "update_channel",
+            "error_code",
+            "reason",
+            "waited_bucket",
+        ],
         "element_placed" => &["pack_kind", "mode"],
+        "tray_item_clicked" => &["item", "view", "platform", "theme", "hotkeys_enabled"],
 
         _ => return None,
     })

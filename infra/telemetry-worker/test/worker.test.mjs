@@ -1,6 +1,7 @@
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
-import { ALLOWED_EVENTS, MAX_BODY_BYTES, PROXY_USER_AGENT, SITE_EVENTS, handleRequest } from '../src/index.mjs';
+import { ALLOWED_EVENT_PROPS, ALLOWED_EVENTS, MAX_BODY_BYTES, PROXY_USER_AGENT, SITE_EVENTS, handleRequest } from '../src/index.mjs';
 
 const VALID_ID = 'eph-2026-12-01-abcdef123456';
 const BASE_URL = 'https://telemetry.ssamuniverse.com/v1/batch';
@@ -307,9 +308,9 @@ test('업스트림 429·500·400·네트워크 예외를 안전하게 매핑한�
   assert.equal(resErr.headers.get('retry-after'), '120');
 });
 
-test('PRD §2.4 및 시작 마법사 39개 표준 이벤트 화이트리스트가 누락 없이 등록되어 있다', () => {
-  assert.equal(ALLOWED_EVENTS.size, 39);
-  for (const name of ['active_minute', 'tool_active_minute', 'app_error', 'capture_completed', 'board_session_finished', 'update_action', 'onboarding_decision', 'onboarding_state', 'element_placed']) {
+test('43개 표준 이벤트 화이트리스트가 누락 없이 등록되어 있다', () => {
+  assert.equal(ALLOWED_EVENTS.size, 43);
+  for (const name of ['active_minute', 'tool_active_minute', 'app_error', 'capture_completed', 'board_session_finished', 'update_action', 'onboarding_decision', 'onboarding_state', 'element_placed', 'tray_item_clicked']) {
     assert.equal(ALLOWED_EVENTS.has(name), true);
   }
 });
@@ -371,6 +372,41 @@ test('element_placed는 pack_kind와 mode만 보존하고 검색어 등 비허�
   assert.equal(props.mode, 'capture');
   assert.equal(props.query, undefined);
   assert.equal(props.search_term, undefined);
+});
+
+test('tray_item_clicked는 item·view·platform·theme·hotkeys_enabled만 보존한다', async () => {
+  let forwarded = null;
+  const res = await handleRequest(
+    makeJsonReq({
+      batch: [
+        {
+          event: 'tray_item_clicked',
+          distinct_id: VALID_ID,
+          properties: {
+            item: 'vault',
+            view: 'main',
+            platform: 'macos',
+            theme: 'light',
+            hotkeys_enabled: true,
+            extra_secret: 'should-drop',
+          },
+        },
+      ],
+    }),
+    VALID_ENV,
+    async (req) => {
+      forwarded = await req.json();
+      return new Response('{}', { status: 200 });
+    },
+  );
+  assert.equal(res.status, 202);
+  const props = forwarded.batch[0].properties;
+  assert.equal(props.item, 'vault');
+  assert.equal(props.view, 'main');
+  assert.equal(props.platform, 'macos');
+  assert.equal(props.theme, 'light');
+  assert.equal(props.hotkeys_enabled, true);
+  assert.equal(props.extra_secret, undefined);
 });
 
 test('정확한 media-type·Content-Length·토큰 선검증 및 IP/제어문자/비ISO timestamp 차단이 동작한다', async () => {
@@ -618,7 +654,7 @@ test('사이트 경로: 공식 Origin의 text/plain(sendBeacon)만 열고 site_*
   assert.equal(forwarded.headers.referer, undefined);
   assert.equal(forwarded.headers['cf-connecting-ip'], undefined);
   assert.equal(SITE_EVENTS.has('site_download_click'), true);
-  assert.equal(ALLOWED_EVENTS.has('site_pageview'), false, '앱 화이트리스트(39종)와 분리');
+  assert.equal(ALLOWED_EVENTS.has('site_pageview'), false, '앱 화이트리스트와 분리');
 });
 
 test('사이트 경로: 다른 Origin·Origin 없음의 text/plain은 415, 앱 이벤트·불량 값은 버리고 JSON 앱 경로는 site_*를 받지 않는다', async () => {
@@ -681,4 +717,116 @@ test('사이트 경로: 다른 Origin·Origin 없음의 text/plain은 415, 앱 �
 
   const killed = await handleRequest(makeSiteReq({ batch: [pageview] }), { ...VALID_ENV, TELEMETRY_KILL_SWITCH: '1' }, mockFetch);
   assert.equal(killed.status, 503, '사이트 경로도 Kill Switch를 따른다');
+});
+
+test('앱 이벤트의 uuid(v4)는 그대로 넘겨 재전송 중복을 PostHog가 합치게 하고, 형식이 틀리면 버린다', async () => {
+  const GOOD = '84c6c5d6-ebc7-440f-bb35-28e3c5ca4102';
+  let upstream = null;
+  const res = await handleRequest(
+    makeJsonReq({
+      batch: [
+        { uuid: GOOD, event: 'app_active', distinct_id: VALID_ID, timestamp: '2026-12-09T01:54:22Z' },
+        { uuid: '84C6C5D6-EBC7-440F-BB35-28E3C5CA4102', event: 'app_active', distinct_id: VALID_ID },
+        { uuid: '01a25882-44b0-7e82-983e-7306df7249df', event: 'app_active', distinct_id: VALID_ID },
+        { uuid: `${GOOD}x`, event: 'app_active', distinct_id: VALID_ID },
+        { uuid: 42, event: 'app_active', distinct_id: VALID_ID },
+        { event: 'app_active', distinct_id: VALID_ID },
+      ],
+    }),
+    VALID_ENV,
+    async (req) => {
+      upstream = await req.json();
+      return new Response('{}', { status: 200 });
+    },
+  );
+  assert.equal(res.status, 202);
+  assert.equal(upstream.batch.length, 6, 'uuid가 틀려도 이벤트 자체는 버리지 않는다');
+  assert.deepEqual(
+    upstream.batch.map((e) => e.uuid),
+    [GOOD, undefined, undefined, undefined, undefined, undefined],
+  );
+});
+
+test('사이트 이벤트에는 uuid를 붙이지 않는다', async () => {
+  let forwarded = null;
+  const res = await handleRequest(
+    makeSiteReq({
+      batch: [
+        {
+          uuid: '84c6c5d6-ebc7-440f-bb35-28e3c5ca4102',
+          event: 'site_pageview',
+          distinct_id: SITE_ID,
+          properties: { path: '/', device: 'desktop' },
+        },
+      ],
+    }),
+    VALID_ENV,
+    async (req) => {
+      forwarded = await req.json();
+      return new Response('{}', { status: 200 });
+    },
+  );
+  assert.equal(res.status, 202);
+  assert.equal(forwarded.batch[0].uuid, undefined);
+});
+
+test('사용·실행 간격과 진단 구간을 전달하고 범위 밖 값은 버린다', async () => {
+  const input = [
+    ['app_active', {prev_active_gap: 0, history_origin: 'fresh', active_days_7: 1, active_days_28: 1, history_days: 1, install_age_bucket: 'd0', age_milestone: 0}],
+    ['app_alive', {prev_alive_gap: -1, alive_days_28: 28, history_days: 28}],
+    ['queue_dropped', {kind: 'essential', dropped_bucket: '100p'}],
+    ['telemetry_gap', {days_bucket: '2_3'}],
+    ['update_action', {action: 'popup_deferred', reason: 'busy', waited_bucket: '6hp'}],
+  ];
+  const invalid = {prev_active_gap: 92, active_days_7: 0, active_days_28: 1.5, history_days: '28', age_milestone: 4, install_age_bucket: 'other', history_origin: 'other'};
+  const batch = [...input, ['app_active', invalid]].map(([event, properties]) => ({
+    event, distinct_id: VALID_ID, properties: {schema_version: 2, ...properties},
+  }));
+  let upstream;
+  await handleRequest(makeJsonReq({batch}), VALID_ENV, async req => {
+    upstream = (await req.json()).batch;
+    return new Response('{}');
+  });
+  assert.deepEqual(upstream.map(e => e.event), batch.map(e => e.event));
+  for (const [i, [,props]] of input.entries()) {
+    for (const [key, val] of Object.entries(props)) assert.equal(upstream[i].properties[key], val);
+    assert.equal(upstream[i].properties.schema_version, 2);
+  }
+  for (const key of Object.keys(invalid)) assert.equal(upstream.at(-1).properties[key], undefined);
+});
+
+test('앱이 허용하는 모든 사건과 키를 프록시에서 받는다', () => {
+  const source = readFileSync(new URL('../../../crates/tauri-plugin-screen-ink/src/telemetry/schema.rs', import.meta.url), 'utf8');
+  const body = source.split('Some(match event {')[1].split('_ => return None')[0];
+  const arms = /"([a-z_0-9]+)"\s*=>\s*&\[([^\]]*)\],/g;
+  assert.equal(body.replace(arms, '').trim(), '', '읽지 못한 스키마 항목');
+  for (const [, name, keys] of body.matchAll(arms)) {
+    assert.ok(ALLOWED_EVENTS.has(name), name);
+    for (const [, key] of keys.matchAll(/"([^"]+)"/g)) {
+      assert.ok(ALLOWED_EVENT_PROPS[name].has(key), `${name}.${key}`);
+    }
+  }
+});
+
+test('업데이트 보류·설치·스토어 행동을 전달하고 사유와 대기 구간을 제한한다', async () => {
+  const actions = [
+    'popup_deferred', 'popup_resumed', 'install_launched', 'install_succeeded',
+    'install_verified', 'install_failed', 'prefetch_ready', 'store_update_available',
+    'store_install_started', 'store_install_succeeded', 'store_install_failed', 'store_opened',
+  ];
+  const batch = actions.map(action => ({
+    event: 'update_action', distinct_id: VALID_ID,
+    properties: {action, reason: 'invalid', waited_bucket: 30, error_code: 'busy'},
+  }));
+  let upstream;
+  await handleRequest(makeJsonReq({batch}), VALID_ENV, async req => {
+    upstream = (await req.json()).batch;
+    return new Response('{}');
+  });
+  assert.deepEqual(upstream.map(e => e.properties.action), actions);
+  for (const {properties} of upstream) {
+    assert.equal(properties.reason, undefined);
+    assert.equal(properties.waited_bucket, undefined);
+    assert.equal(properties.error_code, 'busy');
+  }
 });

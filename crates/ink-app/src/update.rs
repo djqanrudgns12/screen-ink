@@ -15,6 +15,8 @@ pub const CHECKING_WATCHDOG_MS: u64 = 95_000;
 pub const SHOW_RETRY_DELAY_MS: u64 = 15_000;
 pub const MAX_SHOW_RETRY_ATTEMPTS: u8 = 3;
 pub const BOOT_RETRY_DELAYS_SECS: [u64; 3] = [15, 60, 240];
+/// 사용자가 돌아온 신호(트레이 클릭·설정 열기·도구 시작) 때 즉시 확인하려면 마지막 확인 시작에서 이만큼 지나야 한다.
+pub const RETURN_CHECK_MIN_SECS: u64 = 300;
 pub const ERR_FEED_EXPIRED_KEY: &str = "update.error.feedExpired";
 
 pub fn localize_error_message(lang: ink_domain::i18n::Lang, message: &str) -> String {
@@ -54,6 +56,7 @@ pub enum CheckTrigger {
     AutoEnabled,
     BootRetry(u8),
     Manual,
+    UserReturn,
 }
 
 impl CheckTrigger {
@@ -68,6 +71,7 @@ impl CheckTrigger {
             Self::AutoEnabled => "auto_enabled",
             Self::BootRetry(_) => "boot_retry",
             Self::Manual => "manual",
+            Self::UserReturn => "user_return",
         }
     }
 
@@ -233,6 +237,26 @@ impl OfferLifecycle {
     }
 }
 
+/// 미리 받기(백그라운드로 받아 검증까지 끝내 두기). 화면 상태(`OfferLifecycle`)와 따로 둬서
+/// 사용자가 [업데이트]를 누르기 전까지는 창·스냅샷이 "available" 그대로다.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Prefetch {
+    #[default]
+    Idle,
+    Running {
+        job_id: JobId,
+        offer_id: OfferId,
+    },
+    Ready {
+        job_id: JobId,
+        offer_id: OfferId,
+    },
+    /// 이 후보는 미리 받기를 접었다(실패·계량 연결·취소) — 누를 때 받는 지금 흐름으로 돌아간다.
+    Skipped {
+        offer_id: OfferId,
+    },
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GateReasons {
     pub busy_mode: bool,
@@ -316,11 +340,71 @@ pub struct HideRecord {
     pub max_version: [u64; 4],
 }
 
+impl HideRecord {
+    /// 미루기·X 닫기 공통 판정: 같은 날, 가린 판(`max_version`) 이하 후보만 가린다. 더 높은 판은 다시 보인다.
+    pub fn hides(&self, offer_version: &str, local_date: &str) -> bool {
+        self.local_date == local_date && normalize_version(offer_version).is_some_and(|v| v <= self.max_version)
+    }
+
+    /// 같은 날 기록이면 기존 상한과 새 판 중 큰 값을, 날이 바뀌었으면 새 판만 남긴다.
+    fn raised(prev: Option<&HideRecord>, local_date: &str, version: [u64; 4]) -> HideRecord {
+        let prev_max = prev.filter(|h| h.local_date == local_date).map(|h| h.max_version).unwrap_or([0; 4]);
+        HideRecord {
+            local_date: local_date.to_string(),
+            max_version: prev_max.max(version),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SuppressionPolicy {
-    pub snooze_date: Option<String>,
+    /// "오늘은 그만" — 그날 미룬 판까지만 가린다.
+    pub snooze: Option<HideRecord>,
     pub session_hide: Option<HideRecord>,
     pub inflight_blocked_version: Option<String>,
+}
+
+/// 후보 `offer`를 오늘(`local_date`) 자동으로 띄우지 않아야 하는 이유. 팝업 판정과 외부 화면 확인 판정이 같이 쓴다.
+pub fn suppression_reason(policy: &SuppressionPolicy, offer: &Offer, local_date: &str) -> Option<Suppression> {
+    if policy.inflight_blocked_version.as_deref() == Some(offer.version.as_str()) {
+        return Some(Suppression::InflightBlocked);
+    }
+    if policy.snooze.as_ref().is_some_and(|h| h.hides(&offer.version, local_date)) {
+        return Some(Suppression::SnoozedToday);
+    }
+    if policy.session_hide.as_ref().is_some_and(|h| h.hides(&offer.version, local_date)) {
+        return Some(Suppression::SessionHide);
+    }
+    None
+}
+
+fn format_version(v: [u64; 4]) -> String {
+    if v[3] == 0 {
+        format!("{}.{}.{}", v[0], v[1], v[2])
+    } else {
+        format!("{}.{}.{}.{}", v[0], v[1], v[2], v[3])
+    }
+}
+
+/// 설정 `update.snooze` 값(`"YYYY-MM-DD|1.9.9"`)을 만든다.
+pub fn encode_snooze_setting(rec: &HideRecord) -> String {
+    format!("{}|{}", rec.local_date, format_version(rec.max_version))
+}
+
+/// 설정 `update.snooze` 값을 읽는다. 빈 값·깨진 값은 `None`.
+/// 옛 형식(날짜만)은 판 정보가 없다. 옛 형식은 이 판보다 앞선 빌드만 썼으므로 그날 미룬 후보는 지금 실행 중인
+/// 판(`current_version`) 이하였다 → 지금 판을 상한으로 읽는다(미룬 판은 계속 가리고, 그보다 높은 새 판은 띄운다).
+pub fn parse_snooze_setting(raw: &str, current_version: &str) -> Option<HideRecord> {
+    let raw = raw.trim();
+    let (date, version) = match raw.split_once('|') {
+        Some((d, v)) => (d.trim(), normalize_version(v)?),
+        None => (raw, normalize_version(current_version)?),
+    };
+    let looks_like_date = date.len() == 10 && date.char_indices().all(|(i, c)| if i == 4 || i == 7 { c == '-' } else { c.is_ascii_digit() });
+    looks_like_date.then(|| HideRecord {
+        local_date: date.to_string(),
+        max_version: version,
+    })
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -363,6 +447,12 @@ pub struct SchedulerCore {
     pub gate: GateSnapshot,
     pub show_retry_count: u8,
     pub rate_limit_streak: u8,
+    /// 이번 실행에서 마지막으로 확인을 시작한 단조 시각(사용자 복귀 확인의 5분 하한)
+    pub last_check_started_mono_ms: Option<u64>,
+    /// 지금 보류가 시작된 벽시계 시각(보류 통계는 보류 한 번에 시작·해제 1회씩)
+    pub deferred_since_unix: Option<u64>,
+    /// 미리 받기 상태
+    pub prefetch: Prefetch,
     next_check_id: u64,
     next_job_id: u64,
     next_ticket_id: u64,
@@ -390,6 +480,9 @@ impl SchedulerCore {
             gate,
             show_retry_count: 0,
             rate_limit_streak: 0,
+            last_check_started_mono_ms: None,
+            deferred_since_unix: None,
+            prefetch: Prefetch::Idle,
             next_check_id: 1,
             next_job_id: 1,
             next_ticket_id: 1,
@@ -615,6 +708,11 @@ pub enum Event {
     RequestRelaunch {
         expected_offer_id: OfferId,
     },
+    /// 미리 받기가 끝났다(`ready`: 받고 검증까지 끝남)
+    PrefetchFinished {
+        job_id: JobId,
+        ready: bool,
+    },
     ApplyFinished {
         job_id: JobId,
         outcome: ApplyOutcome,
@@ -622,6 +720,8 @@ pub enum Event {
     HidePopup,
     SnoozeToday,
     OpenManualWindow,
+    /// 사용자가 돌아온 신호(트레이 클릭·설정 열기·도구 시작)
+    UserReturn,
     MidnightOrTimeJump,
     Shutdown,
 }
@@ -646,6 +746,12 @@ pub enum Effect {
         job_id: JobId,
         offer: Offer,
     },
+    /// 화면에 알리지 않고 받아 검증까지 끝내 둔다. 끝나면 `Event::PrefetchFinished`.
+    /// 계량 연결이면 실행기가 받지 않고 실패로 돌려준다.
+    StartPrefetch {
+        job_id: JobId,
+        offer: Offer,
+    },
     CancelTransfer {
         job_id: JobId,
     },
@@ -663,8 +769,11 @@ pub enum Effect {
         retry_not_before_unix: u64,
     },
     SaveReleaseSeq(u64),
-    SaveSnoozeDate(String),
+    /// 설정 `update.snooze`에 쓸 값(`"YYYY-MM-DD|판"`)
+    SaveSnooze(String),
     ProbePresentation,
+    /// 업데이트 행동 통계(`update_action`) 한 건
+    RecordAction(UpdateActionRecord),
     LogEvent {
         event: &'static str,
         outcome: &'static str,
@@ -672,6 +781,43 @@ pub enum Effect {
         job_id: Option<u64>,
         http: Option<u16>,
     },
+}
+
+/// 스케줄러가 남기는 업데이트 행동 통계. 값은 열거형 문자열만 쓴다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateActionRecord {
+    /// 자동 팝업이 보류되기 시작함(보류 한 번에 1회)
+    PopupDeferred { reason: &'static str },
+    /// 보류가 풀려 자동 팝업이 실제로 떴음(보류 한 번에 1회)
+    PopupResumed { waited_bucket: &'static str },
+    /// 미리 받기가 검증까지 끝났음
+    PrefetchReady,
+}
+
+/// 보류 사유 하나를 고른다: 잠금 > 시작 안내 > 단축키 입력 > 도구 사용 중 > 전체 화면·발표.
+pub fn defer_reason_label(reasons: &GateReasons) -> &'static str {
+    if reasons.locked_or_secure {
+        "locked"
+    } else if reasons.onboarding_open {
+        "onboarding"
+    } else if reasons.shortcut_capture {
+        "shortcut"
+    } else if reasons.busy_mode {
+        "busy"
+    } else {
+        "fullscreen"
+    }
+}
+
+/// 보류에서 표시까지 기다린 시간 구간.
+pub fn waited_bucket(waited_secs: u64) -> &'static str {
+    match waited_secs {
+        0..=59 => "lt1m",
+        60..=599 => "1_10m",
+        600..=3_599 => "10_60m",
+        3_600..=21_599 => "1_6h",
+        _ => "6hp",
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -784,29 +930,11 @@ pub fn evaluate_popup(core: &SchedulerCore, gate: GateSnapshot, now: &ClockAndDa
     let Some(offer) = core.offer.offer() else {
         return PopupDecision::None;
     };
-    if core.suppression.inflight_blocked_version.as_deref() == Some(offer.version.as_str()) {
+    if let Some(reason) = suppression_reason(&core.suppression, offer, &now.local_date) {
         return PopupDecision::Suppress {
             offer: offer.id.clone(),
-            reason: Suppression::InflightBlocked,
+            reason,
         };
-    }
-    if core.suppression.snooze_date.as_deref() == Some(now.local_date.as_str()) {
-        return PopupDecision::Suppress {
-            offer: offer.id.clone(),
-            reason: Suppression::SnoozedToday,
-        };
-    }
-    if let Some(hide) = &core.suppression.session_hide {
-        if hide.local_date == now.local_date {
-            if let Some(offer_norm) = normalize_version(&offer.version) {
-                if offer_norm <= hide.max_version {
-                    return PopupDecision::Suppress {
-                        offer: offer.id.clone(),
-                        reason: Suppression::SessionHide,
-                    };
-                }
-            }
-        }
     }
     if !core.auto_enabled {
         return PopupDecision::Suppress {
@@ -888,6 +1016,7 @@ fn apply_popup_evaluation(core: &mut SchedulerCore, now: &ClockAndDate, focus_if
                 ticket,
                 focus: true,
             });
+            maybe_start_prefetch(core, effects);
             return;
         }
     }
@@ -906,10 +1035,11 @@ fn apply_popup_evaluation(core: &mut SchedulerCore, now: &ClockAndDate, focus_if
                 ticket,
                 focus,
             });
+            maybe_start_prefetch(core, effects);
         }
         PopupDecision::Defer { offer, reasons } => {
             let changed = !matches!(&core.popup, PopupState::Deferred { offer: o, reasons: r } if o == &offer && r == &reasons);
-            core.popup = PopupState::Deferred { offer, reasons };
+            enter_deferred(core, offer, reasons, now, effects);
             schedule_external_probe_if_needed(core, now.clock.mono_ms);
             if changed {
                 effects.push(Effect::LogEvent {
@@ -933,6 +1063,7 @@ fn apply_popup_evaluation(core: &mut SchedulerCore, now: &ClockAndDate, focus_if
             if matches!(core.popup, PopupState::Open { .. } | PopupState::Opening { .. }) {
                 effects.push(Effect::HideWindow);
             }
+            core.deferred_since_unix = None;
             core.popup = PopupState::Suppressed { offer, reason };
             core.deadlines.external_probe_at_mono_ms = None;
         }
@@ -940,6 +1071,7 @@ fn apply_popup_evaluation(core: &mut SchedulerCore, now: &ClockAndDate, focus_if
             if matches!(core.popup, PopupState::Open { .. } | PopupState::Opening { .. }) {
                 effects.push(Effect::HideWindow);
             }
+            core.deferred_since_unix = None;
             core.popup = PopupState::Hidden;
             core.deadlines.external_probe_at_mono_ms = None;
         }
@@ -1131,6 +1263,7 @@ fn apply_verified_offer(
                     if core.suppression.inflight_blocked_version.as_deref() != Some(new_offer.version.as_str()) {
                         core.suppression.inflight_blocked_version = None;
                     }
+                    reset_prefetch(core, effects);
                     core.offer = OfferLifecycle::Available(new_offer);
                     core.show_retry_count = 0;
                     core.deadlines.show_retry_at_mono_ms = None;
@@ -1156,10 +1289,12 @@ fn apply_verified_offer(
         None => {
             // 서명·검증된 최신/철회 응답 -> 기존 유휴 및 Ready 후보·버튼 즉시 무효화(B-15)
             let changed = !matches!(core.offer, OfferLifecycle::Empty);
+            reset_prefetch(core, effects);
             core.offer = OfferLifecycle::Empty;
             core.show_retry_count = 0;
             core.deadlines.show_retry_at_mono_ms = None;
             core.deadlines.external_probe_at_mono_ms = None;
+            core.deferred_since_unix = None;
             if matches!(core.popup, PopupState::Open { .. } | PopupState::Opening { .. }) {
                 effects.push(Effect::HideWindow);
             }
@@ -1181,8 +1316,73 @@ fn apply_verified_offer(
     }
 }
 
+/// 자동·수동으로 창을 띄우는 순간 미리 받기를 시작한다: 설치형 후보가 `Available`이고, 자동 확인이 켜져 있고,
+/// 게이트가 열려 있으며, 이 후보로 미리 받은 적이 없을 때. 계량 연결 판정은 실행기가 한다.
+fn maybe_start_prefetch(core: &mut SchedulerCore, effects: &mut Vec<Effect>) {
+    let OfferLifecycle::Available(offer) = &core.offer else {
+        return;
+    };
+    if !core.auto_enabled || offer.action_kind != OfferActionKind::Install || current_gate_reasons(core.gate).any() {
+        return;
+    }
+    let same_offer = match &core.prefetch {
+        Prefetch::Idle => false,
+        Prefetch::Running { offer_id, .. } | Prefetch::Ready { offer_id, .. } | Prefetch::Skipped { offer_id } => offer_id == &offer.id,
+    };
+    if same_offer {
+        return;
+    }
+    let offer = offer.clone();
+    reset_prefetch(core, effects);
+    let job_id = core.alloc_job_id();
+    core.prefetch = Prefetch::Running {
+        job_id,
+        offer_id: offer.id.clone(),
+    };
+    effects.push(Effect::LogEvent {
+        event: "prefetch",
+        outcome: "started",
+        check_id: None,
+        job_id: Some(job_id.0),
+        http: None,
+    });
+    effects.push(Effect::StartPrefetch { job_id, offer });
+}
+
+/// 미리 받기를 접는다. 받는 중이면 취소한다(받아 둔 파일은 실행기가 후보가 바뀔 때 지운다).
+fn reset_prefetch(core: &mut SchedulerCore, effects: &mut Vec<Effect>) {
+    if let Prefetch::Running { job_id, .. } = core.prefetch {
+        effects.push(Effect::CancelTransfer { job_id });
+    }
+    core.prefetch = Prefetch::Idle;
+}
+
+/// 보류 상태로 들어간다. 보류가 새로 시작될 때만 통계를 남긴다(사유가 바뀌어도 같은 보류다).
+fn enter_deferred(core: &mut SchedulerCore, offer: OfferId, reasons: GateReasons, now: &ClockAndDate, effects: &mut Vec<Effect>) {
+    if core.deferred_since_unix.is_none() {
+        core.deferred_since_unix = Some(now.clock.unix_secs);
+        effects.push(Effect::RecordAction(UpdateActionRecord::PopupDeferred {
+            reason: defer_reason_label(&reasons),
+        }));
+    }
+    core.popup = PopupState::Deferred { offer, reasons };
+}
+
+/// 사용자 복귀 확인을 할 만큼 마지막 확인에서 시간이 지났는지.
+fn user_return_check_due(core: &SchedulerCore, now: ClockSample) -> bool {
+    match core.last_check_started_mono_ms {
+        Some(started) => now.mono_ms.saturating_sub(started) >= RETURN_CHECK_MIN_SECS * 1000,
+        None => {
+            core.last_success_unix == 0
+                || core.last_success_unix > now.unix_secs.saturating_add(CLOCK_BACKWARD_TOLERANCE_SECS)
+                || now.unix_secs.saturating_sub(core.last_success_unix) >= RETURN_CHECK_MIN_SECS
+        }
+    }
+}
+
 fn start_check(core: &mut SchedulerCore, mode: FetchMode, trigger: CheckTrigger, now_mono_ms: u64, effects: &mut Vec<Effect>) {
     let id = core.alloc_check_id();
+    core.last_check_started_mono_ms = Some(now_mono_ms);
     core.poll = PollState::Checking {
         id,
         mode,
@@ -1323,7 +1523,7 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
                 {
                     effects.push(Effect::HideWindow);
                     if let Some(offer_id) = core.offer.offer().map(|o| o.id.clone()) {
-                        core.popup = PopupState::Deferred { offer: offer_id, reasons };
+                        enter_deferred(core, offer_id, reasons, &now, &mut effects);
                         schedule_external_probe_if_needed(core, now.clock.mono_ms);
                     }
                 } else if matches!(core.popup, PopupState::Deferred { .. } | PopupState::Hidden | PopupState::Suppressed { .. }) {
@@ -1333,10 +1533,8 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
         }
 
         Event::MidnightOrTimeJump => {
-            if let Some(snooze) = &core.suppression.snooze_date {
-                if snooze != &now.local_date {
-                    core.suppression.snooze_date = None;
-                }
+            if core.suppression.snooze.as_ref().is_some_and(|h| h.local_date != now.local_date) {
+                core.suppression.snooze = None;
             }
             if let Some(hide) = &core.suppression.session_hide {
                 if hide.local_date != now.local_date {
@@ -1407,6 +1605,10 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
                 }
                 core.deadlines.show_retry_at_mono_ms = None;
                 core.show_retry_count = 0;
+                // 자동 확인을 끄면 미리 받기도 하지 않는다.
+                if matches!(core.prefetch, Prefetch::Running { .. }) {
+                    reset_prefetch(core, &mut effects);
+                }
                 if !core.offer.is_busy_with_transfer() {
                     core.deadlines.external_probe_at_mono_ms = None;
                 }
@@ -1664,6 +1866,14 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
                     if shown {
                         core.show_retry_count = 0;
                         core.deadlines.show_retry_at_mono_ms = None;
+                        if let Some(since) = core.deferred_since_unix.take() {
+                            // 손으로 연 창은 보류가 풀린 것이 아니므로 기다린 시간을 남기지 않는다.
+                            if !focus {
+                                effects.push(Effect::RecordAction(UpdateActionRecord::PopupResumed {
+                                    waited_bucket: waited_bucket(now.clock.unix_secs.saturating_sub(since)),
+                                }));
+                            }
+                        }
                         core.popup = PopupState::Open { offer };
                         effects.push(Effect::LogEvent {
                             event: "popup_shown",
@@ -1675,7 +1885,7 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
                     } else if let Some(gate) = blocked_gate {
                         core.gate = gate;
                         let reasons = current_gate_reasons(gate);
-                        core.popup = PopupState::Deferred { offer, reasons };
+                        enter_deferred(core, offer, reasons, &now, &mut effects);
                         schedule_external_probe_if_needed(core, now.clock.mono_ms);
                     } else {
                         core.popup = PopupState::Hidden;
@@ -1720,6 +1930,34 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
                         offer: offer_clone,
                     });
                     return effects;
+                }
+            }
+            if let OfferLifecycle::Available(o) = &core.offer {
+                if o.id == expected_offer_id {
+                    let offer = o.clone();
+                    match std::mem::take(&mut core.prefetch) {
+                        // 미리 받아 검증까지 끝났으면 누르는 즉시 적용한다(적용 직전 재검사는 실행기가 그대로 한다).
+                        Prefetch::Ready { job_id, offer_id } if offer_id == offer.id && !offer.expires_at.is_some_and(|exp| now.clock.unix_secs > exp) => {
+                            core.offer = OfferLifecycle::Applying { job_id, offer: offer.clone() };
+                            core.deadlines.external_probe_at_mono_ms = None;
+                            core.revision += 1;
+                            effects.push(Effect::PublishSnapshot);
+                            effects.push(Effect::ApplyReady { job_id, offer });
+                            return effects;
+                        }
+                        // 아직 받는 중이면 그 작업을 그대로 화면 전송으로 넘긴다(처음부터 다시 받지 않는다).
+                        Prefetch::Running { job_id, offer_id } if offer_id == offer.id => {
+                            core.offer = OfferLifecycle::Downloading { job_id, offer };
+                            core.deadlines.external_probe_at_mono_ms = None;
+                            core.revision += 1;
+                            effects.push(Effect::PublishSnapshot);
+                            return effects;
+                        }
+                        other => {
+                            core.prefetch = other;
+                            reset_prefetch(core, &mut effects);
+                        }
+                    }
                 }
             }
             let current_offer = match &core.offer {
@@ -1838,6 +2076,31 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
             }
         }
 
+        Event::PrefetchFinished { job_id, ready } => {
+            let Prefetch::Running { job_id: cur, offer_id } = &core.prefetch else {
+                return effects;
+            };
+            if *cur != job_id {
+                return effects;
+            }
+            let offer_id = offer_id.clone();
+            let still_offered = matches!(&core.offer, OfferLifecycle::Available(o) if o.id == offer_id);
+            if ready && still_offered {
+                core.prefetch = Prefetch::Ready { job_id, offer_id };
+                effects.push(Effect::RecordAction(UpdateActionRecord::PrefetchReady));
+            } else {
+                // 실패·계량 연결·취소는 조용히 지금 흐름(누를 때 받기)으로 돌아간다.
+                core.prefetch = Prefetch::Skipped { offer_id };
+            }
+            effects.push(Effect::LogEvent {
+                event: "prefetch",
+                outcome: if matches!(core.prefetch, Prefetch::Ready { .. }) { "ready" } else { "skipped" },
+                check_id: None,
+                job_id: Some(job_id.0),
+                http: None,
+            });
+        }
+
         Event::RequestRelaunch { expected_offer_id } => {
             let (job_id, offer) = match &core.offer {
                 OfferLifecycle::Ready { job_id, offer } if offer.id == expected_offer_id => (*job_id, offer.clone()),
@@ -1954,6 +2217,7 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
                     if core.suppression.inflight_blocked_version.as_deref() != Some(new_offer.version.as_str()) {
                         core.suppression.inflight_blocked_version = None;
                     }
+                    core.prefetch = Prefetch::Idle;
                     core.offer = OfferLifecycle::Available(new_offer);
                     core.revision += 1;
                     effects.push(Effect::PublishSnapshot);
@@ -1989,6 +2253,7 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
         Event::HidePopup => {
             effects.push(Effect::HideWindow);
             core.deadlines.external_probe_at_mono_ms = None;
+            core.deferred_since_unix = None;
             if let Some(job_id) = core.offer.active_transfer_job() {
                 core.popup = PopupState::HiddenDuringTransfer(job_id);
                 sync_midnight_deadline(core, &now);
@@ -1996,17 +2261,7 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
             }
             if let Some(offer) = core.offer.offer().cloned() {
                 if let Some(new_norm) = normalize_version(&offer.version) {
-                    let prev_max = core
-                        .suppression
-                        .session_hide
-                        .as_ref()
-                        .filter(|h| h.local_date == now.local_date)
-                        .map(|h| h.max_version)
-                        .unwrap_or([0, 0, 0, 0]);
-                    core.suppression.session_hide = Some(HideRecord {
-                        local_date: now.local_date.clone(),
-                        max_version: prev_max.max(new_norm),
-                    });
+                    core.suppression.session_hide = Some(HideRecord::raised(core.suppression.session_hide.as_ref(), &now.local_date, new_norm));
                 }
                 core.popup = PopupState::Suppressed {
                     offer: offer.id,
@@ -2021,10 +2276,17 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
         Event::SnoozeToday => {
             effects.push(Effect::HideWindow);
             core.deadlines.external_probe_at_mono_ms = None;
-            core.suppression.snooze_date = Some(now.local_date.clone());
-            effects.push(Effect::SaveSnoozeDate(now.local_date.clone()));
+            core.deferred_since_unix = None;
+            // 미룬 판까지만 가린다 — 같은 날 더 높은 판이 나오면 다시 띄운다.
+            let offer_norm = core.offer.offer().and_then(|o| normalize_version(&o.version)).unwrap_or([0; 4]);
+            let record = HideRecord::raised(core.suppression.snooze.as_ref(), &now.local_date, offer_norm);
+            effects.push(Effect::SaveSnooze(encode_snooze_setting(&record)));
+            core.suppression.snooze = Some(record);
             if let Some(job_id) = core.offer.active_transfer_job() {
                 effects.push(Effect::CancelTransfer { job_id });
+            }
+            if matches!(core.prefetch, Prefetch::Running { .. }) {
+                reset_prefetch(core, &mut effects);
             }
             if let Some(offer_id) = core.offer.offer().map(|o| o.id.clone()) {
                 core.popup = PopupState::Suppressed {
@@ -2035,6 +2297,17 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
                 core.popup = PopupState::Hidden;
             }
             sync_midnight_deadline(core, &now);
+        }
+
+        Event::UserReturn => {
+            // 평소 대기 중일 때만 앞당긴다: 확인 중·서버 백오프·오프라인 재시도·꺼짐·전송 중에는 그대로 둔다.
+            if !core.auto_enabled || core.offer.is_transfer_active() || !matches!(core.poll, PollState::Waiting(_)) {
+                return effects;
+            }
+            if !user_return_check_due(core, now.clock) || core.server_backoff_remaining_secs(now.clock).is_some() {
+                return effects;
+            }
+            start_check(core, FetchMode::Conditional, CheckTrigger::UserReturn, now.clock.mono_ms, &mut effects);
         }
 
         Event::OpenManualWindow => {
@@ -2049,6 +2322,9 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
             core.deadlines.external_probe_at_mono_ms = None;
             core.deadlines.midnight_at_mono_ms = None;
             if let Some(job_id) = core.offer.active_transfer_job() {
+                effects.push(Effect::CancelTransfer { job_id });
+            }
+            if let Prefetch::Running { job_id, .. } = core.prefetch {
                 effects.push(Effect::CancelTransfer { job_id });
             }
             drain_manual_waiters(core, ManualFinishReason::Cancelled, &mut effects);
@@ -2309,11 +2585,17 @@ mod tests {
         let eff_up = reduce(&mut core, Event::CheckFinished { check_id: CheckId(2), outcome: CheckOutcome::Fresh { release_seq: 11, offer: Some(mk_offer("1.0.2", 11)), http_status: 200 } }, mk_clock(30, 1002, "2026-12-01"));
         assert!(eff_up.iter().any(|e| matches!(e, Effect::ShowWindow { focus: false, .. })));
 
-        // "오늘은 그만" 스누즈는 같은 날 1.0.3 상위 버전도 억제
+        // "오늘은 그만" 스누즈는 미룬 판(1.0.2)까지만 억제: 같은 판이 다시 와도 띄우지 않는다
         reduce(&mut core, Event::SnoozeToday, mk_clock(40, 1003, "2026-12-01"));
         core.poll = PollState::Checking { id: CheckId(3), mode: FetchMode::Conditional, trigger: CheckTrigger::Periodic, started_mono_ms: 50, promote_on_304: false };
-        let eff_sn = reduce(&mut core, Event::CheckFinished { check_id: CheckId(3), outcome: CheckOutcome::Fresh { release_seq: 12, offer: Some(mk_offer("1.0.3", 12)), http_status: 200 } }, mk_clock(60, 1004, "2026-12-01"));
+        let eff_sn = reduce(&mut core, Event::CheckFinished { check_id: CheckId(3), outcome: CheckOutcome::Fresh { release_seq: 12, offer: Some(mk_offer("1.0.2", 12)), http_status: 200 } }, mk_clock(60, 1004, "2026-12-01"));
         assert!(!eff_sn.iter().any(|e| matches!(e, Effect::ShowWindow { .. })));
+
+        // 같은 날 더 높은 1.0.3은 미룬 판보다 높으므로 다시 표시
+        core.poll = PollState::Checking { id: CheckId(4), mode: FetchMode::Conditional, trigger: CheckTrigger::Periodic, started_mono_ms: 62, promote_on_304: false };
+        let eff_up2 = reduce(&mut core, Event::CheckFinished { check_id: CheckId(4), outcome: CheckOutcome::Fresh { release_seq: 13, offer: Some(mk_offer("1.0.3", 13)), http_status: 200 } }, mk_clock(64, 1005, "2026-12-01"));
+        assert!(eff_up2.iter().any(|e| matches!(e, Effect::ShowWindow { focus: false, .. })));
+        reduce(&mut core, Event::SnoozeToday, mk_clock(66, 1006, "2026-12-01"));
 
         // 다음 날 자정 경과 -> 스누즈 해제되어 즉시 표시
         let eff_mid = reduce(&mut core, Event::MidnightOrTimeJump, mk_clock(70, 90_000, "2026-12-02"));
@@ -2506,7 +2788,10 @@ mod tests {
             }
             _ => panic!("expected backoff"),
         };
-        core.suppression.snooze_date = Some("2026-12-01".into());
+        core.suppression.snooze = Some(HideRecord {
+            local_date: "2026-12-01".into(),
+            max_version: normalize_version("1.0.2").unwrap(),
+        });
         let eff_tick = reduce(&mut core, Event::Tick, mk_clock(until_ms, 1_086_410, "2026-12-01"));
         let cid2 = eff_tick.into_iter().find_map(|e| match e { Effect::RunCheck { check_id, trigger, .. } => { assert_eq!(trigger, CheckTrigger::Periodic); Some(check_id) } _ => None }).unwrap();
         let eff_offer = reduce(
@@ -2876,5 +3161,322 @@ mod tests {
             let loc_ko = super::localize_error_message(Lang::Ko, &message);
             assert_eq!(loc_ko, ko);
         }
+    }
+
+    /// 대기 중인 자동 확인을 바로 돌려 `offer` 후보를 받게 한다(시험 도우미).
+    fn deliver_offer(core: &mut SchedulerCore, offer: Offer, now: ClockAndDate) -> Vec<Effect> {
+        core.poll = PollState::Waiting(Deadline {
+            at_mono_ms: 0,
+            trigger: CheckTrigger::Periodic,
+        });
+        let eff = reduce(core, Event::Tick, now.clone());
+        let cid = eff
+            .iter()
+            .find_map(|e| match e {
+                Effect::RunCheck { check_id, .. } => Some(*check_id),
+                _ => None,
+            })
+            .expect("자동 확인이 시작돼야 한다");
+        let seq = offer.release_seq;
+        reduce(
+            core,
+            Event::CheckFinished {
+                check_id: cid,
+                outcome: CheckOutcome::Fresh {
+                    release_seq: seq,
+                    offer: Some(offer),
+                    http_status: 200,
+                },
+            },
+            now,
+        )
+    }
+
+    #[test]
+    fn 미루기는_미룬_판까지만_막고_같은_날_더_높은_판은_다시_띄운다() {
+        let mut core = mk_core(true, 0, 0);
+        let first = deliver_offer(&mut core, mk_offer("1.9.9", 10), mk_clock(1_000, 1_000_000, "2026-12-09"));
+        assert!(first.iter().any(|e| matches!(e, Effect::ShowWindow { .. })));
+        let ticket = match &core.popup {
+            PopupState::Opening { ticket, .. } => *ticket,
+            other => panic!("expected Opening, got {other:?}"),
+        };
+        reduce(&mut core, Event::ShowWindowResult { ticket, shown: true, blocked_gate: None }, mk_clock(1_100, 1_000_001, "2026-12-09"));
+        reduce(&mut core, Event::SnoozeToday, mk_clock(2_000, 1_000_010, "2026-12-09"));
+
+        // 같은 판을 다시 받으면 그날은 띄우지 않는다.
+        let same = deliver_offer(&mut core, mk_offer("1.9.9", 10), mk_clock(900_000, 1_001_000, "2026-12-09"));
+        assert!(!same.iter().any(|e| matches!(e, Effect::ShowWindow { .. })));
+
+        // 같은 날 더 높은 판이 나오면 다음 확인에서 다시 띄운다.
+        let newer = deliver_offer(&mut core, mk_offer("2.0.5", 11), mk_clock(1_800_000, 1_010_000, "2026-12-09"));
+        assert!(
+            newer.iter().any(|e| matches!(e, Effect::ShowWindow { focus: false, .. })),
+            "미룬 판보다 높은 판은 같은 날에도 팝업을 띄워야 한다: popup={:?}",
+            core.popup
+        );
+    }
+
+    #[test]
+    fn 미루기_설정은_날짜와_판을_함께_쓰고_옛_날짜_형식은_지금_판을_상한으로_읽는다() {
+        let rec = HideRecord {
+            local_date: "2026-12-09".into(),
+            max_version: normalize_version("1.9.9").unwrap(),
+        };
+        let raw = encode_snooze_setting(&rec);
+        assert_eq!(raw, "2026-12-09|1.9.9");
+        assert_eq!(parse_snooze_setting(&raw, "2.0.6"), Some(rec));
+
+        // 옛 형식: 판이 없으면 지금 실행 중인 판까지 가린 것으로 읽는다.
+        let legacy = parse_snooze_setting("2026-12-09", "2.0.6").expect("옛 형식도 읽어야 한다");
+        assert_eq!(legacy.max_version, normalize_version("2.0.6").unwrap());
+        assert!(legacy.hides("2.0.6", "2026-12-09"));
+        assert!(!legacy.hides("2.0.7", "2026-12-09"), "옛 형식이어도 더 높은 새 판은 가리지 않는다");
+        assert!(!legacy.hides("2.0.6", "2026-12-10"), "다른 날에는 가리지 않는다");
+
+        for bad in ["", "  ", "어제", "2026-12-09|", "2026-12-09|abc", "12-09-2026"] {
+            assert_eq!(parse_snooze_setting(bad, "2.0.6"), None, "깨진 값 {bad:?}");
+        }
+    }
+
+    #[test]
+    fn 미루기를_다시_누르면_같은_날_상한은_더_높은_판으로만_오른다() {
+        let mut core = mk_core(true, 0, 0);
+        deliver_offer(&mut core, mk_offer("2.0.5", 11), mk_clock(1_000, 1_000_000, "2026-12-09"));
+        let eff = reduce(&mut core, Event::SnoozeToday, mk_clock(2_000, 1_000_010, "2026-12-09"));
+        assert!(eff.contains(&Effect::SaveSnooze("2026-12-09|2.0.5".into())));
+        // 다음 날이 되면 미루기는 풀린다.
+        reduce(&mut core, Event::MidnightOrTimeJump, mk_clock(90_000_000, 1_090_000, "2026-12-10"));
+        assert_eq!(core.suppression.snooze, None);
+    }
+
+    fn mk_waiting_core(last_success: u64) -> SchedulerCore {
+        let mut core = mk_core(true, last_success, 0);
+        core.poll = PollState::Waiting(Deadline {
+            at_mono_ms: 10_000_000,
+            trigger: CheckTrigger::Periodic,
+        });
+        core
+    }
+
+    #[test]
+    fn 사용자_복귀는_마지막_확인_시작에서_5분이_지났을_때만_즉시_조건부_확인을_한다() {
+        let mut core = mk_waiting_core(0);
+        // 이번 실행에서 확인을 한 번 시작했다(단조 1초).
+        core.last_check_started_mono_ms = Some(1_000);
+
+        let early = reduce(&mut core, Event::UserReturn, mk_clock(1_000 + (RETURN_CHECK_MIN_SECS - 1) * 1000, 1_000_000, "2026-12-09"));
+        assert!(!early.iter().any(|e| matches!(e, Effect::RunCheck { .. })), "5분 안에는 다시 확인하지 않는다");
+        assert!(matches!(core.poll, PollState::Waiting(_)));
+
+        let due = reduce(&mut core, Event::UserReturn, mk_clock(1_000 + RETURN_CHECK_MIN_SECS * 1000, 1_000_300, "2026-12-09"));
+        assert!(due.iter().any(|e| matches!(
+            e,
+            Effect::RunCheck {
+                mode: FetchMode::Conditional,
+                trigger: CheckTrigger::UserReturn,
+                ..
+            }
+        )));
+        assert!(matches!(core.poll, PollState::Checking { trigger: CheckTrigger::UserReturn, .. }));
+
+        // 확인 중에 또 와도 겹쳐 시작하지 않는다.
+        let again = reduce(&mut core, Event::UserReturn, mk_clock(2_000_000, 1_002_000, "2026-12-09"));
+        assert!(!again.iter().any(|e| matches!(e, Effect::RunCheck { .. })));
+    }
+
+    #[test]
+    fn 사용자_복귀는_이번_실행_첫_확인_전이면_마지막_성공_시각으로_5분을_잰다() {
+        let now_u = 1_000_000;
+        let mut recent = mk_waiting_core(now_u - 60);
+        let eff = reduce(&mut recent, Event::UserReturn, mk_clock(5_000, now_u, "2026-12-09"));
+        assert!(!eff.iter().any(|e| matches!(e, Effect::RunCheck { .. })));
+
+        let mut stale = mk_waiting_core(now_u - RETURN_CHECK_MIN_SECS);
+        let eff = reduce(&mut stale, Event::UserReturn, mk_clock(5_000, now_u, "2026-12-09"));
+        assert!(eff.iter().any(|e| matches!(e, Effect::RunCheck { trigger: CheckTrigger::UserReturn, .. })));
+    }
+
+    #[test]
+    fn 사용자_복귀는_서버_백오프_중이거나_자동_확인이_꺼져_있으면_확인하지_않는다() {
+        let now_u = 1_000_000;
+        // 서버가 아직 기다리라고 한 시각
+        let mut backoff = mk_core(true, 0, now_u + 600);
+        backoff.poll = PollState::Waiting(Deadline {
+            at_mono_ms: 10_000_000,
+            trigger: CheckTrigger::Periodic,
+        });
+        let eff = reduce(&mut backoff, Event::UserReturn, mk_clock(5_000, now_u, "2026-12-09"));
+        assert!(!eff.iter().any(|e| matches!(e, Effect::RunCheck { .. })));
+
+        let mut rate_limited = mk_waiting_core(0);
+        rate_limited.poll = PollState::Backoff {
+            until: Deadline {
+                at_mono_ms: 10_000_000,
+                trigger: CheckTrigger::Periodic,
+            },
+            cause: RetryCause::ServerRateLimit,
+        };
+        let eff = reduce(&mut rate_limited, Event::UserReturn, mk_clock(5_000, now_u, "2026-12-09"));
+        assert!(!eff.iter().any(|e| matches!(e, Effect::RunCheck { .. })));
+
+        let mut off = mk_core(false, 0, 0);
+        let eff = reduce(&mut off, Event::UserReturn, mk_clock(5_000, now_u, "2026-12-09"));
+        assert!(!eff.iter().any(|e| matches!(e, Effect::RunCheck { .. })));
+    }
+
+    #[test]
+    fn 보류는_시작_때_사유와_함께_한_번_풀려서_뜰_때_기다린_구간과_함께_한_번_남긴다() {
+        let mut core = mk_core(true, 0, 0);
+        core.gate = GateSnapshot {
+            presentation: GatePresentation::Blocked,
+            ..GateSnapshot::default()
+        };
+        let eff = deliver_offer(&mut core, mk_offer("2.0.5", 11), mk_clock(1_000, 1_000_000, "2026-12-09"));
+        let deferred: Vec<_> = eff.iter().filter(|e| matches!(e, Effect::RecordAction(UpdateActionRecord::PopupDeferred { .. }))).collect();
+        assert_eq!(deferred, vec![&Effect::RecordAction(UpdateActionRecord::PopupDeferred { reason: "fullscreen" })]);
+
+        // 보류 중 사유가 바뀌어도 보류 시작 통계는 다시 남기지 않는다.
+        let busy = GateSnapshot {
+            mode_idle: false,
+            presentation: GatePresentation::Blocked,
+            ..GateSnapshot::default()
+        };
+        let eff = reduce(&mut core, Event::GateChanged { gate: busy }, mk_clock(2_000, 1_000_100, "2026-12-09"));
+        assert!(!eff.iter().any(|e| matches!(e, Effect::RecordAction(_))));
+
+        // 20분 뒤 게이트가 열려 자동으로 뜨면 기다린 구간을 한 번 남긴다.
+        let eff = reduce(&mut core, Event::GateChanged { gate: GateSnapshot::default() }, mk_clock(3_000, 1_001_200, "2026-12-09"));
+        let ticket = eff
+            .iter()
+            .find_map(|e| match e {
+                Effect::ShowWindow { ticket, focus: false, .. } => Some(*ticket),
+                _ => None,
+            })
+            .expect("게이트가 열리면 자동 표시");
+        let eff = reduce(&mut core, Event::ShowWindowResult { ticket, shown: true, blocked_gate: None }, mk_clock(3_100, 1_001_200, "2026-12-09"));
+        assert_eq!(
+            eff.iter().filter(|e| matches!(e, Effect::RecordAction(_))).collect::<Vec<_>>(),
+            vec![&Effect::RecordAction(UpdateActionRecord::PopupResumed { waited_bucket: "10_60m" })]
+        );
+        assert_eq!(core.deferred_since_unix, None);
+    }
+
+    #[test]
+    fn 보류_사유와_기다린_구간_이름은_통계_계약_값만_쓴다() {
+        let all = |f: fn(&mut GateReasons)| {
+            let mut r = GateReasons::default();
+            f(&mut r);
+            defer_reason_label(&r)
+        };
+        assert_eq!(all(|r| r.locked_or_secure = true), "locked");
+        assert_eq!(all(|r| r.onboarding_open = true), "onboarding");
+        assert_eq!(all(|r| r.shortcut_capture = true), "shortcut");
+        assert_eq!(all(|r| r.busy_mode = true), "busy");
+        assert_eq!(all(|r| r.presentation_blocked = true), "fullscreen");
+        assert_eq!(
+            [0, 59, 60, 599, 600, 3_599, 3_600, 21_599, 21_600].map(waited_bucket),
+            ["lt1m", "lt1m", "1_10m", "1_10m", "10_60m", "10_60m", "1_6h", "1_6h", "6hp"]
+        );
+    }
+
+    fn prefetch_job(effects: &[Effect]) -> Option<JobId> {
+        effects.iter().find_map(|e| match e {
+            Effect::StartPrefetch { job_id, .. } => Some(*job_id),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn 팝업이_뜰_때_설치형_후보를_화면에_알리지_않고_미리_받는다() {
+        let mut core = mk_core(true, 0, 0);
+        let eff = deliver_offer(&mut core, mk_offer("2.0.6", 12), mk_clock(1_000, 1_000_000, "2026-12-09"));
+        assert!(eff.iter().any(|e| matches!(e, Effect::ShowWindow { focus: false, .. })));
+        let job = prefetch_job(&eff).expect("팝업과 함께 미리 받기를 시작해야 한다");
+        assert!(!eff.iter().any(|e| matches!(e, Effect::StartDownload { .. })));
+        // 화면 상태는 그대로 "available"이다.
+        assert!(matches!(core.offer, OfferLifecycle::Available(_)));
+        assert_eq!(
+            core.prefetch,
+            Prefetch::Running {
+                job_id: job,
+                offer_id: mk_offer("2.0.6", 12).id
+            }
+        );
+    }
+
+    #[test]
+    fn 자동_확인을_끄면_손으로_열어도_미리_받지_않고_포터블도_받지_않는다() {
+        let mut off = mk_core(false, 0, 0);
+        off.offer = OfferLifecycle::Available(mk_offer("2.0.6", 12));
+        let eff = reduce(&mut off, Event::OpenManualWindow, mk_clock(1_000, 1_000_000, "2026-12-09"));
+        assert!(eff.iter().any(|e| matches!(e, Effect::ShowWindow { focus: true, .. })));
+        assert_eq!(prefetch_job(&eff), None);
+
+        let mut portable = mk_core(true, 0, 0);
+        let mut offer = mk_offer("2.0.6", 12);
+        offer.action_kind = OfferActionKind::DownloadPortable;
+        let eff = deliver_offer(&mut portable, offer, mk_clock(1_000, 1_000_000, "2026-12-09"));
+        assert!(eff.iter().any(|e| matches!(e, Effect::ShowWindow { .. })));
+        assert_eq!(prefetch_job(&eff), None);
+
+        // 게이트가 닫혀 보류 중이면 미리 받지 않는다.
+        let mut busy = mk_core(true, 0, 0);
+        busy.gate.mode_idle = false;
+        let eff = deliver_offer(&mut busy, mk_offer("2.0.6", 12), mk_clock(1_000, 1_000_000, "2026-12-09"));
+        assert_eq!(prefetch_job(&eff), None);
+    }
+
+    #[test]
+    fn 미리_받아_검증까지_끝났으면_업데이트를_누르는_즉시_적용한다() {
+        let mut core = mk_core(true, 0, 0);
+        let offer = mk_offer("2.0.6", 12);
+        let eff = deliver_offer(&mut core, offer.clone(), mk_clock(1_000, 1_000_000, "2026-12-09"));
+        let job = prefetch_job(&eff).unwrap();
+        let eff = reduce(&mut core, Event::PrefetchFinished { job_id: job, ready: true }, mk_clock(2_000, 1_000_010, "2026-12-09"));
+        assert!(eff.contains(&Effect::RecordAction(UpdateActionRecord::PrefetchReady)));
+        assert!(!eff.contains(&Effect::PublishSnapshot), "미리 받기 완료는 화면에 알리지 않는다");
+
+        let eff = reduce(&mut core, Event::RequestTransfer { expected_offer_id: offer.id.clone() }, mk_clock(3_000, 1_000_020, "2026-12-09"));
+        assert!(eff.iter().any(|e| matches!(e, Effect::ApplyReady { job_id, .. } if *job_id == job)));
+        assert!(!eff.iter().any(|e| matches!(e, Effect::StartDownload { .. })));
+        assert!(matches!(core.offer, OfferLifecycle::Applying { job_id, .. } if job_id == job));
+    }
+
+    #[test]
+    fn 미리_받는_중에_누르면_그_작업을_이어받고_실패했으면_조용히_누를_때_받는다() {
+        let offer = mk_offer("2.0.6", 12);
+        let mut running = mk_core(true, 0, 0);
+        let job = prefetch_job(&deliver_offer(&mut running, offer.clone(), mk_clock(1_000, 1_000_000, "2026-12-09"))).unwrap();
+        let eff = reduce(&mut running, Event::RequestTransfer { expected_offer_id: offer.id.clone() }, mk_clock(2_000, 1_000_010, "2026-12-09"));
+        assert!(!eff.iter().any(|e| matches!(e, Effect::StartDownload { .. })), "다시 받지 않는다");
+        assert!(matches!(running.offer, OfferLifecycle::Downloading { job_id, .. } if job_id == job));
+
+        let mut failed = mk_core(true, 0, 0);
+        let job = prefetch_job(&deliver_offer(&mut failed, offer.clone(), mk_clock(1_000, 1_000_000, "2026-12-09"))).unwrap();
+        let eff = reduce(&mut failed, Event::PrefetchFinished { job_id: job, ready: false }, mk_clock(2_000, 1_000_010, "2026-12-09"));
+        assert!(!eff.iter().any(|e| matches!(e, Effect::PublishSnapshot | Effect::RecordAction(_))), "실패는 화면·통계에 드러내지 않는다");
+        assert_eq!(failed.prefetch, Prefetch::Skipped { offer_id: offer.id.clone() });
+        let eff = reduce(&mut failed, Event::RequestTransfer { expected_offer_id: offer.id.clone() }, mk_clock(3_000, 1_000_020, "2026-12-09"));
+        assert!(eff.iter().any(|e| matches!(e, Effect::StartDownload { .. })));
+    }
+
+    #[test]
+    fn 다른_판이_나오면_미리_받던_작업을_취소하고_새_판으로_다시_받는다() {
+        let mut core = mk_core(true, 0, 0);
+        let old_job = prefetch_job(&deliver_offer(&mut core, mk_offer("2.0.6", 12), mk_clock(1_000, 1_000_000, "2026-12-09"))).unwrap();
+        let ticket = match &core.popup {
+            PopupState::Opening { ticket, .. } => *ticket,
+            other => panic!("expected Opening, got {other:?}"),
+        };
+        reduce(&mut core, Event::ShowWindowResult { ticket, shown: true, blocked_gate: None }, mk_clock(1_100, 1_000_001, "2026-12-09"));
+        reduce(&mut core, Event::HidePopup, mk_clock(1_200, 1_000_002, "2026-12-09"));
+        let eff = deliver_offer(&mut core, mk_offer("2.0.7", 13), mk_clock(900_000, 1_001_000, "2026-12-09"));
+        assert!(eff.contains(&Effect::CancelTransfer { job_id: old_job }));
+        let new_job = prefetch_job(&eff).expect("더 높은 판이 뜨면 새 판을 미리 받는다");
+        assert_ne!(new_job, old_job);
+        // 늦게 도착한 옛 작업 결과는 버린다.
+        reduce(&mut core, Event::PrefetchFinished { job_id: old_job, ready: true }, mk_clock(900_100, 1_001_001, "2026-12-09"));
+        assert!(matches!(core.prefetch, Prefetch::Running { job_id, .. } if job_id == new_job));
     }
 }
