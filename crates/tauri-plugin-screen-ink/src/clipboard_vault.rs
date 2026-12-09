@@ -1822,6 +1822,72 @@ pub(crate) fn open_settings<R: Runtime>(app: &AppHandle<R>) {
     crate::settings_window::open_settings_tab(app, "clipboard");
 }
 
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn resolve_openable_storage_dir_for_os(
+    root: &Path,
+    is_packaged: bool,
+    package_family_name: Option<&str>,
+    roaming_app_data: Option<&Path>,
+    local_app_data: Option<&Path>,
+) -> PathBuf {
+    if !is_packaged {
+        return root.to_path_buf();
+    }
+    let (Some(pfn), Some(local)) = (package_family_name.filter(|s| !s.is_empty()), local_app_data)
+    else {
+        return root.to_path_buf();
+    };
+    let rel = roaming_app_data
+        .and_then(|roaming| root.strip_prefix(roaming).ok())
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            let comps: Vec<_> = root.components().collect();
+            let pos = comps.iter().position(|c| {
+                c.as_os_str()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case("Roaming")
+            })?;
+            let tail: PathBuf = comps[pos + 1..].iter().collect();
+            (!tail.as_os_str().is_empty()).then_some(tail)
+        });
+    let Some(rel) = rel else {
+        return root.to_path_buf();
+    };
+    let vfs_dir = local
+        .join("Packages")
+        .join(pfn)
+        .join("LocalCache")
+        .join("Roaming")
+        .join(rel);
+    if vfs_dir.exists() {
+        vfs_dir
+    } else {
+        root.to_path_buf()
+    }
+}
+
+pub(crate) fn resolve_openable_storage_dir(root: &Path) -> PathBuf {
+    let _ = std::fs::create_dir_all(root);
+    #[cfg(windows)]
+    {
+        let packaged = ink_platform_windows::package::is_packaged();
+        let pfn = ink_platform_windows::package::current_package_family_name();
+        let roaming = std::env::var_os("APPDATA").map(PathBuf::from);
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        resolve_openable_storage_dir_for_os(
+            root,
+            packaged,
+            pfn.as_deref(),
+            roaming.as_deref(),
+            local.as_deref(),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        root.to_path_buf()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2287,71 +2353,5 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
-    }
-}
-
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
-pub(crate) fn resolve_openable_storage_dir_for_os(
-    root: &Path,
-    is_packaged: bool,
-    package_family_name: Option<&str>,
-    roaming_app_data: Option<&Path>,
-    local_app_data: Option<&Path>,
-) -> PathBuf {
-    if !is_packaged {
-        return root.to_path_buf();
-    }
-    let (Some(pfn), Some(local)) = (package_family_name.filter(|s| !s.is_empty()), local_app_data)
-    else {
-        return root.to_path_buf();
-    };
-    let rel = roaming_app_data
-        .and_then(|roaming| root.strip_prefix(roaming).ok())
-        .map(Path::to_path_buf)
-        .or_else(|| {
-            let comps: Vec<_> = root.components().collect();
-            let pos = comps.iter().position(|c| {
-                c.as_os_str()
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case("Roaming")
-            })?;
-            let tail: PathBuf = comps[pos + 1..].iter().collect();
-            (!tail.as_os_str().is_empty()).then_some(tail)
-        });
-    let Some(rel) = rel else {
-        return root.to_path_buf();
-    };
-    let vfs_dir = local
-        .join("Packages")
-        .join(pfn)
-        .join("LocalCache")
-        .join("Roaming")
-        .join(rel);
-    if vfs_dir.exists() {
-        vfs_dir
-    } else {
-        root.to_path_buf()
-    }
-}
-
-pub(crate) fn resolve_openable_storage_dir(root: &Path) -> PathBuf {
-    let _ = std::fs::create_dir_all(root);
-    #[cfg(windows)]
-    {
-        let packaged = ink_platform_windows::package::is_packaged();
-        let pfn = ink_platform_windows::package::current_package_family_name();
-        let roaming = std::env::var_os("APPDATA").map(PathBuf::from);
-        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-        resolve_openable_storage_dir_for_os(
-            root,
-            packaged,
-            pfn.as_deref(),
-            roaming.as_deref(),
-            local.as_deref(),
-        )
-    }
-    #[cfg(not(windows))]
-    {
-        root.to_path_buf()
     }
 }
