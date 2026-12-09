@@ -205,6 +205,7 @@ export {
   createCanvasTextMeasurer,
 } from './ink/canvasRender.js';
 export { createPenLatencyMeter, summarizeLatency } from './ink/penMetrics.js';
+export { CAPTURE_WHEEL_DIRECTION, createWheelStepper } from './ink/wheelStepper.js';
 export {
   ZOOM_CURSOR_STYLES,
   DEFAULT_ZOOM_CURSOR_STYLE,

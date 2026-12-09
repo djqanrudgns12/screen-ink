@@ -1414,6 +1414,56 @@ mod tests {
     }
 
     #[test]
+    fn 같은_종류가_겹쳐도_휠로_올린_단계는_1px_이동과_늦은_근거에도_유지된다() {
+        // 맥 AXGroup·AXScrollArea처럼 같은 종류(Group)가 겹친 사슬: [작은 묶음, 중간 묶음, 큰 묶음, 창, 모니터]
+        const SMALL: PhysRect = PhysRect::new(400, 300, 120, 40);
+        const MID: PhysRect = PhysRect::new(350, 250, 400, 300);
+        const BIG: PhysRect = PhysRect::new(200, 150, 900, 700);
+        struct GroupsCtx;
+        impl Context for GroupsCtx {
+            fn chain_at(&mut self, p: PhysPoint, _elements: bool) -> (Vec<Node>, Option<u64>) {
+                let mut c = Vec::new();
+                if WIN.contains(p) {
+                    for r in [SMALL, MID, BIG] {
+                        if r.contains(p) {
+                            c.push(node(r, NodeKind::Element(Control::Group)));
+                        }
+                    }
+                    c.push(node(WIN, NodeKind::Window));
+                }
+                c.push(node(MON, NodeKind::Monitor));
+                (c, WIN.contains(p).then_some(7))
+            }
+            fn edges(&mut self, _around: PhysPoint) -> Edges { Edges::default() }
+            fn monitor_at(&self, _p: PhysPoint) -> PhysRect { MON }
+            fn virtual_bounds(&self) -> PhysRect { MON }
+            fn scale_at(&self, _p: PhysPoint) -> f64 { 1.0 }
+            fn history(&self) -> Vec<PhysRect> { Vec::new() }
+        }
+        let mut c = GroupsCtx;
+        let mut s = Selector::new(pt(450, 320), &c);
+        s.handle(Input::Move(pt(460, 320)), &mut c);
+        // 휠로 중간 묶음(사슬 1)까지 맞춘다
+        for _ in 0..8 {
+            match s.picked_level() {
+                Some(1) => break,
+                Some(l) if l > 1 => s.handle(Input::Wheel(1), &mut c),
+                _ => s.handle(Input::Wheel(-1), &mut c),
+            };
+        }
+        assert_eq!(s.rect(), Some(MID), "휠로 고른 중간 묶음");
+        s.handle(Input::Move(pt(461, 320)), &mut c);
+        assert_eq!(s.rect(), Some(MID), "1 px 움직여도 중간 묶음(안쪽 묶음으로 되돌아가지 않음)");
+        s.refresh(&mut c);
+        assert_eq!(s.rect(), Some(MID), "늦게 온 근거로 사슬을 다시 만들어도 중간 묶음");
+        // 바깥 묶음을 골랐으면 옮겨도 바깥 묶음
+        s.handle(Input::Wheel(-1), &mut c);
+        assert_eq!(s.rect(), Some(BIG));
+        s.handle(Input::Move(pt(470, 330)), &mut c);
+        assert_eq!(s.rect(), Some(BIG));
+    }
+
+    #[test]
     fn 진입_직후_휠은_모니터에서_시작() {
         let mut c = ctx();
         let mut s = Selector::new(PhysPoint { x: 400, y: 330 }, &c);
