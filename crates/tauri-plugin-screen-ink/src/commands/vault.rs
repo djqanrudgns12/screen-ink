@@ -203,6 +203,7 @@ mod tests {
                 assert_eq!(vault_clear(bad.clone(), h.clone(), false).await.unwrap_err(), "unauthorized window");
                 assert_eq!(vault_pause(bad.clone(), h.clone(), "resume".into()).await.unwrap_err(), "unauthorized window");
                 assert_eq!(vault_action(bad.clone(), h.clone(), "id".into(), "saveFile".into()).await.unwrap_err(), "unauthorized window");
+                assert_eq!(vault_action(bad.clone(), h.clone(), "".into(), "openDir".into()).await.unwrap_err(), "unauthorized window");
                 assert_eq!(vault_open_settings(bad.clone(), h.clone()).unwrap_err(), "unauthorized window");
                 assert_eq!(vault_close(bad.clone(), h.clone()).unwrap_err(), "unauthorized window");
                 assert_eq!(vault_set_blur_guard(bad.clone(), h.clone(), true).unwrap_err(), "unauthorized window");
@@ -219,6 +220,10 @@ mod tests {
             assert!(vault_pause(settings_win.clone(), h.clone(), "resume".into()).await.is_ok());
             assert_ne!(
                 vault_copy(settings_win.clone(), h.clone(), "id".into(), false).await.unwrap_err(),
+                "unauthorized window"
+            );
+            assert_ne!(
+                vault_action(settings_win.clone(), h.clone(), "".into(), "openDir".into()).await.unwrap_err(),
                 "unauthorized window"
             );
             assert_ne!(

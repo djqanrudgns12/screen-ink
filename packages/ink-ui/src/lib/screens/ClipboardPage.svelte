@@ -506,10 +506,30 @@
       {/if}
 
       <SectionLabel
+        class="vault-recent-head"
         icon="history"
         title={t('clipboard.section.recent')}
         tag={recentCountTag}
-      />
+      >
+        {#snippet right()}
+          <button
+            type="button"
+            class="vault-dir-panel ink-focus"
+            title={t('clipboard.openStorageDirTip')}
+            aria-label={t('clipboard.openStorageDirTip')}
+            disabled={readonly}
+            onclick={() => fireAndLog(client, 'clipboard.openDir', () => client?.vaultAction?.('', 'openDir'))}
+          >
+            <span class="vault-dir-badge" aria-hidden="true">
+              <Icon name="folder-open" size={12} />
+            </span>
+            <span class="vault-dir-label">{t('clipboard.openStorageDir')}</span>
+            <span class="vault-dir-ext" aria-hidden="true">
+              <Icon name="external-link" size={11} />
+            </span>
+          </button>
+        {/snippet}
+      </SectionLabel>
 
       <Group>
         <div class="vault-toolbar">
@@ -944,6 +964,81 @@
 </Sheet>
 
 <style>
+  :global(.vault-recent-head) {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    margin-bottom: 6px;
+  }
+
+  :global(.vault-recent-head .ink-section-title) {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .vault-dir-panel {
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    padding: 0 10px 0 4px;
+    border-radius: 9px;
+    gap: 7px;
+    background: var(--ink-vault-dir-bg);
+    border: 1px solid var(--ink-card-border);
+    box-shadow: var(--ink-vault-dir-shadow);
+    color: var(--ink-text-2);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition:
+      border-color var(--ink-t-fast) var(--ink-ease),
+      background-color var(--ink-t-fast) var(--ink-ease),
+      color var(--ink-t-fast) var(--ink-ease);
+  }
+
+  .vault-dir-panel:hover:not(:disabled) {
+    background: var(--ink-vault-cell-hover);
+    color: var(--ink-text);
+  }
+
+  .vault-dir-panel:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .vault-dir-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    background: var(--ink-accent-soft);
+    color: var(--ink-accent-icon);
+    flex-shrink: 0;
+  }
+
+  .vault-dir-ext {
+    display: inline-flex;
+    align-items: center;
+    color: var(--ink-sub);
+    transition: transform var(--ink-t-fast) var(--ink-ease);
+  }
+
+  .vault-dir-panel:hover:not(:disabled) .vault-dir-ext {
+    transform: translateX(1.5px);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .vault-dir-panel,
+    .vault-dir-ext {
+      transition: none;
+      transform: none;
+    }
+  }
+
   .vault-toolbar {
     display: flex;
     align-items: center;

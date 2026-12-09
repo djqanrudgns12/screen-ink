@@ -1056,6 +1056,8 @@
   "clipboard.maxItems.label": "최대 보관 개수",
   "clipboard.maxItems.opt": "{n}개",
   "clipboard.maxItems.sub": "상단 고정 항목을 제외하고, 최근에 쓰지 않은 오래된 일반 항목부터 자동 비움",
+  "clipboard.openStorageDir": "저장 경로 열기",
+  "clipboard.openStorageDirTip": "클립보드 보관함 데이터 폴더 열기",
   "clipboard.pager.next": "다음 페이지",
   "clipboard.pager.prev": "이전 페이지",
   "clipboard.pager.range": "{start}–{end} / {total}건",

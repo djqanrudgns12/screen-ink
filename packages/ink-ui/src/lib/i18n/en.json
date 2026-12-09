@@ -1056,6 +1056,8 @@
   "clipboard.maxItems.label": "Max stored items",
   "clipboard.maxItems.opt": "{n}",
   "clipboard.maxItems.sub": "Evicts the least recently used unpinned items when full (pinned stay separate)",
+  "clipboard.openStorageDir": "Open folder",
+  "clipboard.openStorageDirTip": "Open clipboard vault data folder",
   "clipboard.pager.next": "Next page",
   "clipboard.pager.prev": "Previous page",
   "clipboard.pager.range": "{start}–{end} of {total}",

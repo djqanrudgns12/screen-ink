@@ -9,7 +9,7 @@ use ink_domain::vault::{
 use ink_store::VaultStore;
 use serde::Serialize;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -1649,6 +1649,15 @@ pub(crate) fn run_action<R: Runtime>(app: &AppHandle<R>, id: &str, action: &str)
     if let Some(raw_text) = action.strip_prefix("copyText:") {
         return copy_text_for_vault(app, &mgr, raw_text);
     }
+    if action == "openDir" {
+        let root = {
+            let rt = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
+            rt.store.root().to_path_buf()
+        };
+        let target = resolve_openable_storage_dir(&root);
+        crate::export::open_folder(&target);
+        return Ok(());
+    }
     let (entry, store) = {
         let rt = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
         let entry = rt
@@ -2236,5 +2245,113 @@ mod tests {
         assert!(rt.self_copy.matches_sha(&expected_sha));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn msix_가상화_시_localcache_실경로가_존재하면_우선_반환한다() {
+        let base = std::env::temp_dir().join(format!(
+            "shookshok-vault-msix-vfs-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let roaming = base.join("Roaming");
+        let root = roaming.join("Shookshok").join("clipboard-vault");
+        let local = base.join("Local");
+        let pfn = "Shookshok.App_abc123";
+        let expected_vfs = local
+            .join("Packages")
+            .join(pfn)
+            .join("LocalCache")
+            .join("Roaming")
+            .join("Shookshok")
+            .join("clipboard-vault");
+
+        // 1) LocalCache 실경로 부재 시 기본 경로 유지
+        assert_eq!(
+            resolve_openable_storage_dir_for_os(&root, true, Some(pfn), Some(&roaming), Some(&local)),
+            root
+        );
+
+        // 2) LocalCache 실경로 존재 시 MSIX 가상화 경로 우선 반환
+        std::fs::create_dir_all(&expected_vfs).unwrap();
+        assert_eq!(
+            resolve_openable_storage_dir_for_os(&root, true, Some(pfn), Some(&roaming), Some(&local)),
+            expected_vfs
+        );
+
+        // 3) 비패키징 실행 시 항상 기본 경로 반환
+        assert_eq!(
+            resolve_openable_storage_dir_for_os(&root, false, Some(pfn), Some(&roaming), Some(&local)),
+            root
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn resolve_openable_storage_dir_for_os(
+    root: &Path,
+    is_packaged: bool,
+    package_family_name: Option<&str>,
+    roaming_app_data: Option<&Path>,
+    local_app_data: Option<&Path>,
+) -> PathBuf {
+    if !is_packaged {
+        return root.to_path_buf();
+    }
+    let (Some(pfn), Some(local)) = (package_family_name.filter(|s| !s.is_empty()), local_app_data)
+    else {
+        return root.to_path_buf();
+    };
+    let rel = roaming_app_data
+        .and_then(|roaming| root.strip_prefix(roaming).ok())
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            let comps: Vec<_> = root.components().collect();
+            let pos = comps.iter().position(|c| {
+                c.as_os_str()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case("Roaming")
+            })?;
+            let tail: PathBuf = comps[pos + 1..].iter().collect();
+            (!tail.as_os_str().is_empty()).then_some(tail)
+        });
+    let Some(rel) = rel else {
+        return root.to_path_buf();
+    };
+    let vfs_dir = local
+        .join("Packages")
+        .join(pfn)
+        .join("LocalCache")
+        .join("Roaming")
+        .join(rel);
+    if vfs_dir.exists() {
+        vfs_dir
+    } else {
+        root.to_path_buf()
+    }
+}
+
+pub(crate) fn resolve_openable_storage_dir(root: &Path) -> PathBuf {
+    let _ = std::fs::create_dir_all(root);
+    #[cfg(windows)]
+    {
+        let packaged = ink_platform_windows::package::is_packaged();
+        let pfn = ink_platform_windows::package::current_package_family_name();
+        let roaming = std::env::var_os("APPDATA").map(PathBuf::from);
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        resolve_openable_storage_dir_for_os(
+            root,
+            packaged,
+            pfn.as_deref(),
+            roaming.as_deref(),
+            local.as_deref(),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        root.to_path_buf()
     }
 }

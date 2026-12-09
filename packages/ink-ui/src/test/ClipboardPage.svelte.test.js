@@ -373,3 +373,23 @@ test('ClipboardPage는 대형 프리뷰 모달에서 ID 기반 삭제 이동, �
   const c3Main = container.querySelector('[data-entry-id="c3"] .vault-cell-main');
   expect(document.activeElement).toBe(c3Main);
 });
+
+test('ClipboardPage는 저장 경로 열기 패널 클릭 시 openDir을 호출하고 스냅샷에 파일 경로를 노출하지 않는다', async () => {
+  const { client, calls } = createSpiedVaultClient();
+  const snap = await client.vaultList();
+  const serialized = JSON.stringify(snap);
+  expect(serialized).not.toContain('clipboard-vault');
+  expect(serialized).not.toContain('AppData');
+
+  const { container } = renderWithClient(ClipboardPage, { client });
+  await flushClientState();
+
+  const dirBtn = container.querySelector('.vault-dir-panel');
+  expect(dirBtn).toBeTruthy();
+  expect(dirBtn?.textContent).toContain('저장 경로 열기');
+
+  await fireEvent.click(/** @type {HTMLElement} */ (dirBtn));
+  await flushClientState();
+
+  expect(calls.vaultAction).toContainEqual({ id: '', action: 'openDir' });
+});
