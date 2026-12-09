@@ -286,6 +286,39 @@ describe('ElementPanel.svelte', () => {
     expect(narrowTop + narrowH).toBeLessThanOrEqual(480 - 8);
   });
 
+  test('교실 안전 필터로 숨은 결과 수를 알리고, 누르면 필터를 끄고 다시 찾는다', async () => {
+    ioMock = installMockIntersectionObserver();
+    const base = createFakeClient();
+    const searchSpy = vi.fn(async (q) => ({
+      total: q.classroomSafe ? 0 : 2,
+      offset: 0,
+      limit: 96,
+      hasMore: false,
+      degradedReason: null,
+      correctedQuery: null,
+      hiddenUnsafe: q.classroomSafe ? 2 : 0,
+      items: q.classroomSafe ? [] : [makeItem(1), makeItem(2)],
+    }));
+    const { container } = renderWithClient(ElementPanel, {
+      client: { ...base, elementsSearch: searchSpy },
+      props: { open: true, viewport: { w: 1280, h: 800 } },
+    });
+    await flushClientState();
+    await flushClientState();
+
+    const hint = /** @type {HTMLButtonElement} */ (
+      [...container.querySelectorAll('.ink-el-meta button')].find((b) => b.textContent?.includes('교실 안전 필터로 2개 숨김'))
+    );
+    expect(hint).toBeTruthy();
+    await fireEvent.click(hint);
+    await flushClientState();
+    await flushClientState();
+
+    expect(searchSpy.mock.calls.at(-1)?.[0].classroomSafe).toBe(false);
+    expect(container.querySelector('.ink-el-meta .ink-el-count')?.textContent?.trim()).toBe('결과 2개');
+    expect([...container.querySelectorAll('.ink-el-meta button')].some((b) => b.textContent?.includes('숨김'))).toBe(false);
+  });
+
   test('96개 단위 요청·IntersectionObserver 자동 불러오기·중복 방지·실패 시 대체 단추를 검증한다', async () => {
     ioMock = installMockIntersectionObserver();
     const base = createFakeClient();

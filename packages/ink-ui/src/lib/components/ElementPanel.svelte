@@ -73,6 +73,8 @@
   let total = $state(0);
   let hasMore = $state(false);
   let correctedQuery = $state(/** @type {string | null} */ (null));
+  /** 교실 안전 필터 때문에 숨은 일치 수(백엔드 hiddenUnsafe). */
+  let hiddenUnsafe = $state(0);
   let items = $state(/** @type {any[]} */ ([]));
   let recentIds = $state(/** @type {string[]} */ ([]));
   let favoriteIds = $state(/** @type {string[]} */ ([]));
@@ -293,6 +295,7 @@
       );
       total = Number(res?.total ?? 0);
       correctedQuery = res?.correctedQuery ?? null;
+      hiddenUnsafe = Number(res?.hiddenUnsafe ?? 0);
       hasSearched = true;
       if (append) {
         const seen = new Set(items.map((it) => it.id));
@@ -634,6 +637,19 @@
           }}
         >
           {t('elements.search.corrected', { q: correctedQuery })}
+        </button>
+      {/if}
+      {#if classroomSafe && hiddenUnsafe > 0}
+        <button
+          type="button"
+          class="ink-el-corrected"
+          title={t('elements.search.hiddenUnsafeHint')}
+          onclick={() => {
+            classroomSafe = false;
+            void runSearch(false);
+          }}
+        >
+          {t('elements.search.hiddenUnsafe', { n: hiddenUnsafe.toLocaleString() })}
         </button>
       {/if}
     </div>

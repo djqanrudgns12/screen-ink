@@ -1240,6 +1240,8 @@
   "elements.quick.title": "Quick lecture stamps",
   "elements.search.clear": "Clear search",
   "elements.search.corrected": "Suggested: {q}",
+  "elements.search.hiddenUnsafe": "{n} hidden by classroom filter · show",
+  "elements.search.hiddenUnsafeHint": "Turn off the classroom filter to show hidden results",
   "elements.search.placeholder": "Search (EN, KR, initials: star, arrow, 별)",
   "elements.section.favorites": "Favorites",
   "elements.section.recent": "Recent",

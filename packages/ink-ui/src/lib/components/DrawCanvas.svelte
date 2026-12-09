@@ -2355,7 +2355,7 @@
       {client}
       open={true}
       viewport={{ w: viewportW || 1280, h: viewportH || 720 }}
-      initialX={Math.max(12, (viewportW || 1280) - 352)}
+      initialX={Math.max(12, (viewportW || 1280) - 532)}
       initialY={84}
       {stampMode}
       {stampCounter}

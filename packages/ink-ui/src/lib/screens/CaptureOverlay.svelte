@@ -3447,8 +3447,8 @@
           {client}
           open={true}
           viewport={{ w: viewportW, h: viewportH }}
-          initialX={Math.max(12, Math.min(viewportW - 344, toolbarPos.x))}
-          initialY={Math.max(12, Math.min(viewportH - 472, toolbarPos.y - 472))}
+          initialX={Math.max(12, Math.min(viewportW - 532, toolbarPos.x))}
+          initialY={Math.max(12, toolbarPos.y - Math.min(680, viewportH - 96) - 8)}
           {stampMode}
           {stampCounter}
           focusDetail="annot-elements"
