@@ -487,11 +487,39 @@ pub(super) fn publish<R: Runtime>(app: &AppHandle<R>, revision: u64, snap: Optio
 }
 
 /// 트레이 툴팁·팝오버에 보일 새 버전. 후보가 있으면 팝업 억제·보류·미루기와 무관하게 돌려준다.
+/// 빈 문자열은 "후보는 있지만 판을 모름"(Store가 대상 판을 알려 주지 않을 때)이다.
 pub(crate) fn tray_update_version() -> Option<String> {
     let guard = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
     let snap = guard.snapshot.as_ref()?;
-    let version = snap.next_version.trim().trim_start_matches(['v', 'V']).trim();
-    (!version.is_empty()).then(|| version.to_string())
+    tray_version_of(&snap.status, &snap.channel, &snap.next_version)
+}
+
+/// 팝오버 `resolveTrayUpdateLine`과 같은 상태 목록.
+const TRAY_LINE_STATUSES: [&str; 6] = ["available", "downloading", "verifying", "ready", "applying", "error"];
+
+fn tray_version_of(status: &str, channel: &str, next_version: &str) -> Option<String> {
+    if !TRAY_LINE_STATUSES.contains(&status) {
+        return None;
+    }
+    let version = next_version.trim().trim_start_matches(['v', 'V']).trim();
+    if version.bytes().any(|b| b.is_ascii_digit()) {
+        Some(version.to_string())
+    } else if channel == "win-store" {
+        Some(String::new())
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn 트레이_새_버전은_판을_모르는_store_후보도_보인다() {
+    assert_eq!(tray_version_of("available", "win-nsis", "v2.0.6"), Some("2.0.6".into()));
+    assert_eq!(tray_version_of("applying", "win-store", "2.0.6"), Some("2.0.6".into()));
+    assert_eq!(tray_version_of("available", "win-store", "—"), Some(String::new()));
+    assert_eq!(tray_version_of("available", "mac", "—"), None);
+    assert_eq!(tray_version_of("error", "win-nsis", ""), None);
+    assert_eq!(tray_version_of("latest", "mac", "2.0.6"), None);
 }
 
 /// 트레이 클릭·설정 열기 같은 사용자 복귀 신호. 마지막 확인에서 5분이 지났으면 바로 조건부 확인을 한다.

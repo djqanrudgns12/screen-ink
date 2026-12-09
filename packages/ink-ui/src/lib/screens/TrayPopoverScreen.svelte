@@ -142,6 +142,9 @@
   let vaultPreview = $derived((vault?.entries ?? []).slice(0, 2));
   let settingsCombo = $derived(primaryShortcut(',', platform));
   let updateLine = $derived(resolveTrayUpdateLine(updateSnapshot));
+  let updateLineText = $derived(
+    updateLine?.version ? t('tray.update.line', { version: updateLine.version }) : t('tray.update.lineUnknown'),
+  );
 
   function resolvedThemeName() {
     const pref = state?.settings?.['general.theme'] ?? state?.theme;
@@ -290,11 +293,11 @@
             role="menuitem"
             class="ink-tray-cond-main ink-focus"
             data-self-role="interactiveControl"
-            data-menu-label={t('tray.update.line', { version: updateLine.version })}
+            data-menu-label={updateLineText}
             onclick={() => runAction('update.open', 'update', 'main')}
           >
             <Icon name="refresh-cw" size={13} strokeWidth={1.6} accent={true} />
-            <span class="ink-tray-cond-text">{t('tray.update.line', { version: updateLine.version })}</span>
+            <span class="ink-tray-cond-text">{updateLineText}</span>
           </button>
           <button
             type="button"

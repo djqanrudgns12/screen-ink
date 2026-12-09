@@ -17,6 +17,7 @@
   "tray.status.permission": "Needs permission",
   "tray.status.conflict": "{n} key conflicts",
   "tray.update.line": "New version {version}",
+  "tray.update.lineUnknown": "Update available",
   "tray.update.action": "Update",
   "tray.tile.region": "Region",
   "tray.tile.regionFull": "Region",

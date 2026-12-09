@@ -3515,6 +3515,7 @@
   "tray.tile.windowPickShort": "창 고르기",
   "tray.update.action": "업데이트",
   "tray.update.line": "새 버전 {version}",
+  "tray.update.lineUnknown": "새 버전 있음",
   "update.applying": "업데이트 중 · 곧 다시 실행됨",
   "update.available": "새 판 {v} 출시됨",
   "update.busyKeepReady": "판서나 녹화가 진행 중이어서 적용을 보류했어요.",

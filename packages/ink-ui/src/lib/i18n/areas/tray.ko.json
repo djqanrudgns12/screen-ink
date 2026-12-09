@@ -17,6 +17,7 @@
   "tray.status.permission": "권한 필요",
   "tray.status.conflict": "키 {n}개 겹침",
   "tray.update.line": "새 버전 {version}",
+  "tray.update.lineUnknown": "새 버전 있음",
   "tray.update.action": "업데이트",
   "tray.tile.region": "영역",
   "tray.tile.regionFull": "영역 캡처",

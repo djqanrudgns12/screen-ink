@@ -339,6 +339,13 @@ test('트레이 새 버전 줄은 진행 중인 업데이트 스냅샷에서만 
   assert.equal(resolveTrayUpdateLine({ status: 'idle', nextVersion: '2.0.6' }), null);
   assert.equal(resolveTrayUpdateLine({ status: 'latest', nextVersion: '2.0.6' }), null);
   assert.equal(resolveTrayUpdateLine({ status: 'checking', nextVersion: '2.0.6' }), null);
+  // Store는 대상 판을 알려 주지 않을 수 있다: 후보는 보이고 판은 비운다. 다른 채널은 그대로 숨긴다.
+  assert.deepEqual(resolveTrayUpdateLine({ status: 'available', channel: 'win-store', nextVersion: '—' }), {
+    version: '',
+    status: 'available',
+  });
+  assert.equal(resolveTrayUpdateLine({ status: 'available', channel: 'mac', nextVersion: '—' }), null);
+  assert.equal(resolveTrayUpdateLine({ status: 'latest', channel: 'win-store', nextVersion: '—' }), null);
 });
 
 test('트레이 새 버전 줄 문구 키가 두 언어에 있고 자리표시자 version을 쓴다', () => {

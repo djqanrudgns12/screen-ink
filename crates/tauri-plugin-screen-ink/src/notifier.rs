@@ -29,7 +29,7 @@ static TASKBAR_LIGHT_EPOCH: AtomicU64 = AtomicU64::new(0);
 static TRAY_TOOLTIP_BASE: Mutex<Option<(Lang, String)>> = Mutex::new(None);
 
 /// 업데이트 후보가 바뀌면 트레이 툴팁 첫 줄(새 버전)을 다시 계산한다. 바뀐 경우에만 메인 스레드로 보낸다.
-#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+#[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build"))))]
 pub(crate) fn refresh_tray_tooltip<R: Runtime>(app: &AppHandle<R>) {
     let Some((lang, base)) = TRAY_TOOLTIP_BASE.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
         return;

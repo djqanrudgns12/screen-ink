@@ -210,7 +210,8 @@ pub(crate) fn tooltip_for(lang: Lang, hotkeys_enabled: bool, conflicts: usize, p
 
 /// 새 버전 후보가 있으면 툴팁 첫 줄에 "새 버전 X"를 둔다(팝업 억제·보류·미루기와 무관).
 pub(crate) fn with_update_line(lang: Lang, base: String, update_version: Option<&str>) -> String {
-    match update_version.map(str::trim).filter(|v| !v.is_empty()) {
+    match update_version.map(str::trim) {
+        Some("") => format!("{}\n{base}", tr_for(lang, "tray.update.lineUnknown")),
         Some(v) => format!("{}\n{base}", trf_for(lang, "tray.update.line", &[("version", &v)])),
         None => base,
     }
@@ -266,6 +267,7 @@ mod tooltip_tests {
         assert_eq!(with_update_line(Lang::Ko, "슉쇽".into(), Some("2.0.6")), "새 버전 2.0.6\n슉쇽");
         assert_eq!(with_update_line(Lang::En, "ShookShok".into(), Some("2.0.6")), "New version 2.0.6\nShookShok");
         assert_eq!(with_update_line(Lang::Ko, "슉쇽 · 단축키 꺼짐".into(), None), "슉쇽 · 단축키 꺼짐");
-        assert_eq!(with_update_line(Lang::Ko, "슉쇽".into(), Some("  ")), "슉쇽");
+        assert_eq!(with_update_line(Lang::Ko, "슉쇽".into(), Some("  ")), "새 버전 있음\n슉쇽");
+        assert_eq!(with_update_line(Lang::En, "ShookShok".into(), Some("")), "Update available\nShookShok");
     }
 }

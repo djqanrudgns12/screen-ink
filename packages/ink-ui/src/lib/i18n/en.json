@@ -3515,6 +3515,7 @@
   "tray.tile.windowPickShort": "Pick",
   "tray.update.action": "Update",
   "tray.update.line": "New version {version}",
+  "tray.update.lineUnknown": "Update available",
   "update.applying": "Updating · restarting shortly",
   "update.available": "Version {v} is ready",
   "update.busyKeepReady": "Update postponed while drawing or recording is active.",
