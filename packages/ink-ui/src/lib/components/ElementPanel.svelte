@@ -23,6 +23,7 @@
    *   initialX?: number | null,
    *   initialY?: number | null,
    *   avoidRects?: Array<{ x: number, y: number, w: number, h: number }>,
+   *   islandDock?: 'top' | 'bottom',
    *   stampMode?: 'none' | 'number' | 'check',
    *   stampCounter?: number,
    *   onClose?: () => void,
@@ -41,6 +42,7 @@
     initialX = null,
     initialY = null,
     avoidRects = [],
+    islandDock = 'top',
     stampMode = 'none',
     stampCounter = 1,
     onClose = () => {},
@@ -146,7 +148,8 @@
     const rawY = iy != null ? iy : 76;
     if (avoid.length > 0) {
       // 가려선 안 되는 사각형(캡처 툴바)이 있으면 그 위·아래·옆 중 겹치지 않는 자리에 연다.
-      const island = computeTopIslandRect(vp);
+      // 섬이 아래에 붙었으면 위쪽 섬 자리는 비어 있다(아래 섬은 호출한 쪽이 avoid에 넣는다).
+      const island = islandDock === 'top' ? computeTopIslandRect(vp) : null;
       const placed = placeAvoidingRects(
         { x: rawX, y: rawY },
         { w: dims.w, h: dims.h },
