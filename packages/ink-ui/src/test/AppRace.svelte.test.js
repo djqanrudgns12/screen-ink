@@ -382,20 +382,20 @@ test('트레이를 다른 배율의 화면에서 열면 줄어든 카드 폭을 
     const { findByRole } = render(App, { props: { client: createFakeClient(), view: 'popover' } });
     await findByRole('menu', {}, { timeout: 15000 });
     await vi.waitFor(() => expect(setSize).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'Physical', width: 252, height: 438 }),
+      expect.objectContaining({ type: 'Physical', width: 236, height: 438 }),
     ));
 
     vi.stubGlobal('devicePixelRatio', 1.5);
     window.dispatchEvent(new Event('resize'));
     await vi.waitFor(() => expect(setSize).toHaveBeenLastCalledWith(
-      expect.objectContaining({ type: 'Physical', width: 378, height: 657 }),
+      expect.objectContaining({ type: 'Physical', width: 354, height: 657 }),
     ));
 
     // 같은 모니터에서 창이 다시 줄어든 채 포커스를 받아도 이전 요청 캐시로 건너뛰지 않는다.
     setSize.mockClear();
     window.dispatchEvent(new Event('focus'));
     await vi.waitFor(() => expect(setSize).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'Physical', width: 378, height: 657 }),
+      expect.objectContaining({ type: 'Physical', width: 354, height: 657 }),
     ));
   } finally {
     getCurrentWindowSpy.mockReturnValue(win);

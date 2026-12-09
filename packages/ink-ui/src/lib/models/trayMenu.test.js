@@ -5,15 +5,19 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   EXTRA_CAPTURE_ACTIONS,
+  TRAY_POPOVER_HEIGHT_PX,
+  TRAY_POPOVER_WIDTH_LARGE_PX,
   TRAY_POPOVER_WIDTH_PX,
   TRAY_ROW_HEIGHT_PX,
   TRAY_TILES,
+  compactTrayShortcut,
   findTypeaheadIndex,
   formatElapsed,
   getHangulChoseong,
   pullPopoverMenuFocus,
   resolveMenuKeyAction,
   resolvePopoverEscape,
+  resolveQuickTile,
   imeChoseongOf,
   resolveTrayStatus,
   resolveTrayTiles,
@@ -22,8 +26,16 @@ import {
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 test('트레이 치수와 4칸 동작 타일 명세', () => {
-  assert.ok(TRAY_POPOVER_WIDTH_PX >= 248 && TRAY_POPOVER_WIDTH_PX <= 260);
+  assert.equal(TRAY_POPOVER_WIDTH_PX, 236);
+  assert.equal(TRAY_POPOVER_WIDTH_LARGE_PX, 256);
+  assert.equal(TRAY_POPOVER_HEIGHT_PX, 294);
   assert.equal(TRAY_ROW_HEIGHT_PX, 28);
+  assert.equal(resolveQuickTile('screen').shortLabelKey, 'tray.tile.fullShort');
+  assert.equal(resolveQuickTile('active').shortLabelKey, 'tray.tile.activeShort');
+  assert.equal(resolveQuickTile('pick').shortLabelKey, 'tray.tile.windowPickShort');
+  assert.equal(compactTrayShortcut('Ctrl+F1', 'windows', 7), 'Ctrl+F1');
+  assert.equal(compactTrayShortcut('Ctrl+Alt+Shift+F10', 'windows', 8), 'C+A+S+F10');
+  assert.equal(compactTrayShortcut('⌥⇧⌘F10', 'macos', 7), '⌥⇧⌘F10');
   assert.deepEqual(
     TRAY_TILES.map((t) => [t.id, t.icon, t.action]),
     [
@@ -117,6 +129,10 @@ test('키보드 ↑↓·Home·End·Enter·Esc 이동 및 비활성 건너뛰기'
   ];
 
   assert.deepEqual(resolveMenuKeyAction({ key: 'Escape' }, items, 0), { type: 'close' });
+  assert.deepEqual(resolveMenuKeyAction({ key: 'Escape' }, items, 0, { inSubView: true }), { type: 'back' });
+  assert.deepEqual(resolveMenuKeyAction({ key: 'ArrowLeft' }, items, 2, { inSubView: true }), { type: 'back' });
+  assert.deepEqual(resolveMenuKeyAction({ key: 'ArrowRight' }, items, 0), { type: 'focus', index: 2 });
+  assert.deepEqual(resolveMenuKeyAction({ key: 'ArrowLeft' }, items, 2), { type: 'focus', index: 0 });
   assert.deepEqual(resolveMenuKeyAction({ key: 'ArrowDown' }, items, -1), { type: 'focus', index: 0 });
   assert.deepEqual(resolveMenuKeyAction({ key: 'ArrowDown' }, items, 0), { type: 'focus', index: 2 });
   assert.deepEqual(resolveMenuKeyAction({ key: 'ArrowDown' }, items, 3), { type: 'focus', index: 0 });

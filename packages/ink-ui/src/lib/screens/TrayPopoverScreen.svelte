@@ -1,17 +1,28 @@
 <script>
+  import { tick } from 'svelte';
   import AppIcon from '../icons/AppIcon.svelte';
   import Icon from '../icons/Icon.svelte';
   import TrayPopover from '../components/TrayPopover.svelte';
-  import MenuRow from '../components/MenuRow.svelte';
   import Switch from '../components/Switch.svelte';
   import Keycap from '../components/Keycap.svelte';
-  import { syncLang, t } from '../i18n/index.svelte.js';
+  import { locale, syncLang, t } from '../i18n/index.svelte.js';
   import { attachSelfLayoutReporter } from '../models/selfLayoutReporter.js';
+  import { logUiError } from '../models/safeCall.js';
   import { primaryShortcut } from '../models/shortcutDisplay.js';
-  import { EXTRA_CAPTURE_ACTIONS, formatElapsed, resolveTrayStatus, resolveTrayTiles } from '../models/trayMenu.js';
+  import { trackUi } from '../models/telemetryUi.js';
+  import {
+    EXTRA_CAPTURE_ACTIONS,
+    compactTrayShortcut,
+    formatElapsed,
+    resolveQuickTile,
+    resolveTrayStatus,
+  } from '../models/trayMenu.js';
+  import { exportShortcutSheetPdf } from '../pdf/download.js';
 
   /**
-   * S01 메뉴 막대 / 작업 표시줄 팝오버 화면(F03 · R2-UI-TRAY · 후보 #2 Paperlogy).
+   * S01 메뉴 막대 / 작업 표시줄 팝오버 화면(C02-A Pure Ceramic Slim / C02-E Obsidian Ceramic Dark Pair).
+   * - 236×294px 초슬림 비율(글자 크게 256px) · 전 기능 단축키 완비(겹침 0%)
+   * - 고정 높이 내부 하위 뷰(더 보기) · 클립보드 보관함 2칩 프리뷰 · 단축키 PDF 원클릭 저장
    * @type {{
    *   client: import('@screen-ink/client').InkClient,
    *   onClose?: () => void,
@@ -21,9 +32,21 @@
   let { client, onClose = undefined, class: className = '' } = $props();
 
   let state = $state.raw(null);
-  let captureExpanded = $state(false);
+  /** @type {import('@screen-ink/client').VaultSnapshot | null} */
+  let vault = $state.raw(null);
+  let moreOpen = $state(false);
+  /** @type {number | null} */
+  let moreBodyHeight = $state(null);
+  let exportingPdf = $state(false);
+
   /** @type {HTMLElement | null} */
   let popoverEl = $state(null);
+  /** @type {HTMLElement | null} */
+  let mainBodyEl = $state(null);
+  /** @type {HTMLButtonElement | null} */
+  let moreBtnEl = $state(null);
+  /** @type {HTMLButtonElement | null} */
+  let backBtnEl = $state(null);
   const extraGroupId = $props.id();
 
   $effect(() => attachSelfLayoutReporter(popoverEl, client, 'ink-popover'));
@@ -31,10 +54,10 @@
   $effect(() => {
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
     const resetExpanded = () => {
-      captureExpanded = false;
+      resetMoreView();
     };
     const onVisibility = () => {
-      if (document.hidden) captureExpanded = false;
+      if (document.hidden) resetMoreView();
     };
     window.addEventListener('blur', resetExpanded);
     document.addEventListener('visibilitychange', onVisibility);
@@ -46,19 +69,32 @@
 
   $effect(() => {
     let acceptInitial = true;
+    let alive = true;
     client.getState().then((s) => {
-      if (!acceptInitial) return;
+      if (!acceptInitial || !alive) return;
       state = s;
       syncLang(s);
     });
+    if (typeof client.vaultList === 'function') {
+      client
+        .vaultList()
+        .then((snap) => {
+          if (alive && snap) vault = snap;
+        })
+        .catch(() => {});
+    }
     const off = client.subscribe((e) => {
+      if (!alive) return;
       if (e.type === 'state') {
         acceptInitial = false;
         state = e.state;
         syncLang(e.state);
+      } else if (e.type === 'vault' && e.vault) {
+        vault = e.vault;
       }
     });
     return () => {
+      alive = false;
       acceptInitial = false;
       off();
     };
@@ -68,7 +104,8 @@
     return state?.shortcuts?.find((s) => s.id === id)?.combo ?? '';
   }
 
-  let platform = $derived(state?.platform ?? 'windows');
+  let platform = $derived(state?.platform === 'macos' ? 'macos' : 'windows');
+  let textScale = $derived(state?.settings?.['general.textScale'] === 'large' ? 'large' : 'normal');
   let hotkeysEnabled = $derived(state?.hotkeysEnabled ?? true);
   let recording = $derived(Boolean(state?.recording?.active));
   let pinnedCount = $derived(state?.pinnedCount ?? 0);
@@ -78,28 +115,84 @@
   let allPinsHidden = $derived(pinCount > 0 && hiddenPins >= pinCount);
   let somePinsHidden = $derived(pinCount > 0 && hiddenPins > 0 && hiddenPins < pinCount);
   let status = $derived(resolveTrayStatus(state));
-  let tiles = $derived(resolveTrayTiles(state?.settings?.['capture.quickMode']));
-  let recentCaptures = $derived(state?.recentCaptures ?? []);
-  let now = $state(Date.now());
-  $effect(() => {
-    if (!recentCaptures.length) return;
-    now = Date.now();
-    const timer = setInterval(() => { now = Date.now(); }, 30_000);
-    return () => clearInterval(timer);
-  });
-
-  function recentLabel(capturedAt) {
-    const n = Math.max(0, Math.floor((now / 1000 - capturedAt) / 60));
-    if (n === 0) return t('tray.recent.justNow');
-    if (n === 1) return t('tray.recent.oneMinute');
-    return t('tray.recent.minutesAgo', { n });
-  }
-
+  let quickTile = $derived(resolveQuickTile(state?.settings?.['capture.quickMode']));
+  let vaultPreview = $derived((vault?.entries ?? []).slice(0, 2));
   let settingsCombo = $derived(primaryShortcut(',', platform));
 
-  /** @param {string} action */
-  function runAction(action) {
+  function resolvedThemeName() {
+    const pref = state?.settings?.['general.theme'] ?? state?.theme;
+    if (pref === 'dark' || pref === 'light') return pref;
+    if (typeof document !== 'undefined') {
+      const attr = popoverEl?.closest('[data-theme]')?.getAttribute('data-theme') || document.documentElement.getAttribute('data-theme');
+      if (attr === 'dark' || attr === 'light') return attr;
+    }
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    }
+    return 'light';
+  }
+
+  /** @param {string} action @param {string} [itemKey] @param {'main' | 'more'} [viewName] */
+  function runAction(action, itemKey = action, viewName = moreOpen ? 'more' : 'main') {
+    trackUi(client, 'tray_item_clicked', {
+      item: itemKey,
+      view: viewName,
+      platform,
+      theme: resolvedThemeName(),
+      hotkeys_enabled: hotkeysEnabled,
+    });
     client.run(/** @type {any} */ (action));
+  }
+
+  function resetMoreView() {
+    moreOpen = false;
+    moreBodyHeight = null;
+  }
+
+  async function openMoreView() {
+    const measured = mainBodyEl ? Math.ceil(mainBodyEl.getBoundingClientRect().height) : 0;
+    moreBodyHeight = measured > 0 ? measured : null;
+    moreOpen = true;
+    await tick();
+    backBtnEl?.focus({ preventScroll: true });
+  }
+
+  async function closeMoreView() {
+    resetMoreView();
+    await tick();
+    moreBtnEl?.focus({ preventScroll: true });
+  }
+
+  async function handleExportShortcutPdf() {
+    if (exportingPdf) return;
+    exportingPdf = true;
+    trackUi(client, 'tray_item_clicked', {
+      item: 'shortcut_pdf',
+      view: moreOpen ? 'more' : 'main',
+      platform,
+      theme: resolvedThemeName(),
+      hotkeys_enabled: hotkeysEnabled,
+    });
+    resetMoreView();
+    try {
+      await Promise.resolve(client.run('popover.close')).catch(() => {});
+      await exportShortcutSheetPdf(client, {
+        shortcuts: state?.shortcuts ?? [],
+        lang: locale.lang,
+        os: platform,
+        version: state?.version,
+        fkeyStandardConfirmed: state?.keyboard?.fkeyStatus === 'standardConfirmed',
+      });
+    } catch (err) {
+      logUiError(client, 'tray.exportShortcutPdf', err);
+    } finally {
+      exportingPdf = false;
+    }
+  }
+
+  /** @param {string} id */
+  function tileCombo(id, maxChars = 7) {
+    return compactTrayShortcut(comboOf(id), platform, maxChars);
   }
 </script>
 
@@ -107,15 +200,18 @@
   bind:rootEl={popoverEl}
   label={t('tray.menu.aria')}
   {platform}
+  {textScale}
+  inSubView={moreOpen}
+  onBack={() => void closeMoreView()}
   onClose={() => {
-    captureExpanded = false;
+    resetMoreView();
     onClose?.();
   }}
-  onOpenSettings={() => runAction('settings.open')}
+  onOpenSettings={() => runAction('settings.open', 'settings')}
   class={className}
 >
   {#snippet header()}
-    <AppIcon size={20} />
+    <AppIcon size={16} />
     <span class="ink-tray-brand">{t('tray.brand')}</span>
     {#if status.kind === 'recording'}
       <span class="ink-tray-status" data-tone="danger">
@@ -131,7 +227,7 @@
         class="ink-tray-status ink-tray-status-btn ink-focus"
         data-tone="attn"
         data-self-role="interactiveControl"
-        onclick={() => runAction(status.action ?? 'firstRun.open')}
+        onclick={() => runAction(status.action ?? 'firstRun.open', 'permission')}
       >
         <i class="ink-tray-dot" data-tone="attn"></i>
         <span>{t('tray.status.permission')}</span>
@@ -147,7 +243,7 @@
         class="ink-tray-status ink-tray-status-btn ink-focus"
         data-tone="attn"
         data-self-role="interactiveControl"
-        onclick={() => runAction(status.action ?? 'settings.open')}
+        onclick={() => runAction(status.action ?? 'settings.open', 'conflict')}
       >
         <i class="ink-tray-dot" data-tone="attn"></i>
         <span>{t('tray.status.conflict', { n: status.count ?? 0 })}</span>
@@ -160,246 +256,508 @@
     {/if}
   {/snippet}
 
-  <div class="ink-tray-tiles" role="group" aria-label={t('tray.menu.aria')} data-self-role="cardGroup">
-    {#each tiles as tile (tile.id)}
-      {@const isRec = tile.id === 'record' && recording}
-      {@const tileLabel = isRec ? t('tray.tile.recordStop') : t(tile.labelKey)}
-      {@const combo = comboOf(tile.slotId)}
-      <button
-        type="button"
-        role="menuitem"
-        class="ink-tray-tile"
-        data-recording={isRec ? 'true' : undefined}
-        data-menu-label={tileLabel}
-        data-self-role="interactiveControl"
-        onclick={() => runAction(tile.action)}
-      >
-        <span class="ink-tray-tile-top">
-          <span class="ink-tray-tile-icon">
-            <Icon name={tile.icon} size={18} accent={true} />
-          </span>
-          {#if combo}
-            <Keycap
-              {combo}
-              {platform}
-              variant={!hotkeysEnabled ? 'dim' : 'default'}
-              class="ink-tile-keycap"
-            />
-          {/if}
-        </span>
-        <span class="ink-tray-tile-label">{tileLabel}</span>
-      </button>
-    {/each}
-  </div>
-
-  <MenuRow
-    icon="region"
-    label={t('tray.capture.more')}
-    expanded={captureExpanded}
-    controls={captureExpanded ? extraGroupId : undefined}
-    onclick={() => (captureExpanded = !captureExpanded)}
-  >
-    {#snippet trailing()}
-      <span class="ink-extra-chevron" data-open={captureExpanded ? 'true' : undefined} aria-hidden="true">
-        <Icon name="chevron-down" size={14} accent={false} />
-      </span>
-    {/snippet}
-  </MenuRow>
-  {#if captureExpanded}
-    <div id={extraGroupId} class="ink-extra-capture" role="group" aria-label={t('tray.capture.more')} data-self-role="cardGroup">
-      {#each EXTRA_CAPTURE_ACTIONS as { id, icon } (id)}
-        <MenuRow
-          {icon}
-          label={t(`tray.capture.${id}`)}
-          combo={comboOf(id)}
-          {platform}
-          keyDim={!hotkeysEnabled}
-          onclick={() => {
-            captureExpanded = false;
-            runAction(`capture.${id}`);
-          }}
-        />
-      {/each}
-    </div>
-  {/if}
-
-  <div class="ink-tray-sep-inline" role="separator"></div>
-
-  <MenuRow
-    icon="draw"
-    label={t('tray.item.draw')}
-    combo={comboOf('draw')}
-    {platform}
-    keyDim={!hotkeysEnabled}
-    onclick={() => runAction('draw')}
-  />
-  <MenuRow
-    icon="board"
-    label={t('tray.item.board')}
-    combo={comboOf('board')}
-    {platform}
-    keyDim={!hotkeysEnabled}
-    onclick={() => runAction('board')}
-  />
-  <MenuRow
-    icon="zoom"
-    label={t('tray.item.zoom')}
-    combo={comboOf('zoom')}
-    {platform}
-    keyDim={!hotkeysEnabled}
-    onclick={() => runAction('zoom')}
-  />
-  <MenuRow
-    icon="timer"
-    label={t('tray.item.timer')}
-    combo={comboOf('timer')}
-    {platform}
-    keyDim={!hotkeysEnabled}
-    onclick={() => runAction('timer.open')}
-  />
-
-  {#if platform !== 'macos'}
-    <div class="ink-pin-row" data-self-role="rowItem">
-      <MenuRow
-        icon="window-top"
-        label={t('tray.item.topmost')}
-        combo={pinnedCount > 0 ? '' : comboOf('topmost')}
-        {platform}
-        keyDim={!hotkeysEnabled}
-        onclick={() => runAction('pin.toggle')}
-      >
-        {#snippet trailing()}
-          {#if pinnedCount > 0}
-            <span class="ink-pin-count ink-mono">{pinnedCount}</span>
-          {/if}
-        {/snippet}
-      </MenuRow>
-      {#if pinnedCount > 0}
+  {#if !moreOpen}
+    <div bind:this={mainBodyEl} class="ink-tray-main" data-view="main">
+      <!-- 1. 듀얼 히어로 (16:10 · 영역 캡처 F1 | 화면 그리기 ⌥1/Alt+1) -->
+      <div class="ink-tray-heroes" role="group" aria-label={t('tray.menu.aria')} data-self-role="cardGroup">
         <button
           type="button"
-          class="ink-pin-release ink-focus"
+          role="menuitem"
+          class="ink-tray-hero ink-focus"
+          data-hero="primary"
+          data-menu-label={t('tray.tile.regionFull')}
           data-self-role="interactiveControl"
-          aria-label={t('topmost.trayRelease', { n: pinnedCount })}
-          title={t('topmost.trayRelease', { n: pinnedCount })}
-          onclick={() => runAction('pin.releaseAll')}
+          onclick={() => runAction('capture.region', 'capture.region', 'main')}
         >
-          {t('tray.action.releaseAll')}
+          <span class="ink-tray-hero-top">
+            <span class="ink-tray-hero-ico">
+              <Icon name="region" size={17} strokeWidth={1.6} accent={true} inverted={true} />
+            </span>
+            {#if comboOf('region')}
+              <Keycap
+                combo={comboOf('region')}
+                {platform}
+                variant={hotkeysEnabled ? 'ghost-hero' : 'ghost-dim'}
+              />
+            {/if}
+          </span>
+          <span class="ink-tray-hero-label">{t('tray.tile.regionFull')}</span>
         </button>
+
+        <button
+          type="button"
+          role="menuitem"
+          class="ink-tray-hero ink-focus"
+          data-hero="secondary"
+          data-menu-label={t('tray.item.drawFull')}
+          data-self-role="interactiveControl"
+          onclick={() => runAction('draw', 'draw', 'main')}
+        >
+          <span class="ink-tray-hero-top">
+            <span class="ink-tray-hero-ico is-draw">
+              <Icon name="draw" size={17} strokeWidth={1.6} accent={false} />
+            </span>
+            {#if comboOf('draw')}
+              <Keycap
+                combo={comboOf('draw')}
+                {platform}
+                variant={hotkeysEnabled ? 'ghost' : 'ghost-dim'}
+              />
+            {/if}
+          </span>
+          <span class="ink-tray-hero-label">{t('tray.item.drawFull')}</span>
+        </button>
+      </div>
+
+      <!-- 2. 4열 마이크로 세라믹 타일 (전체·확대·칠판·타이머 — 모든 단축키 겹침 0%) -->
+      <div class="ink-tray-grid4" role="group" aria-label={t('tray.menu.aria')} data-self-role="cardGroup">
+        {#each [
+          {
+            id: quickTile.id,
+            icon: quickTile.icon,
+            label: t(quickTile.shortLabelKey ?? quickTile.labelKey),
+            fullLabel: t(quickTile.labelKey),
+            slotId: quickTile.slotId,
+            action: quickTile.action,
+          },
+          {
+            id: 'zoom',
+            icon: 'zoom',
+            label: t('tray.item.zoom'),
+            fullLabel: t('tray.item.zoom'),
+            slotId: 'zoom',
+            action: 'zoom',
+          },
+          {
+            id: 'board',
+            icon: 'board',
+            label: t('tray.item.boardShort'),
+            fullLabel: t('tray.item.board'),
+            slotId: 'board',
+            action: 'board',
+          },
+          {
+            id: 'timer',
+            icon: 'timer',
+            label: t('tray.item.timer'),
+            fullLabel: t('tray.item.timer'),
+            slotId: 'timer',
+            action: 'timer.open',
+          },
+        ] as tile (tile.id)}
+          {@const rawCombo = comboOf(tile.slotId)}
+          {@const shortCombo = tileCombo(tile.slotId, 7)}
+          <button
+            type="button"
+            role="menuitem"
+            class="ink-tray-tile4 ink-focus"
+            data-menu-label={tile.fullLabel}
+            data-self-role="interactiveControl"
+            title={rawCombo && shortCombo !== rawCombo ? `${tile.fullLabel} (${rawCombo})` : tile.fullLabel}
+            onclick={() => runAction(tile.action, tile.action, 'main')}
+          >
+            <span class="ink-tray-tile4-ico">
+              <Icon name={tile.icon} size={15} strokeWidth={1.55} accent={false} />
+            </span>
+            <span class="ink-tray-tile4-label">{tile.label}</span>
+            {#if shortCombo}
+              <span class="ink-tray-tile4-key">
+                <Keycap
+                  combo={shortCombo}
+                  {platform}
+                  variant={hotkeysEnabled ? 'ghost' : 'ghost-dim'}
+                />
+              </span>
+            {/if}
+          </button>
+        {/each}
+      </div>
+
+      <!-- 3. 클립보드 보관함 웜 인셋 바 (⌥V / Alt+V + 2칩 라이브 프리뷰) -->
+      <div class="ink-tray-vault-wrap" data-self-role="rowItem">
+        <button
+          type="button"
+          role="menuitem"
+          class="ink-tray-vault ink-focus"
+          data-menu-label={t('clipboard.title')}
+          data-self-role="interactiveControl"
+          onclick={() => runAction('vault.toggle', 'vault', 'main')}
+        >
+          <span class="ink-tray-vault-left">
+            <span class="ink-tray-vault-ico">
+              <Icon name="clipboard" size={14} strokeWidth={1.55} accent={false} />
+            </span>
+            <span class="ink-tray-vault-label">{t('clipboard.title')}</span>
+            {#if comboOf('clipboardVault')}
+              <Keycap
+                combo={comboOf('clipboardVault')}
+                {platform}
+                variant={hotkeysEnabled ? 'ghost' : 'ghost-dim'}
+              />
+            {/if}
+          </span>
+          <span class="ink-tray-vault-right" aria-hidden="true">
+            {#if vault?.paused}
+              <span class="ink-vault-chip is-lock">
+                <Icon name="lock" size={10} strokeWidth={1.7} accent={false} />
+              </span>
+            {:else if vaultPreview.length > 0}
+              {#each vaultPreview as entry (entry.id)}
+                {#if entry.kind === 'image' && entry.image?.thumbUrl}
+                  <span class="ink-vault-chip is-img">
+                    <img src={entry.image.thumbUrl} alt="" />
+                  </span>
+                {:else if entry.kind === 'color' && entry.color?.hex}
+                  <span class="ink-vault-chip is-dot">
+                    <i class="ink-vault-swatch" style:background={entry.color.hex}></i>
+                  </span>
+                {:else}
+                  <span class="ink-vault-chip is-text">
+                    <Icon name="file-text" size={10} strokeWidth={1.6} accent={false} />
+                  </span>
+                {/if}
+              {/each}
+            {:else}
+              <span class="ink-vault-chip is-text">
+                <Icon name="image" size={10} strokeWidth={1.5} accent={false} />
+              </span>
+              <span class="ink-vault-chip is-dot">
+                <i class="ink-vault-swatch is-amber"></i>
+              </span>
+            {/if}
+            <span class="ink-tray-chevron">
+              <Icon name="chevron-left" size={11} strokeWidth={1.7} accent={false} />
+            </span>
+          </span>
+        </button>
+      </div>
+
+      <!-- 4. 하단 3열 정밀 유틸리티 레일 (붙이기 ⌥5 | 녹화 F3 | 더 보기 ›) -->
+      <div class="ink-tray-rail3" role="group" aria-label={t('tray.menu.aria')} data-self-role="cardGroup">
+        <button
+          type="button"
+          role="menuitem"
+          class="ink-tray-rail-btn ink-focus"
+          data-menu-label={t('tray.item.pinQuick')}
+          data-self-role="interactiveControl"
+          onclick={() => runAction('pins.fromClipboard', 'pins.fromClipboard', 'main')}
+        >
+          <span class="ink-tray-rail-ico">
+            <Icon name="pin" size={13} strokeWidth={1.55} accent={false} />
+          </span>
+          <span class="ink-tray-rail-label">{t('tray.item.pinQuick')}</span>
+          {#if comboOf('pin')}
+            <Keycap
+              combo={tileCombo('pin', 7)}
+              {platform}
+              variant={hotkeysEnabled ? 'ghost' : 'ghost-dim'}
+            />
+          {/if}
+        </button>
+
+        <button
+          type="button"
+          role="menuitem"
+          class="ink-tray-rail-btn ink-focus"
+          data-recording={recording ? 'true' : undefined}
+          data-menu-label={recording ? t('tray.tile.recordStop') : t('tray.tile.record')}
+          data-self-role="interactiveControl"
+          onclick={() => runAction('record.toggle', 'record.toggle', 'main')}
+        >
+          <span class="ink-tray-rail-ico">
+            <Icon name="record" size={13} strokeWidth={1.6} accent={true} />
+          </span>
+          <span class="ink-tray-rail-label">{recording ? t('tray.tile.recordStop') : t('tray.tile.record')}</span>
+          {#if comboOf('record')}
+            <Keycap
+              combo={tileCombo('record', 5)}
+              {platform}
+              variant={hotkeysEnabled ? 'ghost' : 'ghost-dim'}
+            />
+          {/if}
+        </button>
+
+        <button
+          bind:this={moreBtnEl}
+          type="button"
+          role="menuitem"
+          class="ink-tray-rail-btn is-more ink-focus"
+          aria-expanded={moreOpen}
+          aria-controls={moreOpen ? extraGroupId : undefined}
+          data-menu-label={t('tray.capture.more')}
+          data-self-role="interactiveControl"
+          onclick={() => void openMoreView()}
+        >
+          <span class="ink-tray-rail-label">{t('tray.action.moreShort')}</span>
+          <span class="ink-tray-chevron">
+            <Icon name="chevron-left" size={10} strokeWidth={1.7} accent={false} />
+          </span>
+        </button>
+      </div>
+
+      <!-- 5. 조건부 상태 띠 (idle 시 0px · 붙인 핀 / 항상 위 창 존재 시에만 표시) -->
+      {#if pinCount > 0}
+        <div class="ink-tray-cond-row" data-hidden={allPinsHidden ? 'true' : undefined} data-self-role="rowItem">
+          <button
+            type="button"
+            role="menuitem"
+            class="ink-tray-cond-main ink-focus"
+            data-self-role="interactiveControl"
+            data-menu-label={allPinsHidden
+              ? t('tray.item.pinsHidden', { n: pinCount })
+              : somePinsHidden
+                ? t('tray.item.pinsPartial', { shown: shownPins, total: pinCount })
+                : t('tray.item.pinsCount', { n: pinCount })}
+            onclick={() => runAction('pins.toggleVisibility', 'pins.toggleVisibility', 'main')}
+          >
+            <Icon name="pin" size={13} strokeWidth={1.55} accent={false} />
+            <span class="ink-tray-cond-text">
+              {allPinsHidden
+                ? t('tray.item.pinsHidden', { n: pinCount })
+                : somePinsHidden
+                  ? t('tray.item.pinsPartial', { shown: shownPins, total: pinCount })
+                  : t('tray.item.pinsCount', { n: pinCount })}
+            </span>
+            {#if comboOf('pinToggle')}
+              <Keycap combo={comboOf('pinToggle')} {platform} variant="ghost" />
+            {/if}
+          </button>
+          <button
+            type="button"
+            class="ink-tray-cond-chip ink-focus"
+            data-self-role="interactiveControl"
+            onclick={() => runAction('pins.closeAll', 'pins.closeAll', 'main')}
+          >
+            {t('tray.action.closeAll')}
+          </button>
+        </div>
+      {/if}
+
+      {#if platform !== 'macos' && pinnedCount > 0}
+        <div class="ink-tray-cond-row" data-self-role="rowItem">
+          <button
+            type="button"
+            role="menuitem"
+            class="ink-tray-cond-main ink-focus"
+            data-self-role="interactiveControl"
+            data-menu-label={t('tray.item.topmost')}
+            onclick={() => runAction('pin.toggle', 'pin.toggle', 'main')}
+          >
+            <Icon name="window-top" size={13} strokeWidth={1.55} accent={false} />
+            <span class="ink-tray-cond-text">{t('tray.item.topmost')}</span>
+            <span class="ink-pin-count ink-mono">{pinnedCount}</span>
+          </button>
+          <button
+            type="button"
+            class="ink-tray-cond-chip ink-focus"
+            data-self-role="interactiveControl"
+            aria-label={t('topmost.trayRelease', { n: pinnedCount })}
+            title={t('topmost.trayRelease', { n: pinnedCount })}
+            onclick={() => runAction('pin.releaseAll', 'pin.releaseAll', 'main')}
+          >
+            {t('tray.action.releaseAll')}
+          </button>
+        </div>
       {/if}
     </div>
-  {/if}
-
-  <div class="ink-tray-sep-inline" role="separator"></div>
-
-  <MenuRow
-    icon="restore"
-    label={t('tray.item.reopenLast')}
-    combo={comboOf('restore')}
-    {platform}
-    keyDim={!hotkeysEnabled}
-    onclick={() => runAction('draw.restore')}
-  />
-  {#if recentCaptures.length}
-    <div class="ink-tray-recent" role="group" aria-label={t('tray.recent.label')} data-self-role="cardGroup">
-      {#each recentCaptures as capture (capture.id)}
-        {@const label = recentLabel(capture.capturedAt)}
-        <button type="button" role="menuitem" class="ink-focus" data-self-role="interactiveControl" aria-label={label} title={label}
-          data-menu-label={label} onclick={() => client.run('capture.reopen', capture.id)}>
-          <img src={capture.thumbUrl} alt="" />
+  {:else}
+    <!-- 고정 높이 내부 하위 뷰 (moreOpen=true) -->
+    <div
+      class="ink-tray-more"
+      data-view="more"
+      style:height={moreBodyHeight ? `${moreBodyHeight}px` : undefined}
+    >
+      <div class="ink-tray-more-head" data-self-role="rowItem">
+        <button
+          bind:this={backBtnEl}
+          type="button"
+          role="menuitem"
+          class="ink-tray-back ink-focus"
+          data-menu-label={t('tray.more.back')}
+          data-self-role="interactiveControl"
+          onclick={() => void closeMoreView()}
+        >
+          <Icon name="chevron-left" size={13} strokeWidth={1.7} accent={false} />
+          <span>{t('tray.more.title')}</span>
         </button>
-      {/each}
-    </div>
-  {/if}
-  <MenuRow
-    icon="folder"
-    label={t('tray.item.openFolder')}
-    {platform}
-    onclick={() => runAction('folder.open')}
-  />
+      </div>
 
-  {#if pinCount > 0}
-    <div class="ink-pin-row" data-hidden={allPinsHidden ? 'true' : undefined} data-self-role="rowItem">
-      <MenuRow
-        icon="pin"
-        label={allPinsHidden
-          ? t('tray.item.pinsHidden', { n: pinCount })
-          : somePinsHidden
-            ? t('tray.item.pinsPartial', { shown: shownPins, total: pinCount })
-            : t('tray.item.pinsCount', { n: pinCount })}
-        combo={comboOf('pinToggle')}
-        {platform}
-        onclick={() => runAction('pins.toggleVisibility')}
-      />
-      <button
-        type="button"
-        class="ink-pin-release ink-focus"
-        data-self-role="interactiveControl"
-        onclick={() => runAction('pins.closeAll')}
-      >
-        {t('tray.action.closeAll')}
-      </button>
+      <div class="ink-tray-more-scroll">
+        <div id={extraGroupId} class="ink-extra-capture" role="group" aria-label={t('tray.capture.more')} data-self-role="cardGroup">
+          {#each EXTRA_CAPTURE_ACTIONS as { id, icon } (id)}
+            {@const combo = comboOf(id)}
+            <button
+              type="button"
+              role="menuitem"
+              class="ink-tray-subrow ink-focus"
+              data-menu-label={t(`tray.capture.${id}`)}
+              data-self-role="interactiveControl"
+              onclick={() => {
+                resetMoreView();
+                runAction(`capture.${id}`, `capture.${id}`, 'more');
+              }}
+            >
+              <span class="ink-tray-subrow-ico">
+                <Icon name={icon} size={13} strokeWidth={1.55} accent={false} />
+              </span>
+              <span class="ink-tray-subrow-label">{t(`tray.capture.${id}`)}</span>
+              {#if combo}
+                <Keycap
+                  {combo}
+                  {platform}
+                  variant={hotkeysEnabled ? 'ghost' : 'ghost-dim'}
+                />
+              {/if}
+            </button>
+          {/each}
+        </div>
+
+        <div class="ink-tray-more-sep" role="separator"></div>
+
+        <div class="ink-tray-more-utils" role="group" data-self-role="cardGroup">
+          <button
+            type="button"
+            role="menuitem"
+            class="ink-tray-subrow ink-focus"
+            data-menu-label={t('tray.item.reopenLast')}
+            data-self-role="interactiveControl"
+            onclick={() => {
+              resetMoreView();
+              runAction('draw.restore', 'draw.restore', 'more');
+            }}
+          >
+            <span class="ink-tray-subrow-ico">
+              <Icon name="restore" size={13} strokeWidth={1.55} accent={false} />
+            </span>
+            <span class="ink-tray-subrow-label">{t('tray.item.reopenLast')}</span>
+            {#if comboOf('restore')}
+              <Keycap
+                combo={comboOf('restore')}
+                {platform}
+                variant={hotkeysEnabled ? 'ghost' : 'ghost-dim'}
+              />
+            {/if}
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            class="ink-tray-subrow ink-focus"
+            data-menu-label={t('tray.item.openFolder')}
+            data-self-role="interactiveControl"
+            onclick={() => {
+              resetMoreView();
+              runAction('folder.open', 'folder.open', 'more');
+            }}
+          >
+            <span class="ink-tray-subrow-ico">
+              <Icon name="folder" size={13} strokeWidth={1.55} accent={false} />
+            </span>
+            <span class="ink-tray-subrow-label">{t('tray.item.openFolder')}</span>
+          </button>
+
+          {#if platform !== 'macos'}
+            <button
+              type="button"
+              role="menuitem"
+              class="ink-tray-subrow ink-focus"
+              data-menu-label={t('tray.item.topmost')}
+              data-self-role="interactiveControl"
+              onclick={() => {
+                resetMoreView();
+                runAction('pin.toggle', 'pin.toggle', 'more');
+              }}
+            >
+              <span class="ink-tray-subrow-ico">
+                <Icon name="window-top" size={13} strokeWidth={1.55} accent={false} />
+              </span>
+              <span class="ink-tray-subrow-label">{t('tray.item.topmost')}</span>
+              {#if comboOf('topmost')}
+                <Keycap
+                  combo={comboOf('topmost')}
+                  {platform}
+                  variant={hotkeysEnabled ? 'ghost' : 'ghost-dim'}
+                />
+              {/if}
+            </button>
+          {/if}
+        </div>
+      </div>
     </div>
   {/if}
 
   {#snippet footer()}
-    <div class="ink-hotkey-row" data-self-role="rowItem">
-      <span class="ink-hotkey-label">{t('tray.footer.shortcuts')}</span>
-      <Keycap combo={comboOf('pause')} {platform} variant={hotkeysEnabled ? 'default' : 'dim'} class="ink-foot-keycap" />
-      <Switch
-        checked={hotkeysEnabled}
-        label={t('tray.footer.shortcutsToggle')}
-        onCheckedChange={(v) => client.setHotkeysEnabled(v)}
-      />
-    </div>
-    <div class="ink-foot-split" data-self-role="rowItem">
-      <MenuRow
-        label={t('tray.footer.settings')}
-        combo={settingsCombo}
-        {platform}
-        onclick={() => runAction('settings.open')}
-        class="ink-foot-settings"
-      />
-      <MenuRow
-        label={t('tray.footer.quit')}
-        muted={true}
-        {platform}
-        onclick={() => runAction('app.quit')}
-        class="ink-foot-quit"
-      />
+    <div class="ink-tray-footer" data-self-role="rowItem">
+      <button
+        type="button"
+        role="menuitem"
+        class="ink-tray-pdf-btn ink-focus"
+        disabled={exportingPdf}
+        title={t('tray.footer.shortcutPdf')}
+        data-menu-label={t('tray.footer.shortcutPdf')}
+        data-self-role="interactiveControl"
+        onclick={() => void handleExportShortcutPdf()}
+      >
+        <Icon name="file-text" size={11} strokeWidth={1.55} accent={false} />
+        <span>{t('tray.footer.shortcutPdf')}</span>
+      </button>
+
+      <div class="ink-tray-footer-right">
+        {#if comboOf('pause')}
+          <Keycap
+            combo={tileCombo('pause', 6)}
+            {platform}
+            variant={hotkeysEnabled ? 'ghost' : 'ghost-dim'}
+          />
+        {/if}
+        <span
+          class="ink-tray-hotkey-label"
+          title={comboOf('pause') ? `${t('tray.footer.shortcuts')} (${comboOf('pause')})` : t('tray.footer.shortcuts')}
+        >{t('tray.footer.shortcutsShort')}</span>
+        <Switch
+          checked={hotkeysEnabled}
+          label={t('tray.footer.shortcutsToggle')}
+          class="ink-tray-switch"
+          onCheckedChange={(v) => client.setHotkeysEnabled(v)}
+        />
+        <button
+          type="button"
+          role="menuitem"
+          class="ink-tray-icon-btn ink-focus"
+          aria-label={t('tray.footer.settingsAria')}
+          title={settingsCombo ? `${t('tray.footer.settings')} (${settingsCombo})` : t('tray.footer.settingsAria')}
+          data-menu-label={t('tray.footer.settings')}
+          data-self-role="interactiveControl"
+          onclick={() => runAction('settings.open', 'settings')}
+        >
+          <Icon name="settings" size={13} strokeWidth={1.55} accent={false} />
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          class="ink-tray-icon-btn ink-focus"
+          aria-label={t('tray.footer.quitAria')}
+          title={t('tray.footer.quitAria')}
+          data-menu-label={t('tray.footer.quit')}
+          data-self-role="interactiveControl"
+          onclick={() => runAction('app.quit', 'quit')}
+        >
+          <Icon name="power" size={13} strokeWidth={1.55} accent={false} />
+        </button>
+      </div>
     </div>
   {/snippet}
 </TrayPopover>
 
 <style>
-  .ink-extra-chevron {
-    display: inline-flex;
-    color: var(--ink-muted);
-    transform: rotate(-90deg);
-    transition: transform 120ms ease;
-  }
-
-  .ink-extra-chevron[data-open='true'] {
-    transform: none;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .ink-extra-chevron {
-      transition: none;
-    }
-  }
-
-  .ink-extra-capture {
-    margin-inline-start: 14px;
-    padding-inline-start: 4px;
-    border-inline-start: 1px solid var(--ink-line);
-  }
-
   .ink-tray-brand {
     flex: 1;
     min-width: 0;
-    font-size: 13.5px;
-    font-weight: 600;
+    font-family: var(--ink-tray-font-brand);
+    font-size: calc(13.5px + var(--ink-font-bump));
+    font-weight: 700;
     line-height: 1.2;
+    letter-spacing: -0.015em;
     color: var(--ink-text);
     white-space: nowrap;
   }
@@ -408,7 +766,7 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    font-size: var(--ink-text-xs);
+    font-size: calc(11px + var(--ink-font-bump) * 0.5);
     font-weight: 500;
     line-height: 1.2;
     color: var(--ink-sub);
@@ -420,7 +778,7 @@
     background: transparent;
     padding: 2px 5px;
     margin: -2px -5px;
-    border-radius: var(--ink-r-key);
+    border-radius: var(--ink-tray-r-chip);
     font-family: inherit;
     color: var(--ink-accent-text);
     cursor: pointer;
@@ -455,203 +813,604 @@
     box-shadow: inset 0 0 0 1.5px var(--ink-sub);
   }
 
-  /* 상단 2×2 동작 타일 4칸 */
-  .ink-tray-tiles {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .ink-tray-main {
+    display: flex;
+    flex-direction: column;
     gap: 6px;
-    padding: 2px 2px 4px;
   }
 
-  .ink-tray-tile {
+  /* 1. 상단 16:10 듀얼 히어로 */
+  .ink-tray-heroes {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px;
+  }
+
+  .ink-tray-hero {
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    gap: 6px;
-    min-height: 54px;
-    padding: 8px 8px;
+    min-height: 56px;
+    padding: 8px 9px;
     box-sizing: border-box;
-    border: 1px solid var(--ink-line-soft);
-    border-radius: 9px;
-    background: var(--ink-surface);
-    color: var(--ink-text);
+    border-radius: var(--ink-tray-r-major);
     font-family: inherit;
     text-align: left;
     cursor: pointer;
-    outline: none;
-    transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out;
+    transition:
+      background-color 110ms var(--ink-ease),
+      border-color 110ms var(--ink-ease),
+      transform 90ms ease-out;
   }
 
-  .ink-tray-tile:hover {
-    background: var(--ink-hover);
-    border-color: var(--ink-line-strong);
+  .ink-tray-hero[data-hero='primary'] {
+    border: 0;
+    background: var(--ink-tray-hero-primary-bg);
+    color: var(--ink-tray-hero-primary-fg);
+    box-shadow: var(--ink-tray-hero-primary-shadow);
   }
 
-  .ink-tray-tile:active {
-    background: var(--ink-press);
+  .ink-tray-hero[data-hero='primary']:hover {
+    background: var(--ink-tray-hero-primary-hover);
   }
 
-  .ink-tray-tile:focus-visible {
-    background: var(--ink-invert);
-    border-color: var(--ink-invert);
-    color: var(--ink-on-invert);
+  .ink-tray-hero[data-hero='secondary'] {
+    border: 1px solid var(--ink-tray-tile-border);
+    background: var(--ink-tray-hero-secondary-bg);
+    color: var(--ink-tray-hero-secondary-fg);
+    box-shadow: var(--ink-tray-tile-shadow);
   }
 
-  .ink-tray-tile:focus-visible .ink-tray-tile-icon {
-    color: var(--ink-on-invert);
+  .ink-tray-hero[data-hero='secondary']:hover {
+    background: var(--ink-tray-hero-secondary-hover);
+    border-color: var(--ink-tray-tile-border-hover);
   }
 
-  .ink-tray-tile:focus-visible :global(.ink-kbd) {
-    color: var(--ink-key-on-invert-text);
-    background: var(--ink-key-on-invert-bg);
-    border-color: var(--ink-key-on-invert-border);
+  .ink-tray-hero:active {
+    transform: scale(0.982);
   }
 
-  .ink-tray-tile[data-recording='true'] {
-    background: var(--ink-danger-soft-bg);
-    border-color: var(--ink-danger-soft-border);
-    color: var(--ink-danger-text);
-  }
-
-  .ink-tray-tile-top {
+  .ink-tray-hero-top {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 3px;
+    gap: 4px;
     width: 100%;
   }
 
-  .ink-tray-tile-icon {
+  .ink-tray-hero-ico {
     display: inline-flex;
     align-items: center;
+    flex: none;
+  }
+
+  .ink-tray-hero-ico.is-draw {
+    color: var(--ink-tray-draw-accent);
+  }
+
+  .ink-tray-hero-label {
+    font-family: var(--ink-tray-font-hero);
+    font-size: calc(12.5px + var(--ink-font-bump));
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.012em;
+    white-space: nowrap;
+  }
+
+  /* 2. 4열 마이크로 세라믹 타일 */
+  .ink-tray-grid4 {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+  }
+
+  .ink-tray-tile4 {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2.5px;
+    min-height: 54px;
+    padding: 6px 3px 5px;
+    box-sizing: border-box;
+    border: 1px solid var(--ink-tray-tile-border);
+    border-radius: var(--ink-tray-r-tile);
+    background: var(--ink-tray-tile-bg);
+    color: var(--ink-text);
+    box-shadow: var(--ink-tray-tile-shadow);
+    font-family: inherit;
+    cursor: pointer;
+    transition:
+      background-color 110ms var(--ink-ease),
+      border-color 110ms var(--ink-ease),
+      transform 90ms ease-out;
+  }
+
+  .ink-tray-tile4:hover {
+    background: var(--ink-tray-tile-hover);
+    border-color: var(--ink-tray-tile-border-hover);
+  }
+
+  .ink-tray-tile4:active {
+    background: var(--ink-tray-tile-press);
+    transform: scale(0.982);
+  }
+
+  .ink-tray-tile4-ico {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink-text);
+  }
+
+  .ink-tray-tile4-label {
+    font-size: calc(11.5px + var(--ink-font-bump));
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+  }
+
+  .ink-tray-tile4-key {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+  }
+
+  .ink-tray-tile4-key :global(.ink-kbd[data-variant^='ghost']) {
+    font-size: calc(9.5px + var(--ink-font-bump) * 0.5);
+  }
+
+  /* 3. 클립보드 보관함 웜 인셋 바 */
+  .ink-tray-vault-wrap {
+    display: flex;
+  }
+
+  .ink-tray-vault {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    width: 100%;
+    height: 38px;
+    padding: 0 8px;
+    box-sizing: border-box;
+    border: 1px solid var(--ink-tray-vault-border);
+    border-radius: var(--ink-tray-r-major);
+    background: var(--ink-tray-vault-bg);
+    box-shadow: var(--ink-tray-vault-shadow);
+    color: var(--ink-text);
+    font-family: inherit;
+    cursor: pointer;
+    transition:
+      background-color 110ms var(--ink-ease),
+      border-color 110ms var(--ink-ease),
+      transform 90ms ease-out;
+  }
+
+  .ink-tray-vault:hover {
+    background: var(--ink-tray-vault-hover);
+    border-color: var(--ink-tray-tile-border-hover);
+  }
+
+  .ink-tray-vault:active {
+    transform: scale(0.988);
+  }
+
+  .ink-tray-vault-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .ink-tray-vault-ico {
+    display: inline-flex;
     color: var(--ink-text-2);
     flex: none;
   }
 
-  /* 3키 조합(macOS ⌃⌥F1 등)이 2×2 타일 폭 안에 여유 있게 들어가도록 타일 키캡만 살짝 조밀하게 맞춘다 */
-  .ink-tray-tile :global(.ink-tile-keycap) {
-    gap: 2px;
-  }
-
-  .ink-tray-tile :global(.ink-tile-keycap .ink-kbd) {
-    min-width: 16px;
-    height: 18px;
-    padding: 0 4px;
-    font-size: 10px;
-  }
-
-  .ink-tray-tile :global(.ink-tile-keycap .ink-kbd[data-variant='default']),
-  .ink-hotkey-row :global(.ink-foot-keycap .ink-kbd[data-variant='default']) {
-    color: var(--ink-sub);
-    font-weight: 400;
-  }
-
-  .ink-tray-tile-label {
-    font-size: var(--ink-text-base);
+  .ink-tray-vault-label {
+    font-size: calc(12px + var(--ink-font-bump));
     font-weight: 600;
     line-height: 1.2;
-    letter-spacing: var(--ink-tracking-ko);
+    letter-spacing: -0.008em;
+    white-space: nowrap;
+  }
+
+  .ink-tray-vault-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+  }
+
+  .ink-vault-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: var(--ink-tray-r-thumb);
+    border: 1px solid var(--ink-tray-vault-chip-border);
+    background: var(--ink-tray-vault-chip-bg);
+    color: var(--ink-sub);
+    overflow: hidden;
+    flex: none;
+  }
+
+  .ink-vault-chip.is-img img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .ink-vault-swatch {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+  }
+
+  .ink-vault-swatch.is-amber {
+    background: var(--ink-tray-draw-accent);
+  }
+
+  .ink-tray-chevron {
+    display: inline-flex;
+    color: var(--ink-muted);
+    transform: rotate(180deg);
+    flex: none;
+  }
+
+  /* 4. 하단 3열 정밀 유틸리티 레일 */
+  .ink-tray-rail3 {
+    display: grid;
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.12fr) minmax(0, 0.68fr);
+    gap: 4px;
+  }
+
+  .ink-tray-rail-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    height: 34px;
+    padding: 0 5px;
+    box-sizing: border-box;
+    border: 1px solid var(--ink-tray-tile-border);
+    border-radius: var(--ink-tray-r-tile);
+    background: var(--ink-tray-tile-bg);
+    box-shadow: var(--ink-tray-tile-shadow);
+    color: var(--ink-text);
+    font-family: inherit;
+    font-size: calc(11.5px + var(--ink-font-bump));
+    font-weight: 600;
+    line-height: 1.2;
+    cursor: pointer;
+    transition:
+      background-color 110ms var(--ink-ease),
+      border-color 110ms var(--ink-ease),
+      transform 90ms ease-out;
+  }
+
+  .ink-tray-rail-btn.is-more {
+    padding: 0 3px;
+    gap: 2px;
+    color: var(--ink-sub);
+    font-weight: 500;
+  }
+
+  .ink-tray-rail-btn:hover {
+    background: var(--ink-tray-tile-hover);
+    border-color: var(--ink-tray-tile-border-hover);
+    color: var(--ink-text);
+  }
+
+  .ink-tray-rail-btn:active {
+    background: var(--ink-tray-tile-press);
+    transform: scale(0.982);
+  }
+
+  .ink-tray-rail-btn[data-recording='true'] {
+    background: var(--ink-tray-rec-bg);
+    border-color: var(--ink-tray-rec-border);
+    color: var(--ink-tray-rec-fg);
+  }
+
+  .ink-tray-rail-ico {
+    display: inline-flex;
+    color: var(--ink-text-2);
+    flex: none;
+  }
+
+  .ink-tray-rail-btn[data-recording='true'] .ink-tray-rail-ico {
+    color: var(--ink-tray-rec-fg);
+  }
+
+  .ink-tray-rail-label {
+    white-space: nowrap;
+  }
+
+  .ink-tray-rail-btn :global(.ink-kbd[data-variant^='ghost']) {
+    font-size: calc(9.5px + var(--ink-font-bump) * 0.5);
+  }
+
+  /* 5. 조건부 상태 띠 */
+  .ink-tray-cond-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 28px;
+    padding: 0 4px 0 6px;
+    border: 1px solid var(--ink-tray-tile-border);
+    border-radius: var(--ink-tray-r-chip);
+    background: var(--ink-tray-tile-bg);
+  }
+
+  .ink-tray-cond-row[data-hidden='true'] .ink-tray-cond-text {
+    color: var(--ink-sub);
+  }
+
+  .ink-tray-cond-main {
+    flex: 1;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 100%;
+    border: 0;
+    background: transparent;
+    color: var(--ink-text);
+    font-family: inherit;
+    font-size: calc(11.5px + var(--ink-font-bump));
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    padding: 0;
+  }
+
+  .ink-tray-cond-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ink-pin-count {
+    font-size: 10px;
+    color: var(--ink-accent-text);
+    background: var(--ink-accent-soft);
+    padding: 0 5px;
+    height: 16px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+  }
+
+  .ink-tray-cond-chip {
+    border: 0;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: var(--ink-tray-r-chip);
+    background: var(--ink-tray-pdf-bg);
+    color: var(--ink-text-2);
+    font-family: inherit;
+    font-size: calc(10.5px + var(--ink-font-bump) * 0.5);
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    flex: none;
+  }
+
+  .ink-tray-cond-chip:hover {
+    background: var(--ink-tray-pdf-hover);
+    color: var(--ink-text);
+  }
+
+  /* 6. 고정 높이 내부 하위 뷰 (더 보기) */
+  .ink-tray-more {
+    display: flex;
+    flex-direction: column;
+    height: 200px;
+    min-height: 0;
+  }
+
+  .ink-tray-more-head {
+    display: flex;
+    align-items: center;
+    flex: none;
+    margin-bottom: 4px;
+  }
+
+  .ink-tray-back {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
+    height: 26px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--ink-tray-r-chip);
+    background: var(--ink-tray-vault-bg);
+    color: var(--ink-text);
+    font-family: inherit;
+    font-size: calc(12px + var(--ink-font-bump));
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .ink-tray-back:hover {
+    background: var(--ink-tray-vault-hover);
+  }
+
+  .ink-tray-more-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding-right: 1px;
+  }
+
+  .ink-extra-capture,
+  .ink-tray-more-utils {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .ink-tray-more-sep {
+    height: 1px;
+    background: var(--ink-tray-sep);
+    margin: 4px 4px;
+    flex: none;
+  }
+
+  .ink-tray-subrow {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    height: 24px;
+    padding: 0 6px;
+    box-sizing: border-box;
+    border: 0;
+    border-radius: var(--ink-tray-r-chip);
+    background: transparent;
+    color: var(--ink-text);
+    font-family: inherit;
+    font-size: calc(11.5px + var(--ink-font-bump));
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .ink-tray-subrow:hover {
+    background: var(--ink-tray-tile-hover);
+  }
+
+  .ink-tray-subrow-ico {
+    display: inline-flex;
+    color: var(--ink-sub);
+    flex: none;
+  }
+
+  .ink-tray-subrow-label {
+    flex: 1;
+    min-width: 0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
-  .ink-tray-sep-inline {
-    height: 1px;
-    background: var(--ink-line-soft);
-    margin: 4px 6px;
-  }
-
-  .ink-tray-recent {
-    display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 4px;
-    padding: 0 6px 4px;
-  }
-
-  .ink-tray-recent button {
-    height: 30px;
-    padding: 2px;
-    border: 1px solid var(--ink-line-soft);
-    border-radius: 4px;
-    background: var(--ink-surface);
-    cursor: pointer;
-  }
-
-  .ink-tray-recent button:hover { border-color: var(--ink-line-strong); }
-  .ink-tray-recent img { display: block; width: 100%; height: 100%; object-fit: contain; }
-
-  .ink-pin-row {
+  /* 7. 초슬림 푸터 */
+  .ink-tray-footer {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 4px;
+    min-height: 26px;
   }
 
-  .ink-pin-row[data-hidden='true'] :global(.ink-row-label) {
-    color: var(--ink-sub);
-  }
-
-  .ink-pin-count {
-    font-size: 10.5px;
-    color: var(--ink-accent-text);
-    background: var(--ink-accent-soft);
-    padding: 0 5px;
-    height: 17px;
-    border-radius: 9px;
+  .ink-tray-pdf-btn {
     display: inline-flex;
     align-items: center;
-  }
-
-  .ink-pin-release {
-    border: 0;
-    height: 22px;
-    padding: 0 7px;
-    margin-right: 4px;
-    border-radius: var(--ink-r-key);
-    background: var(--ink-chip-bg);
+    gap: 3px;
+    height: 24px;
+    padding: 0 6px;
+    box-sizing: border-box;
+    border: 1px solid var(--ink-tray-pdf-border);
+    border-radius: var(--ink-tray-r-chip);
+    background: var(--ink-tray-pdf-bg);
     color: var(--ink-text-2);
     font-family: inherit;
-    font-size: var(--ink-text-xs);
+    font-size: calc(10.5px + var(--ink-font-bump) * 0.5);
+    font-weight: 600;
     white-space: nowrap;
+    cursor: pointer;
+    flex: none;
+    transition: background-color 110ms var(--ink-ease);
+  }
+
+  .ink-tray-pdf-btn:hover:not(:disabled) {
+    background: var(--ink-tray-pdf-hover);
+    color: var(--ink-text);
+  }
+
+  .ink-tray-pdf-btn:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+
+  .ink-tray-footer-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex: none;
+  }
+
+  .ink-tray-footer-right :global(.ink-kbd[data-variant^='ghost']) {
+    font-size: calc(9.5px + var(--ink-font-bump) * 0.5);
+  }
+
+  .ink-tray-hotkey-label {
+    font-size: calc(10.5px + var(--ink-font-bump) * 0.5);
+    font-weight: 600;
+    color: var(--ink-text);
+    white-space: nowrap;
+  }
+
+  :global(.ink-switch.ink-tray-switch) {
+    width: 26px;
+    height: 15px;
+    padding: 2px;
+  }
+
+  :global(.ink-switch.ink-tray-switch[data-state='checked']) {
+    background: var(--ink-tray-switch-on);
+  }
+
+  :global(.ink-switch.ink-tray-switch .ink-switch-thumb) {
+    width: 11px;
+    height: 11px;
+  }
+
+  :global(.ink-switch.ink-tray-switch[data-state='checked'] .ink-switch-thumb) {
+    transform: translateX(11px);
+    background: var(--ink-tray-switch-thumb);
+  }
+
+  .ink-tray-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--ink-tray-r-chip);
+    background: transparent;
+    color: var(--ink-sub);
     cursor: pointer;
     flex: none;
   }
 
-  .ink-pin-release:hover {
-    background: var(--ink-press);
+  .ink-tray-icon-btn:hover {
+    background: var(--ink-tray-pdf-hover);
     color: var(--ink-text);
   }
 
-  .ink-hotkey-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    height: 28px;
-    padding: 0 8px;
-    font-size: var(--ink-text-base);
-    font-weight: 500;
-    line-height: 1.2;
-    color: var(--ink-text);
-  }
-
-  .ink-hotkey-label {
-    flex: 1;
-    min-width: 0;
-    white-space: nowrap;
-  }
-
-  .ink-foot-split {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-  }
-
-  .ink-foot-split :global(.ink-foot-settings) {
-    flex: 1;
-  }
-
-  .ink-foot-split :global(.ink-foot-quit) {
-    width: auto;
-    flex: none;
+  @media (prefers-reduced-motion: reduce) {
+    .ink-tray-hero:active,
+    .ink-tray-tile4:active,
+    .ink-tray-vault:active,
+    .ink-tray-rail-btn:active {
+      transform: none;
+    }
   }
 </style>

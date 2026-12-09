@@ -106,7 +106,7 @@
  *
  * @typedef {'capture.region'|'capture.window'|'capture.desktop'|'capture.pickWindow'|'capture.fixed'|'capture.freehand'|'capture.scroll'|'capture.repeat'|'capture.delay'|'record.toggle'|'draw'|'zoom'|'board'|'pin.toggle'|'pin.releaseAll'|'draw.restore'|'folder.open'|'folder.openSaved'|'settings.open'|'firstRun.open'|'firstRun.closed'|'app.quit'|'snipaste.howto'
  *   |'folder.pick'|'logs.open'|'settings.export'|'capture.history.clear'|'capture.saveLast'|'capture.copyHex'|'pins.closeAll'|'pins.toggleVisibility'|'pins.fromClipboard'
- *   |'settings.close'|'popover.close'|'island.ready'|'island.hidden'|'capture.cancel'|'capture.restore'|'capture.scrollFinish'|'capture.scrollCancel'|'draw.acceptSuggestion'|'draw.undo'|'capture.toDraw'
+ *   |'settings.close'|'popover.close'|'vault.toggle'|'island.ready'|'island.hidden'|'capture.cancel'|'capture.restore'|'capture.scrollFinish'|'capture.scrollCancel'|'draw.acceptSuggestion'|'draw.undo'|'capture.toDraw'
  *   |'record.stop'|'record.discard'|'record.recoverSave'|'record.recoverDelete'|'perm.screen'|'perm.accessibility'|'perm.microphone'|'app.relaunch'
  *   |'perm.refresh'|'settings.reveal'|'capture.active'|'capture.copyLast'|'capture.saveLastAs'|'capture.openLastSaved'|'capture.reopen'
  *   |'captureToast.hidden'|'captureToast.pause'|'captureToast.resume'|'folder.pickQuick'|'folder.openQuick'|'folder.resetQuick'

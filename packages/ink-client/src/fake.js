@@ -2427,7 +2427,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         emitCaptureToast({ kind: settings['capture.quickResult'] || 'copy', source: 'quickScreen', rect: r });
         return;
       }
-      if (action === 'settings.reveal' || action === 'settings.open' || action === 'settings.openShortcuts' || action === 'settings.close' || action === 'popover.close' || action === 'snipaste.howto' || action === 'firstRun.open' || action === 'firstRun.closed' || action === 'wizard.open' || action === 'wizard.close' || action === 'wizard.openSettings' || action === 'wizard.relaunchForPerm') return;
+      if (action === 'settings.reveal' || action === 'settings.open' || action === 'settings.openShortcuts' || action === 'settings.close' || action === 'popover.close' || action === 'vault.toggle' || action === 'snipaste.howto' || action === 'firstRun.open' || action === 'firstRun.closed' || action === 'wizard.open' || action === 'wizard.close' || action === 'wizard.openSettings' || action === 'wizard.relaunchForPerm') return;
       if (action === 'shortcut.windowNotice.switch') {
         if (!noticeState) return;
         const target = noticeState.recommendedCombo;

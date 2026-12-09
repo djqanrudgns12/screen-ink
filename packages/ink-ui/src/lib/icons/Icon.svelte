@@ -6,6 +6,7 @@
    * @type {{
    *   name: string,
    *   size?: 16 | 18 | 20 | 24 | number,
+   *   strokeWidth?: number,
    *   accent?: boolean,
    *   inverted?: boolean,
    *   label?: string,
@@ -15,6 +16,7 @@
   let {
     name,
     size = 16,
+    strokeWidth = undefined,
     accent = true,
     inverted = false,
     label = '',
@@ -22,7 +24,9 @@
   } = $props();
 
   let def = $derived(ICONS[name] ?? null);
-  let strokeWidth = $derived(size <= 14 ? 1.85 : size <= 16 ? 1.75 : size < 20 ? 1.65 : 1.6);
+  let resolvedStrokeWidth = $derived(
+    strokeWidth ?? (size <= 14 ? 1.85 : size <= 16 ? 1.75 : size < 20 ? 1.65 : 1.6),
+  );
   let accentFill = $derived(inverted ? 'var(--ink-accent)' : 'var(--ink-accent-icon)');
 </script>
 
@@ -33,7 +37,7 @@
     viewBox="0 0 24 24"
     fill="none"
     stroke="currentColor"
-    stroke-width={strokeWidth}
+    stroke-width={resolvedStrokeWidth}
     stroke-linecap="round"
     stroke-linejoin="round"
     role={label ? 'img' : undefined}

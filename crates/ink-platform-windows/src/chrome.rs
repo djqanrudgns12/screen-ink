@@ -14,6 +14,19 @@ pub const DWMWA_BORDER_COLOR: u32 = 34;
 
 pub const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
 pub const DWMWA_COLOR_DEFAULT: u32 = 0xFFFF_FFFF;
+/// C02-A 라이트 세라믹 DWM 테두리 색(#D8D6CF, Win32 COLORREF 0x00BBGGRR).
+pub const POPOVER_BORDER_LIGHT: u32 = 0x00CF_D6D8;
+/// C02-E 다크 세라믹 DWM 테두리 색(#2F3138, Win32 COLORREF 0x00BBGGRR).
+pub const POPOVER_BORDER_DARK: u32 = 0x0038_312F;
+
+/// 테마에 맞는 Windows 11 트레이 팝오버 DWM 테두리 색상(COLORREF)을 반환한다.
+pub const fn popover_border_color(dark: bool) -> u32 {
+    if dark {
+        POPOVER_BORDER_DARK
+    } else {
+        POPOVER_BORDER_LIGHT
+    }
+}
 
 pub const DWMWCP_DEFAULT: i32 = 0;
 pub const DWMWCP_DONOTROUND: i32 = 1;
@@ -250,6 +263,28 @@ mod win {
         set_dwm_u32(h, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT);
     }
 
+    /// 트레이 팝오버(`ink-popover`)에 Win11 8px 라운드·세라믹 DWM 외곽선·전환 비활성화를 적용한다.
+    pub fn apply_popover_chrome(hwnd: isize, dark: bool) {
+        let h = hwnd as HWND;
+        if h.is_null() {
+            return;
+        }
+        set_dwm_bool(h, DWMWA_USE_IMMERSIVE_DARK_MODE, dark);
+        set_dwm_i32(h, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+        set_dwm_u32(h, DWMWA_BORDER_COLOR, popover_border_color(dark));
+        set_dwm_bool(h, DWMWA_TRANSITIONS_FORCEDISABLED, true);
+    }
+
+    /// 트레이 팝오버 테마 변경 시 DWM 다크 모드와 세라믹 테두리 색을 다시 맞춘다.
+    pub fn sync_popover_chrome_theme(hwnd: isize, dark: bool) {
+        let h = hwnd as HWND;
+        if h.is_null() {
+            return;
+        }
+        set_dwm_bool(h, DWMWA_USE_IMMERSIVE_DARK_MODE, dark);
+        set_dwm_u32(h, DWMWA_BORDER_COLOR, popover_border_color(dark));
+    }
+
     /// Class B 투명 캔버스 창(`ink-island`, `ink-pin-*`, `ink-overlay-*`, `ink-zoom-hud`, `ink-rec-frame`)에
     /// 네이티브 둥글기/외곽선을 제거한다. `DWMNCRP_DISABLED`는 `DwmEnableBlurBehindWindow`를 무효화하므로 절대 쓰지 않는다.
     pub fn apply_transparent_canvas(hwnd: isize, disable_transitions: bool) {
@@ -276,7 +311,7 @@ mod win {
 }
 
 #[cfg(windows)]
-pub use win::{apply_native_chrome, apply_transparent_canvas, apps_use_light_theme, frame_metrics, is_win11, resolve_dark, set_window_cloaked, sync_native_chrome_theme};
+pub use win::{apply_native_chrome, apply_popover_chrome, apply_transparent_canvas, apps_use_light_theme, frame_metrics, is_win11, resolve_dark, set_window_cloaked, sync_native_chrome_theme, sync_popover_chrome_theme};
 
 #[cfg(test)]
 mod tests {
@@ -359,6 +394,19 @@ mod tests {
         let (kx2, ky2) = compute_popover_origin(tight_tray, tight_work, tight_252, 6);
         assert_eq!(kx2, 8);
         assert_eq!(ky2, 500 - 400 - 6);
+
+        // 6. Win11 숨겨진 아이콘 오버플로우(^) 플라이아웃 안쪽 클릭 및 세라믹 DWM 색 검증
+        assert_eq!(popover_border_color(false), POPOVER_BORDER_LIGHT);
+        assert_eq!(popover_border_color(true), POPOVER_BORDER_DARK);
+        let overflow_icon = PhysRect::new(1660, 920, 36, 36);
+        let slim = FrameMetrics {
+            window: PhysRect::new(0, 0, 236, 294),
+            visible: PhysRect::new(0, 0, 236, 294),
+            client: PhysRect::new(0, 0, 236, 294),
+        };
+        let (ox, oy) = compute_popover_origin(overflow_icon, work, slim, gap);
+        assert_eq!(ox, 1660 + 18 - 118);
+        assert_eq!(oy, 920 - 294 - gap);
     }
 
     #[test]

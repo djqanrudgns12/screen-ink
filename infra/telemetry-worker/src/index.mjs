@@ -120,6 +120,7 @@ export const ALLOWED_EVENT_PROPS = Object.freeze({
   ui_surface_opened: new Set(['surface', 'key']),
   update_action: new Set(['action', 'channel', 'update_channel', 'error_code']),
   element_placed: new Set(['pack_kind', 'mode']),
+  tray_item_clicked: new Set(['item', 'view', 'platform', 'theme', 'hotkeys_enabled']),
 });
 
 export const ALLOWED_EVENTS = new Set(Object.keys(ALLOWED_EVENT_PROPS));

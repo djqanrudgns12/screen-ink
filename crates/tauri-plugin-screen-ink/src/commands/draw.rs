@@ -113,6 +113,19 @@ pub async fn save_pdf<R: Runtime>(app: AppHandle<R>, request: tauri::ipc::Reques
         let _ = std::fs::create_dir_all(&dir);
         dialog = dialog.set_directory(dir);
     }
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if app
+            .run_on_main_thread(move || {
+                ink_platform_macos::window::activate_app();
+                let _ = tx.send(());
+            })
+            .is_ok()
+        {
+            let _ = rx.await;
+        }
+    }
     let Some(picked) = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
         .await
         .map_err(|e| e.to_string())?

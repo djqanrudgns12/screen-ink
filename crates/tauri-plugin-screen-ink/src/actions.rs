@@ -761,6 +761,14 @@ pub async fn run<R: Runtime>(
             });
         }
         "popover.close" => hide(POPOVER),
+        "vault.toggle" => {
+            hide(POPOVER);
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                crate::clipboard_vault::toggle_window(&h);
+            })
+            .map_err(|e| e.to_string())?;
+        }
         #[cfg(windows)]
         "island.ready" => {
             let handle = app.clone();
