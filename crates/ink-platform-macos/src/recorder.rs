@@ -188,38 +188,45 @@ struct Hold<T>(T);
 unsafe impl<T> Send for Hold<T> {}
 unsafe impl<T> Sync for Hold<T> {}
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct RecorderExcludeState {
     timers: Vec<u32>,
     popover: Option<u32>,
+    clipboard: Option<u32>,
 }
 
-/// 녹화(`excludingWindows`)에서 제외할 타이머·팝오버 창 `CGWindowID` 상태.
+/// 녹화(`excludingWindows`)에서 제외할 타이머·팝오버·보관함 창 `CGWindowID` 상태.
 static RECORDER_EXCLUDES: Mutex<RecorderExcludeState> = Mutex::new(RecorderExcludeState {
     timers: Vec::new(),
     popover: None,
+    clipboard: None,
 });
 
-pub(crate) fn merged_recorder_exclude_ids(timer_ids: &[u32], popover_id: Option<u32>) -> Vec<u32> {
-    let mut out = timer_ids.to_vec();
-    if let Some(pid) = popover_id {
-        out.push(pid);
+impl RecorderExcludeState {
+    fn ids(&self) -> Vec<u32> {
+        let mut ids = self.timers.clone();
+        ids.extend(self.popover);
+        ids.extend(self.clipboard);
+        ids.sort_unstable();
+        ids.dedup();
+        ids
     }
-    out.sort_unstable();
-    out.dedup();
-    out
+
+    fn require_clipboard_window(&self, mut resolved: impl Iterator<Item = u32>) -> Result<(), String> {
+        // 화면에 숨겨 둔 보관함도 녹화 도중 열릴 수 있다.
+        if self.clipboard.is_some_and(|id| !resolved.any(|wid| wid == id)) {
+            return Err("clipboard vault window unavailable for recording exclusion".into());
+        }
+        Ok(())
+    }
 }
 
-fn current_recorder_exclude_ids() -> Vec<u32> {
-    let g = RECORDER_EXCLUDES.lock().unwrap_or_else(|e| e.into_inner());
-    merged_recorder_exclude_ids(&g.timers, g.popover)
+fn current_recorder_excludes() -> (RecorderExcludeState, u64) {
+    let state = RECORDER_EXCLUDES.lock().unwrap_or_else(|e| e.into_inner());
+    (state.clone(), TIMER_FILTER_GEN.load(Ordering::Acquire))
 }
 
-fn apply_recorder_exclude_change(merged: Vec<u32>, target_gen: Option<u64>) {
-    crate::capture::set_recorder_exclude_ids(merged.clone());
-    let Some(target_gen) = target_gen else {
-        return;
-    };
+fn apply_recorder_exclude_change(excludes: RecorderExcludeState, target_gen: u64) {
     let active = ACTIVE_REC
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -228,7 +235,7 @@ fn apply_recorder_exclude_change(merged: Vec<u32>, target_gen: Option<u64>) {
     let Some((display_id, stream)) = active else {
         return;
     };
-    spawn_live_filter_sync(display_id, stream, merged, target_gen);
+    spawn_live_filter_sync(display_id, stream, excludes, target_gen);
 }
 /// 타이머 녹화 제외 필터 갱신 단조 증가 세대 번호(`NEON-02`: 스레드 완료 역전으로 구 필터가 최신 필터를 덮어쓰는 레이스 차단).
 static TIMER_FILTER_GEN: AtomicU64 = AtomicU64::new(0);
@@ -244,17 +251,15 @@ fn is_latest_filter_gen(target_gen: u64, latest_gen: u64) -> bool {
 /// 모니터/범위 녹화용 `SCContentFilter`를 단일 정책으로 생성한다(초기 시작 `filter_for`와 실시간 갱신 공용).
 /// - 우리 보조 창(`ink-island`·`ink-rec-frame`·`F1` 등)은 `NSWindowSharingNone`으로 제외되고,
 ///   `zoom.shareCompat == true`일 때 `PANEL`·`ink-zoom-hud`(`ReadOnly`)와 수업 판서(`Alt+1`)는 WYSIWYG로 함께 녹화된다.
-/// - `c.me`가 조회되는 정상 경로에서도 캡처 제외가 켜진 타이머(`excluded_ids`)는 `excludingWindows`로 즉시 제외한다.
-fn build_display_recording_filter(display_id: u32, excluded_ids: &[u32]) -> Result<Retained<SCContentFilter>, String> {
+/// - 보관함과 제외가 켜진 타이머·팝오버는 `excludingWindows`에 지정한다.
+fn build_display_recording_filter(display_id: u32, excludes: &RecorderExcludeState) -> Result<Retained<SCContentFilter>, String> {
     let display = crate::capture::shareable_display(display_id)?;
-    let excluded_wins = if excluded_ids.is_empty() {
+    let excluded_wins = crate::capture::windows_for_ids(&excludes.ids()).unwrap_or_else(|e| {
+        log::debug!("recording exclude windows lookup failed: {e}");
         Vec::new()
-    } else {
-        crate::capture::windows_for_ids(excluded_ids).unwrap_or_else(|e| {
-            log::debug!("timer exclude windows lookup failed: {e}");
-            Vec::new()
-        })
-    };
+    });
+    // SAFETY: SCK가 반환한 SCWindow의 읽기 전용 식별자.
+    excludes.require_clipboard_window(excluded_wins.iter().map(|win| unsafe { win.windowID() }))?;
     // SAFETY: 필터는 만든 뒤 SCK에 넘기기만 한다.
     let filter = unsafe {
         let arr: Retained<NSArray<objc2_screen_capture_kit::SCWindow>> = if excluded_wins.is_empty() {
@@ -267,13 +272,13 @@ fn build_display_recording_filter(display_id: u32, excluded_ids: &[u32]) -> Resu
     Ok(filter)
 }
 
-fn spawn_live_filter_sync(display_id: u32, stream: Hold<Retained<SCStream>>, ids: Vec<u32>, target_gen: u64) {
+fn spawn_live_filter_sync(display_id: u32, stream: Hold<Retained<SCStream>>, excludes: RecorderExcludeState, target_gen: u64) {
     let _ = std::thread::Builder::new().name("shookshok-rec-filter".into()).spawn(move || {
         let holder = stream;
         if !is_latest_filter_gen(target_gen, TIMER_FILTER_GEN.load(Ordering::Acquire)) {
             return;
         }
-        let Ok(filter) = build_display_recording_filter(display_id, &ids) else { return };
+        let Ok(filter) = build_display_recording_filter(display_id, &excludes) else { return };
         let _apply = TIMER_FILTER_APPLY.lock().unwrap_or_else(|e| e.into_inner());
         if !is_latest_filter_gen(target_gen, TIMER_FILTER_GEN.load(Ordering::Acquire)) {
             return;
@@ -293,36 +298,32 @@ fn spawn_live_filter_sync(display_id: u32, stream: Hold<Retained<SCStream>>, ids
     });
 }
 
-/// 타이머 녹화 제외 목록을 갱신하고, 모니터/범위 녹화 중이면 활성 `SCStream` 필터도 즉시 갱신한다.
-pub fn set_timer_recorder_exclude_windows(mut ids: Vec<u32>) {
-    ids.sort_unstable();
-    ids.dedup();
-    let (merged, next_gen) = {
-        let mut g = RECORDER_EXCLUDES.lock().unwrap_or_else(|e| e.into_inner());
-        let next_gen = if g.timers == ids {
-            None
-        } else {
-            g.timers = ids;
-            Some(TIMER_FILTER_GEN.fetch_add(1, Ordering::SeqCst) + 1)
-        };
-        (merged_recorder_exclude_ids(&g.timers, g.popover), next_gen)
+fn update_recorder_excludes(update: impl FnOnce(&mut RecorderExcludeState)) {
+    let (excludes, generation) = {
+        let mut state = RECORDER_EXCLUDES.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = state.ids();
+        update(&mut state);
+        let ids = state.ids();
+        if ids == previous {
+            return;
+        }
+        crate::capture::set_recorder_exclude_ids(ids);
+        (state.clone(), TIMER_FILTER_GEN.fetch_add(1, Ordering::SeqCst) + 1)
     };
-    apply_recorder_exclude_change(merged, next_gen);
+    apply_recorder_exclude_change(excludes, generation);
 }
 
-/// 녹화 중 트레이 팝오버 임시 제외 창 `CGWindowID`를 갱신하고, 라이브 스트림 필터에 반영한다.
+/// 타이머·팝오버 설정이 바뀌어도 보관함 위젯은 화면·범위 녹화 제외 목록에 유지한다.
+pub fn set_clipboard_recorder_exclude_window(id: u32) {
+    update_recorder_excludes(|state| state.clipboard = Some(id));
+}
+
+pub fn set_timer_recorder_exclude_windows(ids: Vec<u32>) {
+    update_recorder_excludes(|state| state.timers = ids);
+}
+
 pub fn set_popover_recorder_exclude_window(id: Option<u32>) {
-    let (merged, next_gen) = {
-        let mut g = RECORDER_EXCLUDES.lock().unwrap_or_else(|e| e.into_inner());
-        let next_gen = if g.popover == id {
-            None
-        } else {
-            g.popover = id;
-            Some(TIMER_FILTER_GEN.fetch_add(1, Ordering::SeqCst) + 1)
-        };
-        (merged_recorder_exclude_ids(&g.timers, g.popover), next_gen)
-    };
-    apply_recorder_exclude_change(merged, next_gen);
+    update_recorder_excludes(|state| state.popover = id);
 }
 
 fn classify_writer_failure(frames_written: u64, err: &str) -> String {
@@ -738,8 +739,8 @@ fn filter_for(target: &RecTarget, space: &Space) -> Result<(Retained<SCContentFi
     match *target {
         RecTarget::Monitor { monitor_id, rect } | RecTarget::Region { monitor_id, rect } => {
             let s = space.screens.iter().find(|s| s.id == monitor_id).ok_or("monitor gone")?;
-            let excluded_ids = current_recorder_exclude_ids();
-            let filter = build_display_recording_filter(s.display, &excluded_ids)?;
+            let (excludes, _) = current_recorder_excludes();
+            let filter = build_display_recording_filter(s.display, &excludes)?;
             let source = matches!(target, RecTarget::Region { .. }).then(|| {
                 let p = space.rect_to_points(rect);
                 CGRect::new(CGPoint::new(p.x - s.pt.x, p.y - s.pt.y), CGSize::new(p.w, p.h))
@@ -1194,13 +1195,9 @@ impl Recorder for MacRecorder {
             if let Some(s) = space.screens.iter().find(|s| s.id == monitor_id) {
                 *ACTIVE_REC.lock().unwrap_or_else(|e| e.into_inner()) = Some((s.display, Hold(stream.clone())));
                 // 스트림 시작 대기 중 타이머·팝오버 제외 목록이 바뀌었으면 최신 세대로 즉시 한 번 더 맞춘다.
-                let (cur_ids, cur_gen) = {
-                    let ids = current_recorder_exclude_ids();
-                    let gen = TIMER_FILTER_GEN.load(Ordering::Acquire);
-                    (ids, gen)
-                };
+                let (excludes, cur_gen) = current_recorder_excludes();
                 if cur_gen != initial_filter_gen {
-                    spawn_live_filter_sync(s.display, Hold(stream.clone()), cur_ids, cur_gen);
+                    spawn_live_filter_sync(s.display, Hold(stream.clone()), excludes, cur_gen);
                 }
             }
         }
@@ -2294,8 +2291,23 @@ mod tests {
 
     #[test]
     fn 녹화_제외_병합은_타이머와_팝오버_식별자를_서로_덮어쓰지_않는다() {
-        assert_eq!(merged_recorder_exclude_ids(&[30, 10], Some(20)), vec![10, 20, 30]);
-        assert_eq!(merged_recorder_exclude_ids(&[10, 20], Some(20)), vec![10, 20]);
-        assert_eq!(merged_recorder_exclude_ids(&[30, 10], None), vec![10, 30]);
+        let mut excludes = RecorderExcludeState { timers: vec![30, 10], popover: Some(20), ..Default::default() };
+        assert_eq!(excludes.ids(), vec![10, 20, 30]);
+        excludes.timers = vec![10, 20];
+        assert_eq!(excludes.ids(), vec![10, 20]);
+        excludes.timers = vec![30, 10];
+        excludes.popover = None;
+        assert_eq!(excludes.ids(), vec![10, 30]);
+    }
+
+    #[test]
+    fn 보관함_위젯은_다른_창의_녹화_제외가_해제되어도_남는다() {
+        let mut excludes = RecorderExcludeState { timers: vec![30], popover: Some(20), clipboard: Some(10) };
+        assert_eq!(excludes.ids(), vec![10, 20, 30]);
+        assert!(excludes.require_clipboard_window([20, 30].into_iter()).is_err());
+        assert!(excludes.require_clipboard_window([10].into_iter()).is_ok());
+        excludes.timers.clear();
+        excludes.popover = None;
+        assert_eq!(excludes.ids(), vec![10]);
     }
 }
