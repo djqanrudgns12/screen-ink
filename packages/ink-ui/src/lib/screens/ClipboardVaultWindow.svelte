@@ -338,6 +338,12 @@
     </div>
   </header>
 
+  {#if vault?.storageDegraded}
+    <div class="vw-notice is-warn">
+      <span>{t('clipboard.storageDegraded')}</span>
+    </div>
+  {/if}
+
   {#if vault?.accessDenied}
     <div class="vw-notice is-problem">
       <span>{t('clipboard.perm.deniedTitle')}</span>

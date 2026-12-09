@@ -1088,6 +1088,7 @@
   "clipboard.sheet.close": "Close",
   "clipboard.sheet.title": "All Saved Items ({n})",
   "clipboard.shortcutLabel": "Quick open",
+  "clipboard.storageDegraded": "Vault file corruption detected — storing items for this session only. Your existing backup files remain safe.",
   "clipboard.storageUsage": "{used} / {limit}",
   "clipboard.subtitle": "Keep copied text, colors, and images organized for instant reuse",
   "clipboard.time.daysAgo": "{n}d ago",

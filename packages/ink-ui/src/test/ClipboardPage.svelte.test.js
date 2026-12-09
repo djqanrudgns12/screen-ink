@@ -268,3 +268,13 @@ test('ClipboardPage는 전체 보기 모달에서 우클릭 메뉴가 열렸을 
   const closedSheet = document.body.querySelector('.vault-all-sheet');
   expect(closedSheet === null || closedSheet.getAttribute('data-state') === 'closed').toBe(true);
 });
+
+test('ClipboardPage는 storageDegraded 상태에서 세션 임시 보관 경고 배너를 표시한다', async () => {
+  const { client } = createSpiedVaultClient();
+  client.setVaultState?.({ storageDegraded: true });
+  const { container } = renderWithClient(ClipboardPage, { client });
+  await flushClientState();
+
+  const banners = Array.from(container.querySelectorAll('.ink-banner'));
+  expect(banners.some((b) => b.textContent?.includes('보관함 파일 손상이 감지되어'))).toBe(true);
+});

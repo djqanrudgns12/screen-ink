@@ -573,6 +573,7 @@
  * @property {number} pinnedCount
  * @property {boolean} autoPaste
  * @property {'session'|'24h'|'7d'|'manual'} retention
+ * @property {boolean} [storageDegraded]
  * @property {VaultEntry[]} entries
  *
  * @typedef {{ ok: boolean, autoPasted: boolean }} VaultCopyResult

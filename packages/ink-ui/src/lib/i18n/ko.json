@@ -1088,6 +1088,7 @@
   "clipboard.sheet.close": "닫기",
   "clipboard.sheet.title": "보관함 전체 보기 ({n}건)",
   "clipboard.shortcutLabel": "빠른 열기",
+  "clipboard.storageDegraded": "보관함 파일 손상이 감지되어 이번 세션만 임시 보관 중입니다. 기존 백업 파일은 안전하게 보호됩니다.",
   "clipboard.storageUsage": "{used} / {limit}",
   "clipboard.subtitle": "복사한 텍스트·이미지를 안전하게 보관하고 바로 다시 꺼내 씀",
   "clipboard.time.daysAgo": "{n}일 전",

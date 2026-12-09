@@ -347,6 +347,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   let vaultPausedUntil = /** @type {number | null} */ (null);
   let vaultPauseIndefinite = false;
   let vaultAccessDenied = false;
+  let vaultStorageDegraded = false;
   /** @type {Array<{ id: string, action: string }>} */
   const vaultActionsLog = [];
 
@@ -379,6 +380,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       pinnedCount,
       autoPaste: Boolean(settings['clipboard.autoPaste']),
       retention: /** @type {'session'|'24h'|'7d'|'manual'} */ (settings['clipboard.retention'] ?? 'session'),
+      storageDegraded: vaultStorageDegraded,
       entries: structuredClone(vaultEntries),
     };
   }
@@ -3155,6 +3157,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       if ('accessDenied' in (patch ?? {})) vaultAccessDenied = Boolean(patch.accessDenied);
       if ('pausedUntil' in (patch ?? {})) vaultPausedUntil = patch.pausedUntil;
       if ('pauseIndefinite' in (patch ?? {})) vaultPauseIndefinite = Boolean(patch.pauseIndefinite);
+      if ('storageDegraded' in (patch ?? {})) vaultStorageDegraded = Boolean(patch.storageDegraded);
       emitVault();
       return vaultSnapshot();
     },

@@ -291,6 +291,10 @@
         />
       {/if}
 
+      {#if vault?.storageDegraded}
+        <Banner kind="conflict" wrap={true} message={t('clipboard.storageDegraded')} />
+      {/if}
+
       {#if vault?.accessDenied}
         <Banner
           kind="problem"
