@@ -1141,6 +1141,11 @@ impl OverlayHost for TracedOverlay {
     fn set_keep_warm(&mut self, warm: bool) {
         self.0.set_keep_warm(warm);
     }
+
+    fn recover_stalled(&mut self, session: u64) -> Option<String> {
+        self.1.push("overlay.recover_stalled");
+        self.0.recover_stalled(session)
+    }
 }
 
 struct TracedMagnifier(FakeMagnifier, Timeline);

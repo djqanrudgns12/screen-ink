@@ -1374,7 +1374,7 @@ impl InkService {
             applied(self.capture_input_ack(input));
             return;
         }
-        if inbox.press_ended(order) {
+        if self.cap.inbox.press_ended(order) {
             self.cap.inbox.acknowledge_discard(order);
             applied(None);
             self.drain_capture_inputs(now);
