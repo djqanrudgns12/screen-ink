@@ -55,6 +55,8 @@ pub struct ElementMetaDto {
     pub ko_name: String,
     pub en_name: String,
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub aliases: Vec<String>,
     pub source_id: String,
     pub attribution: ElementAttributionDto,
     #[serde(default)]
@@ -97,6 +99,9 @@ pub struct ElementSearchResult {
     pub has_more: bool,
     pub degraded_reason: Option<String>,
     pub corrected_query: Option<String>,
+    /// 교실 안전 필터 때문에 빠진 일치 항목 수(안내 문구용).
+    #[serde(default)]
+    pub hidden_unsafe: usize,
     pub items: Vec<ElementMetaDto>,
 }
 
@@ -106,12 +111,18 @@ pub struct IndexedElement {
     pub offset: u64,
     pub len: u32,
     pub comp: u8,
-    ko_norm: String,
-    ko_compact: String,
-    ko_chosung: String,
-    en_norm: String,
-    tags_norm: Vec<String>,
-    tokens: HashSet<String>,
+    /// 이름(ko·en) 전체를 붙여 쓴 형태.
+    name_whole: Vec<String>,
+    /// 이름의 낱말.
+    name_tokens: HashSet<String>,
+    /// 별칭 전체를 붙여 쓴 형태.
+    alias_whole: Vec<String>,
+    /// 별칭의 낱말.
+    alias_tokens: HashSet<String>,
+    /// 키워드 전체와 낱말.
+    kw_terms: HashSet<String>,
+    /// 이름·별칭(한글)의 초성.
+    chosung: Vec<String>,
 }
 
 pub struct SearchEngine {
@@ -125,6 +136,44 @@ struct SynonymsFile {
     groups: Vec<Vec<String>>,
 }
 
+/// 일치 등급. 높을수록 앞에 온다. 정렬은 등급이 먼저이고, 같은 등급 안에서만 즐겨찾기·최근·품질을 본다.
+mod tier {
+    pub const NAME_EXACT: u8 = 100;
+    pub const ALIAS_EXACT: u8 = 96;
+    pub const NAME_WORD: u8 = 92;
+    pub const ALIAS_WORD: u8 = 88;
+    pub const NAME_PREFIX: u8 = 80;
+    pub const ALIAS_PREFIX: u8 = 76;
+    pub const NAME_WORD_PREFIX: u8 = 72;
+    pub const ALIAS_WORD_PREFIX: u8 = 68;
+    pub const KEYWORD: u8 = 60;
+    pub const CHOSUNG: u8 = 54;
+    pub const KEYWORD_PREFIX: u8 = 50;
+    pub const NAME_INFIX: u8 = 36;
+    /// 유의어·자판 오타 교정으로 찾은 것은 이만큼 낮춘다.
+    pub const SYNONYM_PENALTY: u8 = 30;
+    pub const TYPO_PENALTY: u8 = 20;
+}
+
+/// 검색용 정규화: NFC·소문자.
+fn norm(s: &str) -> String {
+    nfd_hangul_to_nfc(s).to_lowercase()
+}
+
+/// 낱말 단위로 나눈다(글자·숫자가 아닌 것은 모두 구분자).
+fn words(s: &str) -> impl Iterator<Item = &str> {
+    s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty())
+}
+
+/// 공백·구두점을 뺀 붙여 쓴 형태.
+fn compact(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+fn is_hangul_syllable(c: char) -> bool {
+    ('\u{AC00}'..='\u{D7A3}').contains(&c)
+}
+
 impl SearchEngine {
     pub fn build(raw: Vec<(usize, PakIndexEntry, &PakSourceMeta)>) -> Self {
         let mut by_id = HashMap::with_capacity(raw.len());
@@ -133,32 +182,47 @@ impl SearchEngine {
             let author = entry.author.clone().unwrap_or_else(|| src.author.clone());
             let spdx = entry.spdx.clone().unwrap_or_else(|| src.spdx.clone());
             let requires_attr = spdx.starts_with("CC-BY") && !spdx.starts_with("CC-BY-SA");
-            let ko_norm = nfd_hangul_to_nfc(&entry.ko).to_lowercase();
-            let en_norm = entry.en.to_lowercase();
-            let ko_compact: String = ko_norm.chars().filter(|c| !c.is_whitespace()).collect();
-            let ko_chosung = extract_chosung(&ko_compact);
-            let tags_norm: Vec<String> = entry
-                .tags
-                .iter()
-                .map(|t| nfd_hangul_to_nfc(t).to_lowercase())
-                .collect();
 
-            let mut tokens = HashSet::new();
-            for part in ko_norm
-                .split(|c: char| !c.is_alphanumeric())
-                .chain(en_norm.split(|c: char| !c.is_alphanumeric()))
-            {
-                if !part.is_empty() {
-                    tokens.insert(part.to_string());
+            let names = [norm(&entry.ko), norm(&entry.en)];
+            let aliases: Vec<String> = entry.aliases.iter().map(|a| norm(a)).filter(|a| !a.is_empty()).collect();
+            let keywords: Vec<String> = entry.tags.iter().map(|t| norm(t)).filter(|t| !t.is_empty()).collect();
+
+            let mut name_whole = Vec::new();
+            let mut name_tokens = HashSet::new();
+            for n in &names {
+                let c = compact(n);
+                if !c.is_empty() && !name_whole.contains(&c) {
+                    name_whole.push(c);
                 }
+                name_tokens.extend(words(n).map(String::from));
             }
-            for tag in &tags_norm {
-                for part in tag.split(|c: char| !c.is_alphanumeric()) {
-                    if !part.is_empty() {
-                        tokens.insert(part.to_string());
-                    }
+            let mut alias_whole = Vec::new();
+            let mut alias_tokens = HashSet::new();
+            for a in &aliases {
+                let c = compact(a);
+                if !c.is_empty() && !alias_whole.contains(&c) {
+                    alias_whole.push(c);
                 }
+                alias_tokens.extend(words(a).map(String::from));
             }
+            let mut kw_terms = HashSet::new();
+            for k in &keywords {
+                let c = compact(k);
+                if !c.is_empty() {
+                    kw_terms.insert(c);
+                }
+                kw_terms.extend(words(k).map(String::from));
+            }
+            let mut chosung_src: Vec<&String> = name_whole.iter().chain(alias_whole.iter()).collect();
+            chosung_src.extend(name_tokens.iter().chain(alias_tokens.iter()));
+            let mut chosung: Vec<String> = chosung_src
+                .into_iter()
+                .filter(|s| s.chars().any(is_hangul_syllable))
+                .map(|s| extract_chosung(s))
+                .filter(|s| !s.is_empty())
+                .collect();
+            chosung.sort();
+            chosung.dedup();
 
             let dto = ElementMetaDto {
                 id: entry.id.clone(),
@@ -175,6 +239,7 @@ impl SearchEngine {
                 ko_name: entry.ko,
                 en_name: entry.en,
                 tags: entry.tags,
+                aliases: entry.aliases,
                 source_id: src.id.clone(),
                 attribution: ElementAttributionDto {
                     spdx,
@@ -194,12 +259,12 @@ impl SearchEngine {
                 offset: entry.offset,
                 len: entry.len,
                 comp: entry.comp,
-                ko_norm,
-                ko_compact,
-                ko_chosung,
-                en_norm,
-                tags_norm,
-                tokens,
+                name_whole,
+                name_tokens,
+                alias_whole,
+                alias_tokens,
+                kw_terms,
+                chosung,
             });
         }
 
@@ -208,7 +273,7 @@ impl SearchEngine {
             for group in parsed.groups {
                 let norm_group: Vec<String> = group
                     .into_iter()
-                    .map(|g| nfd_hangul_to_nfc(&g).to_lowercase())
+                    .map(|g| compact(&norm(&g)))
                     .filter(|g| !g.is_empty())
                     .collect();
                 for term in &norm_group {
@@ -225,6 +290,44 @@ impl SearchEngine {
         Self { items, by_id, synonyms }
     }
 
+    /// 한 낱말에 대한 최고 등급(직접 일치 → 유의어 순). 0이면 불일치.
+    fn term_tier(&self, item: &IndexedElement, term: &str) -> u8 {
+        let direct = match_tier(item, term);
+        if direct > 0 {
+            return direct;
+        }
+        let mut best = 0u8;
+        if let Some(syns) = self.synonyms.get(term) {
+            for s in syns {
+                // 유의어는 이름·별칭·키워드에 낱말째 맞을 때만 인정(접두·부분 일치로 번지지 않게).
+                let t = match_tier(item, s);
+                if t >= tier::KEYWORD {
+                    best = best.max(t - tier::SYNONYM_PENALTY);
+                }
+            }
+        }
+        best
+    }
+
+    /// 질의 낱말 전체에 대한 (맞은 낱말 수, 최저 등급, 등급 합).
+    fn score_terms(&self, item: &IndexedElement, terms: &[String], penalty: u8) -> (usize, u8, u32) {
+        let mut matched = 0usize;
+        let mut min_tier = u8::MAX;
+        let mut sum = 0u32;
+        for t in terms {
+            let tr = self.term_tier(item, t).saturating_sub(penalty);
+            if tr > 0 {
+                matched += 1;
+                min_tier = min_tier.min(tr);
+                sum += tr as u32;
+            }
+        }
+        if matched == 0 {
+            min_tier = 0;
+        }
+        (matched, min_tier, sum)
+    }
+
     pub fn search(&self, q: &ElementSearchQuery) -> ElementSearchResult {
         let limit = q.limit.unwrap_or(36).clamp(1, 100);
         let offset = q.offset;
@@ -233,49 +336,26 @@ impl SearchEngine {
         let fav_set: HashSet<&str> = q.favorite_ids.iter().map(String::as_str).collect();
 
         let clipped_q: String = q.query.chars().take(256).collect();
-        let normalized_q = nfd_hangul_to_nfc(&clipped_q).trim().to_lowercase();
-        let primary_terms: Vec<String> = normalized_q
-            .split_whitespace()
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .collect();
+        let normalized_q = norm(&clipped_q).trim().to_string();
+        let mut terms: Vec<String> = words(&normalized_q).map(String::from).collect();
+        if terms.is_empty() && !normalized_q.is_empty() {
+            // 기호만 친 경우(예: "?")는 그대로 한 낱말로 본다.
+            terms.push(normalized_q.clone());
+        }
+        terms.dedup();
 
-        // 양방향 오타 교정 및 유의어 확장
-        let mut alt_terms: Vec<(String, f32)> = Vec::new();
-        let mut corrected_query: Option<String> = None;
-
+        // 한·영 자판을 잘못 두고 친 질의를 바꿔 본 대안(낮은 등급).
+        let mut alt_queries: Vec<(Vec<String>, String)> = Vec::new();
         if !normalized_q.is_empty() {
-            if let Some(ko_converted) = qwerty_to_hangul(&normalized_q) {
-                if ko_converted != normalized_q {
-                    corrected_query = Some(ko_converted.clone());
-                    for w in ko_converted.split_whitespace() {
-                        alt_terms.push((w.to_string(), 0.72));
-                    }
+            if let Some(ko) = qwerty_to_hangul(&normalized_q) {
+                if ko != normalized_q {
+                    alt_queries.push((words(&ko).map(String::from).collect(), ko));
                 }
             }
             if contains_hangul(&normalized_q) {
-                let en_converted = hangul_to_qwerty(&normalized_q);
-                if en_converted.len() >= 2 && en_converted.chars().all(|c| c.is_ascii_alphabetic()) {
-                    alt_terms.push((en_converted.clone(), 0.65));
-                    if corrected_query.is_none() {
-                        corrected_query = Some(en_converted);
-                    }
-                }
-            }
-            for pt in &primary_terms {
-                if let Some(syns) = self.synonyms.get(pt) {
-                    for s in syns {
-                        alt_terms.push((s.clone(), 0.58));
-                    }
-                }
-                if let Some(kc) = corrected_query.as_ref() {
-                    for w in kc.split_whitespace() {
-                        if let Some(syns) = self.synonyms.get(w) {
-                            for s in syns {
-                                alt_terms.push((s.clone(), 0.45));
-                            }
-                        }
-                    }
+                let en = hangul_to_qwerty(&normalized_q);
+                if en.chars().count() >= 2 && en.chars().all(|c| c.is_ascii_alphabetic() || c == ' ') {
+                    alt_queries.push((words(&en).map(String::from).collect(), en));
                 }
             }
         }
@@ -284,13 +364,28 @@ impl SearchEngine {
         let style_filter = q.style.as_deref().filter(|s| !s.is_empty() && *s != "all");
         let pack_filter = q.pack.as_deref().filter(|s| !s.is_empty() && *s != "all");
 
-        let mut scored: Vec<(usize, f32)> = Vec::new();
+        // (색인, 맞은 낱말 수, 최저 등급, 등급 합, 같은 등급 안 가산점)
+        let mut scored: Vec<(usize, usize, u8, u32, f32)> = Vec::new();
+        let mut used_alt: Option<String> = None;
+        let mut any_direct = false;
+        let mut hidden_unsafe = 0usize;
 
+        // 1차는 친 그대로, 직접 일치가 하나도 없을 때만 2차로 자판 오타 대안을 쓴다
+        // (초성만 친 'ㅅㄱ'이 영문 'tr'로 번지지 않게).
+        for pass in 0..2 {
+        if pass == 1 && (any_direct || alt_queries.is_empty() || terms.is_empty()) {
+            break;
+        }
+        if pass == 1 {
+            scored.clear();
+            hidden_unsafe = 0;
+        }
         for (idx, item) in self.items.iter().enumerate() {
             if q.attribution_free_only && item.dto.attribution.requires_user_attribution {
                 continue;
             }
-            if q.classroom_safe_only && !item.dto.classroom_safe {
+            let hidden_by_safe = q.classroom_safe_only && !item.dto.classroom_safe;
+            if hidden_by_safe && terms.is_empty() {
                 continue;
             }
             if let Some(c) = cat_filter {
@@ -311,60 +406,71 @@ impl SearchEngine {
 
             let fav_boost = if fav_set.contains(item.dto.id.as_str()) { 30.0 } else { 0.0 };
             let rec_boost = if recent_set.contains(item.dto.id.as_str()) { 18.0 } else { 0.0 };
-            let tier_boost = match item.dto.style.as_str() {
+            let style_boost = match item.dto.style.as_str() {
                 "watercolor" | "stamp" | "hand-drawn" | "sticker" | "3d" | "color" => 8.0,
                 _ => 0.0,
             };
-            let base_quality = (item.dto.quality as f32) * 0.25 + fav_boost + rec_boost + tier_boost;
+            let bonus = (item.dto.quality as f32) * 0.25 + fav_boost + rec_boost + style_boost;
 
-            if primary_terms.is_empty() {
-                scored.push((idx, base_quality));
+            if terms.is_empty() {
+                scored.push((idx, 0, 0, 0, bonus));
                 continue;
             }
 
-            let mut primary_matched = 0usize;
-            let mut query_score = 0.0f32;
-            for pt in &primary_terms {
-                let s = score_term(item, pt);
-                if s > 0.0 {
-                    primary_matched += 1;
-                    query_score += s;
-                }
-            }
-
-            // 다중 단어 AND 보너스 + 단 한 단어도 직접 매칭되지 않았으면 오타/유의어 대체 매칭 시도
-            if primary_matched == primary_terms.len() {
-                query_score += 35.0;
-            } else if primary_matched == 0 {
-                let mut best_alt = 0.0f32;
-                for (alt, weight) in &alt_terms {
-                    let s = score_term(item, alt) * weight;
-                    if s > best_alt {
-                        best_alt = s;
+            let mut best = self.score_terms(item, &terms, 0);
+            if best.0 == terms.len() {
+                any_direct = true;
+            } else if pass == 1 {
+                for (alt_terms, alt_q) in &alt_queries {
+                    if alt_terms.is_empty() {
+                        continue;
+                    }
+                    let a = self.score_terms(item, alt_terms, tier::TYPO_PENALTY);
+                    if a.0 == alt_terms.len() && (best.0 < terms.len()) && (a.1 > 0) {
+                        // 대안 질의의 낱말을 모두 맞혔으면 질의 낱말 수만큼 맞은 것으로 본다.
+                        best = (terms.len(), a.1, a.2);
+                        if used_alt.is_none() {
+                            used_alt = Some(alt_q.clone());
+                        }
+                        break;
                     }
                 }
-                if best_alt <= 0.0 {
-                    continue;
-                }
-                query_score = best_alt;
-            } else {
-                // 부분 단어만 맞았어도 추가 단어 유의어 확인
-                query_score *= 0.65;
             }
+            if best.0 == 0 {
+                continue;
+            }
+            if hidden_by_safe {
+                if best.0 == terms.len() {
+                    hidden_unsafe += 1;
+                }
+                continue;
+            }
+            scored.push((idx, best.0, best.1, best.2, bonus));
+        }
+        }
 
-            scored.push((idx, query_score + base_quality));
+        if !terms.is_empty() {
+            // 모든 낱말을 맞힌 것이 하나라도 있으면 그것만 보인다(여러 낱말 질의의 잡음 제거).
+            let full = scored.iter().any(|s| s.1 == terms.len());
+            if full {
+                scored.retain(|s| s.1 == terms.len());
+            }
         }
 
         scored.sort_by(|a, b| {
-            b.1.partial_cmp(&a.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
+            b.1.cmp(&a.1)
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| b.3.cmp(&a.3))
+                .then_with(|| b.4.partial_cmp(&a.4).unwrap_or(std::cmp::Ordering::Equal))
                 .then_with(|| self.items[a.0].dto.id.cmp(&self.items[b.0].dto.id))
         });
+
+        let corrected_query = if any_direct { None } else { used_alt };
 
         let collapsed: Vec<ElementMetaDto> = if group_variants && style_filter.is_none() {
             let mut out: Vec<ElementMetaDto> = Vec::with_capacity(scored.len().min(offset.saturating_add(limit).saturating_add(16)));
             let mut concept_slot: HashMap<String, usize> = HashMap::new();
-            for (idx, _) in scored {
+            for (idx, ..) in scored {
                 let item = &self.items[idx];
                 if let Some(cid) = &item.dto.concept_id {
                     if let Some(&pos) = concept_slot.get(cid) {
@@ -391,7 +497,7 @@ impl SearchEngine {
             }
             out
         } else {
-            scored.into_iter().map(|(idx, _)| self.items[idx].dto.clone()).collect()
+            scored.into_iter().map(|(idx, ..)| self.items[idx].dto.clone()).collect()
         };
 
         let total = collapsed.len();
@@ -410,46 +516,98 @@ impl SearchEngine {
             has_more,
             degraded_reason: None,
             corrected_query: if total > 0 { corrected_query } else { None },
+            hidden_unsafe,
             items: slice,
         }
     }
 }
 
-fn score_term(item: &IndexedElement, term: &str) -> f32 {
+/// `word`가 `term`으로 시작하는지. 한글은 마지막 음절의 받침이 달라도(슬픈 → 슬픔, 입력 중인 '고얀' → 고양이) 인정한다.
+fn starts_with_loose(word: &str, term: &str) -> bool {
+    if word.starts_with(term) {
+        return true;
+    }
+    let Some(last) = term.chars().last() else {
+        return false;
+    };
+    let code = last as u32;
+    if !(0xAC00..=0xD7A3).contains(&code) || (code - 0xAC00) % 28 == 0 || term.chars().count() < 2 {
+        return false;
+    }
+    let head = &term[..term.len() - last.len_utf8()];
+    let Some(rest) = word.strip_prefix(head) else {
+        return false;
+    };
+    let Some(next) = rest.chars().next() else {
+        return false;
+    };
+    let n = next as u32;
+    (0xAC00..=0xD7A3).contains(&n) && (n - 0xAC00) / 28 == (code - 0xAC00) / 28
+}
+
+/// 한 낱말이 요소의 이름·별칭·키워드에 맞는 등급. 단어 중간 일치는 이름에 한해 아주 낮은 등급으로만 둔다.
+fn match_tier(item: &IndexedElement, term: &str) -> u8 {
     if term.is_empty() {
-        return 0.0;
+        return 0;
     }
-    if item.tokens.contains(term) {
-        let mut pts = 110.0;
-        if item.ko_compact == term || item.en_norm == term {
-            pts += 45.0;
+    if item.name_whole.iter().any(|n| n == term) {
+        return tier::NAME_EXACT;
+    }
+    if item.alias_whole.iter().any(|a| a == term) {
+        return tier::ALIAS_EXACT;
+    }
+    if item.name_tokens.contains(term) {
+        return tier::NAME_WORD;
+    }
+    if item.alias_tokens.contains(term) {
+        return tier::ALIAS_WORD;
+    }
+
+    let chars: Vec<char> = term.chars().collect();
+    let n = chars.len();
+    let all_choseong = chars.iter().all(|c| CHOSEONG.contains(c));
+    // 숫자·영문 한 글자는 정확히 맞을 때만 인정한다("1"이 "10"·"battery 1"로 번지지 않게).
+    let exact_only = chars.iter().all(|c| c.is_ascii_digit()) || (n == 1 && chars[0].is_ascii_alphanumeric());
+    if exact_only {
+        return if item.kw_terms.contains(term) { tier::KEYWORD } else { 0 };
+    }
+    if all_choseong {
+        if item.chosung.iter().any(|c| c == term) {
+            return tier::CHOSUNG + 6;
         }
-        return pts;
-    }
-    if item.ko_norm.starts_with(term) || item.en_norm.starts_with(term) {
-        return 72.0;
-    }
-    if item.tokens.iter().any(|t| t.starts_with(term)) {
-        return 62.0;
-    }
-    // 순수 초성 검색(1글자 이상 ㄱ~ㅎ; 1글자는 시작 초성 우선 매칭)
-    let term_chars: Vec<char> = term.chars().collect();
-    if !term_chars.is_empty() && term_chars.iter().all(|c| CHOSEONG.contains(c)) {
-        if item.ko_chosung.starts_with(term) {
-            return 68.0;
+        if item.chosung.iter().any(|c| c.starts_with(term)) {
+            return if n >= 2 { tier::CHOSUNG } else { tier::CHOSUNG - 14 };
         }
-        if term_chars.len() >= 2 && item.ko_chosung.contains(term) {
-            return 44.0;
+        return 0;
+    }
+    // 접두 일치는 두 글자 이상, 또는 한글 한 음절(별 → 별자리)만.
+    let prefix_ok = n >= 2 || is_hangul_syllable(chars[0]);
+    if prefix_ok {
+        if item.name_whole.iter().any(|w| starts_with_loose(w, term)) {
+            return tier::NAME_PREFIX;
         }
-        return 0.0;
+        if item.alias_whole.iter().any(|w| starts_with_loose(w, term)) {
+            return tier::ALIAS_PREFIX;
+        }
+        if item.name_tokens.iter().any(|w| starts_with_loose(w, term)) {
+            return tier::NAME_WORD_PREFIX;
+        }
+        if item.alias_tokens.iter().any(|w| starts_with_loose(w, term)) {
+            return tier::ALIAS_WORD_PREFIX;
+        }
     }
-    if term_chars.len() >= 2 && (item.ko_compact.contains(term) || item.en_norm.contains(term)) {
-        return 38.0;
+    if item.kw_terms.contains(term) {
+        return tier::KEYWORD;
     }
-    if term_chars.len() >= 2 && item.tags_norm.iter().any(|t| t.contains(term)) {
-        return 28.0;
+    if n >= 2 && item.kw_terms.iter().any(|w| starts_with_loose(w, term)) {
+        return tier::KEYWORD_PREFIX;
     }
-    0.0
+    // 이름 안쪽 일치: 한글 두 글자 이상(빨간사과의 사과) 또는 영문 네 글자 이상.
+    let infix_ok = (n >= 2 && chars.iter().all(|c| is_hangul_syllable(*c))) || (n >= 4 && chars.iter().all(|c| c.is_ascii_alphabetic()));
+    if infix_ok && item.name_whole.iter().any(|w| w.contains(term)) {
+        return tier::NAME_INFIX;
+    }
+    0
 }
 
 pub fn nfd_hangul_to_nfc(input: &str) -> String {
@@ -792,6 +950,7 @@ mod tests {
                 ko: ko.to_string(),
                 en: en.to_string(),
                 tags: tags.iter().map(|s| s.to_string()).collect(),
+                aliases: Vec::new(),
                 source_id: src.id.clone(),
                 author: None,
                 spdx: None,
@@ -892,4 +1051,98 @@ mod tests {
         });
         assert!(stamp_cat.items.iter().any(|x| x.id == "e:check"));
     }
+
+    fn engine_of(rows: Vec<(usize, PakIndexEntry, PakSourceMeta)>) -> SearchEngine {
+        // 시험 동안만 쓰는 출처 메타: 수명 맞추기를 위해 한 번 누수시킨다.
+        let src: &'static PakSourceMeta = Box::leak(Box::new(mk_source("fluent-color", false)));
+        SearchEngine::build(rows.into_iter().map(|(p, e, _)| (p, e, src)).collect())
+    }
+
+    fn ids(engine: &SearchEngine, q: &str) -> Vec<String> {
+        engine
+            .search(&ElementSearchQuery { query: q.to_string(), limit: Some(50), ..Default::default() })
+            .items
+            .into_iter()
+            .map(|x| x.id)
+            .collect()
+    }
+
+    #[test]
+    fn 낱말_단위로만_맞추고_단어_중간_태그_일치로_번지지_않는다() {
+        let mut rows = vec![
+            mk_entry("e:shirt", "셔츠", "shirt", &["칼라", "옷"], "general", "color", None, false, true),
+            mk_entry("e:zombie", "좀비", "zombie", &["아포칼립스"], "general", "color", None, false, true),
+            mk_entry("e:knife", "식칼", "kitchen knife", &["요리"], "general", "color", None, false, true),
+            mk_entry("e:sword", "검", "sword", &["무기"], "general", "color", None, false, true),
+        ];
+        rows[2].1.aliases = vec!["칼".into(), "부엌칼".into()];
+        rows[3].1.aliases = vec!["칼".into(), "blade".into()];
+        let engine = engine_of(rows);
+        let mut got = ids(&engine, "칼");
+        got.sort();
+        assert_eq!(got, vec!["e:knife".to_string(), "e:sword".to_string()]);
+        assert_eq!(ids(&engine, "sword"), vec!["e:sword".to_string()]);
+        assert_eq!(ids(&engine, "blade"), vec!["e:sword".to_string()]);
+    }
+
+    #[test]
+    fn 숫자_한_글자는_정확히_맞을_때만_찾는다() {
+        let engine = engine_of(vec![
+            mk_entry("e:one", "키캡 1", "keycap 1", &[], "marks", "color", None, false, true),
+            mk_entry("e:ten", "키캡 10", "keycap 10", &[], "marks", "color", None, false, true),
+            mk_entry("e:a", "알파벳 a", "letter a", &[], "marks", "color", None, false, true),
+            mk_entry("e:apple", "사과", "apple", &[], "general", "color", None, false, true),
+        ]);
+        assert_eq!(ids(&engine, "1"), vec!["e:one".to_string()]);
+        assert_eq!(ids(&engine, "a"), vec!["e:a".to_string()]);
+    }
+
+    #[test]
+    fn 이름_정확_일치가_즐겨찾기된_키워드_일치보다_앞선다() {
+        let engine = engine_of(vec![
+            mk_entry("e:dino-toy", "장난감", "toy", &["공룡"], "general", "3d", None, false, true),
+            mk_entry("e:dino", "공룡", "dinosaur", &[], "nature", "flat", None, false, true),
+        ]);
+        let res = engine.search(&ElementSearchQuery {
+            query: "공룡".into(),
+            favorite_ids: vec!["e:dino-toy".into()],
+            ..Default::default()
+        });
+        assert_eq!(res.items[0].id, "e:dino");
+        assert_eq!(res.items.len(), 2);
+    }
+
+    #[test]
+    fn 받침만_다른_활용형과_입력_중인_글자도_찾는다() {
+        let engine = engine_of(vec![
+            mk_entry("e:sad", "슬픔", "sad", &[], "general", "color", None, false, true),
+            mk_entry("e:cat", "고양이", "cat", &[], "general", "color", None, false, true),
+        ]);
+        assert_eq!(ids(&engine, "슬픈"), vec!["e:sad".to_string()]);
+        assert_eq!(ids(&engine, "고양"), vec!["e:cat".to_string()]);
+        assert_eq!(ids(&engine, "고얀"), vec!["e:cat".to_string()]);
+    }
+
+    #[test]
+    fn 초성_질의는_자판_오타_대안으로_번지지_않는다() {
+        let engine = engine_of(vec![
+            mk_entry("e:apple", "사과", "apple", &[], "general", "color", None, false, true),
+            mk_entry("e:tr", "트럭", "tr truck", &[], "general", "color", None, false, true),
+        ]);
+        assert_eq!(ids(&engine, "ㅅㄱ"), vec!["e:apple".to_string()]);
+        // 직접 일치가 없을 때만 대안을 쓴다: 'tkrhk' → 사과
+        assert_eq!(ids(&engine, "tkrhk"), vec!["e:apple".to_string()]);
+    }
+
+    #[test]
+    fn 교실_안전_필터로_숨은_일치_수를_알린다() {
+        let engine = engine_of(vec![
+            mk_entry("e:sword", "검", "sword", &[], "general", "color", None, false, false),
+            mk_entry("e:shield", "방패", "shield", &[], "general", "color", None, false, true),
+        ]);
+        let res = engine.search(&ElementSearchQuery { query: "검".into(), classroom_safe_only: true, ..Default::default() });
+        assert_eq!(res.total, 0);
+        assert_eq!(res.hidden_unsafe, 1);
+    }
 }
+

@@ -19,6 +19,7 @@ import {
   CACHE_DIR,
 } from './build-pak-collectors.mjs';
 import { validateSourcesLock } from './audit-sources.mjs';
+import { applyLabel, loadLabels } from './labels.mjs';
 import {
   buildKoreanTranslator,
   checkTrademark,
@@ -96,6 +97,7 @@ function writePakFile(pakPath, entriesWithPayload, sourceMap) {
       ko: item.koName,
       en: item.enName,
       tags: item.tags,
+      ...(item.aliases?.length ? { aliases: item.aliases } : {}),
       sourceId: item.sourceId,
       ...(item.authorOverride ? { author: item.authorOverride } : {}),
       ...(item.spdxOverride ? { spdx: item.spdxOverride } : {}),
@@ -376,6 +378,18 @@ async function main() {
   const manifestPaks = [];
   let totalBytes = 0;
   let totalCount = 0;
+
+  // 사람이 단 라벨(labels/*.jsonl)이 자동 번역 이름보다 앞선다. 글자뿐·알 수 없는 항목은 뺀다.
+  const labels = loadLabels();
+  for (const pakName of PAK_NAMES) {
+    const labeled = [];
+    for (const it of pakBuckets.get(pakName) || []) {
+      const { entry } = applyLabel(labels, pakName, { ...it, ko: it.koName, en: it.enName });
+      if (!entry) continue;
+      labeled.push({ ...it, koName: entry.ko, enName: entry.en, tags: entry.tags, aliases: entry.aliases ?? [], classroomSafe: entry.classroomSafe });
+    }
+    pakBuckets.set(pakName, labeled);
+  }
 
   for (const pakName of PAK_NAMES) {
     const items = pakBuckets.get(pakName) || [];

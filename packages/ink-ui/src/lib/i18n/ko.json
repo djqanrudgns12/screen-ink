@@ -1240,6 +1240,8 @@
   "elements.quick.title": "빠른 강의 스탬프",
   "elements.search.clear": "검색어 지우기",
   "elements.search.corrected": "자동 교정: {q}",
+  "elements.search.hiddenUnsafe": "교실 안전 필터로 {n}개 숨김 · 보기",
+  "elements.search.hiddenUnsafeHint": "교실 안전 필터를 끄고 숨은 결과까지 봅니다",
   "elements.search.placeholder": "검색 (한글·영어·초성: 별, 화살표, arrow)",
   "elements.section.favorites": "즐겨찾기",
   "elements.section.recent": "최근 사용",
