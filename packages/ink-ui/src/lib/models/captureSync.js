@@ -330,7 +330,7 @@ export function visualSignatureOf(view) {
   const rectKey = r ? `${r.x},${r.y},${r.w},${r.h}` : 'null';
   const guides = Array.isArray(view.guides) ? view.guides.map((g) => `${g.x1},${g.y1},${g.x2},${g.y2}`).join(';') : '';
   const ev = Array.isArray(view.evidence) ? view.evidence.length : 0;
-  return `${view.session ?? ''}|${view.phase ?? ''}|${rectKey}|${guides}|${view.magnet ? 1 : 0}|${view.cursorIncluded ? 1 : 0}|${view.help ? 1 : 0}|${view.annotTool ?? ''}|${ev}`;
+  return `${view.session ?? ''}|${view.phase ?? ''}|${rectKey}|${guides}|${view.magnet ? 1 : 0}|${view.cursorIncluded ? 1 : 0}|${view.help ? 1 : 0}|${view.annotTool ?? ''}|${ev}|${view.edgeBump ?? 0}`;
 }
 
 /**

@@ -297,6 +297,20 @@ pub struct SelectionView {
     /// 숨은 설정 `capture.evidence`가 켜졌을 때만(작은 것 → 큰 것)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<EvidenceNode>,
+    /// 휠이 인식 사슬 끝에 닿은 횟수. 바뀔 때마다 UI가 테두리를 한 번 튕긴다(PRD §6 D4).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub edge_bump: u32,
+    /// 마지막 튕김 방향: -1 = 가장 큰 범위에서 더 넓히려 함, 1 = 가장 작은 범위에서 더 좁히려 함.
+    #[serde(default, skip_serializing_if = "is_zero_i8")]
+    pub edge_dir: i8,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
+fn is_zero_i8(n: &i8) -> bool {
+    *n == 0
 }
 
 /// 제스처 문맥 단계(드래그·범위 조정 시작 시 Rust가 UI에 발급).
@@ -420,6 +434,8 @@ pub struct Selector {
     /// Shift+클릭 다중 영역 합치기 되돌리기 스택(Ctrl+Z / Cmd+Z).
     rect_undo_stack: Vec<PhysRect>,
     click_expand: Option<ClickExpand>,
+    /// 휠 사슬 끝 튕김(횟수, 방향)
+    edge_bump: (u32, i8),
 }
 
 fn fresh_chain(monitor: PhysRect, virt: PhysRect) -> Vec<Node> {
@@ -455,6 +471,7 @@ impl Selector {
             last_hover_cursor: cursor,
             rect_undo_stack: Vec::new(),
             click_expand: None,
+            edge_bump: (0, 0),
         }
     }
 
@@ -730,7 +747,7 @@ impl Selector {
                 .collect(),
             _ => Vec::new(),
         };
-        SelectionView { phase, rect: self.rect(), path, level, guides: guides_v, magnet: self.magnet, cursor_included: self.cursor_included, help: self.help, evidence }
+        SelectionView { phase, rect: self.rect(), path, level, guides: guides_v, magnet: self.magnet, cursor_included: self.cursor_included, help: self.help, evidence, edge_bump: self.edge_bump.0, edge_dir: self.edge_bump.1 }
     }
 
     /// 근거가 늦게 도착했을 때(UIA 색인·V 전처리) — 강조 중이고 이미 움직였으면 사슬을 다시 만든다.
@@ -1154,7 +1171,12 @@ impl Selector {
         let cur = (*level).min(max_idx as usize) as i32;
         let next = cur.saturating_sub(dy).clamp(0, max_idx) as usize;
         if next == *level {
-            return Effect::None;
+            if dy == 0 {
+                return Effect::None;
+            }
+            // 끝에서 더 굴리면 무반응 대신 튕김을 알린다: 반대로 굴리라는 신호.
+            self.edge_bump = (self.edge_bump.0.wrapping_add(1).max(1), if dy < 0 { -1 } else { 1 });
+            return Effect::Redraw;
         }
         *level = next;
         self.intent = LevelIntent::of(chain, next);
@@ -1398,6 +1420,39 @@ mod tests {
         s.handle(Input::Down(p, Button::Right), &mut c);
         assert!(s.picked_level().is_some());
         assert_eq!(s.with_confirmed(WIN).picked_level(), None);
+    }
+
+    #[test]
+    fn 휠이_사슬_끝에_닿으면_범위는_그대로_두고_튕김을_알린다() {
+        let mut c = ctx();
+        let mut s = Selector::new(PhysPoint { x: 400, y: 330 }, &c);
+        s.handle(Input::Move(PhysPoint { x: 410, y: 330 }), &mut c);
+        assert_eq!(s.view().edge_bump, 0);
+        // 가장 큰 범위까지 넓힌다(사슬 길이보다 넉넉히).
+        for _ in 0..16 {
+            if s.handle(Input::Wheel(-1), &mut c) == Effect::Redraw && s.view().edge_bump > 0 {
+                break;
+            }
+        }
+        let top = s.rect();
+        let v = s.view();
+        assert_eq!((v.edge_bump, v.edge_dir), (1, -1), "넓히기 끝");
+        assert_eq!(s.handle(Input::Wheel(-1), &mut c), Effect::Redraw);
+        assert_eq!(s.rect(), top, "끝에서는 범위가 그대로");
+        assert_eq!(s.view().edge_bump, 2);
+        // 가장 작은 범위까지 좁히면 반대 방향 튕김.
+        for _ in 0..16 {
+            if s.view().edge_dir == 1 {
+                break;
+            }
+            s.handle(Input::Wheel(1), &mut c);
+        }
+        let v = s.view();
+        assert_eq!(v.edge_dir, 1, "좁히기 끝");
+        assert_eq!(v.edge_bump, 3);
+        let json = serde_json::to_value(&v).unwrap();
+        assert_eq!(json["edgeBump"], 3);
+        assert_eq!(json["edgeDir"], 1);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 <script>
+  import { untrack } from 'svelte';
   import { t } from '../i18n/index.svelte.js';
   import { windowCornerRadius } from '../models/captureOverlay.js';
 
@@ -29,6 +30,8 @@
    *   viewportHeight?: number,
    *   label?: string,
    *   class?: string,
+   *   bump?: number,
+   *   bumpDir?: number,
    * }}
    */
   let {
@@ -52,7 +55,13 @@
     viewportHeight = undefined,
     label = undefined,
     class: className = '',
+    bump = 0,
+    bumpDir = 0,
   } = $props();
+
+  // 휠이 인식 사슬 끝에 닿을 때마다 고리를 한 번 퍼뜨린다(PRD §6 D4). 처음 붙을 때 이미 있던 횟수는 지난 일이라 무시한다.
+  const bumpAtMount = untrack(() => bump);
+  let showBump = $derived(bump > 0 && bump !== bumpAtMount);
 
   let resolvedLabel = $derived(label === undefined ? t('islandUi.selection.aria') : label);
 
@@ -220,6 +229,17 @@
   style:border-bottom-right-radius={rBR}
   style:border-bottom-left-radius={rBL}
 >
+  {#if showBump && showBorder}
+    {#key bump}
+      <span
+        class="ink-sel-bump"
+        data-dir={bumpDir < 0 ? 'out' : 'in'}
+        aria-hidden="true"
+        style:width={`${safeW}px`}
+        style:height={`${safeH}px`}
+      ></span>
+    {/key}
+  {/if}
   {#if isRegionLive}
     <span
       class="ink-sel-edge ink-edge-t"
@@ -466,9 +486,62 @@
     will-change: transform;
   }
 
+  /* 사슬 끝 튕김: 넓히기 끝은 바깥으로, 좁히기 끝은 안쪽으로 고리가 한 번 퍼지고 사라진다. */
+  .ink-sel-bump {
+    position: absolute;
+    left: 0;
+    top: 0;
+    border-radius: 2px;
+    pointer-events: none;
+    animation: ink-sel-bump-out 220ms cubic-bezier(0.2, 0.7, 0.3, 1) both;
+  }
+
+  .ink-sel-bump[data-dir='in'] {
+    animation-name: ink-sel-bump-in;
+  }
+
+  @keyframes ink-sel-bump-out {
+    from {
+      box-shadow: 0 0 0 0 var(--ink-accent);
+      opacity: 0.9;
+    }
+    to {
+      box-shadow: 0 0 0 10px var(--ink-accent);
+      opacity: 0;
+    }
+  }
+
+  @keyframes ink-sel-bump-in {
+    from {
+      box-shadow: inset 0 0 0 0 var(--ink-accent);
+      opacity: 0.9;
+    }
+    to {
+      box-shadow: inset 0 0 0 10px var(--ink-accent);
+      opacity: 0;
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .ink-sel-frame[data-state='afterimage'] {
       animation: none;
+    }
+
+    /* 움직임 없이 테두리를 한 번 밝혔다 끈다. */
+    .ink-sel-bump,
+    .ink-sel-bump[data-dir='in'] {
+      animation: ink-sel-bump-flash 220ms linear both;
+    }
+
+    @keyframes ink-sel-bump-flash {
+      from {
+        box-shadow: inset 0 0 0 2px var(--ink-accent);
+        opacity: 1;
+      }
+      to {
+        box-shadow: inset 0 0 0 2px var(--ink-accent);
+        opacity: 0;
+      }
     }
   }
 

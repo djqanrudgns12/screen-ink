@@ -3265,6 +3265,8 @@
         midY={displayFrame.a1?.midY}
         viewportWidth={viewportW}
         viewportHeight={viewportH}
+        bump={effectiveView?.phase === 'hover' ? (effectiveView.edgeBump ?? 0) : 0}
+        bumpDir={effectiveView?.edgeDir ?? 0}
       />
     {:else if showScrim}
       <div class="ink-overlay-scrim" aria-hidden="true"></div>
