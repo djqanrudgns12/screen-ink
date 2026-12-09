@@ -228,12 +228,9 @@ float3 upscale_v3(int2 base_i, float2 f, float2 d, int2 max_p) {
     float edge_w = smoothstep01((contrast - 0.08) / 0.27);
     float photo_w = smoothstep01((contrast - 0.05) / 0.25);
 
-    float wx = max(1e-5, d.x * (1.0 - 0.52 * edge_w));
-    float wy = max(1e-5, d.y * (1.0 - 0.52 * edge_w));
-    float ux0 = clamp((f.x - 0.5) / wx + 0.5, 0.0, 1.0);
-    float uy0 = clamp((f.y - 0.5) / wy + 0.5, 0.0, 1.0);
-    float ux = lerp(ux0, smoothstep01(ux0), edge_w);
-    float uy = lerp(uy0, smoothstep01(uy0), edge_w);
+    // 전이 폭 = 출력 1px(선형): 획 잉크량 보존 → 확대·이동 중 글자 떨림 0 (ink_domain::zoom_filter 규격)
+    float ux = clamp((f.x - 0.5) / max(d.x, 1e-5) + 0.5, 0.0, 1.0);
+    float uy = clamp((f.y - 0.5) / max(d.y, 1e-5) + 0.5, 0.0, 1.0);
     float3 b_sharp = lerp(lerp(p5, p6, ux), lerp(p9, p10, ux), uy);
     float3 b_axis = lerp(b_cubic, b_sharp, photo_w);
 

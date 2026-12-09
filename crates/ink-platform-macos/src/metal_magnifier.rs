@@ -8,7 +8,7 @@
 use block2::RcBlock;
 use ink_domain::geometry::PhysRect;
 use ink_domain::zoom::ViewportF;
-use ink_domain::zoom_filter::{compute_v3_luma_gain, compute_zoom_shader_uniforms, FilterMode, ZoomShaderUniforms};
+use ink_domain::zoom_filter::{compute_zoom_shader_uniforms, FilterMode, ZoomShaderUniforms};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
@@ -215,12 +215,9 @@ inline float3 upscale_v3(texture2d<float, access::read> tex, int2 base_i, float2
     float edge_w = smoothstep01((contrast - 0.08f) / 0.27f);
     float photo_w = smoothstep01((contrast - 0.05f) / 0.25f);
 
-    float wx = max(1e-5f, d.x * (1.0f - 0.52f * edge_w));
-    float wy = max(1e-5f, d.y * (1.0f - 0.52f * edge_w));
-    float ux0 = clamp((f.x - 0.5f) / wx + 0.5f, 0.0f, 1.0f);
-    float uy0 = clamp((f.y - 0.5f) / wy + 0.5f, 0.0f, 1.0f);
-    float ux = mix(ux0, smoothstep01(ux0), edge_w);
-    float uy = mix(uy0, smoothstep01(uy0), edge_w);
+    // 전이 폭 = 출력 1px(선형): 획 잉크량 보존 → 확대·이동 중 글자 떨림 0 (ink_domain::zoom_filter 규격)
+    float ux = clamp((f.x - 0.5f) / max(d.x, 1e-5f) + 0.5f, 0.0f, 1.0f);
+    float uy = clamp((f.y - 0.5f) / max(d.y, 1e-5f) + 0.5f, 0.0f, 1.0f);
     float3 b_sharp = mix(mix(p5, p6, ux), mix(p9, p10, ux), uy);
     float3 b_axis = mix(b_cubic, b_sharp, photo_w);
 
@@ -723,7 +720,8 @@ impl MetalRenderer {
                 self.drawable_size,
                 (monitor.w.max(1) as u32, monitor.h.max(1) as u32),
                 FilterMode::from_crisp_setting(crisp_text),
-                compute_v3_luma_gain(vp.scale, crisp_text),
+                // Luma RCAS 기본 강도 0: 켜면 분수 배율에서 획 잉크량이 흔들린다(zoom_filter 모듈 설명).
+                0.0,
                 false,
                 false,
             );

@@ -41,7 +41,7 @@ use std::sync::{mpsc, Arc, Mutex};
 #[cfg(windows)]
 use std::thread::JoinHandle;
 #[cfg(windows)]
-use windows_sys::core::{w, PCWSTR};
+use windows_sys::core::{s, w, PCWSTR};
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_FAILED, WPARAM};
 #[cfg(windows)]
@@ -49,7 +49,7 @@ use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 #[cfg(windows)]
 use windows_sys::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
 #[cfg(windows)]
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 #[cfg(windows)]
 use windows_sys::Win32::System::Threading::{GetCurrentThreadId, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION};
 #[cfg(windows)]
@@ -2431,6 +2431,33 @@ struct Showing {
     pacer: FramePacer,
 }
 
+/// 시스템 확대기의 비트맵 부드럽게 그리기(`MagSetLensUseBitmapSmoothing`)를 켠다. 켜졌으면 `true`.
+///
+/// 이 호출이 없으면 `WC_MAGNIFIER`는 최근접 이웃으로 확대한다. 분수 배율이나 배율이 바뀌는 동안 1px 획이 위치마다
+/// 1↔2 px로 튀어(획 잉크량 변동 20~35%, 2026-12-09 측정) 글자가 계단처럼 "깨져" 보인다.
+/// 공개 문서에는 없는 `magnification.dll` 내보내기지만 Windows 돋보기(`magnify.exe`)가 가져다 쓰고,
+/// Microsoft PowerToys ZoomIt 라이브 줌도 같은 방식(`GetProcAddress`, 기본 켬 `SmoothImage = TRUE`)으로 부른다.
+/// 관리자·UIAccess·서명 같은 권한이 필요 없고, 함수가 없는 Windows에서는 아무것도 바꾸지 않는다(이전 동작 그대로).
+/// 확대 작업은 DWM이 하므로 프레임 루프 비용이 늘지 않는다. 창을 만든 이 스레드에서 생성·보이기 때만 부른다.
+#[cfg(windows)]
+fn enable_lens_smoothing(mag: HWND) -> bool {
+    type SetLensSmoothing = unsafe extern "system" fn(HWND, i32) -> i32;
+    static PROC: OnceLock<Option<SetLensSmoothing>> = OnceLock::new();
+    let set = *PROC.get_or_init(|| {
+        // SAFETY: `MagInitialize`가 이미 올린 시스템 DLL에서 이름으로 주소만 찾는다.
+        let module = unsafe { GetModuleHandleW(w!("magnification.dll")) };
+        if module.is_null() {
+            return None;
+        }
+        // SAFETY: 위 모듈 핸들과 NUL로 끝나는 상수 이름.
+        let proc_addr = unsafe { GetProcAddress(module, s!("MagSetLensUseBitmapSmoothing")) }?;
+        // SAFETY: ZoomIt 선언과 같은 `BOOL (__stdcall *)(HWND, BOOL)` 서명이다.
+        Some(unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, SetLensSmoothing>(proc_addr) })
+    });
+    // SAFETY: 이 스레드가 만든 확대 창 핸들만 넘긴다. 잘못된 핸들이어도 OS가 FALSE를 돌려줄 뿐이다.
+    set.is_some_and(|f| unsafe { f(mag, 1) } != 0)
+}
+
 /// 돋보기 스레드 본체: 숨긴 창을 만들고 → (명령을 기다림 ⇄ 보이는 동안 프레임 루프) → 끝나면 정리.
 fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
     // SAFETY: 이 스레드가 만든 창만 다루고, 끝나기 전에 없앤다. 포인터는 모두 지역 변수.
@@ -2495,12 +2522,17 @@ fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
             let _ = init.send(Err(format!("WC_MAGNIFIER failed ({e})")));
             return;
         }
+        let smoothing = enable_lens_smoothing(mag);
         if shared.cancel.load(Ordering::SeqCst) || init.send(Ok(host as isize)).is_err() {
             shared.hwnd.store(0, Ordering::SeqCst);
             DestroyWindow(host);
             return;
         }
-        log::info!("magnifier prewarmed in {} ms", t0.elapsed().as_millis());
+        log::info!(
+            "magnifier prewarmed in {} ms (lens smoothing {})",
+            t0.elapsed().as_millis(),
+            if smoothing { "on" } else { "unavailable" }
+        );
 
         let pacer_timer = WaitablePacerTimer::new();
         let mut showing: Option<Showing> = None;
@@ -2722,6 +2754,8 @@ unsafe fn show(
         if MagSetWindowSource(mag, rect(m)) == 0 {
             return Err(format!("MagSetWindowSource failed ({})", GetLastError()));
         }
+        // 숨겨 둔 확대 창이 설정을 놓아도 다시 보일 때 부드럽게 그리기를 되살린다(ZoomIt와 같은 시점, 호출 1회).
+        enable_lens_smoothing(mag);
         if !shared.window.show(host as isize, &shared.cancel, || {
             ShowWindow(host, SW_SHOWNOACTIVATE);
             SetWindowPos(host, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSIZE | SWP_NOMOVE);
