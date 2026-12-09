@@ -4,9 +4,11 @@ pub mod apply_nsis;
 pub mod feed;
 pub mod fetch;
 pub mod keys;
+pub mod metered;
 pub mod verify;
 
 pub use feed::{DownloadProgress, OfferSource, OfferedUpdate, ValidatedFeed};
+pub use metered::is_metered_connection;
 
 use crate::{package, time};
 use ink_domain::package::{resolve_update_backend, UpdateBackend};

@@ -476,6 +476,35 @@ pub(super) fn publish<R: Runtime>(app: &AppHandle<R>, revision: u64, snap: Optio
     if let Err(e) = app.emit(EVT_UPDATE, envelope) {
         log::warn!("event=update_snapshot_emit outcome=failed err={}", e.to_string().chars().count());
     }
+    // 트레이 툴팁 첫 줄(새 버전)도 업데이트 상태가 바뀔 때 다시 계산한다.
+    crate::notifier::refresh_tray_tooltip(app);
+}
+
+/// 트레이 툴팁·팝오버에 보일 새 버전. 후보가 있으면 팝업 억제·보류·미루기와 무관하게 돌려준다.
+pub(crate) fn tray_update_version() -> Option<String> {
+    let guard = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+    let snap = guard.snapshot.as_ref()?;
+    let version = snap.next_version.trim().trim_start_matches(['v', 'V']).trim();
+    (!version.is_empty()).then(|| version.to_string())
+}
+
+/// 트레이 클릭·설정 열기 같은 사용자 복귀 신호. 마지막 확인에서 5분이 지났으면 바로 조건부 확인을 한다.
+pub fn note_user_return<R: Runtime>(_app: &AppHandle<R>) {
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::note_user_return();
+}
+
+/// 트레이 아이콘 클릭(누름 해제·두 번 누름)인지. 마우스가 지나가기만 한 것은 아니다.
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
+fn is_tray_user_click(event: &tauri::tray::TrayIconEvent) -> bool {
+    use tauri::tray::{MouseButtonState, TrayIconEvent};
+    matches!(
+        event,
+        TrayIconEvent::Click {
+            button_state: MouseButtonState::Up,
+            ..
+        } | TrayIconEvent::DoubleClick { .. }
+    )
 }
 
 fn island<R: Runtime>(app: &AppHandle<R>, ev: IslandEvent) {
@@ -793,6 +822,12 @@ pub fn schedule<R: Runtime>(app: &AppHandle<R>, probe: Arc<dyn PresentationProbe
     #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
     {
         coordinator::start(app.clone(), probe);
+        // 트레이 아이콘 처리기(팝오버·설정)는 그대로 두고, 전역 듣기로 클릭만 사용자 복귀 신호로 받는다.
+        app.on_tray_icon_event(|_, event| {
+            if is_tray_user_click(&event) {
+                coordinator::note_user_return();
+            }
+        });
     }
 }
 
@@ -902,6 +937,30 @@ fn allow_auto_popup(snooze: &str, today: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 트레이_아이콘을_누르면_사용자_복귀로_보고_지나가기는_무시한다() {
+        use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent, TrayIconId};
+        let id = TrayIconId::new("main");
+        let position = tauri::PhysicalPosition::new(0.0, 0.0);
+        let rect = tauri::Rect::default();
+        let click = |button_state| TrayIconEvent::Click {
+            id: id.clone(),
+            position,
+            rect,
+            button: MouseButton::Left,
+            button_state,
+        };
+        assert!(is_tray_user_click(&click(MouseButtonState::Up)));
+        assert!(!is_tray_user_click(&click(MouseButtonState::Down)));
+        assert!(is_tray_user_click(&TrayIconEvent::DoubleClick {
+            id: id.clone(),
+            position,
+            rect,
+            button: MouseButton::Left,
+        }));
+        assert!(!is_tray_user_click(&TrayIconEvent::Enter { id, position, rect }));
+    }
 
     #[test]
     fn 설치_파일은_읽기_오류에서_보존하고_해시가_달라야_삭제한다() {

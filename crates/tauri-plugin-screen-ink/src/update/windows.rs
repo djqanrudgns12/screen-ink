@@ -116,7 +116,11 @@ pub(super) fn startup_housekeeping<R: Runtime>(app: &AppHandle<R>) -> Option<Str
 
     if let Some(mut journal) = read_inflight(app) {
         let exe = current_nsis_exe();
-        let saved = match journal.on_restart(&current_clean, exe.as_deref().ok()) {
+        let restart = journal.on_restart(&current_clean, exe.as_deref().ok());
+        if let Some((action, error_code)) = restart_telemetry(&restart) {
+            super::coordinator::record_update_action(app, action, false, "win-nsis", error_code);
+        }
+        let saved = match restart {
             Restart::Installed => write_inflight(app, None),
             Restart::Failed => {
                 island(app, IslandEvent::new(IslandKind::Problem, tr(app, "update.installFailed")));
@@ -172,6 +176,15 @@ pub(super) fn startup_housekeeping<R: Runtime>(app: &AppHandle<R>) -> Option<Str
         }
     }
     blocked_version
+}
+
+/// 재시작 판정 결과를 설치 결과 통계로 옮긴다. 다른 설치본·변화 없음은 남기지 않는다.
+fn restart_telemetry(restart: &Restart) -> Option<(&'static str, Option<&'static str>)> {
+    match restart {
+        Restart::Installed => Some(("install_verified", None)),
+        Restart::Failed => Some(("install_failed", Some("restart"))),
+        Restart::OtherInstallation | Restart::Unchanged => None,
+    }
 }
 
 pub(super) fn download_and_verify_sync<R: Runtime>(
@@ -461,7 +474,7 @@ pub(super) fn apply_ready_on_main<R: Runtime>(app: &AppHandle<R>, offered: Arc<O
                     // 실행 성공 뒤에만 핀을 해제해 실패 시 핀이 사라지지 않게 보장한다.
                     app.state::<Ink>().lock().unpin_all(false);
                     // app.exit(0)이 텔레메트리 flush_shutdown을 바로 트리거하므로 종료 직전에 먼저 기록한다.
-                    super::coordinator::record_update_action(app, "install_succeeded", false, "win-nsis", None);
+                    super::coordinator::record_update_action(app, "install_launched", false, "win-nsis", None);
                     crate::clipboard_vault::mark_update_handoff(app);
                     app.exit(0);
                     ApplyOutcome::LaunchedExit
@@ -500,6 +513,14 @@ mod tests {
         reduce, CheckTrigger, ClockAndDate, ClockSample, Effect, Event, GatePresentation, GateSnapshot, Offer, PlatformKind, PopupState,
         SchedulerConfig, SchedulerCore, SuppressionPolicy,
     };
+
+    #[test]
+    fn 재시작_판정은_설치_확인과_재시작_실패만_통계로_남긴다() {
+        assert_eq!(restart_telemetry(&Restart::Installed), Some(("install_verified", None)));
+        assert_eq!(restart_telemetry(&Restart::Failed), Some(("install_failed", Some("restart"))));
+        assert_eq!(restart_telemetry(&Restart::OtherInstallation), None);
+        assert_eq!(restart_telemetry(&Restart::Unchanged), None);
+    }
 
     #[test]
     fn launch_nsis_무결성_불일치시_파일삭제와_재다운로드로_분기한다() {

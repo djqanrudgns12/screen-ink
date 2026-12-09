@@ -21,6 +21,8 @@ exe-updater = [
   "windows/Win32_Security_Cryptography",
   "windows/Win32_Security_Cryptography_Catalog",
   "windows/Win32_Security_Cryptography_Sip",
+  # 미리 받기: 데이터 요금(계량) 연결이면 받지 않는다
+  "windows/Networking_Connectivity",
 ]
 require-authenticode = ["exe-updater"]
 

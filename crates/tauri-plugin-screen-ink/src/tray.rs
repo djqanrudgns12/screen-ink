@@ -172,8 +172,20 @@ pub(crate) fn tooltip_for(lang: Lang, hotkeys_enabled: bool, conflicts: usize, p
     t
 }
 
-pub(crate) fn tooltip(state: &InkState) -> String {
+/// 새 버전 후보가 있으면 툴팁 첫 줄에 "새 버전 X"를 둔다(팝업 억제·보류·미루기와 무관).
+pub(crate) fn with_update_line(lang: Lang, base: String, update_version: Option<&str>) -> String {
+    match update_version.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(v) => format!("{}\n{base}", trf_for(lang, "tray.update.line", &[("version", &v)])),
+        None => base,
+    }
+}
+
+pub(crate) fn tooltip_base(state: &InkState) -> String {
     tooltip_for(state_lang(state), state.hotkeys_enabled, state.conflicts.count, state.pinned_count)
+}
+
+pub(crate) fn tooltip(state: &InkState) -> String {
+    with_update_line(state_lang(state), tooltip_base(state), crate::update::tray_update_version().as_deref())
 }
 
 pub(crate) fn set_tray_icon<R: Runtime>(app: &AppHandle<R>, mode: TrayMode, light: bool) {
@@ -206,5 +218,18 @@ pub(crate) fn refresh_window_titles<R: Runtime>(app: &AppHandle<R>, lang: Lang) 
         } else if label.starts_with(timer::PREFIX) {
             let _ = w.set_title(&tr_for(lang, "plugin.window.timer"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tooltip_tests {
+    use super::*;
+
+    #[test]
+    fn 새_버전이_있으면_툴팁_첫_줄에_보인다() {
+        assert_eq!(with_update_line(Lang::Ko, "슉쇽".into(), Some("2.0.6")), "새 버전 2.0.6\n슉쇽");
+        assert_eq!(with_update_line(Lang::En, "ShookShok".into(), Some("2.0.6")), "New version 2.0.6\nShookShok");
+        assert_eq!(with_update_line(Lang::Ko, "슉쇽 · 단축키 꺼짐".into(), None), "슉쇽 · 단축키 꺼짐");
+        assert_eq!(with_update_line(Lang::Ko, "슉쇽".into(), Some("  ")), "슉쇽");
     }
 }
