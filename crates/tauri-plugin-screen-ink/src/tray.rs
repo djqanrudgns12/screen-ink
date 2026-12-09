@@ -16,16 +16,31 @@ pub(crate) const TRAY_DOUBLE_CLICK_UP_SUPPRESS: Duration = Duration::from_millis
 /// 같은 더블클릭에서 중복 이벤트가 겹칠 때 설정 창을 한 번만 열기 위한 짧은 디바운스.
 pub(crate) const TRAY_DOUBLE_CLICK_DEBOUNCE: Duration = Duration::from_millis(150);
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TrayClick {
+    pub(crate) rect: Rect,
+    pub(crate) click_pt: Option<(f64, f64)>,
+}
+
+impl From<Rect> for TrayClick {
+    fn from(rect: Rect) -> Self {
+        Self {
+            rect,
+            click_pt: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct PendingTrayClick {
     gen: u64,
-    rect: Rect,
+    click: TrayClick,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum TrayClickAction {
     None,
-    TogglePopover(Rect),
+    TogglePopover(TrayClick),
     ScheduleSingleClick { gen: u64, delay: Duration },
     OpenSettings,
 }
@@ -81,7 +96,13 @@ impl TrayClickState {
         TrayClickAction::None
     }
 
-    pub(crate) fn on_left_up(&mut self, now: Instant, rect: Rect, popover_active_or_just_closed: bool) -> TrayClickAction {
+    pub(crate) fn on_left_up(
+        &mut self,
+        now: Instant,
+        click: impl Into<TrayClick>,
+        popover_active_or_just_closed: bool,
+    ) -> TrayClickAction {
+        let click = click.into();
         if let Some(until) = self.suppress_left_up_until.take() {
             if now <= until {
                 return TrayClickAction::None;
@@ -90,11 +111,11 @@ impl TrayClickState {
         self.last_left_up = Some(now);
         if popover_active_or_just_closed {
             self.cancel_pending();
-            return TrayClickAction::TogglePopover(rect);
+            return TrayClickAction::TogglePopover(click);
         }
         self.pending_gen = self.pending_gen.wrapping_add(1);
         let gen = self.pending_gen;
-        self.pending_click = Some(PendingTrayClick { gen, rect });
+        self.pending_click = Some(PendingTrayClick { gen, click });
         TrayClickAction::ScheduleSingleClick { gen, delay: self.double_click_window }
     }
 
@@ -102,21 +123,36 @@ impl TrayClickState {
         self.trigger_open_settings(now)
     }
 
-    pub(crate) fn on_other_button_up(&mut self, rect: Rect) -> TrayClickAction {
+    pub(crate) fn on_other_button_up(&mut self, click: impl Into<TrayClick>) -> TrayClickAction {
         self.cancel_pending();
         self.last_left_up = None;
         self.suppress_left_up_until = None;
-        TrayClickAction::TogglePopover(rect)
+        TrayClickAction::TogglePopover(click.into())
     }
 
-    pub(crate) fn on_timer(&mut self, gen: u64) -> Option<Rect> {
+    pub(crate) fn on_timer(&mut self, gen: u64) -> Option<TrayClick> {
         let pending = self.pending_click?;
         if pending.gen != gen {
             return None;
         }
         self.pending_click = None;
-        Some(pending.rect)
+        Some(pending.click)
     }
+}
+
+#[test]
+fn tray_popover_timer_preserves_mouse_up_point() {
+    let mut state = TrayClickState::default();
+    let click = TrayClick {
+        rect: Rect::default(),
+        click_pt: Some((3610.0, 60.0)),
+    };
+    let TrayClickAction::ScheduleSingleClick { gen, .. } =
+        state.on_left_up(Instant::now(), click, false)
+    else {
+        panic!("single click was not scheduled");
+    };
+    assert_eq!(state.on_timer(gen).unwrap().click_pt, click.click_pt);
 }
 
 /// 트레이가 포커스를 받기 직전의 창. 명령 실행 때 프로세스와 속성을 다시 확인한다.

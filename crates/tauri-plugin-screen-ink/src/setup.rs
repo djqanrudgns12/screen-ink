@@ -874,6 +874,14 @@ pub(crate) fn presentation_probe() -> std::sync::Arc<dyn ink_app::ports::Present
     }
 }
 
+fn tray_click_at_mouse_up(rect: tauri::Rect) -> crate::tray::TrayClick {
+    #[cfg(target_os = "macos")]
+    let click_pt = Some(ink_platform_macos::display::cursor_pt());
+    #[cfg(not(target_os = "macos"))]
+    let click_pt = None;
+    crate::tray::TrayClick { rect, click_pt }
+}
+
 fn try_build_tray<R: Runtime>(app: &AppHandle<R>, initial: &InkState) -> tauri::Result<()> {
     let mode = if initial.hotkeys_enabled { TrayMode::Ready } else { TrayMode::Off };
     let _tray = TrayIconBuilder::with_id(TRAY_ID)
@@ -900,24 +908,29 @@ fn try_build_tray<R: Runtime>(app: &AppHandle<R>, initial: &InkState) -> tauri::
                     app.state::<Mutex<TrayClickState>>().lock().unwrap_or_else(|e| e.into_inner()).on_left_down(now)
                 }
                 TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } => {
+                    let click = tray_click_at_mouse_up(rect);
                     let active_or_just_closed = popover_active_or_just_closed(app);
                     app.state::<Mutex<TrayClickState>>()
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .on_left_up(now, rect, active_or_just_closed)
+                        .on_left_up(now, click, active_or_just_closed)
                 }
                 TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => {
                     app.state::<Mutex<TrayClickState>>().lock().unwrap_or_else(|e| e.into_inner()).on_left_double_click(now)
                 }
                 TrayIconEvent::Click { button_state: MouseButtonState::Up, rect, .. } => {
-                    app.state::<Mutex<TrayClickState>>().lock().unwrap_or_else(|e| e.into_inner()).on_other_button_up(rect)
+                    let click = tray_click_at_mouse_up(rect);
+                    app.state::<Mutex<TrayClickState>>()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .on_other_button_up(click)
                 }
                 _ => TrayClickAction::None,
             };
             match action {
                 TrayClickAction::None => {}
-                TrayClickAction::TogglePopover(rect) => {
-                    toggle_popover(app, rect);
+                TrayClickAction::TogglePopover(click) => {
+                    toggle_popover(app, click.rect, click.click_pt);
                 }
                 TrayClickAction::ScheduleSingleClick { gen, delay } => {
                     #[cfg(windows)]
@@ -932,13 +945,13 @@ fn try_build_tray<R: Runtime>(app: &AppHandle<R>, initial: &InkState) -> tauri::
                         std::thread::sleep(delay);
                         let h_main = h.clone();
                         let _ = h.run_on_main_thread(move || {
-                            let rect = h_main
+                            let click = h_main
                                 .state::<Mutex<TrayClickState>>()
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .on_timer(gen);
-                            if let Some(rect) = rect {
-                                toggle_popover(&h_main, rect);
+                            if let Some(click) = click {
+                                toggle_popover(&h_main, click.rect, click.click_pt);
                             }
                         });
                     });
