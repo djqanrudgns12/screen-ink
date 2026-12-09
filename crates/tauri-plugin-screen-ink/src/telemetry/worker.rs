@@ -343,6 +343,15 @@ impl TelemetryWorkerCore {
         if last_emitted == date {
             return;
         }
+        // 기록을 저장할 수 없는 기기는 실행마다 새 이력으로 시작한다. 간격 값을 보내면
+        // 실행할 때마다 신규 기기로 세어지므로 옛 판처럼 이력 없이 사용 사실만 보낸다.
+        if !self.writable {
+            last_emitted.clone_from(date);
+            if let Stream::Active = stream {
+                self.push_event(event, Map::new(), now_unix);
+            }
+            return;
+        }
         if let Some(props) = self.state.history.record(stream, kst_day(now_unix)) {
             last_emitted.clone_from(date);
             self.push_event(event, props, now_unix);
@@ -806,6 +815,27 @@ mod tests {
             flag,
             now_unix,
         )
+    }
+
+    #[test]
+    fn unwritable_storage_sends_activity_without_history_claims() {
+        let dir = tmp_dir("unwritable-history");
+        let now = 1_796_100_000;
+        let mut core = mk_core(&dir, true, false, now);
+        core.handle_event(TelemetryEvent::activity("draw_restored", Some("draw")), now);
+        core.observe_running(now);
+        core.handle_event(TelemetryEvent::activity("draw_restored", Some("draw")), now + 60);
+        let daily: Vec<_> = core
+            .state
+            .queue
+            .iter()
+            .filter(|e| e.event == "app_active" || e.event == "app_alive")
+            .collect();
+        assert_eq!(daily.len(), 1);
+        assert_eq!(daily[0].event, "app_active");
+        assert!(daily[0].properties.get("prev_active_gap").is_none());
+        assert!(daily[0].properties.get("history_origin").is_none());
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
