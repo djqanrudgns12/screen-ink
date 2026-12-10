@@ -2,7 +2,7 @@
 
 use crate::elements::pak::{PakIndexEntry, PakSourceMeta};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 const SYNONYMS_JSON: &str = include_str!("../../../../scripts/elements/ko-synonyms.json");
 
@@ -111,6 +111,8 @@ pub struct IndexedElement {
     pub offset: u64,
     pub len: u32,
     pub comp: u8,
+    pub block_offset: u32,
+    pub raw_len: u32,
     /// 이름(ko·en) 전체를 붙여 쓴 형태.
     name_whole: Vec<String>,
     /// 이름의 낱말.
@@ -261,6 +263,8 @@ impl SearchEngine {
                 offset: entry.offset,
                 len: entry.len,
                 comp: entry.comp,
+                block_offset: entry.block_offset,
+                raw_len: entry.raw_len,
                 name_whole,
                 name_tokens,
                 alias_whole,
@@ -410,7 +414,14 @@ impl SearchEngine {
             let fav_boost = if fav_set.contains(item.dto.id.as_str()) { 30.0 } else { 0.0 };
             let rec_boost = if recent_set.contains(item.dto.id.as_str()) { 18.0 } else { 0.0 };
             let style_boost = match item.dto.style.as_str() {
-                "watercolor" | "stamp" | "hand-drawn" | "sticker" | "3d" | "color" => 8.0,
+                "3d" | "pastel" | "scene" | "flat-illust" | "doodle" | "naive" | "sketch"
+                | "isometric" | "gradient" | "open-peeps" | "lorelei" | "notionists"
+                | "adventurer" | "micah" | "dylan" | "croodles" | "big-ears" | "personas"
+                | "miniavs" | "thumbs" | "fun-emoji" => 8.0,
+                "color" | "stamp" | "fluent-color" | "flat-color" | "weather" => 6.0,
+                "print" => 4.0,
+                "watercolor" | "hand-drawn" | "sticker" => 2.0,
+                "pixel" => 1.5,
                 _ => 0.0,
             };
             let bonus = (item.dto.quality as f32) * 0.25 + fav_boost + rec_boost + style_boost;
@@ -474,6 +485,10 @@ impl SearchEngine {
                 .then_with(|| b.4.partial_cmp(&a.4).unwrap_or(std::cmp::Ordering::Equal))
                 .then_with(|| self.items[a.0].dto.id.cmp(&self.items[b.0].dto.id))
         });
+
+        if terms.is_empty() && style_filter.is_none() && cat_filter.is_none() && pack_filter.is_none() {
+            scored = interleave_default_browse(&self.items, scored, &fav_set, &recent_set);
+        }
 
         let corrected_query = if any_direct { None } else { used_alt };
 
@@ -909,24 +924,149 @@ fn matches_style_filter(dto: &ElementMetaDto, filter: &str) -> bool {
     match filter {
         "color" => matches!(
             style,
-            "color" | "fluent-color" | "flat-color" | "icon-park" | "noto" | "weather" | "flag" | "gradient" | "duotone" | "bold-duotone"
+            "color" | "fluent-color" | "flat-color" | "icon-park" | "noto" | "weather" | "flag" | "gradient" | "duotone" | "bold-duotone" | "print"
         ),
         "flat" => matches!(style, "flat" | "flat-color" | "flat-illust" | "silhouette"),
         "watercolor" => matches!(style, "watercolor" | "pastel"),
         "stamp" => matches!(style, "stamp" | "sticker"),
+        "hand-drawn" => matches!(style, "hand-drawn" | "doodle" | "naive" | "sketch"),
         "illust" => {
             pak == "illust.pak"
                 || matches!(
                     style,
-                    "pastel" | "scene" | "flat-illust" | "isometric" | "doodle" | "sketch" | "bio" | "crest" | "game-ui" | "silhouette"
+                    "pastel" | "scene" | "flat-illust" | "isometric" | "doodle" | "naive" | "sketch" | "hand-drawn" | "bio" | "crest" | "game-ui" | "silhouette"
                 )
         }
         "icons" => {
             pak == "icons.pak"
-                || matches!(style, "line" | "outline" | "duotone" | "bold-duotone" | "naive" | "map")
+                || matches!(style, "line" | "outline" | "duotone" | "bold-duotone" | "map" | "pixel")
         }
         _ => false,
     }
+}
+
+type ScoredRow = (usize, usize, u8, u32, f32);
+
+const CURATED_SOURCE_ORDER: &[&str] = &[
+    "open-peeps-full",
+    "open-doodles",
+    "humaaans",
+    "withicons-clay",
+    "withicons-pastel",
+    "withicons-kawaii",
+    "iconito-food",
+    "shookshok-handdrawn",
+    "naive-icons",
+    "gravity-illustrations",
+    "pajamas-illustrations",
+    "matita-icons",
+    "pepicons-print",
+    "withicons-soft3d",
+    "withicons-coquette",
+    "glyphs-poly",
+    "marketeq",
+    "pastelki",
+    "3dicons",
+    "illlustrations",
+    "doodle-icons",
+    "fluent-emoji-3d",
+    "coolshapes",
+    "kits-library",
+    "flowbite-illustrations",
+    "dicebear-open-peeps",
+    "dicebear-permissive",
+    "dicebear-ccby",
+    "excalidraw-diagrams",
+    "fluent-emoji-color",
+    "fluent-emoji-flat",
+    "noto-emoji",
+    "meteocons",
+    "fluent-color",
+    "flat-color-icons",
+    "phylopic-curated",
+    "shookshok-signature",
+];
+
+fn interleave_default_browse(
+    items: &[IndexedElement],
+    scored: Vec<ScoredRow>,
+    fav_set: &HashSet<&str>,
+    recent_set: &HashSet<&str>,
+) -> Vec<ScoredRow> {
+    let mut out = Vec::with_capacity(scored.len());
+    let mut buckets: HashMap<&str, VecDeque<ScoredRow>> = HashMap::new();
+    for row in scored {
+        let dto = &items[row.0].dto;
+        if fav_set.contains(dto.id.as_str()) || recent_set.contains(dto.id.as_str()) {
+            out.push(row);
+        } else {
+            buckets.entry(dto.source_id.as_str()).or_default().push_back(row);
+        }
+    }
+    let mut ordered_sources: Vec<&str> = Vec::with_capacity(buckets.len());
+    let mut seen: HashSet<&str> = HashSet::with_capacity(buckets.len());
+    for &src in CURATED_SOURCE_ORDER {
+        if buckets.contains_key(src) {
+            ordered_sources.push(src);
+            seen.insert(src);
+        }
+    }
+    let mut extra: Vec<(&str, f32)> = buckets
+        .iter()
+        .filter(|(src, _)| !seen.contains(*src))
+        .map(|(src, q)| (*src, q.front().map(|r| r.4).unwrap_or(0.0)))
+        .collect();
+    extra.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(b.0))
+    });
+    for (src, _) in extra {
+        ordered_sources.push(src);
+    }
+
+    let pinned_len = out.len();
+    const INTERLEAVE_CAP: usize = 240;
+    const PER_ROUND: usize = 2;
+    while out.len() - pinned_len < INTERLEAVE_CAP {
+        let mut progressed = false;
+        for &src in &ordered_sources {
+            let Some(q) = buckets.get_mut(src) else { continue };
+            for _ in 0..PER_ROUND {
+                if out.len() - pinned_len >= INTERLEAVE_CAP {
+                    break;
+                }
+                if let Some(row) = q.pop_front() {
+                    out.push(row);
+                    progressed = true;
+                } else {
+                    break;
+                }
+            }
+            if out.len() - pinned_len >= INTERLEAVE_CAP {
+                break;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+
+    let mut rest: Vec<ScoredRow> = Vec::new();
+    for &src in &ordered_sources {
+        if let Some(mut q) = buckets.remove(src) {
+            rest.extend(q.drain(..));
+        }
+    }
+    rest.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| b.3.cmp(&a.3))
+            .then_with(|| b.4.partial_cmp(&a.4).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| items[a.0].dto.id.cmp(&items[b.0].dto.id))
+    });
+    out.extend(rest);
+    out
 }
 
 #[cfg(test)]
@@ -956,6 +1096,8 @@ mod tests {
                 offset: 36,
                 len: 10,
                 comp: 2,
+                block_offset: 0,
+                raw_len: 0,
                 asset_kind: "svg".to_string(),
                 w: 64,
                 h: 64,
@@ -1198,6 +1340,159 @@ mod tests {
         let res = engine.search(&ElementSearchQuery { query: "검".into(), classroom_safe_only: true, ..Default::default() });
         assert_eq!(res.total, 0);
         assert_eq!(res.hidden_unsafe, 1);
+    }
+
+    #[test]
+    fn 손그림과_나이브_스타일_필터_품질가중치_및_기본화면_소스_인터리빙을_검증한다() {
+        fn mk_with(source_id: &str, id: &str, ko: &str, en: &str, style: &str, quality: u8) -> (usize, PakIndexEntry, PakSourceMeta) {
+            let src = mk_source(source_id, false);
+            let mut row = mk_entry(id, ko, en, &[], "hand-drawn", style, None, false, true);
+            row.1.source_id = source_id.to_string();
+            row.1.quality = quality;
+            row.2 = src;
+            row
+        }
+
+        let s_naive = mk_source("naive-icons", false);
+        let s_doodle = mk_source("doodle-icons", false);
+        let s_ex = mk_source("excalidraw-diagrams", false);
+        let s_sig = mk_source("shookshok-signature", false);
+        let s_pastel = mk_source("pastelki", false);
+
+        let mut rows = Vec::new();
+        for i in 0..8 {
+            rows.push(mk_with("naive-icons", &format!("naive:{i}"), "사과 그림", "apple naive", "naive", 95));
+            rows.push(mk_with("pastelki", &format!("pastelki:{i}"), "풍선", "balloon", "pastel", 95));
+            rows.push(mk_with("doodle-icons", &format!("doodle:{i}"), "구름", "cloud", "doodle", 95));
+            rows.push(mk_with("excalidraw-diagrams", &format!("ex:{i}"), "흐름도", "flow", "sketch", 90));
+            rows.push(mk_with("shookshok-signature", &format!("sig:{i}"), "사과 스티커", "apple sticker", "sticker", 72));
+        }
+
+        let src_map: HashMap<&str, &PakSourceMeta> = HashMap::from([
+            ("naive-icons", &s_naive),
+            ("doodle-icons", &s_doodle),
+            ("excalidraw-diagrams", &s_ex),
+            ("shookshok-signature", &s_sig),
+            ("pastelki", &s_pastel),
+        ]);
+        let owned: Vec<_> = rows
+            .iter()
+            .map(|(p, e, _)| (*p, e.clone(), *src_map.get(e.source_id.as_str()).unwrap()))
+            .collect();
+        let engine = SearchEngine::build(owned);
+
+        // 1. naive 스타일은 illust에 포함되고 icons에는 빠진다
+        let illust = engine.search(&ElementSearchQuery { style: Some("illust".into()), limit: Some(50), ..Default::default() });
+        assert!(illust.items.iter().any(|x| x.style == "naive"));
+        let icons = engine.search(&ElementSearchQuery { style: Some("icons".into()), limit: Some(50), ..Default::default() });
+        assert!(!icons.items.iter().any(|x| x.style == "naive"));
+
+        // 2. hand-drawn 필터가 doodle·naive·sketch를 모두 포함한다
+        let hd = engine.search(&ElementSearchQuery { style: Some("hand-drawn".into()), limit: Some(50), ..Default::default() });
+        for expected in ["naive", "doodle", "sketch"] {
+            assert!(hd.items.iter().any(|x| x.style == expected), "missing style {expected}");
+        }
+
+        // 3. 검색어·필터 없는 기본 화면 상위 12개에 서로 다른 소스가 최소 4개 이상 섞인다
+        let def = engine.search(&ElementSearchQuery { limit: Some(12), ..Default::default() });
+        let unique_sources: HashSet<&str> = def.items.iter().map(|x| x.source_id.as_str()).collect();
+        assert!(unique_sources.len() >= 4, "unique_sources={:?}", unique_sources);
+
+        // 4. 동일 키워드 검색 시 naive(q=95)가 낮춰진 sticker(q=72)보다 앞에 온다
+        let kw = engine.search(&ElementSearchQuery { query: "사과".into(), limit: Some(20), ..Default::default() });
+        assert_eq!(kw.items[0].style, "naive");
+    }
+
+    #[test]
+    fn phase_b_스타일_필터와_기본_피드_상위_인터리빙을_검증한다() {
+        fn mk_phase_row(
+            source_id: &str,
+            id: &str,
+            ko: &str,
+            en: &str,
+            category: &str,
+            style: &str,
+            quality: u8,
+        ) -> (usize, PakIndexEntry, PakSourceMeta) {
+            let src = mk_source(source_id, false);
+            let mut row = mk_entry(id, ko, en, &[], category, style, None, false, true);
+            row.1.source_id = source_id.to_string();
+            row.1.quality = quality;
+            row.2 = src;
+            row
+        }
+
+        let phase_b_reps = [
+            ("open-peeps-full", "전신 인물", "standing person", "characters", "hand-drawn", 95u8),
+            ("open-doodles", "두들 춤", "dancing doodle", "characters", "doodle", 95),
+            ("humaaans", "플랫 인물", "sitting person", "characters", "flat-illust", 95),
+            ("withicons-clay", "클레이 지구", "clay globe", "graphics", "3d", 95),
+            ("withicons-pastel", "파스텔 구름", "pastel cloud", "watercolor", "pastel", 93),
+            ("withicons-kawaii", "귀여운 별", "cute star", "stamps", "sticker", 93),
+            ("iconito-food", "아보카도", "avocado", "nature", "color", 94),
+            ("shookshok-handdrawn", "형광펜 밑줄", "marker underline", "hand-drawn", "hand-drawn", 95),
+            ("pepicons-print", "카메라", "camera", "graphics", "print", 90),
+            ("pixelarticons", "카메라", "camera", "icons", "pixel", 90),
+        ];
+
+        let mut rows = Vec::new();
+        for &(sid, ko, en, cat, sty, q) in &phase_b_reps {
+            let id = if sid == "pepicons-print" || sid == "pixelarticons" {
+                format!("{sid}:camera")
+            } else {
+                format!("{sid}:0")
+            };
+            rows.push(mk_phase_row(sid, &id, ko, en, cat, sty, q));
+        }
+        rows.push(mk_phase_row("256icons", "256icons:camera", "카메라", "camera", "icons", "line", 90));
+
+        for (sid, cat, sty, q) in [
+            ("pastelki", "watercolor", "pastel", 95u8),
+            ("3dicons", "graphics", "3d", 95),
+            ("fluent-emoji-3d", "emoji", "3d", 96),
+            ("fluent-color", "icons", "color", 88),
+        ] {
+            for i in 0..3 {
+                rows.push(mk_phase_row(sid, &format!("{sid}:{i}"), "도형", "shape", cat, sty, q));
+            }
+        }
+
+        let mut src_map: HashMap<String, PakSourceMeta> = HashMap::new();
+        for (_, entry, src) in &rows {
+            src_map.entry(entry.source_id.clone()).or_insert_with(|| src.clone());
+        }
+        let owned: Vec<_> = rows
+            .iter()
+            .map(|(p, e, _)| (*p, e.clone(), src_map.get(&e.source_id).unwrap()))
+            .collect();
+        let engine = SearchEngine::build(owned);
+
+        // 1. 스타일 필터 매핑: color -> print, icons -> pixel, illust -> hand-drawn
+        let color_res = engine.search(&ElementSearchQuery { style: Some("color".into()), limit: Some(50), ..Default::default() });
+        assert!(color_res.items.iter().any(|x| x.style == "print"), "color filter missing print");
+        let icons_res = engine.search(&ElementSearchQuery { style: Some("icons".into()), limit: Some(50), ..Default::default() });
+        assert!(icons_res.items.iter().any(|x| x.style == "pixel"), "icons filter missing pixel");
+        let illust_res = engine.search(&ElementSearchQuery { style: Some("illust".into()), limit: Some(50), ..Default::default() });
+        assert!(illust_res.items.iter().any(|x| x.style == "hand-drawn"), "illust filter missing hand-drawn");
+
+        // 2. 기본 피드 최상단에 open-peeps-full이 오고 상위 8개에 Phase B 대표 소스가 6개 이상 섞인다
+        let def = engine.search(&ElementSearchQuery { query: "".into(), limit: Some(12), ..Default::default() });
+        assert_eq!(def.items[0].source_id, "open-peeps-full");
+        let rep_set: HashSet<&str> = phase_b_reps.iter().map(|r| r.0).collect();
+        let top8_reps: HashSet<&str> = def.items[..8]
+            .iter()
+            .filter_map(|x| if rep_set.contains(x.source_id.as_str()) { Some(x.source_id.as_str()) } else { None })
+            .collect();
+        assert!(top8_reps.len() >= 6, "top8 Phase B sources={:?}", top8_reps);
+
+        // 3. 동일 품질(90) 키워드 검색 시 print와 pixel이 line보다 앞에 온다
+        let kw = engine.search(&ElementSearchQuery { query: "카메라".into(), limit: Some(10), ..Default::default() });
+        let styles: Vec<&str> = kw.items.iter().map(|x| x.style.as_str()).collect();
+        let print_pos = styles.iter().position(|&s| s == "print").expect("print result missing");
+        let pixel_pos = styles.iter().position(|&s| s == "pixel").expect("pixel result missing");
+        let line_pos = styles.iter().position(|&s| s == "line").expect("line result missing");
+        assert!(print_pos < line_pos, "expected print before line, got {:?}", styles);
+        assert!(pixel_pos < line_pos, "expected pixel before line, got {:?}", styles);
     }
 }
 

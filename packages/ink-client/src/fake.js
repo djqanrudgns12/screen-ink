@@ -3269,7 +3269,19 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         if (noAttr && it.attribution?.requiresUserAttribution) return false;
         if (safeOnly && !it.classroomSafe) return false;
         if (cat && it.category !== cat) return false;
-        if (sty && it.style !== sty) return false;
+        if (sty) {
+          if (sty === 'hand-drawn') {
+            if (!['hand-drawn', 'doodle', 'naive', 'sketch'].includes(it.style)) return false;
+          } else if (sty === 'color') {
+            if (!['color', 'fluent-color', 'flat-color', 'icon-park', 'noto', 'weather', 'flag', 'gradient', 'duotone', 'bold-duotone', 'print'].includes(it.style)) return false;
+          } else if (sty === 'illust') {
+            if (!(it.pak === 'illust.pak' || ['illust', 'pastel', 'scene', 'flat-illust', 'isometric', 'doodle', 'naive', 'sketch', 'hand-drawn', 'bio', 'crest', 'game-ui', 'silhouette'].includes(it.style))) return false;
+          } else if (sty === 'icons') {
+            if (!(it.pak === 'icons.pak' || ['icons', 'line', 'outline', 'duotone', 'bold-duotone', 'map', 'pixel'].includes(it.style))) return false;
+          } else if (it.style !== sty) {
+            return false;
+          }
+        }
         if (!q) return true;
         const hay = `${it.koName} ${it.enName} ${(it.tags || []).join(' ')} ${it.category} ${it.style}`.toLowerCase();
         return hay.includes(q);

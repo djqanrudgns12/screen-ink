@@ -558,4 +558,92 @@ describe('ElementPanel.svelte', () => {
     await fireEvent.blur(searchInput);
     expect(onSearchFocusChange).toHaveBeenCalledWith(false);
   });
+
+  test('추천 꾸러미가 초기 화면에 뜨고 카드 클릭·해제 및 검색어 입력 시 동작을 검증한다', async () => {
+    ioMock = installMockIntersectionObserver();
+    const base = createFakeClient();
+    const searchSpy = vi.fn((q) => base.elementsSearch(q));
+    const { container, getByRole } = renderWithClient(ElementPanel, {
+      client: { ...base, elementsSearch: searchSpy },
+      props: {
+        open: true,
+        viewport: { w: 1280, h: 800 },
+      },
+    });
+    await flushClientState();
+    await flushClientState();
+
+    // 초기 화면에서는 추천 꾸러미 7개가 노출된다
+    const cards = container.querySelectorAll('.ink-el-collections .ink-el-collection-card');
+    expect(cards.length).toBe(7);
+
+    // '진짜 손그림' 카드 클릭 시 style='hand-drawn'으로 검색되고 해제 바가 뜬다
+    const handDrawnCard = getByRole('button', { name: /진짜 손그림/ });
+    await fireEvent.click(handDrawnCard);
+    await flushClientState();
+    await flushClientState();
+
+    expect(searchSpy.mock.calls.at(-1)?.[0]).toMatchObject({ style: 'hand-drawn' });
+    expect(container.querySelector('.ink-el-collections')).toBeNull();
+    const activeBar = container.querySelector('.ink-el-active-collection');
+    expect(activeBar).not.toBeNull();
+
+    // '전체로 돌아가기' 클릭 시 필터가 해제되고 꾸러미가 복귀한다
+    const clearCollectionBtn = /** @type {HTMLButtonElement} */ (activeBar?.querySelector('button'));
+    await fireEvent.click(clearCollectionBtn);
+    await flushClientState();
+    await flushClientState();
+
+    expect(searchSpy.mock.calls.at(-1)?.[0].style).toBeUndefined();
+    expect(searchSpy.mock.calls.at(-1)?.[0].category).toBeUndefined();
+    expect(container.querySelectorAll('.ink-el-collection-card').length).toBe(7);
+
+    // 검색어를 입력해 조회하면 꾸러미가 숨겨진다
+    const searchInput = /** @type {HTMLInputElement} */ (container.querySelector('.ink-el-search'));
+    await fireEvent.input(searchInput, { target: { value: '별' } });
+    await fireEvent.keyDown(searchInput, { key: 'Enter' });
+    await flushClientState();
+    await flushClientState();
+    expect(container.querySelector('.ink-el-collections')).toBeNull();
+  });
+
+  test('빠른 강의 바의 서식·강조 단추를 누르면 26종 드로어가 열리고 손그림 강조 배치가 동작한다', async () => {
+    ioMock = installMockIntersectionObserver();
+    const base = createFakeClient();
+    const onPlace = vi.fn();
+    const { container, getByRole } = renderWithClient(ElementPanel, {
+      client: base,
+      props: {
+        open: true,
+        viewport: { w: 1280, h: 800 },
+        onPlace,
+      },
+    });
+    await flushClientState();
+    await flushClientState();
+
+    // 초기에는 드로어가 접혀 있다
+    expect(container.querySelector('.ink-el-presets-drawer')).toBeNull();
+    const toggleBtn = getByRole('button', { name: /서식·강조/ });
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+
+    // 클릭 시 PARAMETRIC_CATALOG 26종이 펼쳐진다 (검색 그리드 .ink-el-tile.parametric는 0개 유지)
+    await fireEvent.click(toggleBtn);
+    await flushClientState();
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+    const drawer = container.querySelector('.ink-el-presets-drawer');
+    expect(drawer).not.toBeNull();
+    expect(drawer?.querySelectorAll('.ink-el-preset-btn').length).toBe(26);
+    expect(container.querySelectorAll('.ink-el-tile.parametric').length).toBe(0);
+
+    // '손그림 동그라미 강조' 클릭 시 parametric spec으로 onPlace가 호출된다
+    const roughCircleBtn = getByRole('button', { name: /손그림 동그라미 강조/ });
+    await fireEvent.click(roughCircleBtn);
+    expect(onPlace).toHaveBeenCalledTimes(1);
+    expect(onPlace.mock.calls[0][0]).toMatchObject({
+      assetKind: 'parametric',
+      elementId: 'parametric:rough-circle',
+      params: expect.objectContaining({ tpl: 'rough-shape', shape: 'circle' }),
+    });
+  });
 });

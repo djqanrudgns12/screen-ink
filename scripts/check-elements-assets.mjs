@@ -62,6 +62,8 @@ for (const pakName of EXPECTED_PAKS) {
   if (magic !== 'SHOKELM1') fail(`${pakName} bad magic: ${magic}`);
   const ver = buf.readUInt16LE(8);
   if (ver !== 1) fail(`${pakName} bad header ver: ${ver}`);
+  const flags = buf.readUInt16LE(14);
+  if ((flags & ~1) !== 0) fail(`${pakName} unsupported header flags: 0x${flags.toString(16)}`);
 
   const entryCount = buf.readUInt32LE(16);
   const indexOffset = Number(buf.readBigUInt64LE(20));
@@ -74,12 +76,45 @@ for (const pakName of EXPECTED_PAKS) {
   const indexSlice = buf.subarray(indexOffset, indexOffset + indexLen);
   if (crc32(indexSlice) !== indexCrc) fail(`${pakName} index CRC32 mismatch`);
 
-  const indexObj = JSON.parse(zlib.inflateRawSync(indexSlice).toString('utf8'));
+  const rawIdx = (flags & 1) !== 0 ? zlib.zstdDecompressSync(indexSlice) : zlib.inflateRawSync(indexSlice);
+  const indexObj = JSON.parse(rawIdx.toString('utf8'));
   if (!Array.isArray(indexObj.entries) || indexObj.entries.length !== entryCount) {
     fail(`${pakName} header/index entry count mismatch`);
   }
   if (entryCount !== meta.count) fail(`${pakName} manifest count mismatch`);
   if (entryCount === 0) fail(`${pakName} contains 0 entries`);
+
+  for (const ent of indexObj.entries) {
+    if (![0, 2, 3, 4].includes(ent.comp)) fail(`${pakName} unsupported entry comp=${ent.comp} (${ent.id})`);
+    if (ent.offset < 36 || ent.offset + ent.len > indexOffset) {
+      fail(`${pakName} corrupted entry offset/len (${ent.id})`);
+    }
+    if (ent.comp === 4 && (!Number.isInteger(ent.rawLen) || ent.rawLen <= 0 || !Number.isInteger(ent.blockOffset) || ent.blockOffset < 0)) {
+      fail(`${pakName} invalid block slice (${ent.id})`);
+    }
+  }
+
+  const sampleIndices = [...new Set([0, Math.floor(entryCount / 2), entryCount - 1])];
+  for (const si of sampleIndices) {
+    const ent = indexObj.entries[si];
+    const chunk = buf.subarray(ent.offset, ent.offset + ent.len);
+    let payload;
+    if (ent.comp === 0) payload = chunk;
+    else if (ent.comp === 2) payload = zlib.inflateRawSync(chunk);
+    else if (ent.comp === 3) payload = zlib.zstdDecompressSync(chunk);
+    else {
+      const blk = zlib.zstdDecompressSync(chunk);
+      if (ent.blockOffset + ent.rawLen > blk.length) fail(`${pakName} sample slice out of bounds (${ent.id})`);
+      payload = blk.subarray(ent.blockOffset, ent.blockOffset + ent.rawLen);
+    }
+    if (!payload || payload.length === 0) fail(`${pakName} empty decoded payload (${ent.id})`);
+    if (ent.assetKind === 'svg' && !payload.toString('utf8').includes('<svg')) {
+      fail(`${pakName} decoded svg missing <svg (${ent.id})`);
+    }
+    if (ent.assetKind === 'webp' && payload.subarray(0, 4).toString('ascii') !== 'RIFF') {
+      fail(`${pakName} decoded webp missing RIFF (${ent.id})`);
+    }
+  }
 
   actualTotal += buf.length;
   actualCount += entryCount;

@@ -5,9 +5,11 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import rough from 'roughjs/bundled/rough.esm.js';
 
 export const CACHE_DIR = process.env.ELEMENTS_CACHE_DIR || path.join(os.tmpdir(), 'shookshok-elements-cache');
 export const TOOLS_DIR = process.env.ELEMENTS_TOOLS_DIR || path.join(os.tmpdir(), 'shookshok-elements-tools');
+const roughGen = rough.generator();
 
 const require = createRequire(path.join(TOOLS_DIR, 'package.json'));
 
@@ -411,6 +413,28 @@ export function collectDicebearCharacters(expectedVersions = {}) {
   return items;
 }
 
+export function collectNaiveIcons() {
+  const items = [];
+  for (const f of walkFiles(path.join(CACHE_DIR, 'naive-icons/svg'), /\.svg$/i).sort()) {
+    const base = path.basename(f, '.svg');
+    items.push({
+      id: `naive-icons:${base}`,
+      sourceId: 'naive-icons',
+      pak: 'illust.pak',
+      assetKind: 'svg',
+      rawSvg: fs.readFileSync(f, 'utf8'),
+      recolorable: false,
+      category: 'hand-drawn',
+      style: 'naive',
+      conceptId: null,
+      koName: '',
+      enName: slugToWords(base),
+      tags: ['hand-drawn', 'naive', 'illustration', '손그림', '일러스트', ...slugToWords(base).split(' ')],
+    });
+  }
+  return items;
+}
+
 export function collectGitHubIllustrations() {
   const items = [];
 
@@ -500,22 +524,8 @@ export function collectGitHubIllustrations() {
       tags: ['doodle', 'hand-drawn', '손그림', ...slugToWords(base).split(' ')],
     });
   }
-  for (const f of walkFiles(path.join(CACHE_DIR, 'naive-icons/svg'), /\.svg$/i).sort()) {
-    const base = path.basename(f, '.svg');
-    items.push({
-      id: `naive-icons:${base}`,
-      sourceId: 'naive-icons',
-      pak: 'illust.pak',
-      assetKind: 'svg',
-      rawSvg: fs.readFileSync(f, 'utf8'),
-      recolorable: true,
-      category: 'icons',
-      style: 'naive',
-      conceptId: null,
-      koName: '',
-      enName: slugToWords(base),
-      tags: ['sketch', 'naive', ...slugToWords(base).split(' ')],
-    });
+  for (const c of collectNaiveIcons()) {
+    items.push(c);
   }
 
   // 5. Kits Library (curated educational/object SVG props)
@@ -698,11 +708,42 @@ export function collectGitHubIllustrations() {
   return items;
 }
 
-function excalidrawItemToSvg(elements) {
+function roughOpsToPathD(ops) {
+  let d = '';
+  for (const op of ops || []) {
+    const a = op.data;
+    if (op.op === 'move') d += `M${a[0].toFixed(1)} ${a[1].toFixed(1)} `;
+    else if (op.op === 'lineTo') d += `L${a[0].toFixed(1)} ${a[1].toFixed(1)} `;
+    else if (op.op === 'bcurveTo') {
+      d += `C${a[0].toFixed(1)} ${a[1].toFixed(1)},${a[2].toFixed(1)} ${a[3].toFixed(1)},${a[4].toFixed(1)} ${a[5].toFixed(1)} `;
+    }
+  }
+  return d.trim();
+}
+
+function roughDrawableToSvg(drawable, stroke, fill, sw) {
+  const parts = [];
+  for (const set of drawable?.sets || []) {
+    const d = roughOpsToPathD(set.ops);
+    if (!d) continue;
+    if (set.type === 'fillPath') {
+      parts.push(`<path d="${d}" fill="${fill}" stroke="none"/>`);
+    } else if (set.type === 'fillSketch') {
+      parts.push(`<path d="${d}" fill="none" stroke="${fill}" stroke-width="${Math.max(1, sw * 0.6).toFixed(1)}" stroke-linecap="round"/>`);
+    } else {
+      parts.push(`<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"/>`);
+    }
+  }
+  return parts;
+}
+
+export function excalidrawItemToSvg(elements, seedBase = 1) {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   const primitives = [];
+  let seq = 0;
   for (const el of elements) {
     if (!el || el.isDeleted) continue;
+    seq += 1;
     const x = Number(el.x) || 0;
     const y = Number(el.y) || 0;
     const w = Number(el.width) || 0;
@@ -710,31 +751,64 @@ function excalidrawItemToSvg(elements) {
     const stroke = el.strokeColor && el.strokeColor !== 'transparent' ? el.strokeColor : '#1e293b';
     const fill = el.backgroundColor && el.backgroundColor !== 'transparent' ? el.backgroundColor : 'none';
     const sw = Math.max(1, Number(el.strokeWidth) || 2);
+    const seed = Math.abs((Number(el.seed) || 0) || (seedBase * 131 + seq * 37)) % 100_000 + 1;
+    const roughOpts = {
+      seed,
+      roughness: Math.max(0.9, Math.min(1.6, Number(el.roughness) || 1.25)),
+      bowing: 1.0,
+      strokeWidth: sw,
+      ...(fill !== 'none' ? { fill, fillStyle: 'solid' } : {}),
+    };
+
     if (el.type === 'rectangle' || el.type === 'diamond') {
-      minX = Math.min(minX, x); minY = Math.min(minY, y);
-      maxX = Math.max(maxX, x + w); maxY = Math.max(maxY, y + h);
-      if (el.type === 'rectangle') {
-        primitives.push(`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`);
-      } else {
-        const cx = x + w / 2, cy = y + h / 2;
-        primitives.push(`<polygon points="${cx.toFixed(1)},${y.toFixed(1)} ${(x + w).toFixed(1)},${cy.toFixed(1)} ${cx.toFixed(1)},${(y + h).toFixed(1)} ${x.toFixed(1)},${cy.toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`);
-      }
+      if (Math.abs(w) < 1 && Math.abs(h) < 1) continue;
+      minX = Math.min(minX, x, x + w); minY = Math.min(minY, y, y + h);
+      maxX = Math.max(maxX, x, x + w); maxY = Math.max(maxY, y, y + h);
+      const drawable = el.type === 'rectangle'
+        ? roughGen.rectangle(x, y, w, h, roughOpts)
+        : roughGen.polygon([[x + w / 2, y], [x + w, y + h / 2], [x + w / 2, y + h], [x, y + h / 2]], roughOpts);
+      primitives.push(...roughDrawableToSvg(drawable, stroke, fill, sw));
     } else if (el.type === 'ellipse') {
-      minX = Math.min(minX, x); minY = Math.min(minY, y);
-      maxX = Math.max(maxX, x + w); maxY = Math.max(maxY, y + h);
-      primitives.push(`<ellipse cx="${(x + w / 2).toFixed(1)}" cy="${(y + h / 2).toFixed(1)}" rx="${(w / 2).toFixed(1)}" ry="${(h / 2).toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`);
+      if (Math.abs(w) < 1 && Math.abs(h) < 1) continue;
+      minX = Math.min(minX, x, x + w); minY = Math.min(minY, y, y + h);
+      maxX = Math.max(maxX, x, x + w); maxY = Math.max(maxY, y, y + h);
+      const drawable = roughGen.ellipse(x + w / 2, y + h / 2, Math.max(2, Math.abs(w)), Math.max(2, Math.abs(h)), roughOpts);
+      primitives.push(...roughDrawableToSvg(drawable, stroke, fill, sw));
     } else if ((el.type === 'line' || el.type === 'arrow' || el.type === 'freedraw') && Array.isArray(el.points) && el.points.length >= 2) {
-      const pts = el.points.map(([px, py]) => {
+      const absPts = el.points.map(([px, py]) => {
         const ax = x + px, ay = y + py;
         minX = Math.min(minX, ax); minY = Math.min(minY, ay);
         maxX = Math.max(maxX, ax); maxY = Math.max(maxY, ay);
-        return `${ax.toFixed(1)},${ay.toFixed(1)}`;
+        return [ax, ay];
       });
-      primitives.push(`<polyline points="${pts.join(' ')}" fill="none" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"/>`);
+      if (el.type === 'freedraw') {
+        const pts = absPts.map(([ax, ay]) => `${ax.toFixed(1)},${ay.toFixed(1)}`);
+        primitives.push(`<polyline points="${pts.join(' ')}" fill="none" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"/>`);
+      } else {
+        const lineOpts = { seed, roughness: 1.15, bowing: 1.0, strokeWidth: sw };
+        const drawable = absPts.length === 2
+          ? roughGen.line(absPts[0][0], absPts[0][1], absPts[1][0], absPts[1][1], lineOpts)
+          : roughGen.linearPath(absPts, lineOpts);
+        primitives.push(...roughDrawableToSvg(drawable, stroke, 'none', sw));
+        if (el.type === 'arrow' && el.endArrowhead !== null) {
+          const [p0, p1] = [absPts[absPts.length - 2], absPts[absPts.length - 1]];
+          const ang = Math.atan2(p1[1] - p0[1], p1[0] - p0[0]);
+          const segLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+          const headLen = Math.max(7, Math.min(16, segLen * 0.35));
+          for (const side of [-0.45, 0.45]) {
+            const hx = p1[0] - Math.cos(ang + side) * headLen;
+            const hy = p1[1] - Math.sin(ang + side) * headLen;
+            minX = Math.min(minX, hx); minY = Math.min(minY, hy);
+            maxX = Math.max(maxX, hx); maxY = Math.max(maxY, hy);
+            const hd = roughGen.line(p1[0], p1[1], hx, hy, { seed: seed + 7, roughness: 0.9, strokeWidth: sw });
+            primitives.push(...roughDrawableToSvg(hd, stroke, 'none', sw));
+          }
+        }
+      }
     }
   }
   if (!primitives.length || !Number.isFinite(minX)) return null;
-  const pad = 8;
+  const pad = 10;
   const vw = Math.max(24, maxX - minX + pad * 2);
   const vh = Math.max(24, maxY - minY + pad * 2);
   if (vw / vh > 4.5 || vh / vw > 4.5) return null;
