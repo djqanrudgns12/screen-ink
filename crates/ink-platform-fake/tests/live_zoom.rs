@@ -100,7 +100,7 @@ fn 쉬다가_alt2는_커서_모니터에_돋보기와_확대_섬을_띄우고_es
     assert_eq!(island.detail.as_deref(), Some("휠 배율 · 좌클릭 판서 · Esc 종료"));
     assert_eq!(island.value.as_deref(), Some("×1.2"));
     let keys: Vec<&str> = island.hints.iter().map(|h| h.key.as_str()).collect();
-    assert_eq!(keys, ["휠", "클릭", "Alt 1", "Esc"]);
+    assert_eq!(keys, ["휠", "클릭", "Ctrl 1", "Esc"]);
 
     assert!(ZOOM_KEYS.iter().all(|k| w.is_registered(k)));
     assert!(ARROWS.iter().all(|k| !w.is_registered(k)), "방향키는 잡지 않는다");

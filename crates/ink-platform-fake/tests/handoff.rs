@@ -233,7 +233,7 @@ fn 결과_섬이_아니라_프리뷰_카드에_판서로_정보와_키캡이_실
     let toast = w.last_capture_toast().unwrap();
     assert_eq!(toast.kind, CaptureToastKind::Copy);
     assert!(toast.can_draw);
-    assert_eq!(toast.draw_key.as_deref(), Some("Alt+1"));
+    assert_eq!(toast.draw_key.as_deref(), Some("Ctrl+1"));
     assert!(s.capture_frame_held());
 
     // 판서 키를 비우면 키캡 없이 can_draw만 true
@@ -455,11 +455,29 @@ fn 종료_직후_빠른_캡처는_숨김을_먼저_확인한다() {
 }
 
 #[test]
-fn 동결과_일시정지가_실패하면_판서를_찍지_않는다() {
+fn 동결과_일시정지가_실패하면_숨김을_확인한_뒤에만_판서를_찍는다() {
+    // 고정 실패를 판서 포기로 끝내지 않는다(2.0.6 회귀). 다만 돋보기가 사라진 것을 확인하기 전에는 찍지 않는다.
     let w = world();
     let mut s = service(&w);
     s.on_hotkey("zoom");
     w.magnifier.0.lock().unwrap().running = None;
+    w.timeline.clear();
+    s.on_hotkey("draw");
+    let events = w.timeline.events();
+    let at = |name: &str| events.iter().position(|e| *e == name).unwrap_or_else(|| panic!("{name} 없음: {events:?}"));
+    assert!(at("magnifier.pause") < at("magnifier.wait_hidden"), "{events:?}");
+    assert!(at("magnifier.wait_hidden") < at("screen.capture"), "{events:?}");
+    assert!(matches!(s.mode(), Mode::Draw { zoom_linked: true, .. }), "{:?}", s.mode());
+
+    // 숨김을 확인하지 못하면 여전히 찍지 않는다
+    let w = world();
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    {
+        let mut m = w.magnifier.0.lock().unwrap();
+        m.running = None;
+        m.hide_unconfirmed = true;
+    }
     w.timeline.clear();
     s.on_hotkey("draw");
     assert!(!w.timeline.events().contains(&"screen.capture"));

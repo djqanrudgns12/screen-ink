@@ -56,8 +56,6 @@
   "general.pin.previewTabColor": "Color",
   "general.pin.previewNext": "Next sample",
   "general.pin.sampleNote": "Paste copied text, colors, or captures right onto your screen.",
-  "general.pin.sampleNote~mac": "⌥5 pastes clipboard text, color, or capture right here.",
-  "general.pin.sampleNote~win": "Alt+5 pastes clipboard text, color, or capture right here.",
   "general.pin.modeLabel": "Theme mode",
   "general.pin.modeSingle": "Single",
   "general.pin.modeMixSeq": "Rotate",

@@ -1044,7 +1044,10 @@ fn finish_setup<R: Runtime>(
             let mut ink = ink_state.lock();
             ink.startup_permission_check();
             if !ink.emit_startup_onboarding_nudge(blocked) && !crate::desktop_shortcut::is_startup_announce_active() {
-                let _ = ink.emit_window_key_notice_island(blocked, true);
+                // 기존 사용자 1회 질문은 한 번에 하나만 — 빠른 캡처 키 안내가 먼저, 기본 단축키 2판은 그다음 기회에.
+                if !ink.emit_window_key_notice_island(blocked, true) {
+                    let _ = ink.emit_defaults_notice_island(blocked, true);
+                }
             }
         });
     });

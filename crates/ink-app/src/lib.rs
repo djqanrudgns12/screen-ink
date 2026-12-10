@@ -49,11 +49,11 @@ pub use service::{
     ApplyImportStep, HotkeyOutcome, ImportPreview, InkService, OnboardingReason, PendingApplyImport, PendingResetAll, PendingResetShortcutGroup, PendingSetShortcut, PendingSettingUpdate,
     PendingUndo, ResetAllStep, ResetShortcutGroupStep, ScreenScrollPort, SetShortcutStep, SettingUpdateStep, StartupContext, StartupWizardDecision, StartupWizardTrigger, UndoStep, WindowLayoutSave,
     WizardAttemptResult, ACTION_FKEY_OPEN_LOGI, ACTION_FKEY_OPEN_SETTINGS, ACTION_FKEY_RESET, ACTION_FKEY_VERIFY, ACTION_PERM_AX, ACTION_PERM_MIC, ACTION_PERM_REFRESH, ACTION_PERM_SCREEN,
-    ACTION_SETTINGS_OPEN_SHORTCUTS, ACTION_WINDOW_NOTICE_KEEP, ACTION_WINDOW_NOTICE_SWITCH, DELAY_CANCEL_SLOT, MAX_WIZARD_ATTEMPTS, PAUSE_SLOT, WINDOW_KEY_NOTICE_ISLAND_MS,
+    ACTION_DEFAULTS_NOTICE_KEEP, ACTION_DEFAULTS_NOTICE_SWITCH, ACTION_SETTINGS_OPEN_SHORTCUTS, ACTION_WINDOW_NOTICE_KEEP, ACTION_WINDOW_NOTICE_SWITCH, DEFAULTS_NOTICE_ISLAND_MS, DELAY_CANCEL_SLOT, MAX_WIZARD_ATTEMPTS, PAUSE_SLOT, WINDOW_KEY_NOTICE_ISLAND_MS,
 };
 pub use state::{
     CaptureToastEvent, CaptureToastKind, CaptureToastSource, CaptureView, ConflictSummary, DrawSession, DrawViewTransform, InkState, IslandButton, IslandEvent, IslandHint, IslandKind,
-    IslandStage, KeptCompat, KeyboardState, OverlayMonitor, OverlaySession, PreviewResult, RowStatus, SetShortcutResult, ShortcutRow, UpdateResult, WindowKeyNoticeView,
+    IslandStage, KeptCompat, KeyboardState, DefaultsNoticeChange, DefaultsNoticeView, OverlayMonitor, OverlaySession, PreviewResult, RowStatus, SetShortcutResult, ShortcutRow, UpdateResult, WindowKeyNoticeView,
 };
 pub use live_zoom::{ZoomHandoff, ZoomInput};
 pub use ports::{

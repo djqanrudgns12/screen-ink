@@ -463,6 +463,13 @@ fn settled_after_hide_timeout(done_seq: u64, hide_seq: u64, hidden: impl FnOnce(
 
 pub const SHOW_TIMEOUT: Duration = Duration::from_millis(300);
 
+/// 판서·캡처 전환의 고정(`Freeze`) 명령 상한. 창별 썸네일 합성이 켜져 있으면 고정 때 확대기로 마지막 화면을
+/// 한 번 동기로 다시 그리고 DWM 합성을 기다리므로(큰 모니터·느린 GPU에서 수십 ms), 프레임 예산(최소 50 ms)만 주면
+/// 시간 초과로 전환이 실패했다(2.0.6, "화면을 가져오지 못했어요"). 표시와 같은 상한까지 기다린다.
+pub fn freeze_cmd_budget(frame_budget: Duration) -> Duration {
+    frame_budget.max(SHOW_TIMEOUT)
+}
+
 pub fn frame_cmd_budget(period: Duration) -> Duration {
     period.saturating_mul(3).max(Duration::from_millis(50)).min(Duration::from_millis(300))
 }
@@ -1578,11 +1585,22 @@ impl WinMagnifier {
         if !self.showing {
             return Err("magnifier not showing".into());
         }
-        let budget = frame_cmd_budget(shared.last_period());
-        match shared
+        let frame_budget = frame_cmd_budget(shared.last_period());
+        let budget = freeze_cmd_budget(frame_budget);
+        let started = std::time::Instant::now();
+        let result = shared
             .link
-            .call_visual(budget, |seq, tx| Self::send(&shared, hwnd, Cmd::Freeze { seq, exclude, reply: tx }), || Self::queue_hide(&shared, hwnd))
-        {
+            .call_visual(budget, |seq, tx| Self::send(&shared, hwnd, Cmd::Freeze { seq, exclude, reply: tx }), || Self::queue_hide(&shared, hwnd));
+        let took = started.elapsed();
+        if took > frame_budget {
+            log::warn!(
+                "magnifier freeze took {:.0} ms (frame budget {:.0} ms, limit {:.0} ms)",
+                took.as_secs_f64() * 1000.0,
+                frame_budget.as_secs_f64() * 1000.0,
+                budget.as_secs_f64() * 1000.0
+            );
+        }
+        match result {
             Ok(Ok(kept_visible)) => {
                 self.showing = false;
                 self.paused = true;
@@ -2716,10 +2734,25 @@ fn confirm_hidden_window(host: HWND, period: Duration) -> bool {
     true
 }
 
+/// 시험 전용: `SCREEN_INK_QA_FREEZE_DELAY_MS`(최대 2000)만큼 고정 처리를 늦춰, 느린 기기의 고정 시간 초과를 실기에서 재현한다.
+fn qa_freeze_delay() -> Option<Duration> {
+    static DELAY: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
+    *DELAY.get_or_init(|| {
+        let ms = std::env::var("SCREEN_INK_QA_FREEZE_DELAY_MS").ok()?.trim().parse::<u64>().ok()?.min(2000);
+        (ms > 0).then(|| {
+            log::warn!("QA: magnifier freeze delayed {ms} ms (SCREEN_INK_QA_FREEZE_DELAY_MS)");
+            Duration::from_millis(ms)
+        })
+    })
+}
+
 unsafe fn freeze_host(host: HWND, mag: HWND, showing: &mut Option<Showing>, exclude: bool, period: Duration) -> Result<bool, String> {
     let Some(s) = showing.as_mut() else {
         return Err("magnifier not showing".into());
     };
+    if let Some(delay) = qa_freeze_delay() {
+        std::thread::sleep(delay);
+    }
     s.frozen = true;
     if let Some(c) = s.thumbs.as_mut() {
         // 썸네일은 살아 있는 화면이라 멈출 수 없다: 마지막 뷰포트를 아래 확대기로 한 번 그리고 합성이 끝난 뒤 썸네일을 숨긴다.
@@ -3089,6 +3122,17 @@ pub use win_impl::WinMagnifier;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 고정_명령은_고주사율에서도_프레임_예산보다_넉넉히_기다린다() {
+        // 2.0.6: 165 Hz·60 Hz 모두 프레임 예산이 50 ms라 썸네일 합성의 동기 재그리기가 넘치면 판서 전환이 실패했다.
+        for hz in [30u64, 60, 144, 165, 240] {
+            let period = Duration::from_nanos(1_000_000_000 / hz);
+            let frame = frame_cmd_budget(period);
+            assert!(frame <= Duration::from_millis(300), "{hz} Hz");
+            assert_eq!(freeze_cmd_budget(frame), SHOW_TIMEOUT, "{hz} Hz");
+        }
+    }
 
     #[test]
     fn frame_pacer_dwmflush가_즉시_돌아오면_남은_주기만큼_잔다() {

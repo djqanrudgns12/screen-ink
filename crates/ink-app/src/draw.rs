@@ -894,7 +894,7 @@ enum EndWhy {
     Hotkey,
     /// 다른 모드 키 — 곧 다른 모드 섬이 뜬다
     Switch,
-    /// 일반 판서(Alt+1) → 실시간 확대(Alt+2) 전환(보관 섬 없이 조용히 전환, DZ-10)
+    /// 일반 판서 → 실시간 확대 전환(보관 섬 없이 조용히 전환, DZ-10)
     ReturnToZoom,
     /// 잠금·절전
     System,
@@ -1324,7 +1324,7 @@ impl InkService {
                     self.zoom.magnifier.hide_paused();
                 }
                 self.zoom.hide_pending = true;
-                if !self.confirm_zoom_hidden() {
+                if !self.confirm_zoom_hidden_for_handoff() {
                     self.end_suspended_zoom(false);
                     self.mode = self.rest_mode();
                     self.island(IslandEvent::new(IslandKind::End, ""));
@@ -1608,6 +1608,8 @@ impl InkService {
             self.emit_draw_or_board_finished(&ds, started_ms, telemetry_source, kept, false, summary.as_ref());
             if kept {
                 self.island(self.kept_island());
+            } else {
+                self.maybe_emit_defaults_notice_jit();
             }
             return;
         }
@@ -1618,6 +1620,8 @@ impl InkService {
                 self.emit_draw_or_board_finished(&e.session, e.started_ms, e.telemetry_source, kept, false, summary.as_ref());
                 if kept && !e.quiet {
                     self.island(self.kept_island());
+                } else if !e.quiet {
+                    self.maybe_emit_defaults_notice_jit();
                 }
             }
         }

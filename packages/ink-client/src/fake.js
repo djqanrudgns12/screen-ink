@@ -315,10 +315,10 @@ const inkItems = (doc) => {
 };
 
 /**
- * @param {{platform?: 'windows'|'macos', snipasteRunning?: boolean, frameUrl?: string, fakeMonitors?: number, channel?: 'unpackaged'|'msix-store'|'msix-direct', autostartNotice?: string, permissions?: {screen?: boolean, accessibility?: boolean, screenRevoked?: boolean, accessibilityRevoked?: boolean}, keyboard?: Partial<import('./index.js').KeyboardState>, windowKeyNotice?: import('./index.js').WindowKeyNotice | null, lang?: 'ko'|'en', screenNeedsRelaunch?: boolean, nowMs?: () => number}} [opts]
+ * @param {{platform?: 'windows'|'macos', snipasteRunning?: boolean, frameUrl?: string, fakeMonitors?: number, channel?: 'unpackaged'|'msix-store'|'msix-direct', autostartNotice?: string, permissions?: {screen?: boolean, accessibility?: boolean, screenRevoked?: boolean, accessibilityRevoked?: boolean}, keyboard?: Partial<import('./index.js').KeyboardState>, windowKeyNotice?: import('./index.js').WindowKeyNotice | null, defaultsNotice?: import('./index.js').DefaultsNotice | null, lang?: 'ko'|'en', screenNeedsRelaunch?: boolean, nowMs?: () => number}} [opts]
  *   frameUrl = 미리보기에서 오버레이 바탕으로 쓸 정지 이미지(없으면 오버레이가 빈 바탕)
  */
-export function createFakeClient({ platform = 'windows', snipasteRunning = true, frameUrl = undefined, fakeMonitors = Number(new URLSearchParams(globalThis.location?.search).get('fakeMonitors')), channel = 'unpackaged', autostartNotice = undefined, permissions = undefined, keyboard = undefined, windowKeyNotice = null, pendingSettingsTab = null, lang = 'ko', screenNeedsRelaunch = false, adminStatsDemo = false, nowMs = () => performance.now() } = {}) {
+export function createFakeClient({ platform = 'windows', snipasteRunning = true, frameUrl = undefined, fakeMonitors = Number(new URLSearchParams(globalThis.location?.search).get('fakeMonitors')), channel = 'unpackaged', autostartNotice = undefined, permissions = undefined, keyboard = undefined, windowKeyNotice = null, defaultsNotice = null, pendingSettingsTab = null, lang = 'ko', screenNeedsRelaunch = false, adminStatsDemo = false, nowMs = () => performance.now() } = {}) {
   let pendingTab = pendingSettingsTab;
   const screenBounds = { x: 0, y: 0, w: 1920, h: 1080 };
   const captureMonitors = [{ id: 0, bounds: screenBounds, work: { ...screenBounds, h: 1040 }, scale: 1, primary: true, frameUrl }];
@@ -436,6 +436,10 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       };
   let kb = { ...defaultKb, ...(keyboard ?? {}) };
   let noticeState = windowKeyNotice ? { ...windowKeyNotice } : null;
+  // 기본 단축키 2판 질문(옛 기본값을 쓰는 칸만). 넘겨받은 지금 키를 조합 표에 반영해 둔다.
+  let defaultsNoticeState = defaultsNotice?.changes?.length ? { changes: defaultsNotice.changes.map((c) => ({ ...c })) } : null;
+  for (const c of defaultsNoticeState?.changes ?? []) combos[c.id] = c.currentCombo;
+  const pendingDefaultsChanges = () => (defaultsNoticeState?.changes ?? []).filter((c) => combos[c.id] === c.currentCombo);
   const captureIslandFor = (kind) =>
     kind === 'window'
       ? { text: '창 캡처', variant: 'window', hints: [{ key: '클릭', label: '찍기' }, { key: combos.window || (isMac ? 'F2' : 'Ctrl+F1'), label: '활성 창' }, { key: 'Esc', label: '취소' }] }
@@ -780,7 +784,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       platform, theme: settings['general.theme'], hotkeysEnabled, pinnedCount: 2, pins: pins.size, hiddenPins, recording: { active: false, elapsedMs: 0, micSupported: isMac },
       recentCaptures: recent.filter((entry) => Date.now() - entry.at < recentTtl)
         .map(({ id, at, thumbUrl }) => ({ id, capturedAt: Math.floor(at / 1000), thumbUrl })),
-      settings: { ...settings }, settingsRevision, shortcuts: r, version: '2.0.6',
+      settings: { ...settings }, settingsRevision, shortcuts: r, version: '2.0.8',
       conflicts: { count: bad.length, app: owners.length === 1 && owners[0] !== '슉쇽' ? owners[0] : undefined, combos: bad.map((x) => x.combo) },
       readonly: false,
       location: {
@@ -800,6 +804,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       microphone: 'granted',
       keyboard: { ...kb },
       windowKeyNotice: noticeState ? { ...noticeState } : null,
+      defaultsNotice: defaultsNoticeState && pendingDefaultsChanges().length > 0 ? { changes: pendingDefaultsChanges().map((c) => ({ ...c })) } : null,
     };
   };
   // 가져오기 장면: 다른 PC/Mac에서 내보낸 파일(3개가 다름)
@@ -940,16 +945,16 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   /** @type {import('./index.js').UpdateState} */
   let updateState = {
     revision: 1,
-    offerId: `fake:1:2.0.6:${defaultUpdateChannel}`,
+    offerId: `fake:1:2.0.8:${defaultUpdateChannel}`,
     actionKind: defaultUpdateChannel === 'win-portable' ? 'downloadPortable' : 'install',
     status: 'available',
     channel: defaultUpdateChannel,
-    currentVersion: '2.0.6',
-    nextVersion: '2.0.6',
+    currentVersion: '2.0.8',
+    nextVersion: '2.0.8',
     releaseDate: '2026-12-04',
     sizeBytes: defaultTotalBytes,
     signatureState: 'trusted',
-    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v2.0.6',
+    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v2.0.8',
     notes: {
       highlights: [
         '클립보드 보관함: 최근 복사한 글과 그림을 한곳에서 바로 다시 써요',
@@ -1192,13 +1197,15 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   });
   const zoomIsland = () => {
     const noTap = isMac && perms?.accessibility === false;
+    // 판서 키는 지금 단축키(맥 기호 표기) — Rust `island.zoom.detailNoTap`의 {drawKey}와 같다
+    const drawKey = (combos.draw || '').replace('Ctrl+', '⌃').replace('Option+', '⌥').replace('Shift+', '⇧').replace('Cmd+', '⌘');
     return island({
       kind: 'mode', mode: 'zoom', variant: 'zoom', text: '실시간 확대', monitorId: 0,
-      detail: noTap ? `휠 배율 · ⌥1 판서 · Esc 종료` : '마우스 휠 배율 · 좌클릭 판서 · Esc 종료',
+      detail: noTap ? `휠 배율 · ${drawKey} 판서 · Esc 종료` : '마우스 휠 배율 · 좌클릭 판서 · Esc 종료',
       value: scaleLabel(zoomScale),
       hints: [
         { key: '휠', label: '배율' },
-        noTap ? { key: '⌥1', label: '판서' } : { key: '좌클릭', label: '즉시 판서' },
+        noTap ? { key: drawKey, label: '판서' } : { key: '좌클릭', label: '즉시 판서' },
         { key: 'Esc', label: '종료' },
       ],
     });
@@ -2510,6 +2517,24 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
             button: { label: '단축키 설정', action: 'settings.openShortcuts' },
           });
         }
+        return;
+      }
+      if (action === 'shortcut.defaultsNotice.switch') {
+        const list = pendingDefaultsChanges();
+        if (list.length > 0) {
+          const prev = list.map((c) => ({ kind: 'shortcut', id: c.id, prev: combos[c.id] }));
+          for (const c of list) combos[c.id] = c.recommendedCombo;
+          history.push(...prev);
+          island({ kind: 'result', text: '새 기본 단축키로 바꿨어요', button: { label: '되돌리기', action: 'undo' } });
+        }
+        defaultsNoticeState = null;
+        changed();
+        return;
+      }
+      if (action === 'shortcut.defaultsNotice.keep') {
+        defaultsNoticeState = null;
+        changed();
+        island({ kind: 'result', text: '지금 단축키를 그대로 쓸게요', detail: '설정 > 단축키에서 언제든 바꿀 수 있어요' });
         return;
       }
       if (action === 'shortcut.windowNotice.keep') {

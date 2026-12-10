@@ -1139,7 +1139,7 @@ mod tests {
     fn 내부_겹침은_이름을_말해_준다() {
         let c = catalog();
         let s = c.slot("active").unwrap();
-        let a = c.analyze(s, Platform::Win, "Alt+1", &c.defaults(Platform::Win), &env_default());
+        let a = c.analyze(s, Platform::Win, "Ctrl+1", &c.defaults(Platform::Win), &env_default());
         assert_eq!(a.level, Level::Block);
         let top = a.top().unwrap();
         assert_eq!(top.source, "이 표");
@@ -1286,7 +1286,7 @@ mod tests {
         let mission = c.analyze_for(c.slot("active").unwrap(), Platform::Mac, "Ctrl+Up", &mac_assigned, &env_default(), Lang::En);
         assert_eq!(mission.top().unwrap().what, "Mission Control");
 
-        let internal = c.analyze_for(s, Platform::Win, "Alt+1", &assigned, &env_default(), Lang::En);
+        let internal = c.analyze_for(s, Platform::Win, "Ctrl+1", &assigned, &env_default(), Lang::En);
         assert!(internal.top().unwrap().what.contains("Draw"), "{}", internal.top().unwrap().what);
 
         // 영어 덧씌우기가 비어 있으면 한국어로 대체

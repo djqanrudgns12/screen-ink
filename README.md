@@ -37,10 +37,12 @@
 | 따로 켜던 도구 | 슉쇽 단축키 | 한 번에 끝나는 일 |
 |---|---|---|
 | 캡처 도구 | **`F1`** | 커서 아래 요소 자동 인식 + 주석·모자이크·핀 |
-| 판서 앱 | **`Alt+1`** / **`⌥1`** | 화면을 멈추고 그 위에 바로 판서 |
-| 화면 돋보기 | **`Alt+2`** / **`⌥2`** | 커서를 따라 1~8배 실시간 확대 |
+| 판서 앱 | **`Ctrl+1`** / **`⌃1`** | 화면을 멈추고 그 위에 바로 판서 |
+| 화면 돋보기 | **`Ctrl+2`** / **`⌃2`** | 커서를 따라 1~8배 실시간 확대 |
 | 녹화 프로그램 | **`F3`** | 범위·모니터 전체 MP4 녹화 |
-| 칠판 · 타이머 · 화면 핀 | **`Alt+3`** · **`Alt+5`** / **`⌥3`** · **`⌥5`** | 칠판 10종·교실 타이머 4종·화면 핀 |
+| 타이머 · 칠판 · 화면 핀 | **`Ctrl+3`** · **`Ctrl+4`** · **`Alt+3`** / **`⌃3`** · **`⌃4`** · **`⌥3`** | 교실 타이머 4종·칠판 10종·화면 핀 |
+
+> 2.0.8부터 새로 설치하면 이 키를 씁니다. 이미 쓰던 분은 업데이트해도 키가 그대로이고, 옛 기본 키를 쓰고 있으면 한 번만 바꿀지 묻습니다.
 
 ## 누가 쓰나요
 
@@ -56,8 +58,8 @@
 <table>
   <tr>
     <td align="center">
-      <img src="site/assets/img/shots/screen-ink-720.webp" alt="Alt+1 화면 위 판서" width="100%" /><br />
-      <strong><code>Alt+1</code> / <code>⌥1</code> · 화면 위 판서</strong><br />
+      <img src="site/assets/img/shots/screen-ink-720.webp" alt="Ctrl+1 화면 위 판서" width="100%" /><br />
+      <strong><code>Ctrl+1</code> / <code>⌃1</code> · 화면 위 판서</strong><br />
       <sub>화면을 멈추고 펜·형광펜·도형·글자로 바로 씁니다.</sub>
     </td>
     <td align="center">
@@ -68,8 +70,8 @@
   </tr>
   <tr>
     <td align="center">
-      <img src="site/assets/img/shots/live-zoom-720.webp" alt="Alt+2 실시간 확대" width="100%" /><br />
-      <strong><code>Alt+2</code> / <code>⌥2</code> · 실시간 8배 확대</strong><br />
+      <img src="site/assets/img/shots/live-zoom-720.webp" alt="Ctrl+2 실시간 확대" width="100%" /><br />
+      <strong><code>Ctrl+2</code> / <code>⌃2</code> · 실시간 8배 확대</strong><br />
       <sub>커서를 따라 1~8배, 클릭하면 확대한 그대로 판서.</sub>
     </td>
     <td align="center">
@@ -80,13 +82,13 @@
   </tr>
   <tr>
     <td align="center">
-      <img src="site/assets/img/shots/boards-timers-720.webp" alt="Alt+3 칠판 10종과 교실 타이머 4종" width="100%" /><br />
-      <strong><code>Alt+3</code> / <code>⌥3</code> · 10종 칠판 &amp; 4종 타이머</strong><br />
+      <img src="site/assets/img/shots/boards-timers-720.webp" alt="Ctrl+4 칠판 10종과 Ctrl+3 교실 타이머 4종" width="100%" /><br />
+      <strong><code>Ctrl+4</code> · <code>Ctrl+3</code> / <code>⌃4</code> · <code>⌃3</code> · 10종 칠판 &amp; 4종 타이머</strong><br />
       <sub>배경 따라 펜 색이 바뀌는 칠판과 교실 타이머.</sub>
     </td>
     <td align="center">
-      <img src="site/assets/img/shots/clipboard-pin-720.webp" alt="Alt+5 Alt+6 클립보드 핀" width="100%" /><br />
-      <strong><code>Alt+5 · 6</code> / <code>⌥5 · 6</code> · 클립보드 핀</strong><br />
+      <img src="site/assets/img/shots/clipboard-pin-720.webp" alt="Alt+3 Alt+4 클립보드 핀" width="100%" /><br />
+      <strong><code>Alt+3 · 4</code> / <code>⌥3 · 4</code> · 클립보드 핀</strong><br />
       <sub>복사한 그림을 화면 위에 띄우고 크기를 바꿉니다.</sub>
     </td>
   </tr>
@@ -102,11 +104,11 @@
 
 ## English Summary
 
-**ShookShok** — draw on any screen (`Alt+1`), zoom up to 8× (`Alt+2`), smart capture (`F1`) and record MP4 (`F3`), each with one key. Free & open source for Windows and macOS, made by two elementary school teachers. → [shookshok.link/en](https://shookshok.link/en/)
+**ShookShok** — draw on any screen (`Ctrl+1`), zoom up to 8× (`Ctrl+2`), smart capture (`F1`) and record MP4 (`F3`), each with one key. Free & open source for Windows and macOS, made by two elementary school teachers. → [shookshok.link/en](https://shookshok.link/en/)
 
 ## 전체 단축키 · 개발 · 문서
 
-**전체 단축키**: [사이트의 단축키 모음](https://shookshok.link/guides/shortcuts/) · [기본값 명세](docs/shortcuts/README.md). 트레이 **캡처 더 보기**에는 모든 모니터·창 선택·고정 영역·자유형·스크롤·직전 캡처 반복·지연 캡처가 있고, 저장 해상도(원본·1×·50%·긴 변 1920px)는 **설정 › 저장 공간**에서 고릅니다. 모든 단축키는 **설정 › 단축키**에서 바꾸며, 다른 앱과 겹치면 알려 주고 PDF 안내표로 내보냅니다. `Alt+Shift+D` 창 항상 위 고정은 Windows 전용입니다.
+**전체 단축키**: [사이트의 단축키 모음](https://shookshok.link/guides/shortcuts/) · [기본값 명세](docs/shortcuts/README.md). 트레이 **캡처 더 보기**에는 모든 모니터·창 선택·고정 영역·자유형·스크롤·직전 캡처 반복·지연 캡처가 있고, 저장 해상도(원본·1×·50%·긴 변 1920px)는 **설정 › 저장 공간**에서 고릅니다. 모든 단축키는 **설정 › 단축키**에서 바꾸며, 다른 앱과 겹치면 알려 주고 PDF 안내표로 내보냅니다. `Alt+1` 창 항상 위 고정은 Windows 전용입니다.
 
 <details>
 <summary><strong>프라이버시 및 배포 채널</strong></summary>

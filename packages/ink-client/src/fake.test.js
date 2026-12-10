@@ -324,7 +324,7 @@ test('이어받기 흉내: 결과 섬 [판서로]는 고른 범위를 꽉 차게
   await c.captureInput({ type: 'command', name: 'copy' });
   const toast = seen.at(-1).toast;
   assert.equal(toast.canDraw, true);
-  assert.equal(toast.drawKey, 'Alt+1');
+  assert.equal(toast.drawKey, 'Ctrl+1');
   await c.run('capture.toDraw');
   const draw = seen.filter((e) => e.type === 'draw').at(-1).draw;
   assert.equal(draw.initialView.s, 2.34);
@@ -401,7 +401,7 @@ test('맥 미리보기 OS 분기: 추천 키·예외 앱·경로·가져오기·
   assert.deepEqual(s.settings['capture.excluded'], [{ exe: 'Example Recorder', mode: 'exclude', auto: false }]);
   assert.equal(s.location.path, '~/Library/Application Support/Shookshok/settings.json');
 
-  const bad = await mac.setShortcut('active', 'Option+1');
+  const bad = await mac.setShortcut('active', 'Ctrl+1');
   assert.equal(bad.ok, false);
   assert.ok(bad.suggestions.length > 0);
   assert.ok(bad.suggestions.every((k) => k.includes('Cmd+') || k.includes('Option+')));
@@ -421,7 +421,7 @@ test('맥 미리보기 OS 분기: 추천 키·예외 앱·경로·가져오기·
   const noTapSeen = [];
   macNoTap.subscribe((e) => noTapSeen.push(e));
   await macNoTap.run('zoom');
-  assert.ok(noTapSeen.filter((e) => e.type === 'island').at(-1).island.hints.some((h) => h.key === '⌥1'));
+  assert.ok(noTapSeen.filter((e) => e.type === 'island').at(-1).island.hints.some((h) => h.key === '⌃1'));
 
   await mac.setHotkeysEnabled(false);
   assert.equal(seen.at(-1).island.detail, '⌥`');
@@ -430,7 +430,7 @@ test('맥 미리보기 OS 분기: 추천 키·예외 앱·경로·가져오기·
   await mac.captureInput({ type: 'command', name: 'copy' });
   const copyToast = seen.at(-1).toast;
   assert.equal(copyToast.kind, 'copy');
-  assert.equal(copyToast.drawKey, 'Option+1');
+  assert.equal(copyToast.drawKey, 'Ctrl+1');
   assert.equal(copyToast.targetFolder, '~/Pictures/Shookshok');
 
   await mac.run('folder.pick');
@@ -526,8 +526,8 @@ test('이동형 업데이트 팝업: 상태 조회 · 설치 진행 이벤트 ·
   assert.equal(initial.revision, 1);
   assert.equal(initial.actionKind, 'install');
   assert.ok(initial.offerId);
-  assert.equal(initial.currentVersion, '2.0.6');
-  assert.equal(initial.nextVersion, '2.0.6');
+  assert.equal(initial.currentVersion, '2.0.8');
+  assert.equal(initial.nextVersion, '2.0.8');
   assert.equal(initial.notes.highlights.length, 2);
 
   const checkFinished = [];
@@ -887,6 +887,50 @@ test('Windows 기본 창 캡처는 Ctrl+F1(macOS는 F2)이며 1회 전환 알림
   assert.equal(keepEvents.at(-1).island.text, '빠른 캡처는 F2로 유지할게요');
 
   await cKeep.run('settings.openShortcuts');
+});
+
+test('기본 단축키 2판: 새 설치는 Ctrl+1~4 · Alt+1~4이고, 기존 사용자 질문은 옛 키 칸만 바꾸거나 그대로 둔다', async () => {
+  const win = await createFakeClient({ platform: 'windows' }).getState();
+  const combo = (st, id) => st.shortcuts.find((r) => r.id === id)?.combo;
+  assert.deepEqual(
+    ['draw', 'zoom', 'timer', 'board', 'topmost', 'clipboardVault', 'pin', 'pinToggle'].map((id) => combo(win, id)),
+    ['Ctrl+1', 'Ctrl+2', 'Ctrl+3', 'Ctrl+4', 'Alt+1', 'Alt+2', 'Alt+3', 'Alt+4'],
+  );
+  assert.equal(win.defaultsNotice, null);
+  const mac = await createFakeClient({ platform: 'macos' }).getState();
+  assert.deepEqual(
+    ['draw', 'zoom', 'timer', 'board', 'clipboardVault', 'pin', 'pinToggle'].map((id) => combo(mac, id)),
+    ['Ctrl+1', 'Ctrl+2', 'Ctrl+3', 'Ctrl+4', 'Option+2', 'Option+3', 'Option+4'],
+  );
+
+  const notice = {
+    changes: [
+      { id: 'draw', currentCombo: 'Alt+1', recommendedCombo: 'Ctrl+1' },
+      { id: 'topmost', currentCombo: 'Alt+Shift+D', recommendedCombo: 'Alt+1' },
+    ],
+  };
+  // [새 키로 바꾸기] → 옛 키 칸만 새 키로, 배너 사라짐, 되돌리기 가능
+  const cSwitch = createFakeClient({ platform: 'windows', defaultsNotice: notice });
+  assert.equal(combo(await cSwitch.getState(), 'draw'), 'Alt+1');
+  assert.equal((await cSwitch.getState()).defaultsNotice?.changes.length, 2);
+  await cSwitch.run('shortcut.defaultsNotice.switch');
+  const afterSwitch = await cSwitch.getState();
+  assert.equal(combo(afterSwitch, 'draw'), 'Ctrl+1');
+  assert.equal(combo(afterSwitch, 'topmost'), 'Alt+1');
+  assert.equal(afterSwitch.defaultsNotice, null);
+
+  // [지금 키 유지] → 키는 그대로, 배너 사라짐
+  const cKeep = createFakeClient({ platform: 'windows', defaultsNotice: notice });
+  await cKeep.run('shortcut.defaultsNotice.keep');
+  const afterKeep = await cKeep.getState();
+  assert.equal(combo(afterKeep, 'draw'), 'Alt+1');
+  assert.equal(combo(afterKeep, 'topmost'), 'Alt+Shift+D');
+  assert.equal(afterKeep.defaultsNotice, null);
+
+  // 사용자가 직접 바꾼 칸은 질문 목록에서 빠진다
+  const cCustom = createFakeClient({ platform: 'windows', defaultsNotice: notice });
+  await cCustom.setShortcut('draw', 'Alt+Shift+Q');
+  assert.deepEqual((await cCustom.getState()).defaultsNotice?.changes.map((c) => c.id), ['topmost']);
 });
 
 test('클립보드 보관함 가짜 클라이언트 명령(list·copy·pin·delete·pause·clear·openSettings)이 동작한다', async () => {

@@ -269,7 +269,7 @@ export function matchDrawSizeBracketKey(event, keymap, platform = 'windows') {
 }
 
 /**
- * 칠판(Alt+3 / ⌥3) 쪽 넘기기 키(`PgDn` = 다음/새 쪽, `PgUp` = 이전 쪽) 판정.
+ * 칠판(Ctrl+4 / ⌃4) 쪽 넘기기 키(`PgDn` = 다음/새 쪽, `PgUp` = 이전 쪽) 판정.
  * 수식키나 IME 조합 중이거나, 사용자가 해당 키를 다른 판서 동작에 묶어 두었으면 양보한다.
  * @param {KeyEventLike | null | undefined} event
  * @param {Map<string, string> | null | undefined} [keymap]

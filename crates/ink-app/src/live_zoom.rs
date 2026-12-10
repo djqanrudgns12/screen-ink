@@ -552,10 +552,13 @@ impl InkService {
             Ok(PauseOutcome::HiddenWarm) => (true, false),
             Ok(PauseOutcome::StoppedFallback) => (false, false),
             Err(error) => {
-                log::warn!("zoom draw pause failed: {error}");
-                self.end_zoom_internal(false);
-                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
-                return;
+                // 고정이 실패해도 판서는 연다: 돋보기를 멈추고 사라진 것을 확인한 뒤 깨끗한 화면을 새로 찍는다(같은 확대 위치).
+                if !self.recover_failed_zoom_pause("draw", &error) {
+                    self.end_zoom_internal(false);
+                    self.notify_zoom_hide_pending();
+                    return;
+                }
+                (false, false)
             }
         };
         self.unregister_zoom_keys();
@@ -845,10 +848,12 @@ impl InkService {
             Ok(PauseOutcome::HiddenWarm) => true,
             Ok(PauseOutcome::StoppedFallback) => false,
             Err(error) => {
-                log::warn!("zoom F2 pause failed: {error}");
-                self.end_zoom_internal(false);
-                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
-                return HotkeyOutcome::Captured;
+                if !self.recover_failed_zoom_pause("F2", &error) {
+                    self.end_zoom_internal(false);
+                    self.notify_zoom_hide_pending();
+                    return HotkeyOutcome::Ignored;
+                }
+                false
             }
         };
         let paused_zoomed = paused_orig
@@ -858,7 +863,7 @@ impl InkService {
             Ok(z)
         } else {
             self.zoom.hide_pending = true;
-            if !self.confirm_zoom_hidden() {
+            if !self.confirm_zoom_hidden_for_handoff() {
                 self.end_zoom_internal(false);
                 self.notify_zoom_hide_pending();
                 return HotkeyOutcome::Ignored;
@@ -946,10 +951,12 @@ impl InkService {
             Ok(PauseOutcome::HiddenWarm) => (true, false),
             Ok(PauseOutcome::StoppedFallback) => (false, false),
             Err(error) => {
-                log::warn!("zoom F1 pause failed: {error}");
-                self.end_zoom_internal(false);
-                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
-                return HotkeyOutcome::Captured;
+                if !self.recover_failed_zoom_pause("F1", &error) {
+                    self.end_zoom_internal(false);
+                    self.notify_zoom_hide_pending();
+                    return HotkeyOutcome::Ignored;
+                }
+                (false, false)
             }
         };
         let orig = paused_orig
@@ -958,7 +965,7 @@ impl InkService {
 
         if orig.is_none() || !warm_paused || (backdrop_was_visible && layout.monitors.len() > 1) {
             self.zoom.hide_pending = true;
-            if !self.confirm_zoom_hidden() {
+            if !self.confirm_zoom_hidden_for_handoff() {
                 self.end_zoom_internal(false);
                 self.notify_zoom_hide_pending();
                 return HotkeyOutcome::Ignored;
@@ -1073,6 +1080,37 @@ impl InkService {
     fn stop_zoom_device(&mut self) {
         self.zoom.magnifier.stop();
         self.zoom.hide_pending = true;
+    }
+
+    /// 판서·캡처 전환에서 돋보기 고정(`pause_snapshot`)이 실패했을 때(예: 큰 화면에서 고정 명령이 시간 예산을 넘김).
+    /// 돋보기를 멈추고 화면에서 사라진 것을 확인하면 `true` — 호출자는 `StoppedFallback`처럼 깨끗한 화면을 새로 찍어 이어 간다.
+    /// 사라짐을 확인하지 못하면 `false`(확대 화면이 섞인 캡처를 막는다).
+    fn recover_failed_zoom_pause(&mut self, what: &str, error: &str) -> bool {
+        log::warn!("zoom {what} pause failed: {error} — stopping the magnifier for a clean capture");
+        self.track_error("zoom", "pause_failed");
+        self.stop_zoom_device();
+        self.confirm_zoom_hidden_for_handoff()
+    }
+
+    /// 확대에서 판서·F1·F2로 넘어가며 화면을 새로 찍기 전의 숨김 확인. 돋보기 스레드가 앞선 고정·숨김 명령을
+    /// 아직 처리하는 중이면(큰 화면·바쁜 GPU) 첫 응답이 프레임 예산을 넘길 수 있어, 바로 실패로 끝내지 않고 잠깐 더 기다린다.
+    /// 끝내 확인하지 못하면 `false`(확대 화면이 섞인 캡처를 막는다)와 오류 통계를 남긴다.
+    pub(crate) fn confirm_zoom_hidden_for_handoff(&mut self) -> bool {
+        const WAIT: std::time::Duration = std::time::Duration::from_millis(600);
+        let deadline = Instant::now() + WAIT;
+        while self.zoom.hide_pending && Instant::now() < deadline {
+            // 첫 호출이 숨김을 보내고, 다음 호출들은 늦게 온 응답만 확인한다.
+            if self.zoom.magnifier.wait_hidden().is_ok() {
+                self.clear_zoom_hide_pending();
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        if self.confirm_zoom_hidden() {
+            return true;
+        }
+        self.track_error("zoom", "hide_unconfirmed");
+        false
     }
 
     fn clear_zoom_hide_pending(&mut self) {
@@ -1333,6 +1371,7 @@ impl InkService {
             self.flush_deferred_pins();
         }
         self.emit_state();
+        self.maybe_emit_defaults_notice_jit();
     }
 
     /// 어댑터가 60 Hz로 부른다(메인 스레드). 확대 중이 아니면 `false` — 틱을 멈추면 된다.

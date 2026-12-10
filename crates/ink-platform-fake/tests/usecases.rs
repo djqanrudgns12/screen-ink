@@ -29,7 +29,7 @@ fn 첫_실행은_전역_15개를_등록하고_seen_전에는_디스크에_쓰지
     let w = FakeWorld::new();
     let mut s = service(&w);
     assert_eq!(w.registered_count(), 16);
-    assert!(w.is_registered("F1") && w.is_registered("Alt+Backquote") && w.is_registered("Alt+Shift+KeyD"));
+    assert!(w.is_registered("F1") && w.is_registered("Alt+Backquote") && w.is_registered("Alt+Digit1"));
     assert!(w.saved().is_none(), "seen ACK/시도 기록 전 조기 저장 금지");
     assert!(s.is_first_run());
     let _ = s.record_wizard_attempt();
@@ -112,12 +112,13 @@ fn snipaste가_켜져_있어도_키를_안_쥐었으면_등록해서_확인한�
 fn 설정_파일에서_읽은_powertoys_키는_등록이_되어도_막는다() {
     let w = FakeWorld::new();
     w.running(&["PowerToys.exe"]);
-    w.probe.0.lock().unwrap().live = Some(vec![LiveBinding { owner: "PowerToys 항상 위".into(), combo: "Alt+Shift+D".into(), what: "창 항상 위 고정".into() }]);
+    // PowerToys 설정 파일에서 읽은 키가 슉쇽 창 맨 위 기본 키(Alt+1)와 같다
+    w.probe.0.lock().unwrap().live = Some(vec![LiveBinding { owner: "PowerToys 항상 위".into(), combo: "Alt+1".into(), what: "창 항상 위 고정".into() }]);
     let s = service(&w);
     let st = s.state();
     assert_eq!(row(&st, "topmost").status, RowStatus::Conflict);
     assert_eq!(row(&st, "topmost").owner.as_deref(), Some("PowerToys 항상 위"));
-    assert!(!w.is_registered("Alt+Shift+KeyD"));
+    assert!(!w.is_registered("Alt+Digit1"));
 }
 
 #[test]
@@ -234,7 +235,7 @@ fn 이_표_안_겹침과_글자_하나는_등록을_시도하지도_않는다() 
     let w = FakeWorld::new();
     let mut s = service(&w);
     let before = w.registered_count();
-    let r = s.set_shortcut("active", "Alt+1");
+    let r = s.set_shortcut("active", "Ctrl+1");
     assert!(!r.ok);
     assert!(r.reason.unwrap().contains("판서"));
     let r = s.set_shortcut("active", "Shift+Q");
@@ -527,7 +528,7 @@ fn 영어_전환_뒤_섬과_오류가_영어로_나온다() {
     let copied = w.last_capture_toast().unwrap();
     assert_eq!(copied.kind, CaptureToastKind::Copy);
     assert!(copied.can_draw);
-    assert_eq!(copied.draw_key.as_deref(), Some("Alt+1"));
+    assert_eq!(copied.draw_key.as_deref(), Some("Ctrl+1"));
 
     s.save_last();
     let saved = w.last_capture_toast().unwrap();
@@ -549,7 +550,7 @@ fn 맥과_windows는_os_맞춤_글과_예외_앱_검증을_쓴다() {
     s_mac.capture_input(enter.clone());
     let toast_mac = w_mac.last_capture_toast().unwrap();
     assert_eq!(toast_mac.kind, CaptureToastKind::Copy);
-    assert_eq!(toast_mac.draw_key.as_deref(), Some("Option+1"));
+    assert_eq!(toast_mac.draw_key.as_deref(), Some("Ctrl+1"));
     s_mac.save_last();
     assert!(w_mac.last_capture_toast().unwrap().saved_path.is_some());
     assert!(s_mac.set_shortcut("delay", "").ok);
@@ -574,7 +575,7 @@ fn 맥과_windows는_os_맞춤_글과_예외_앱_검증을_쓴다() {
     s_win.capture_input(enter);
     let toast_win = w_win.last_capture_toast().unwrap();
     assert_eq!(toast_win.kind, CaptureToastKind::Copy);
-    assert_eq!(toast_win.draw_key.as_deref(), Some("Alt+1"));
+    assert_eq!(toast_win.draw_key.as_deref(), Some("Ctrl+1"));
     s_win.save_last();
     assert!(w_win.last_capture_toast().unwrap().saved_path.is_some());
     assert!(s_win.set_shortcut("delay", "").ok);
