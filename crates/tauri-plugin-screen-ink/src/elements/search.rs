@@ -419,7 +419,9 @@ impl SearchEngine {
                 | "adventurer" | "micah" | "dylan" | "croodles" | "big-ears" | "personas"
                 | "miniavs" | "thumbs" | "fun-emoji" => 8.0,
                 "color" | "stamp" | "fluent-color" | "flat-color" | "weather" => 6.0,
+                "print" => 4.0,
                 "watercolor" | "hand-drawn" | "sticker" => 2.0,
+                "pixel" => 1.5,
                 _ => 0.0,
             };
             let bonus = (item.dto.quality as f32) * 0.25 + fav_boost + rec_boost + style_boost;
@@ -922,7 +924,7 @@ fn matches_style_filter(dto: &ElementMetaDto, filter: &str) -> bool {
     match filter {
         "color" => matches!(
             style,
-            "color" | "fluent-color" | "flat-color" | "icon-park" | "noto" | "weather" | "flag" | "gradient" | "duotone" | "bold-duotone"
+            "color" | "fluent-color" | "flat-color" | "icon-park" | "noto" | "weather" | "flag" | "gradient" | "duotone" | "bold-duotone" | "print"
         ),
         "flat" => matches!(style, "flat" | "flat-color" | "flat-illust" | "silhouette"),
         "watercolor" => matches!(style, "watercolor" | "pastel"),
@@ -932,12 +934,12 @@ fn matches_style_filter(dto: &ElementMetaDto, filter: &str) -> bool {
             pak == "illust.pak"
                 || matches!(
                     style,
-                    "pastel" | "scene" | "flat-illust" | "isometric" | "doodle" | "naive" | "sketch" | "bio" | "crest" | "game-ui" | "silhouette"
+                    "pastel" | "scene" | "flat-illust" | "isometric" | "doodle" | "naive" | "sketch" | "hand-drawn" | "bio" | "crest" | "game-ui" | "silhouette"
                 )
         }
         "icons" => {
             pak == "icons.pak"
-                || matches!(style, "line" | "outline" | "duotone" | "bold-duotone" | "map")
+                || matches!(style, "line" | "outline" | "duotone" | "bold-duotone" | "map" | "pixel")
         }
         _ => false,
     }
@@ -946,7 +948,23 @@ fn matches_style_filter(dto: &ElementMetaDto, filter: &str) -> bool {
 type ScoredRow = (usize, usize, u8, u32, f32);
 
 const CURATED_SOURCE_ORDER: &[&str] = &[
+    "open-peeps-full",
+    "open-doodles",
+    "humaaans",
+    "withicons-clay",
+    "withicons-pastel",
+    "withicons-kawaii",
+    "iconito-food",
+    "shookshok-handdrawn",
     "naive-icons",
+    "gravity-illustrations",
+    "pajamas-illustrations",
+    "matita-icons",
+    "pepicons-print",
+    "withicons-soft3d",
+    "withicons-coquette",
+    "glyphs-poly",
+    "marketeq",
     "pastelki",
     "3dicons",
     "illlustrations",
@@ -1383,6 +1401,98 @@ mod tests {
         // 4. 동일 키워드 검색 시 naive(q=95)가 낮춰진 sticker(q=72)보다 앞에 온다
         let kw = engine.search(&ElementSearchQuery { query: "사과".into(), limit: Some(20), ..Default::default() });
         assert_eq!(kw.items[0].style, "naive");
+    }
+
+    #[test]
+    fn phase_b_스타일_필터와_기본_피드_상위_인터리빙을_검증한다() {
+        fn mk_phase_row(
+            source_id: &str,
+            id: &str,
+            ko: &str,
+            en: &str,
+            category: &str,
+            style: &str,
+            quality: u8,
+        ) -> (usize, PakIndexEntry, PakSourceMeta) {
+            let src = mk_source(source_id, false);
+            let mut row = mk_entry(id, ko, en, &[], category, style, None, false, true);
+            row.1.source_id = source_id.to_string();
+            row.1.quality = quality;
+            row.2 = src;
+            row
+        }
+
+        let phase_b_reps = [
+            ("open-peeps-full", "전신 인물", "standing person", "characters", "hand-drawn", 95u8),
+            ("open-doodles", "두들 춤", "dancing doodle", "characters", "doodle", 95),
+            ("humaaans", "플랫 인물", "sitting person", "characters", "flat-illust", 95),
+            ("withicons-clay", "클레이 지구", "clay globe", "graphics", "3d", 95),
+            ("withicons-pastel", "파스텔 구름", "pastel cloud", "watercolor", "pastel", 93),
+            ("withicons-kawaii", "귀여운 별", "cute star", "stamps", "sticker", 93),
+            ("iconito-food", "아보카도", "avocado", "nature", "color", 94),
+            ("shookshok-handdrawn", "형광펜 밑줄", "marker underline", "hand-drawn", "hand-drawn", 95),
+            ("pepicons-print", "카메라", "camera", "graphics", "print", 90),
+            ("pixelarticons", "카메라", "camera", "icons", "pixel", 90),
+        ];
+
+        let mut rows = Vec::new();
+        for &(sid, ko, en, cat, sty, q) in &phase_b_reps {
+            let id = if sid == "pepicons-print" || sid == "pixelarticons" {
+                format!("{sid}:camera")
+            } else {
+                format!("{sid}:0")
+            };
+            rows.push(mk_phase_row(sid, &id, ko, en, cat, sty, q));
+        }
+        rows.push(mk_phase_row("256icons", "256icons:camera", "카메라", "camera", "icons", "line", 90));
+
+        for (sid, cat, sty, q) in [
+            ("pastelki", "watercolor", "pastel", 95u8),
+            ("3dicons", "graphics", "3d", 95),
+            ("fluent-emoji-3d", "emoji", "3d", 96),
+            ("fluent-color", "icons", "color", 88),
+        ] {
+            for i in 0..3 {
+                rows.push(mk_phase_row(sid, &format!("{sid}:{i}"), "도형", "shape", cat, sty, q));
+            }
+        }
+
+        let mut src_map: HashMap<String, PakSourceMeta> = HashMap::new();
+        for (_, entry, src) in &rows {
+            src_map.entry(entry.source_id.clone()).or_insert_with(|| src.clone());
+        }
+        let owned: Vec<_> = rows
+            .iter()
+            .map(|(p, e, _)| (*p, e.clone(), src_map.get(&e.source_id).unwrap()))
+            .collect();
+        let engine = SearchEngine::build(owned);
+
+        // 1. 스타일 필터 매핑: color -> print, icons -> pixel, illust -> hand-drawn
+        let color_res = engine.search(&ElementSearchQuery { style: Some("color".into()), limit: Some(50), ..Default::default() });
+        assert!(color_res.items.iter().any(|x| x.style == "print"), "color filter missing print");
+        let icons_res = engine.search(&ElementSearchQuery { style: Some("icons".into()), limit: Some(50), ..Default::default() });
+        assert!(icons_res.items.iter().any(|x| x.style == "pixel"), "icons filter missing pixel");
+        let illust_res = engine.search(&ElementSearchQuery { style: Some("illust".into()), limit: Some(50), ..Default::default() });
+        assert!(illust_res.items.iter().any(|x| x.style == "hand-drawn"), "illust filter missing hand-drawn");
+
+        // 2. 기본 피드 최상단에 open-peeps-full이 오고 상위 8개에 Phase B 대표 소스가 6개 이상 섞인다
+        let def = engine.search(&ElementSearchQuery { query: "".into(), limit: Some(12), ..Default::default() });
+        assert_eq!(def.items[0].source_id, "open-peeps-full");
+        let rep_set: HashSet<&str> = phase_b_reps.iter().map(|r| r.0).collect();
+        let top8_reps: HashSet<&str> = def.items[..8]
+            .iter()
+            .filter_map(|x| if rep_set.contains(x.source_id.as_str()) { Some(x.source_id.as_str()) } else { None })
+            .collect();
+        assert!(top8_reps.len() >= 6, "top8 Phase B sources={:?}", top8_reps);
+
+        // 3. 동일 품질(90) 키워드 검색 시 print와 pixel이 line보다 앞에 온다
+        let kw = engine.search(&ElementSearchQuery { query: "카메라".into(), limit: Some(10), ..Default::default() });
+        let styles: Vec<&str> = kw.items.iter().map(|x| x.style.as_str()).collect();
+        let print_pos = styles.iter().position(|&s| s == "print").expect("print result missing");
+        let pixel_pos = styles.iter().position(|&s| s == "pixel").expect("pixel result missing");
+        let line_pos = styles.iter().position(|&s| s == "line").expect("line result missing");
+        assert!(print_pos < line_pos, "expected print before line, got {:?}", styles);
+        assert!(pixel_pos < line_pos, "expected pixel before line, got {:?}", styles);
     }
 }
 

@@ -732,6 +732,188 @@ CC0 1.0 Universal Public Domain Dedication:    https://creativecommons.org/publi
   Pinned Revision: phylopic-build-564
   Modifications: Only Public Domain / CC0 1.0 biological silhouettes included; CC-BY-NC/SA strictly excluded
 
+* Open Peeps Full-Body & Sitting Characters [open-peeps-full]
+  Archive: illust.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Pablo Stanley (Open Peeps CC0-1.0) / Emre Cakir (@opeepsfun/open-peeps MIT)
+  Source: https://github.com/opeepsfun/open-peeps
+  Pinned Revision: 38eeb193652a26cade9d901138f35fe72f1de931
+  Modifications: Rendered 36 deterministic full-body standing and sitting pose SVG characters at build time, viewBox normalized and zstd-packed
+
+* Open Doodles Sketch Illustrations [open-doodles]
+  Archive: illust.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Pablo Stanley (Open Doodles CC0-1.0) / Leonardo Cardoso (react-open-doodles MIT)
+  Source: https://github.com/lunahq/react-open-doodles
+  Pinned Revision: npm:react-open-doodles@1.0.5
+  Modifications: Extracted 32 classroom-safe doodle character scenes with multi-accent palette; oversized SVGs >45KiB rasterized to 256px WebP
+
+* Humaaans Flat Characters & Scenes [humaaans]
+  Archive: illust.pak | License: CC-BY-4.0 | User Output Attribution Required: Yes
+  Copyright / Rights Holder: Copyright (c) Pablo Stanley
+  Source: https://github.com/Calinou/humaaans
+  Pinned Revision: 818f184343b884123e08e531ffd62c5b2f9ffef4
+  Modifications: Selected 32 complete standing/sitting characters and 4 full scene compositions; SVGO sanitized and zstd-block packed
+
+* Gravity UI Illustrations [gravity-illustrations]
+  Archive: illust.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Gravity UI Contributors
+  Source: https://github.com/gravity-ui/illustrations
+  Pinned Revision: 76b6a76c1c8013db5dadb664c26d5bebc602355f
+  Modifications: Selected 21 light-variant modern spot illustrations; dark and high-contrast duplicates omitted; sanitized SVG
+
+* GitLab Pajamas Illustrations [pajamas-illustrations]
+  Archive: illust.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) GitLab Inc.
+  Source: https://gitlab.com/gitlab-org/gitlab-svgs
+  Pinned Revision: ce7ebb7ce0b41cde3ac84f28367c591237c6bafd
+  Modifications: Selected general-purpose spot illustrations only (third-party logos, mascot, and size duplicates excluded); sanitized SVG
+
+* Matita Sketch Icons [matita-icons]
+  Archive: illust.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) herocreativ (Matita Icons)
+  Source: https://github.com/matita-dev/icons
+  Pinned Revision: 1b864dc6f8891fdcc87ecdd08ef3b2204941db00
+  Modifications: Rendered pencil-stroke sketch SVGs normalized for currentColor recoloring and zstd-block packed
+
+* ShookShok Hand-Drawn Brush & Highlight Pack [shookshok-handdrawn]
+  Archive: illust.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) ShookShok Contributors (strokes generated with perfect-freehand by Steve Ruiz)
+  Source: https://github.com/steveruizok/perfect-freehand
+  Pinned Revision: self-authored
+  Modifications: 56 deterministic pressure-sensitive highlighter markers, arrows, underlines, and hand-drawn emphasis frames
+
+* Iconito Free Food Graphics [iconito-food]
+  Archive: graphics.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Iconito Contributors
+  Source: https://github.com/iconi-to/free-food
+  Pinned Revision: npm:@iconify-json/iconito@1.2.0
+  Modifications: Classroom-safe full-color food and drink illustrations sanitized and zstd-block packed
+
+* Glyphs Poly Color Graphics [glyphs-poly]
+  Archive: graphics.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Gorango (Glyphs Contributors)
+  Source: https://github.com/gorango/glyphs
+  Pinned Revision: npm:@iconify-json/glyphs-poly@1.2.0
+  Modifications: Curated geometric multi-color graphics excluding single letters, trademarks, and numbered variants
+
+* Marketeq Pastel Graphics [marketeq]
+  Archive: graphics.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Marketeq Icons Contributors
+  Source: https://github.com/iconify/icon-sets
+  Pinned Revision: npm:@iconify-json/marketeq@1.2.2
+  Modifications: Curated pastel two-tone presentation and chart graphics excluding text marks and numbered duplicates
+
+* Pepicons Print [pepicons-print]
+  Archive: graphics.pak | License: CC-BY-4.0 | User Output Attribution Required: Yes
+  Copyright / Rights Holder: Copyright (c) CyCraft (Pepicons Contributors)
+  Source: https://github.com/CyCraft/pepicons
+  Pinned Revision: npm:@iconify-json/pepicons-print@1.2.2
+  Modifications: Base risograph offset-print shapes only (circle/filled/off variants omitted); currentColor preserved, SVGO sanitized, and zstd-block packed
+
+* Withicons Clay (Curated) [withicons-clay]
+  Archive: graphics.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) withevergrow (Withicons Contributors)
+  Source: https://github.com/withevergrow/withicons
+  Pinned Revision: npm:@iconify-json/withicons-clay@1.2.0
+  Modifications: Strict curated classroom/object whitelist rasterized to 192x192 alpha WebP
+
+* Withicons Soft3D (Curated) [withicons-soft3d]
+  Archive: graphics.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) withevergrow (Withicons Contributors)
+  Source: https://github.com/withevergrow/withicons
+  Pinned Revision: npm:@iconify-json/withicons-soft3d@1.2.0
+  Modifications: Strict curated disjoint concept whitelist rasterized to 192x192 alpha WebP
+
+* Withicons Pastel (Curated) [withicons-pastel]
+  Archive: graphics.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) withevergrow (Withicons Contributors)
+  Source: https://github.com/withevergrow/withicons
+  Pinned Revision: npm:@iconify-json/withicons-pastel@1.2.0
+  Modifications: Strict curated pastel whitelist sanitized to pure SVG
+
+* Withicons Coquette (Curated) [withicons-coquette]
+  Archive: graphics.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) withevergrow (Withicons Contributors)
+  Source: https://github.com/withevergrow/withicons
+  Pinned Revision: npm:@iconify-json/withicons-coquette@1.2.0
+  Modifications: Strict curated ribbon, floral, and heart decoration whitelist sanitized to pure SVG
+
+* Withicons Kawaii (Curated) [withicons-kawaii]
+  Archive: graphics.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) withevergrow (Withicons Contributors)
+  Source: https://github.com/withevergrow/withicons
+  Pinned Revision: npm:@iconify-json/withicons-kawaii@1.2.0
+  Modifications: Strict curated cute sticker whitelist sanitized to pure SVG
+
+* Withicons Christmas (Curated) [withicons-christmas]
+  Archive: graphics.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) withevergrow (Withicons Contributors)
+  Source: https://github.com/withevergrow/withicons
+  Pinned Revision: npm:@iconify-json/withicons-christmas@1.2.1
+  Modifications: Strict curated winter holiday whitelist rasterized to 192x192 alpha WebP
+
+* Withicons Halloween (Curated) [withicons-halloween]
+  Archive: graphics.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) withevergrow (Withicons Contributors)
+  Source: https://github.com/withevergrow/withicons
+  Pinned Revision: npm:@iconify-json/withicons-halloween@1.2.1
+  Modifications: Strict curated autumn seasonal whitelist rasterized to 192x192 alpha WebP
+
+* Withicons Valentine (Curated) [withicons-valentine]
+  Archive: graphics.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) withevergrow (Withicons Contributors)
+  Source: https://github.com/withevergrow/withicons
+  Pinned Revision: npm:@iconify-json/withicons-valentine@1.2.0
+  Modifications: Strict curated celebration/heart whitelist rasterized to 192x192 alpha WebP
+
+* Withicons Lunar (Curated) [withicons-lunar]
+  Archive: graphics.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) withevergrow (Withicons Contributors)
+  Source: https://github.com/withevergrow/withicons
+  Pinned Revision: npm:@iconify-json/withicons-lunar@1.2.0
+  Modifications: Strict curated Lunar/traditional festival whitelist rasterized to 192x192 alpha WebP
+
+* Pixelarticons (Curated) [pixelarticons]
+  Archive: icons.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Gerrit Halfmann (Pixelarticons)
+  Source: https://github.com/halfmage/pixelarticons
+  Pinned Revision: npm:@iconify-json/pixelarticons@1.2.10
+  Modifications: Selected classroom-safe pixel icons normalized for currentColor recoloring
+
+* Dinkie Icons (Curated) [dinkie-icons]
+  Archive: icons.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Atelier Anchor (Dinkie Icons)
+  Source: https://github.com/atelier-anchor/dinkie-icons
+  Pinned Revision: npm:@iconify-json/dinkie-icons@1.2.0
+  Modifications: Selected unique bitmap-style icons deduplicated against pixelarticons and normalized for currentColor
+
+* 256ICONS [256icons]
+  Archive: icons.pak | License: CC0-1.0 | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) gusvex (256ICONS)
+  Source: https://github.com/gusvex/256ICONS
+  Pinned Revision: 5f317ca8b8a6386f1779f36d0dda95998abbc86c
+  Modifications: Sanitized clean CC0-1.0 icons normalized for currentColor recoloring
+
+* Iconoir (Non-overlapping Delta) [iconoir-delta]
+  Archive: icons.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Luca Burgio (Iconoir Contributors)
+  Source: https://github.com/iconoir-icons/iconoir
+  Pinned Revision: npm:@iconify-json/iconoir@1.2.12
+  Modifications: Filtered strictly to concepts absent from existing icons.pak; sanitized and normalized for currentColor
+
+* MynaUI Icons (Non-overlapping Delta) [mynaui-delta]
+  Archive: icons.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Praveen Juge (MynaUI Icons)
+  Source: https://github.com/praveenjuge/mynaui-icons
+  Pinned Revision: npm:@iconify-json/mynaui@1.2.20
+  Modifications: Filtered strictly to concepts absent from existing icons.pak and iconoir-delta; normalized for currentColor
+
+* Hugeicons Free Core (Non-overlapping Delta) [hugeicons-delta]
+  Archive: icons.pak | License: MIT | User Output Attribution Required: No
+  Copyright / Rights Holder: Copyright (c) Hugeicons Contributors
+  Source: https://github.com/hugeicons/hugeicons-react
+  Pinned Revision: npm:@iconify-json/hugeicons@1.2.36
+  Modifications: Filtered strictly to concepts absent from existing icons.pak and sibling deltas; normalized for currentColor
+
 ================================================================================
 4. CORE RUNTIME ICON & UI LIBRARIES
 ================================================================================
@@ -1327,6 +1509,29 @@ Copyright (c) Open Community Diagram Contributors — Hand-Drawn Community Diagr
 Copyright (c) Bioicons Contributors (per-item author from icons.json) — Bioicons (MIT subtree) (https://github.com/duerrsimon/bioicons)
 Copyright (c) Phosphor Icons (Helena Zhang, Tobias Fried) — Phosphor Icons (https://github.com/phosphor-icons/core)
 Copyright (c) Paweł Kuna (Tabler Contributors) — Tabler Icons (https://github.com/tabler/tabler-icons)
+Copyright (c) Pablo Stanley (Open Peeps CC0-1.0) / Emre Cakir (@opeepsfun/open-peeps MIT) — Open Peeps Full-Body & Sitting Characters (https://github.com/opeepsfun/open-peeps)
+Copyright (c) Pablo Stanley (Open Doodles CC0-1.0) / Leonardo Cardoso (react-open-doodles MIT) — Open Doodles Sketch Illustrations (https://github.com/lunahq/react-open-doodles)
+Copyright (c) Gravity UI Contributors — Gravity UI Illustrations (https://github.com/gravity-ui/illustrations)
+Copyright (c) GitLab Inc. — GitLab Pajamas Illustrations (https://gitlab.com/gitlab-org/gitlab-svgs)
+Copyright (c) herocreativ (Matita Icons) — Matita Sketch Icons (https://github.com/matita-dev/icons)
+Copyright (c) ShookShok Contributors (strokes generated with perfect-freehand by Steve Ruiz) — ShookShok Hand-Drawn Brush & Highlight Pack (https://github.com/steveruizok/perfect-freehand)
+Copyright (c) Iconito Contributors — Iconito Free Food Graphics (https://github.com/iconi-to/free-food)
+Copyright (c) Gorango (Glyphs Contributors) — Glyphs Poly Color Graphics (https://github.com/gorango/glyphs)
+Copyright (c) Marketeq Icons Contributors — Marketeq Pastel Graphics (https://github.com/iconify/icon-sets)
+Copyright (c) withevergrow (Withicons Contributors) — Withicons Clay (Curated) (https://github.com/withevergrow/withicons)
+Copyright (c) withevergrow (Withicons Contributors) — Withicons Soft3D (Curated) (https://github.com/withevergrow/withicons)
+Copyright (c) withevergrow (Withicons Contributors) — Withicons Pastel (Curated) (https://github.com/withevergrow/withicons)
+Copyright (c) withevergrow (Withicons Contributors) — Withicons Coquette (Curated) (https://github.com/withevergrow/withicons)
+Copyright (c) withevergrow (Withicons Contributors) — Withicons Kawaii (Curated) (https://github.com/withevergrow/withicons)
+Copyright (c) withevergrow (Withicons Contributors) — Withicons Christmas (Curated) (https://github.com/withevergrow/withicons)
+Copyright (c) withevergrow (Withicons Contributors) — Withicons Halloween (Curated) (https://github.com/withevergrow/withicons)
+Copyright (c) withevergrow (Withicons Contributors) — Withicons Valentine (Curated) (https://github.com/withevergrow/withicons)
+Copyright (c) withevergrow (Withicons Contributors) — Withicons Lunar (Curated) (https://github.com/withevergrow/withicons)
+Copyright (c) Gerrit Halfmann (Pixelarticons) — Pixelarticons (Curated) (https://github.com/halfmage/pixelarticons)
+Copyright (c) Atelier Anchor (Dinkie Icons) — Dinkie Icons (Curated) (https://github.com/atelier-anchor/dinkie-icons)
+Copyright (c) Luca Burgio (Iconoir Contributors) — Iconoir (Non-overlapping Delta) (https://github.com/iconoir-icons/iconoir)
+Copyright (c) Praveen Juge (MynaUI Icons) — MynaUI Icons (Non-overlapping Delta) (https://github.com/praveenjuge/mynaui-icons)
+Copyright (c) Hugeicons Contributors — Hugeicons Free Core (Non-overlapping Delta) (https://github.com/hugeicons/hugeicons-react)
 Copyright (c) Miles Johnson & Unicode, Inc. — Emojibase Unicode CLDR Korean & English Emoji Annotations (https://github.com/milesj/emojibase)
 Copyright (c) Preet Shihn — Rough.js Sketchy Vector Engine (https://github.com/rough-stuff/rough)
 Copyright (c) Svelte Contributors, bits-ui contributors, pdf-lib authors

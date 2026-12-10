@@ -2,8 +2,8 @@
   "schema": "screen-ink.elements.manifest",
   "formatVer": 1,
   "minAppVer": "2.0.0",
-  "totalBytes": 31472216,
-  "totalCount": 37051,
+  "totalBytes": 34541301,
+  "totalCount": 40187,
   "paks": [
     {
       "file": "emoji-3d.pak",
@@ -23,25 +23,25 @@
     },
     {
       "file": "graphics.pak",
-      "sha256": "60a3e608ba0c613d9a2f62ee9e11ebc311047373a313d74de288d729de512910",
-      "bytes": 2615215,
-      "count": 5085,
+      "sha256": "8319774c9a1fecde7b7d63bffb497a10cba83122bf614b1777fd8faf92e7d584",
+      "bytes": 4463704,
+      "count": 6753,
       "formatVer": 1,
       "minAppVer": "2.0.0"
     },
     {
       "file": "illust.pak",
-      "sha256": "ff3e860e91864bdfe30356a2d5cfbe4d12284c0b249cb60cc0dc9cffbaba7eb8",
-      "bytes": 9914705,
-      "count": 7112,
+      "sha256": "3c39d46551ec51888efd5609ae1bcd00ace74740c2530120684a0a1ab8e3316b",
+      "bytes": 11013416,
+      "count": 7702,
       "formatVer": 1,
       "minAppVer": "2.0.0"
     },
     {
       "file": "icons.pak",
-      "sha256": "4b0d0ef4ebfa15adfdfb9f96ff36af23f7e94f3c53eac80e492a0b2b9e426dcf",
-      "bytes": 4762911,
-      "count": 19145,
+      "sha256": "cfae64f0c219a4e0dc35408d7794927145398d3aaa966771205308b9156496e2",
+      "bytes": 4884796,
+      "count": 20023,
       "formatVer": 1,
       "minAppVer": "2.0.0"
     }
