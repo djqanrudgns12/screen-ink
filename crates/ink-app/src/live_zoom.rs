@@ -552,10 +552,13 @@ impl InkService {
             Ok(PauseOutcome::HiddenWarm) => (true, false),
             Ok(PauseOutcome::StoppedFallback) => (false, false),
             Err(error) => {
-                log::warn!("zoom draw pause failed: {error}");
-                self.end_zoom_internal(false);
-                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
-                return;
+                // 고정이 실패해도 판서는 연다: 돋보기를 멈추고 사라진 것을 확인한 뒤 깨끗한 화면을 새로 찍는다(같은 확대 위치).
+                if !self.recover_failed_zoom_pause("draw", &error) {
+                    self.end_zoom_internal(false);
+                    self.notify_zoom_hide_pending();
+                    return;
+                }
+                (false, false)
             }
         };
         self.unregister_zoom_keys();
@@ -845,10 +848,12 @@ impl InkService {
             Ok(PauseOutcome::HiddenWarm) => true,
             Ok(PauseOutcome::StoppedFallback) => false,
             Err(error) => {
-                log::warn!("zoom F2 pause failed: {error}");
-                self.end_zoom_internal(false);
-                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
-                return HotkeyOutcome::Captured;
+                if !self.recover_failed_zoom_pause("F2", &error) {
+                    self.end_zoom_internal(false);
+                    self.notify_zoom_hide_pending();
+                    return HotkeyOutcome::Ignored;
+                }
+                false
             }
         };
         let paused_zoomed = paused_orig
@@ -946,10 +951,12 @@ impl InkService {
             Ok(PauseOutcome::HiddenWarm) => (true, false),
             Ok(PauseOutcome::StoppedFallback) => (false, false),
             Err(error) => {
-                log::warn!("zoom F1 pause failed: {error}");
-                self.end_zoom_internal(false);
-                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
-                return HotkeyOutcome::Captured;
+                if !self.recover_failed_zoom_pause("F1", &error) {
+                    self.end_zoom_internal(false);
+                    self.notify_zoom_hide_pending();
+                    return HotkeyOutcome::Ignored;
+                }
+                (false, false)
             }
         };
         let orig = paused_orig
@@ -1073,6 +1080,27 @@ impl InkService {
     fn stop_zoom_device(&mut self) {
         self.zoom.magnifier.stop();
         self.zoom.hide_pending = true;
+    }
+
+    /// 판서·캡처 전환에서 돋보기 고정(`pause_snapshot`)이 실패했을 때(예: 큰 화면에서 고정 명령이 시간 예산을 넘김).
+    /// 돋보기를 멈추고 화면에서 사라진 것을 확인하면 `true` — 호출자는 `StoppedFallback`처럼 깨끗한 화면을 새로 찍어 이어 간다.
+    /// 사라짐을 확인하지 못하면 `false`(확대 화면이 섞인 캡처를 막는다).
+    fn recover_failed_zoom_pause(&mut self, what: &str, error: &str) -> bool {
+        /// 시간이 초과된 고정 명령이 돋보기 스레드에서 끝난 뒤에야 숨김이 처리되므로, 첫 확인이 늦을 수 있다.
+        const HIDE_WAIT: std::time::Duration = std::time::Duration::from_millis(600);
+        log::warn!("zoom {what} pause failed: {error} — stopping the magnifier for a clean capture");
+        self.track_error("zoom", "pause_failed");
+        self.stop_zoom_device();
+        let deadline = Instant::now() + HIDE_WAIT;
+        while self.zoom.hide_pending && Instant::now() < deadline {
+            // 첫 호출이 숨김을 보내고, 다음 호출들은 늦게 온 응답만 확인한다.
+            if self.zoom.magnifier.wait_hidden().is_ok() {
+                self.clear_zoom_hide_pending();
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        self.confirm_zoom_hidden()
     }
 
     fn clear_zoom_hide_pending(&mut self) {

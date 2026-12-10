@@ -492,3 +492,143 @@ fn share_compat_활성_확대중_핫스왑_1회기동이관_및_frozen_backdrop_
     assert_eq!(s_ro.state().settings.get("zoom.shareCompat"), Some(&json!(true)));
     assert_eq!(w_ro.store.0.lock().unwrap().writes, 0, "readonly 저장소는 디스크 쓰기 0");
 }
+
+#[derive(Clone, Default)]
+struct TelemetryLog(Arc<std::sync::Mutex<Vec<ink_app::ports::TelemetryEvent>>>);
+
+impl ink_app::ports::TelemetrySink for TelemetryLog {
+    fn record(&self, event: ink_app::ports::TelemetryEvent) {
+        self.0.lock().unwrap().push(event);
+    }
+}
+
+fn has_app_error(t: &TelemetryLog, area: &str, code: &str) -> bool {
+    t.0.lock().unwrap().iter().any(|e| {
+        e.name == "app_error"
+            && e.props.get("area").and_then(|v| v.as_str()) == Some(area)
+            && e.props.get("code").and_then(|v| v.as_str()) == Some(code)
+    })
+}
+
+/// 2.0.6 회귀: 큰 화면에서 고정(`pause_snapshot`) 명령이 시간 예산을 넘기면 확대 중 클릭이 판서 대신
+/// "화면을 가져오지 못했어요"로 끝났다. 고정이 실패해도 돋보기를 멈추고 사라진 것을 확인한 뒤
+/// 깨끗한 화면을 새로 찍어 같은 확대 위치로 판서를 연다.
+#[test]
+fn 확대중_클릭_고정이_실패해도_돋보기를_내리고_새로_찍어_판서를_연다() {
+    // Windows 실기: 고정이 실패하면 원본 프레임도 없다(None) → 새로 찍는다.
+    // 돋보기가 마지막 원본을 들고 있으면(다른 백엔드) 그 원본을 그대로 쓴다.
+    for with_original in [false, true] {
+        let w = FakeWorld::new();
+        if with_original {
+            w.magnifier.0.lock().unwrap().original_frame = Some(fhd_frame(0, 1920, 1080));
+        }
+        let telemetry = TelemetryLog::default();
+        let mut s = service(&w);
+        s.set_telemetry(Arc::new(telemetry.clone()));
+        s.on_hotkey("zoom");
+        let Mode::LiveZoom { session: zs, .. } = s.mode() else { panic!() };
+        w.magnifier.0.lock().unwrap().fail_pause = Some("magnifier freeze timed out".into());
+        w.timeline.clear();
+
+        s.zoom_input(ZoomInput::Lock { session: Some(zs), cursor: Some(PhysPoint { x: 960, y: 540 }) });
+
+        let Mode::Draw { session: ds, zoom_linked: true, .. } = s.mode() else {
+            panic!("판서가 열려야 한다(원본 {with_original}): {:?}", s.mode())
+        };
+        let events = w.timeline.events();
+        let at = |name: &str| events.iter().position(|e| *e == name).unwrap_or_else(|| panic!("{name} 없음: {events:?}"));
+        // 돋보기가 사라진 것을 확인한 뒤에야 판서 화면을 띄운다(확대 화면이 섞이지 않게)
+        assert!(at("magnifier.pause") < at("magnifier.stop"), "{events:?}");
+        assert!(at("magnifier.stop") < at("magnifier.wait_hidden"), "{events:?}");
+        if with_original {
+            assert!(!events.contains(&"screen.capture"), "남은 원본을 다시 찍지 않는다: {events:?}");
+        } else {
+            assert!(at("magnifier.wait_hidden") < at("screen.capture"), "{events:?}");
+        }
+        assert!(at("magnifier.wait_hidden") < at("overlay.show_draw"), "{events:?}");
+        assert!(!w.magnifier.0.lock().unwrap().on_screen);
+        assert_ne!(w.last_island().unwrap().kind, IslandKind::Problem);
+        assert!(has_app_error(&telemetry, "zoom", "pause_failed"), "고정 실패는 오류 통계로 남는다");
+
+        // 우클릭 복귀는 웜 재개 대신 새로 띄워 같은 확대 상태로 돌아간다
+        w.magnifier.0.lock().unwrap().fail_pause = None;
+        return_to_zoom(&mut s, ds, None);
+        assert!(matches!(s.mode(), Mode::LiveZoom { .. }));
+        assert_eq!(w.magnifier.0.lock().unwrap().starts, 2);
+    }
+}
+
+#[test]
+fn 확대중_클릭_고정_실패_뒤_숨김_응답이_늦어도_기다렸다가_판서를_연다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    {
+        let mut m = w.magnifier.0.lock().unwrap();
+        m.fail_pause = Some("magnifier freeze timed out".into());
+        m.hide_late_waits = 3;
+    }
+    w.timeline.clear();
+
+    s.zoom_input(ZoomInput::Lock { session: None, cursor: None });
+
+    assert!(matches!(s.mode(), Mode::Draw { zoom_linked: true, .. }), "{:?}", s.mode());
+    let events = w.timeline.events();
+    let waits = events.iter().filter(|e| **e == "magnifier.wait_hidden").count();
+    // 늦은 응답 세 번 뒤 네 번째에 확인한다(판서 시작부가 찍기 전에 한 번 더 확인할 수 있다)
+    assert!(waits >= 4, "{events:?}");
+    let last_wait = events.iter().rposition(|e| *e == "magnifier.wait_hidden").unwrap();
+    let capture = events.iter().position(|e| *e == "screen.capture").expect("새로 찍어야 한다");
+    assert!(last_wait < capture, "{events:?}");
+    assert_ne!(w.last_island().unwrap().kind, IslandKind::Problem);
+}
+
+#[test]
+fn 확대중_클릭_고정_실패_뒤_숨김을_확인하지_못하면_화면을_찍지_않고_안내한다() {
+    let w = FakeWorld::new();
+    w.magnifier.0.lock().unwrap().original_frame = Some(fhd_frame(0, 1920, 1080));
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    {
+        let mut m = w.magnifier.0.lock().unwrap();
+        m.fail_pause = Some("magnifier freeze timed out".into());
+        m.hide_unconfirmed = true;
+    }
+    w.timeline.clear();
+
+    s.zoom_input(ZoomInput::Lock { session: None, cursor: None });
+
+    assert_eq!(s.mode(), Mode::Idle);
+    assert!(s.draw_session().is_none());
+    assert!(!w.timeline.events().contains(&"screen.capture"), "{:?}", w.timeline.events());
+    let island = w.last_island().unwrap();
+    assert_eq!((island.kind, island.text.as_str()), (IslandKind::Problem, "화면을 가져오지 못했어요"));
+    assert!(island.detail.unwrap().contains("다시 시도"));
+}
+
+#[test]
+fn 확대중_f1_f2_고정이_실패해도_돋보기를_내리고_새로_찍어_캡처한다() {
+    for (slot, kind) in [("region", CaptureKind::Region), ("window", CaptureKind::Window)] {
+        let w = FakeWorld::new();
+        // F2는 원본 프레임이 없을 때만 고정을 거친다 — 둘 다 그 경로를 타게 원본을 비워 둔다
+        let telemetry = TelemetryLog::default();
+        let mut s = service(&w);
+        s.set_telemetry(Arc::new(telemetry.clone()));
+        s.on_hotkey("zoom");
+        w.magnifier.0.lock().unwrap().fail_pause = Some("magnifier freeze timed out".into());
+        w.timeline.clear();
+
+        assert_eq!(s.on_hotkey(slot), HotkeyOutcome::Captured, "{slot}");
+
+        let events = w.timeline.events();
+        let at = |name: &str| events.iter().position(|e| *e == name).unwrap_or_else(|| panic!("{slot}: {name} 없음: {events:?}"));
+        assert!(at("magnifier.pause") < at("magnifier.stop"), "{slot}: {events:?}");
+        assert!(at("magnifier.wait_hidden") < at("screen.capture"), "{slot}: {events:?}");
+        assert!(has_app_error(&telemetry, "zoom", "pause_failed"), "{slot}");
+        let island = w.last_island();
+        assert!(island.as_ref().is_none_or(|i| i.text != "화면을 가져오지 못했어요"), "{slot}: {island:?}");
+        if kind == CaptureKind::Region {
+            assert!(matches!(s.mode(), Mode::Capture { kind: CaptureKind::Region, .. }), "{slot}: {:?}", s.mode());
+        }
+    }
+}

@@ -1755,6 +1755,8 @@ pub struct MagnifierLog {
     pub on_screen: bool,
     pub waits: usize,
     pub hide_unconfirmed: bool,
+    /// 이 횟수만큼 `wait_hidden`이 아직 숨김 응답이 없다고 답한 뒤 성공한다(늦게 끝난 명령 흉내)
+    pub hide_late_waits: usize,
     pub paused_view: Option<(PhysRect, PhysRect, f64)>,
     pub pauses: usize,
     pub hide_paused_calls: usize,
@@ -1763,6 +1765,8 @@ pub struct MagnifierLog {
     pub draw_visible_marks: usize,
     pub original_frame: Option<Frame>,
     pub pause_outcome: Option<ink_app::PauseOutcome>,
+    /// `Some(오류)`면 `pause`가 실패한다(돋보기는 그대로 화면에 남음 — 고정 명령 시간 초과 흉내)
+    pub fail_pause: Option<String>,
     pub fail_resume_remaining: usize,
     pub fail_finish_resume_remaining: usize,
     pub transition_cancels: usize,
@@ -1849,6 +1853,10 @@ impl ink_app::Magnifier for FakeMagnifier {
         if m.hide_unconfirmed {
             return Err("hide acknowledgement pending".into());
         }
+        if m.hide_late_waits > 0 {
+            m.hide_late_waits -= 1;
+            return Err("hide acknowledgement pending".into());
+        }
         if m.running.is_none() {
             m.on_screen = false;
         }
@@ -1861,6 +1869,9 @@ impl ink_app::Magnifier for FakeMagnifier {
 
     fn pause(&mut self) -> Result<ink_app::PauseOutcome, String> {
         let mut m = self.0.lock().unwrap();
+        if let Some(e) = m.fail_pause.clone() {
+            return Err(e);
+        }
         let Some(r) = m.running.take() else {
             return Err("magnifier not active".into());
         };
