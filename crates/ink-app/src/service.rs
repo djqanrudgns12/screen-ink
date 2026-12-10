@@ -190,6 +190,41 @@ pub(crate) struct PendingEntry {
     pub(crate) cursor_monitor: Option<u32>,
     pub(crate) cursor_ready_ms: Option<f64>,
     pub(crate) all_ready_ms: Option<f64>,
+    /// 오버레이를 띄운 순간(서비스 시계 ms) — 첫 장면 감시의 기준점.
+    pub(crate) shown_ms: u64,
+    /// 첫 장면이 늦어 창을 한 번 다시 띄웠는지.
+    pub(crate) recovered: bool,
+    /// 이 세션에서 오버레이가 사용자 조작(포인터·키)을 한 번이라도 넘겼는지 — 창이 살아 있다는 증거.
+    pub(crate) user_input: bool,
+}
+
+/// 커서 모니터 오버레이가 이 시간 안에 첫 장면을 알리지 않으면 창을 한 번 다시 띄운다.
+/// 맥 전체 화면 Space에서 패널이 지금 Space에 합류하지 못하면 웹뷰가 그리지도 입력을 받지도 못한다
+/// (정지 화면 네이티브 창만 보여 "범위 선택 화면은 떴는데 캡처가 안 됨"). 정상 진입은 0.1~0.5초.
+pub(crate) const ENTRY_STALL_RECOVER_MS: u64 = 800;
+/// 다시 띄운 뒤에도 첫 장면도 사용자 조작도 없으면 이 시간에 캡처를 닫고 알린다(조용히 멈춰 있지 않게).
+pub(crate) const ENTRY_STALL_GIVE_UP_MS: u64 = 3_000;
+
+impl PendingEntry {
+    /// 커서 모니터(모르면 아무 모니터) 오버레이가 첫 장면을 그렸는지.
+    pub(crate) fn cursor_scene_ready(&self) -> bool {
+        self.timing.ready_ms.is_some()
+            || self.cursor_ready_ms.is_some()
+            || (self.cursor_monitor.is_none() && !self.ready_monitors.is_empty())
+    }
+
+    /// 다음 감시 시점(서비스 시계 ms). 할 일이 없으면 None.
+    pub(crate) fn stall_deadline_ms(&self) -> Option<u64> {
+        if self.cursor_scene_ready() {
+            None
+        } else if !self.recovered {
+            Some(self.shown_ms.saturating_add(ENTRY_STALL_RECOVER_MS))
+        } else if !self.user_input {
+            Some(self.shown_ms.saturating_add(ENTRY_STALL_GIVE_UP_MS))
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3233,6 +3268,9 @@ impl InkService {
             cursor_monitor,
             cursor_ready_ms: None,
             all_ready_ms: None,
+            shown_ms: self.clock_ms(),
+            recovered: false,
+            user_input: false,
         });
         self.snapshot = Some(snapshot);
         self.cap.delay_capture = telemetry_source == "delay";
@@ -3331,6 +3369,53 @@ impl InkService {
         let pending = self.pending.take()?;
         self.record_timing(&pending.timing);
         Some(pending.timing)
+    }
+
+    /// 첫 장면 감시(틱에서 부른다). 커서 모니터 오버레이가 [`ENTRY_STALL_RECOVER_MS`] 안에 그리지 못하면 창을 한 번
+    /// 다시 띄우고, [`ENTRY_STALL_GIVE_UP_MS`]까지 장면도 사용자 조작도 없으면 캡처를 닫고 섬으로 알린다.
+    pub(crate) fn tick_entry_watchdog(&mut self, now: u64) {
+        let Mode::Capture { session, .. } = self.mode else { return };
+        let Some(p) = self.pending.as_mut() else { return };
+        if p.cursor_scene_ready() {
+            return;
+        }
+        let waited = now.saturating_sub(p.shown_ms);
+        let monitor = p.cursor_monitor;
+        if !p.recovered {
+            if waited < ENTRY_STALL_RECOVER_MS {
+                return;
+            }
+            p.recovered = true;
+            let diag = self.ports.overlay.recover_stalled(session);
+            log::warn!(
+                "overlay stalled: cursor monitor {monitor:?} not ready after {waited} ms (session {session}); re-shown{}",
+                diag.map(|d| format!(" ({d})")).unwrap_or_default()
+            );
+            self.wake_ticker();
+            return;
+        }
+        if p.user_input || waited < ENTRY_STALL_GIVE_UP_MS {
+            return;
+        }
+        log::warn!("overlay stalled: no scene or input from monitor {monitor:?} after {waited} ms (session {session}); closing capture");
+        self.end_capture();
+        self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.stalled")));
+    }
+
+    /// 첫 장면 감시까지 남은 시간(틱 예약용).
+    pub(crate) fn entry_watch_delay(&self) -> Option<std::time::Duration> {
+        if !matches!(self.mode, Mode::Capture { .. }) {
+            return None;
+        }
+        let deadline = self.pending.as_ref()?.stall_deadline_ms()?;
+        Some(std::time::Duration::from_millis(deadline.saturating_sub(self.clock_ms())))
+    }
+
+    /// 오버레이가 사용자 조작을 넘겼다 — 창이 살아 있으니 첫 장면이 늦어도 닫지 않는다.
+    pub(crate) fn note_entry_user_input(&mut self) {
+        if let Some(p) = self.pending.as_mut() {
+            p.user_input = true;
+        }
     }
 
     pub(crate) fn record_timing(&mut self, timing: &EntryTiming) {

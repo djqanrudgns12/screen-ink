@@ -145,7 +145,6 @@
   "meta.setting.clipboard.enabled": "Auto-save clipboard",
   "meta.setting.clipboard.excludedApps": "Excluded clipboard apps",
   "meta.setting.clipboard.ignoreConcealed": "Ignore sensitive clipboards",
-  "meta.setting.clipboard.maxBytes": "Max total size",
   "meta.setting.clipboard.maxItems": "Max stored items",
   "meta.setting.clipboard.retention": "Vault retention",
   "meta.setting.draw.color": "Default color",

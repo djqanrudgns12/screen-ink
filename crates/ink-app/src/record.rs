@@ -2304,6 +2304,7 @@ impl InkService {
         self.expire_recent(now);
         self.expire_discarded_capture();
         self.tick_annot_commit(now);
+        self.tick_entry_watchdog(now);
         self.tick_delay(now);
         self.tick_scroll_capture(now);
         let permission_known = matches!(self.microphone, Some(MicStatus::Granted | MicStatus::Denied | MicStatus::NotDetermined));

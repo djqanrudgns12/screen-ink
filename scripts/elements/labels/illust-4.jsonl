@@ -1,0 +1,565 @@
+{"k":"activity","ko":"활동 파형","en":"activity pulse","ako":["활동 그래프","심박 파형"],"aen":["activity","pulse wave"],"kko":["활동","그래프","신호"],"ken":["activity","pulse","wave"],"x":null}
+{"k":"ai agent","ko":"인공지능 비서","en":"ai agent","ako":["인공지능 도우미"],"aen":["ai assistant","smart agent"],"kko":["인공지능","기술","도우미"],"ken":["ai","assistant","tech"],"x":null}
+{"k":"ai chip","ko":"인공지능 칩","en":"ai chip","ako":["ai 칩","반도체 칩"],"aen":["neural chip"],"kko":["컴퓨터","기술","프로세서"],"ken":["computer","processor","tech"],"x":null}
+{"k":"air conditioner","ko":"에어컨","en":"air conditioner","ako":["냉방기"],"aen":["ac unit"],"kko":["여름","가전","냉방"],"ken":["cooling","appliance","summer"],"x":null}
+{"k":"air fryer","ko":"에어프라이어","en":"air fryer","ako":[],"aen":[],"kko":["주방","요리","가전"],"ken":["kitchen","cooking","appliance"],"x":null}
+{"k":"alien","ko":"외계인","en":"alien","ako":["에일리언"],"aen":["extraterrestrial"],"kko":["우주","공상과학","외계","캐릭터"],"ken":["space","ufo","scifi","creature"],"x":null}
+{"k":"align center","ko":"가운데 정렬","en":"align center","ako":["중앙 정렬"],"aen":["center alignment","center text"],"kko":["정렬","가운데","문단","글자"],"ken":["align","center","text"],"x":null}
+{"k":"align justify","ko":"양쪽 맞춤","en":"align justify","ako":["양쪽 정렬"],"aen":["justify alignment","full justify"],"kko":["정렬","문단","문서"],"ken":["align","justify","text"],"x":null}
+{"k":"align left","ko":"왼쪽 맞춤","en":"align left","ako":["좌측 정렬"],"aen":["left align"],"kko":["정렬","배치","편집"],"ken":["alignment","layout"],"x":null}
+{"k":"align right","ko":"오른쪽 맞춤","en":"align right","ako":["우측 정렬"],"aen":["right align"],"kko":["정렬","배치","편집"],"ken":["alignment","layout"],"x":null}
+{"k":"angel","ko":"천사","en":"angel","ako":["아기 천사"],"aen":["cherub"],"kko":["날개","후광","동화","성탄"],"ken":["wing","halo","fairy","holiday"],"x":null}
+{"k":"angry","ko":"화난 표정","en":"angry face","ako":["화남","성난 얼굴"],"aen":["angry","mad face"],"kko":["감정","표정","기분","얼굴"],"ken":["emotion","emoji","face","mad"],"x":null}
+{"k":"apartment","ko":"아파트","en":"apartment","ako":["공동 주택"],"aen":["apartment building"],"kko":["건물","집","주거"],"ken":["building","home","housing"],"x":null}
+{"k":"area chart","ko":"영역형 차트","en":"area chart","ako":["영역 그래프","면적 차트"],"aen":["area graph"],"kko":["그래프","통계","자료"],"ken":["chart","graph","statistics"],"x":null}
+{"k":"arrow down circle","ko":"원형 아래 화살표","en":"down circle arrow","ako":["동그라미 아래 화살표","원 안 아래 화살표"],"aen":["circle down arrow","round down arrow"],"kko":["방향","내려받기"],"ken":["direction","downward"],"x":null}
+{"k":"arrow down left","ko":"왼쪽 아래 화살표","en":"down left arrow","ako":["좌하향 화살표","남서쪽 화살표"],"aen":["southwest arrow","diagonal down left arrow"],"kko":["방향","대각선"],"ken":["direction","diagonal"],"x":null}
+{"k":"arrow down right","ko":"오른쪽 아래 화살표","en":"down right arrow","ako":["우하향 화살표","남동쪽 화살표"],"aen":["southeast arrow","diagonal down right arrow"],"kko":["방향","대각선"],"ken":["direction","diagonal"],"x":null}
+{"k":"arrow jump","ko":"건너뛰기 화살표","en":"arrow jump","ako":["곡선 화살표"],"aen":["jump arrow"],"kko":["화살표","이동","순서"],"ken":["arrow","skip","flow"],"x":null}
+{"k":"arrow left circle","ko":"원형 왼쪽 화살표","en":"circle left arrow","ako":["동그란 왼쪽 화살표"],"aen":["round left arrow"],"kko":["이전 페이지","방향 버튼"],"ken":["back","previous"],"x":null}
+{"k":"arrow left right","ko":"좌우 양방향 화살표","en":"left right arrow","ako":["왼쪽 오른쪽 화살표"],"aen":["horizontal double arrow"],"kko":["양쪽 비교","맞바꾸기"],"ken":["exchange","bidirectional"],"x":null}
+{"k":"arrow right circle","ko":"원형 오른쪽 화살표","en":"circle right arrow","ako":["동그란 오른쪽 화살표"],"aen":["round right arrow"],"kko":["다음 페이지","방향 버튼"],"ken":["next","forward"],"x":null}
+{"k":"arrow up circle","ko":"원형 위 화살표","en":"circle up arrow","ako":["동그라미 위 화살표"],"aen":["round up arrow","up arrow in circle"],"kko":["화살표","원형","위쪽","방향"],"ken":["arrow","circle","up","direction"],"x":null}
+{"k":"arrow up down","ko":"상하 양방향 화살표","en":"up down arrows","ako":["위아래 화살표","수직 교환 화살표"],"aen":["vertical swap arrows","bidirectional vertical"],"kko":["화살표","위아래","교환","정렬"],"ken":["arrow","swap","vertical","sort"],"x":null}
+{"k":"arrow up left","ko":"왼쪽 위 화살표","en":"up left arrow","ako":["좌상단 화살표","북서쪽 화살표"],"aen":["northwest arrow","diagonal up left"],"kko":["화살표","방향","대각선","왼쪽"],"ken":["arrow","diagonal","northwest","up"],"x":null}
+{"k":"audio lines","ko":"소리 파형","en":"sound wave bars","ako":["음파 막대","목소리 파형"],"aen":["audio bars","voice wave"],"kko":["소리","음파","음성","녹음"],"ken":["audio","sound","wave","voice"],"x":null}
+{"k":"audit","ko":"검토 문서","en":"audit","ako":["점검","감사"],"aen":["inspection","review"],"kko":["확인","문서","검사"],"ken":["check","document","verify"],"x":null}
+{"k":"axe","ko":"도끼","en":"axe","ako":["손도끼"],"aen":["ax","hatchet"],"kko":["도구","벌목","장작","공구","무기"],"ken":["tool","chop","wood","lumber","weapon"],"x":"unsafe"}
+{"k":"badge check","ko":"인증 배지","en":"check badge","ako":["확인 배지","체크 배지"],"aen":["verified badge"],"kko":["인증","확인","체크","배지"],"ken":["check","verified","badge"],"x":null}
+{"k":"badminton","ko":"배드민턴","en":"badminton","ako":[],"aen":[],"kko":["라켓","셔틀콕","운동","스포츠","체육"],"ken":["racket","shuttlecock","sport","exercise"],"x":null}
+{"k":"bandage","ko":"반창고","en":"bandage","ako":["일회용 밴드","붕대"],"aen":["adhesive bandage","plaster","band aid"],"kko":["치료","보건","구급","상처"],"ken":["first aid","medical","wound","health"],"x":null}
+{"k":"bar chart","ko":"막대그래프","en":"bar chart","ako":["막대 차트"],"aen":["bar graph"],"kko":["그래프","차트","통계","자료","수학"],"ken":["graph","chart","statistics","data","math"],"x":null}
+{"k":"barbell","ko":"바벨","en":"barbell","ako":["역기","아령"],"aen":["dumbbell","weights"],"kko":["운동","체력","헬스","체육"],"ken":["fitness","gym","workout","exercise"],"x":null}
+{"k":"barber","ko":"이발소","en":"barber","ako":["이발 표시등"],"aen":["barber pole"],"kko":["미용실","가게","머리"],"ken":["haircut","salon","shop"],"x":null}
+{"k":"barcode","ko":"바코드","en":"barcode","ako":[],"aen":[],"kko":["상품","계산","마트","스캔"],"ken":["scan","product","shop","retail"],"x":null}
+{"k":"battery","ko":"건전지","en":"battery","ako":["배터리","전지"],"aen":["dry cell"],"kko":["전기","충전","전원","에너지","과학"],"ken":["power","charge","energy","electricity","science"],"x":null}
+{"k":"bell off","ko":"알림 끄기","en":"bell off","ako":["무음 종","알림 해제"],"aen":["mute notification","silent bell"],"kko":["알림","무음","끄기","차단"],"ken":["bell","off","mute","silent"],"x":null}
+{"k":"bell ring","ko":"울리는 종","en":"ringing bell","ako":["알림 종","울리는 벨"],"aen":["bell ring","alarm bell"],"kko":["종소리","알림","소리","경보"],"ken":["bell","sound","alert","alarm"],"x":null}
+{"k":"binder","ko":"바인더 파일","en":"binder","ako":["링 바인더"],"aen":["ring binder"],"kko":["문서","정리","노트"],"ken":["folder","office","school"],"x":null}
+{"k":"binder clip","ko":"집게 클립","en":"binder clip","ako":["문서 집게","더블 클립"],"aen":["paper clamp"],"kko":["문구","사무","정리"],"ken":["stationery","office","paper"],"x":null}
+{"k":"blush","ko":"수줍은 얼굴","en":"blushing face","ako":["볼 빨간 얼굴"],"aen":["blush"],"kko":["표정","감정","부끄러움"],"ken":["face","emotion","shy"],"x":null}
+{"k":"bookmark check","ko":"책갈피 확인","en":"bookmark check","ako":["북마크 확인"],"aen":["saved bookmark"],"kko":["책갈피","북마크","확인","체크"],"ken":["bookmark","check","save"],"x":null}
+{"k":"bookmark plus","ko":"책갈피 추가","en":"add bookmark","ako":["북마크 더하기"],"aen":["bookmark plus"],"kko":["추가","저장","독서","즐겨찾기"],"ken":["add","save","reading","favorite"],"x":null}
+{"k":"boxing","ko":"권투","en":"boxing","ako":["복싱"],"aen":[],"kko":["운동","스포츠","글러브"],"ken":["sport","glove","punch"],"x":null}
+{"k":"bread maker","ko":"제빵기","en":"bread maker","ako":["빵 굽는 기계"],"aen":["bread machine"],"kko":["주방","요리","가전"],"ken":["kitchen","baking","appliance"],"x":null}
+{"k":"breakpoint","ko":"코드 중단점","en":"breakpoint","ako":["중단점"],"aen":["debug point"],"kko":["디버깅","개발","코딩"],"ken":["debug","code","programming"],"x":null}
+{"k":"budget","ko":"예산 계산","en":"budget","ako":["예산표"],"aen":["finance budget"],"kko":["돈","경제","계획"],"ken":["money","finance","plan"],"x":null}
+{"k":"bug","ko":"벌레","en":"bug","ako":["애벌레","곤충"],"aen":["caterpillar"],"kko":["자연","생물","오류"],"ken":["insect","larva","nature"],"x":null}
+{"k":"burger","ko":"햄버거","en":"burger","ako":["버거"],"aen":["hamburger","cheeseburger"],"kko":["음식","간식","패스트푸드"],"ken":["food","burger","fast food"],"x":null}
+{"k":"business card","ko":"명함","en":"business card","ako":[],"aen":["name card"],"kko":["연락처","직장","소개"],"ken":["contact","work","office"],"x":null}
+{"k":"cable car","ko":"케이블카","en":"cable car","ako":["곤돌라"],"aen":["gondola lift"],"kko":["교통수단","관광지","여행"],"ken":["transport","mountain","travel"],"x":null}
+{"k":"cache","ko":"캐시 저장소","en":"cache","ako":["임시 저장"],"aen":["cache memory"],"kko":["데이터","저장","컴퓨터"],"ken":["data","storage","memory"],"x":null}
+{"k":"calendar check","ko":"달력 확인","en":"calendar check","ako":["일정 확인"],"aen":["schedule check"],"kko":["달력","일정","확인","체크"],"ken":["calendar","schedule","check"],"x":null}
+{"k":"calendar days","ko":"여러 날 달력","en":"calendar days","ako":["날짜 격자 달력"],"aen":["month grid","dates"],"kko":["달력","날짜","일정"],"ken":["calendar","days","dates"],"x":null}
+{"k":"calendar plus","ko":"일정 추가 달력","en":"add calendar","ako":["달력 더하기","일정 등록"],"aen":["calendar plus","add event"],"kko":["달력","추가","일정"],"ken":["calendar","add","plus"],"x":null}
+{"k":"calendar x","ko":"일정 취소","en":"calendar cancel","ako":["달력 취소","달력 삭제"],"aen":["calendar x","cancel event"],"kko":["달력","취소","일정"],"ken":["calendar","cancel","schedule"],"x":null}
+{"k":"candlestick chart","ko":"캔들 차트","en":"candlestick chart","ako":["봉 차트","주가 그래프"],"aen":["candle chart"],"kko":["차트","그래프","통계","경제"],"ken":["chart","candlestick","stock","finance"],"x":null}
+{"k":"candy","ko":"사탕","en":"candy","ako":["알사탕","캔디"],"aen":["sweet"],"kko":["간식","디저트","음식"],"ken":["sweet","snack","treat"],"x":null}
+{"k":"captions","ko":"자막","en":"captions","ako":["화면 자막"],"aen":["subtitles","closed captions"],"kko":["자막","영상","글자"],"ken":["captions","subtitles","video"],"x":null}
+{"k":"cash register","ko":"계산대","en":"cash register","ako":["금전등록기","포스기"],"aen":["register","checkout"],"kko":["계산","상점","결제","경제"],"ken":["shop","store","payment"],"x":null}
+{"k":"cassette","ko":"카세트테이프","en":"cassette","ako":["카세트","녹음테이프"],"aen":["cassette tape","audio tape"],"kko":["음악","녹음","테이프","옛날"],"ken":["music","audio","tape","retro"],"x":null}
+{"k":"charger","ko":"충전기","en":"charger","ako":["어댑터"],"aen":["power charger"],"kko":["전기","배터리","케이블"],"ken":["power","battery","plug"],"x":null}
+{"k":"check circle","ko":"동그라미 체크","en":"circle check","ako":["원형 체크","원 안 체크"],"aen":["check circle"],"kko":["체크","확인","원","동그라미"],"ken":["check","circle","done"],"x":null}
+{"k":"check square","ko":"네모 체크","en":"square check","ako":["사각형 체크","체크박스"],"aen":["checkbox","check square"],"kko":["체크","네모","사각형","선택"],"ken":["check","square","checkbox"],"x":null}
+{"k":"chevrons down","ko":"아래 이중 꺾쇠","en":"chevrons down","ako":["아래 두 겹 화살표"],"aen":["double down arrow"],"kko":["화살표","아래","방향"],"ken":["down","arrow","chevron"],"x":null}
+{"k":"chevrons left","ko":"왼쪽 이중 꺾쇠","en":"chevrons left","ako":["왼쪽 두 겹 화살표"],"aen":["double left arrow"],"kko":["화살표","왼쪽","이전"],"ken":["left","arrow","chevron"],"x":null}
+{"k":"chevrons left right","ko":"좌우 펼치기 꺾쇠","en":"chevrons outward horizontal","ako":["가로 확장 화살표"],"aen":["expand horizontal chevrons"],"kko":["확장","가로","화살표"],"ken":["expand","horizontal","chevron"],"x":null}
+{"k":"chevrons right","ko":"오른쪽 이중 꺾쇠","en":"chevrons right","ako":["오른쪽 두 겹 화살표"],"aen":["double right arrow"],"kko":["화살표","오른쪽","다음"],"ken":["right","arrow","chevron"],"x":null}
+{"k":"chevrons up","ko":"위쪽 이중 꺾쇠","en":"chevrons up","ako":["위 두 겹 화살표"],"aen":["double up arrow"],"kko":["화살표","위쪽","방향"],"ken":["up","arrow","chevron"],"x":null}
+{"k":"circle dot","ko":"점 박힌 원","en":"circle dot","ako":["가운뎃점 원","동그라미 점"],"aen":["bullseye circle","dotted center circle"],"kko":["동그라미","가운뎃점","중심","도형"],"ken":["circle","dot","center","target"],"x":null}
+{"k":"cli","ko":"명령줄 창","en":"terminal prompt","ako":["터미널 창"],"aen":["cli","terminal window"],"kko":["코딩","개발","프롬프트"],"ken":["code","shell","prompt"],"x":null}
+{"k":"cloud download","ko":"클라우드 다운로드","en":"cloud download","ako":["클라우드 내려받기"],"aen":["cloud save"],"kko":["저장","내려받기","자료"],"ken":["download","save","storage"],"x":null}
+{"k":"cloud lightning","ko":"번개 구름","en":"cloud lightning","ako":["뇌운","천둥 구름"],"aen":["thunder cloud"],"kko":["날씨","번개","천둥"],"ken":["weather","lightning","thunder"],"x":null}
+{"k":"cloud moon","ko":"달과 구름","en":"cloud moon","ako":["구름과 달"],"aen":["night cloud"],"kko":["날씨","밤하늘","달"],"ken":["weather","night","moon"],"x":null}
+{"k":"cloud off","ko":"클라우드 끄기","en":"cloud off","ako":["구름 끄기","연결 끊김"],"aen":["cloud disabled","offline"],"kko":["연결","차단","오프라인"],"ken":["offline","disabled","disconnect"],"x":null}
+{"k":"cloud rain","ko":"비구름","en":"cloud rain","ako":["비 내리는 구름"],"aen":["rain cloud"],"kko":["날씨","비","우천"],"ken":["weather","rain","rainy"],"x":null}
+{"k":"cloud snow","ko":"눈구름","en":"cloud snow","ako":["눈 내리는 구름"],"aen":["snow cloud"],"kko":["날씨","눈","겨울"],"ken":["weather","snow","winter"],"x":null}
+{"k":"cloud sun","ko":"해와 구름","en":"cloud sun","ako":["구름 조금"],"aen":["partly cloudy"],"kko":["날씨","해","구름"],"ken":["weather","sun","cloudy"],"x":null}
+{"k":"cloud upload","ko":"클라우드 업로드","en":"cloud upload","ako":["클라우드 올리기"],"aen":["upload cloud"],"kko":["업로드","올리기","저장"],"ken":["upload","save","storage"],"x":null}
+{"k":"clover","ko":"네잎클로버","en":"clover","ako":["클로버"],"aen":["four leaf clover","shamrock"],"kko":["클로버","식물","행운"],"ken":["clover","plant","leaf"],"x":null}
+{"k":"clown","ko":"광대 얼굴","en":"clown","ako":["삐에로"],"aen":["clown face"],"kko":["서커스","분장","캐릭터"],"ken":["circus","party","character"],"x":null}
+{"k":"cocktail","ko":"칵테일","en":"cocktail","ako":["칵테일 잔"],"aen":["mixed drink"],"kko":["음료","알코올","유리잔","파티"],"ken":["drink","alcohol","beverage","glass"],"x":"unsafe"}
+{"k":"code review","ko":"코드 검토","en":"code review","ako":["검수 체크"],"aen":["review check"],"kko":["개발","확인","문서"],"ken":["code","check","document"],"x":null}
+{"k":"coffee cup","ko":"커피잔","en":"coffee cup","ako":["머그잔"],"aen":["mug"],"kko":["음료","카페","휴식"],"ken":["drink","cafe","cup"],"x":null}
+{"k":"coffee grinder","ko":"커피 그라인더","en":"coffee grinder","ako":["원두 분쇄기"],"aen":["grinder"],"kko":["커피","카페","도구"],"ken":["coffee","cafe","kitchen"],"x":null}
+{"k":"coffee machine","ko":"커피 머신","en":"coffee machine","ako":["커피 메이커"],"aen":["coffee maker","espresso machine"],"kko":["커피","가전제품","음료","주방"],"ken":["coffee","appliance","drink","kitchen"],"x":null}
+{"k":"coin","ko":"동전","en":"coin","ako":["주화","금화"],"aen":["gold coin"],"kko":["화폐","경제","저축"],"ken":["money","currency","finance"],"x":null}
+{"k":"colander","ko":"주방 채반","en":"colander","ako":["소쿠리"],"aen":["strainer"],"kko":["요리","주방","물기"],"ken":["kitchen","cooking","bowl"],"x":null}
+{"k":"columns","ko":"다단 열","en":"columns","ako":["여러 열","단 나누기"],"aen":["table columns"],"kko":["세로열","화면","배치"],"ken":["columns","layout","grid"],"x":null}
+{"k":"command","ko":"명령어 창","en":"terminal","ako":["명령 프롬프트","터미널"],"aen":["command prompt","shell"],"kko":["코딩","명령어","컴퓨터","콘솔"],"ken":["command","console","coding","computer"],"x":null}
+{"k":"component","ko":"구성 요소","en":"component","ako":["부품","모듈"],"aen":["module","part"],"kko":["부품","조립","설계"],"ken":["component","module","part"],"x":null}
+{"k":"config","ko":"설정","en":"settings","ako":["환경 설정","구성"],"aen":["config","configuration"],"kko":["톱니바퀴","도구","관리","옵션"],"ken":["gear","options","preferences","tools"],"x":null}
+{"k":"confused","ko":"어리둥절한 표정","en":"confused face","ako":["혼란스러운 표정"],"aen":["puzzled emoji"],"kko":["감정","표정","혼란"],"ken":["emoji","confused","emotion"],"x":null}
+{"k":"container","ko":"화물 컨테이너","en":"container","ako":["수송 컨테이너","물류 상자"],"aen":["shipping container","cargo box"],"kko":["물류","운송","상자"],"ken":["shipping","cargo","container"],"x":null}
+{"k":"context","ko":"대화 맥락","en":"context","ako":["연결 말풍선"],"aen":["dialogue context"],"kko":["대화","말풍선","이해"],"ken":["chat","speech","meaning"],"x":null}
+{"k":"cookie","ko":"쿠키","en":"cookie","ako":["초코칩 쿠키","과자"],"aen":["biscuit"],"kko":["간식","과자","디저트"],"ken":["snack","dessert","sweet"],"x":null}
+{"k":"cool","ko":"선글라스 표정","en":"cool face","ako":["멋진 표정"],"aen":["cool emoji","cool"],"kko":["이모티콘","표정","선글라스"],"ken":["sunglasses","emoji","expression"],"x":null}
+{"k":"corkscrew","ko":"코르크 따개","en":"corkscrew","ako":["마개 따개","병따개"],"aen":["bottle opener"],"kko":["도구","부엌","생활"],"ken":["opener","tool","kitchen"],"x":null}
+{"k":"corner down left","ko":"아래 왼쪽 화살표","en":"corner down left arrow","ako":["꺾인 화살표"],"aen":["corner down left"],"kko":["화살표","방향","이동"],"ken":["arrow","direction","turn"],"x":null}
+{"k":"corner down right","ko":"아래 오른쪽 화살표","en":"corner down right arrow","ako":["꺾인 화살표"],"aen":["corner down right"],"kko":["화살표","방향","이동"],"ken":["arrow","direction","turn"],"x":null}
+{"k":"corner up left","ko":"위 왼쪽 화살표","en":"corner up left arrow","ako":["꺾인 화살표"],"aen":["corner up left"],"kko":["화살표","방향","이동"],"ken":["arrow","direction","turn"],"x":null}
+{"k":"corner up right","ko":"위 오른쪽 화살표","en":"corner up right arrow","ako":["꺾인 화살표"],"aen":["corner up right"],"kko":["화살표","방향","이동"],"ken":["arrow","direction","turn"],"x":null}
+{"k":"cottage","ko":"시골집","en":"cottage","ako":["오두막","작은 집"],"aen":["cabin"],"kko":["집","마을","자연"],"ken":["house","home","village"],"x":null}
+{"k":"cotton swab","ko":"면봉","en":"cotton swab","ako":[],"aen":["cotton bud"],"kko":["위생","화장","청결"],"ken":["hygiene","care","clean"],"x":null}
+{"k":"coupon","ko":"쿠폰","en":"coupon","ako":["할인권","이용권"],"aen":["voucher","discount ticket"],"kko":["할인","보상","스티커"],"ken":["discount","ticket","reward"],"x":null}
+{"k":"cpu","ko":"중앙처리장치","en":"cpu","ako":["프로세서","컴퓨터 칩"],"aen":["processor","microchip"],"kko":["컴퓨터","반도체","하드웨어"],"ken":["computer","chip","hardware"],"x":null}
+{"k":"crab","ko":"게","en":"crab","ako":["꽃게"],"aen":[],"kko":["바다","갑각류","동물"],"ken":["sea","ocean","animal"],"x":null}
+{"k":"crocodile","ko":"악어","en":"crocodile","ako":[],"aen":["alligator"],"kko":["동물","파충류"],"ken":["animal","reptile","river"],"x":null}
+{"k":"crop","ko":"자르기","en":"crop","ako":["사진 자르기"],"aen":["trim frame"],"kko":["자르기","편집","사진"],"ken":["trim","resize","edit"],"x":null}
+{"k":"crosshair","ko":"조준선","en":"crosshair","ako":["조준점","과녁"],"aen":["reticle","target scope"],"kko":["초점","표적","위치"],"ken":["target","aim","focus"],"x":null}
+{"k":"crown","ko":"왕관","en":"crown","ako":[],"aen":["royal crown"],"kko":["왕실","우승","최고","임금"],"ken":["king","queen","winner","royal"],"x":null}
+{"k":"crutch","ko":"목발","en":"crutch","ako":[],"aen":["walking crutch"],"kko":["병원","부상","보행","도움"],"ken":["medical","injury","mobility"],"x":null}
+{"k":"cry","ko":"우는 얼굴","en":"crying face","ako":["눈물 얼굴"],"aen":["cry"],"kko":["슬픔","감정","표정"],"ken":["sad","tear","emotion"],"x":null}
+{"k":"currency dollar","ko":"달러","en":"dollar","ako":["미국 달러","달러 기호"],"aen":["dollar sign","usd"],"kko":["화폐","돈","경제"],"ken":["money","finance","economy"],"x":null}
+{"k":"currency euro","ko":"유로","en":"euro","ako":["유로화","유로 기호"],"aen":["euro sign","eur"],"kko":["화폐","유럽","경제"],"ken":["money","europe","finance"],"x":null}
+{"k":"currency pound","ko":"파운드","en":"pound","ako":["영국 파운드","파운드화"],"aen":["british pound","pound sign"],"kko":["화폐","영국","경제"],"ken":["money","uk","finance"],"x":null}
+{"k":"currency yuan","ko":"위안화","en":"yuan","ako":["중국 위안"],"aen":["chinese yuan","renminbi"],"kko":["화폐","돈","금융","중국"],"ken":["currency","money","china"],"x":null}
+{"k":"cursor","ko":"마우스 커서","en":"mouse cursor","ako":["커서","포인터"],"aen":["cursor","pointer"],"kko":["컴퓨터","클릭","마우스"],"ken":["click","computer","arrow"],"x":null}
+{"k":"cursor text","ko":"입력 커서","en":"text cursor","ako":["텍스트 커서","글자 커서"],"aen":["i-beam","caret"],"kko":["글자","입력","편집","커서"],"ken":["text","edit","input","cursor"],"x":null}
+{"k":"curtain","ko":"커튼","en":"curtain","ako":["장막"],"aen":["drape"],"kko":["창문","가림막","집"],"ken":["window","home","drape"],"x":null}
+{"k":"cutting board","ko":"도마","en":"cutting board","ako":["나무 도마"],"aen":["chopping board"],"kko":["주방","요리","조리"],"ken":["kitchen","cooking","prep"],"x":null}
+{"k":"darts","ko":"다트 과녁","en":"dartboard","ako":["과녁판"],"aen":["darts","target"],"kko":["놀이","목표","집중"],"ken":["game","goal","aim"],"x":null}
+{"k":"deploy","ko":"로켓 배포","en":"deploy","ako":["서버 배포"],"aen":["launch deploy"],"kko":["개발","출시","실행"],"ken":["launch","release","server"],"x":null}
+{"k":"desk","ko":"클립보드","en":"clipboard","ako":["메모판","게시판"],"aen":["notepad","task board"],"kko":["메모","할일","기록","서류"],"ken":["clipboard","note","list","board"],"x":null}
+{"k":"dishwasher","ko":"식기세척기","en":"dishwasher","ako":["설거지 기계"],"aen":["dish washer"],"kko":["식기세척기","주방","가전"],"ken":["dishwasher","kitchen","appliance"],"x":null}
+{"k":"dizzy","ko":"어지러운 별","en":"dizzy","ako":["빙글빙글 별","어지럼 기호"],"aen":["dizzy star"],"kko":["어지러움","기절","반짝임","기호"],"ken":["dizzy","star","swirl","sparkle"],"x":null}
+{"k":"domino","ko":"도미노","en":"domino","ako":["도미노 패"],"aen":["dominoes"],"kko":["보드게임","놀이","수학"],"ken":["game","tile","play"],"x":null}
+{"k":"donation","ko":"기부 상자","en":"donation","ako":["나눔 모금"],"aen":["charity box"],"kko":["나눔","사랑","봉사"],"ken":["charity","help","give"],"x":null}
+{"k":"door","ko":"문","en":"door","ako":["출입문","방문"],"aen":[],"kko":["출입구","교실","입구","건물"],"ken":["entrance","exit","room","house"],"x":null}
+{"k":"dragonfly","ko":"잠자리","en":"dragonfly","ako":[],"aen":[],"kko":["곤충","자연","가을","생물"],"ken":["insect","bug","nature"],"x":null}
+{"k":"drill","ko":"전동 드릴","en":"drill","ako":["드릴"],"aen":["power drill"],"kko":["공구","수리","작업","도구"],"ken":["tool","hardware","repair"],"x":null}
+{"k":"drizzle","ko":"이슬비","en":"drizzle","ako":["보슬비","가랑비"],"aen":["light rain"],"kko":["날씨","구름","빗방울","강수"],"ken":["weather","rain","cloud"],"x":null}
+{"k":"droplet","ko":"물방울","en":"droplet","ako":["땀방울"],"aen":["water drop"],"kko":["수분","액체","눈물","빗물"],"ken":["water","sweat","tear","liquid"],"x":null}
+{"k":"dumbbell","ko":"아령","en":"dumbbell","ako":["덤벨"],"aen":["hand weight"],"kko":["운동","체력","체육"],"ken":["exercise","fitness","gym"],"x":null}
+{"k":"dumpling","ko":"만두","en":"dumpling","ako":["교자"],"aen":["gyoza","potsticker"],"kko":["음식","간식","요리"],"ken":["food","snack","asian food"],"x":null}
+{"k":"earbuds","ko":"이어폰","en":"earbuds","ako":["무선 이어폰","이어버드"],"aen":["earphones","wireless earbuds"],"kko":["음악","소리","듣기","기기"],"ken":["music","audio","sound","device"],"x":null}
+{"k":"eclipse","ko":"일식","en":"eclipse","ako":["월식","식현상"],"aen":["solar eclipse","lunar eclipse"],"kko":["우주","태양","천체","과학"],"ken":["space","sun","moon","science"],"x":null}
+{"k":"edit","ko":"편집","en":"edit","ako":["수정","고치기"],"aen":["modify"],"kko":["작성","연필","글쓰기"],"ken":["write","pencil","change"],"x":null}
+{"k":"eggplant","ko":"가지","en":"eggplant","ako":[],"aen":["aubergine"],"kko":["채소","식물","음식"],"ken":["vegetable","food","produce"],"x":null}
+{"k":"excavator","ko":"굴착기","en":"excavator","ako":["포클레인"],"aen":["digger"],"kko":["공사","중장비","탈것"],"ken":["construction","vehicle","machine"],"x":null}
+{"k":"exchange","ko":"교환","en":"exchange","ako":["바꾸기","맞바꾸기"],"aen":["swap","trade"],"kko":["전환","거래","환전","이동"],"ken":["swap","currency","transfer"],"x":null}
+{"k":"expand","ko":"확대","en":"expand","ako":["펼치기","넓히기"],"aen":["enlarge"],"kko":["전체화면","화살표","크기"],"ken":["fullscreen","resize","arrows"],"x":null}
+{"k":"eye chart","ko":"시력 검사표","en":"eye chart","ako":["시력표"],"aen":["vision chart"],"kko":["안과","병원","검사"],"ken":["medical","vision","test"],"x":null}
+{"k":"factory","ko":"공장","en":"factory","ako":[],"aen":["manufacturing plant"],"kko":["산업","건물","생산","제조"],"ken":["industry","building","manufacturing"],"x":null}
+{"k":"fan","ko":"선풍기","en":"fan","ako":["환풍기","부채"],"aen":["electric fan"],"kko":["바람","여름","냉방"],"ken":["wind","cooling","summer"],"x":null}
+{"k":"fast forward","ko":"빨리 감기","en":"fast forward","ako":["건너뛰기"],"aen":["skip forward","next"],"kko":["재생","이동","음악","영상"],"ken":["forward","media","play","skip"],"x":null}
+{"k":"feather","ko":"깃털","en":"feather","ako":[],"aen":["plume"],"kko":["조류","가벼움","날개","동물"],"ken":["bird","wing","light"],"x":null}
+{"k":"fencing","ko":"펜싱","en":"fencing","ako":["펜싱 검"],"aen":["fencing sport"],"kko":["스포츠","올림픽","운동"],"ken":["sport","match","olympic"],"x":null}
+{"k":"file audio","ko":"오디오 파일","en":"audio file","ako":["소리 파일","음성 파일"],"aen":["sound file"],"kko":["소리","음성","파일"],"ken":["sound","voice","media"],"x":null}
+{"k":"file cabinet","ko":"서류함","en":"file cabinet","ako":["파일 캐비닛","서류 캐비닛"],"aen":["filing cabinet"],"kko":["서류","보관","정리","사무실"],"ken":["office","storage","drawer"],"x":null}
+{"k":"file clock","ko":"시계 파일","en":"clock file","ako":["기록 파일","시간 파일"],"aen":["history file","time file"],"kko":["시간","기록","파일"],"ken":["time","history","file"],"x":null}
+{"k":"file code","ko":"코드 파일","en":"code file","ako":["소스 파일","프로그램 파일"],"aen":["file code","source file"],"kko":["코딩","프로그래밍","문서"],"ken":["coding","programming","document"],"x":null}
+{"k":"file image","ko":"이미지 파일","en":"image file","ako":["사진 파일","그림 파일"],"aen":["picture file","photo file"],"kko":["사진","그림","파일"],"ken":["image","photo","picture"],"x":null}
+{"k":"file lock","ko":"잠긴 파일","en":"locked file","ako":["보안 파일","잠금 문서"],"aen":["file lock"],"kko":["파일","잠금","보안"],"ken":["document","security"],"x":null}
+{"k":"file minus","ko":"파일 빼기","en":"file minus","ako":["파일 삭제"],"aen":["remove file","subtract file"],"kko":["빼기","삭제","제거"],"ken":["minus","remove","delete"],"x":null}
+{"k":"file pdf","ko":"PDF 파일","en":"pdf file","ako":["피디에프 파일"],"aen":["file pdf"],"kko":["문서","파일","자료"],"ken":["document","file"],"x":null}
+{"k":"file question","ko":"물음표 파일","en":"question file","ako":["물음표 문서"],"aen":["file question","unknown file"],"kko":["파일","문서","질문","물음표","도움말"],"ken":["file","document","help","unknown"],"x":null}
+{"k":"file search","ko":"파일 검색","en":"search file","ako":["문서 검색","파일 찾기"],"aen":["file search"],"kko":["파일","검색","돋보기"],"ken":["document","find"],"x":null}
+{"k":"file spreadsheet","ko":"표 계산 파일","en":"spreadsheet file","ako":["엑셀 파일","스프레드시트"],"aen":["excel file","worksheet file"],"kko":["파일","도표","엑셀"],"ken":["file","spreadsheet","table"],"x":null}
+{"k":"file video","ko":"동영상 파일","en":"video file","ako":["영상 파일","비디오 파일"],"aen":["movie file"],"kko":["파일","영상","동영상"],"ken":["file","video","movie"],"x":null}
+{"k":"file zip","ko":"압축 파일","en":"zip file","ako":["ZIP 파일","집 파일"],"aen":["archive file"],"kko":["압축","파일","묶음"],"ken":["archive","compressed"],"x":null}
+{"k":"film","ko":"필름","en":"film","ako":["영화 필름"],"aen":["movie film"],"kko":["영화","영상","촬영"],"ken":["movie","video"],"x":null}
+{"k":"fire extinguisher","ko":"소화기","en":"fire extinguisher","ako":[],"aen":["extinguisher"],"kko":["화재","소방","안전","진화"],"ken":["fire safety","emergency","safety"],"x":null}
+{"k":"fire truck","ko":"소방차","en":"fire truck","ako":["화재 출동차"],"aen":["fire engine"],"kko":["소방차","소방","자동차"],"ken":["firetruck","fire","truck"],"x":null}
+{"k":"first aid","ko":"응급 처치","en":"first aid","ako":["구급 마크"],"aen":["medical cross"],"kko":["응급","구급","보건"],"ken":["firstaid","medical","health"],"x":null}
+{"k":"fishing","ko":"낚시","en":"fishing","ako":["낚시하기"],"aen":["angling"],"kko":["낚싯대","물고기","여가","바다"],"ken":["fish","rod","leisure","outdoor"],"x":null}
+{"k":"flag check","ko":"확인 깃발","en":"check flag","ako":["완료 깃발"],"aen":["checked flag"],"kko":["깃발","확인","완료"],"ken":["flag","check","done"],"x":null}
+{"k":"flag off","ko":"깃발 끄기","en":"flag off","ako":["깃발 해제"],"aen":["disabled flag"],"kko":["깃발","끄기","해제"],"ken":["flag","off","disabled"],"x":null}
+{"k":"flashlight","ko":"손전등","en":"flashlight","ako":["휴대용 전등"],"aen":["torch"],"kko":["불빛","탐험","캠핑","어둠"],"ken":["light","camping","beam"],"x":null}
+{"k":"floppy disk","ko":"플로피 디스크","en":"floppy disk","ako":["디스켓","저장 버튼"],"aen":["diskette","save button"],"kko":["저장","컴퓨터","기록","디스크"],"ken":["save","storage","computer"],"x":null}
+{"k":"fog","ko":"안개","en":"fog","ako":["안개 구름"],"aen":["mist","haze"],"kko":["날씨","흐림","시야","자연"],"ken":["weather","cloud","misty"],"x":null}
+{"k":"folder check","ko":"폴더 확인","en":"folder check","ako":["확인된 폴더"],"aen":["checked folder"],"kko":["폴더","확인","완료","파일"],"ken":["folder","done","verified"],"x":null}
+{"k":"folder lock","ko":"잠긴 폴더","en":"locked folder","ako":["보안 폴더","폴더 잠금"],"aen":["folder lock","private folder"],"kko":["폴더","잠금","자물쇠","보안","비밀"],"ken":["folder","lock","security","private"],"x":null}
+{"k":"folder minus","ko":"폴더 제거","en":"remove folder","ako":["폴더 빼기","폴더 삭제"],"aen":["folder minus","delete folder"],"kko":["폴더","제거","빼기","삭제"],"ken":["folder","remove","minus","delete"],"x":null}
+{"k":"folder x","ko":"삭제 표시 폴더","en":"delete folder","ako":["닫기 폴더","제거 폴더"],"aen":["close folder","remove folder"],"kko":["폴더","삭제","닫기"],"ken":["folder","delete","close"],"x":null}
+{"k":"food processor","ko":"푸드 프로세서","en":"food processor","ako":["음식 다지기"],"aen":["chopper"],"kko":["주방","요리","가전"],"ken":["kitchen","cooking","appliance"],"x":null}
+{"k":"fork","ko":"분기","en":"fork","ako":["갈래"],"aen":["branch"],"kko":["연결","흐름","나눔","포크"],"ken":["split","tree","node"],"x":null}
+{"k":"forklift","ko":"지게차","en":"forklift","ako":[],"aen":["lift truck"],"kko":["운반","물류","창고","차량"],"ken":["warehouse","cargo","vehicle","logistics"],"x":null}
+{"k":"forward","ko":"앞으로","en":"forward","ako":["전달","빨리 감기"],"aen":["fast forward"],"kko":["이동","방향","전달","재생"],"ken":["next","skip","direction","media"],"x":null}
+{"k":"fountain pen","ko":"만년필","en":"fountain pen","ako":[],"aen":["ink pen"],"kko":["글쓰기","필기구","문구","잉크"],"ken":["pen","writing","stationery"],"x":null}
+{"k":"fried egg","ko":"달걀 프라이","en":"fried egg","ako":["계란 프라이","달걀 후라이"],"aen":["sunny side up egg"],"kko":["음식","달걀","요리","아침"],"ken":["egg","food","breakfast","cooking"],"x":null}
+{"k":"fries","ko":"감자튀김","en":"fries","ako":["프렌치프라이"],"aen":["french fries"],"kko":["음식","간식","감자","패스트푸드"],"ken":["food","snack","potato","fastfood"],"x":null}
+{"k":"frying pan","ko":"프라이팬","en":"frying pan","ako":["후라이팬"],"aen":["skillet"],"kko":["요리","주방","조리"],"ken":["cooking","kitchen","pan"],"x":null}
+{"k":"gallery","ko":"사진첩","en":"gallery","ako":["갤러리","앨범"],"aen":["photo album"],"kko":["사진","그림","이미지","보관"],"ken":["photos","images","pictures"],"x":null}
+{"k":"game console","ko":"게임기","en":"game console","ako":["콘솔 게임기"],"aen":["handheld console"],"kko":["게임","놀이","오락","기기"],"ken":["gaming","device","play"],"x":null}
+{"k":"garbage truck","ko":"청소차","en":"garbage truck","ako":["쓰레기 수거차"],"aen":["trash truck"],"kko":["트럭","환경","탈것"],"ken":["truck","recycle","vehicle"],"x":null}
+{"k":"gas station","ko":"주유소","en":"gas station","ako":["충전소"],"aen":["petrol station","fuel station"],"kko":["주유","자동차","연료","장소"],"ken":["fuel","gas","car","station"],"x":null}
+{"k":"generate","ko":"반짝임 생성","en":"generate","ako":["마법 반짝임"],"aen":["sparkle magic"],"kko":["창작","아이디어","강조"],"ken":["create","magic","spark"],"x":null}
+{"k":"glasses","ko":"안경","en":"glasses","ako":[],"aen":["eyeglasses","spectacles"],"kko":["시력","패션","독서"],"ken":["eyewear","vision","reading"],"x":null}
+{"k":"glucose meter","ko":"혈당 측정기","en":"glucose meter","ako":["혈당계"],"aen":["glucometer"],"kko":["건강","의료","측정"],"ken":["health","medical","test"],"x":null}
+{"k":"goat","ko":"염소","en":"goat","ako":[],"aen":[],"kko":["동물","농장","가축"],"ken":["animal","farm","livestock"],"x":null}
+{"k":"gpu","ko":"그래픽 카드","en":"gpu","ako":["그래픽 처리 장치"],"aen":["graphics card","video card"],"kko":["컴퓨터","부품","영상","하드웨어"],"ken":["computer","hardware","graphics"],"x":null}
+{"k":"graduation cap","ko":"학사모","en":"graduation cap","ako":["졸업모"],"aen":["mortarboard","grad cap"],"kko":["졸업","학교","학업","교육"],"ken":["graduation","education","school"],"x":null}
+{"k":"grape","ko":"포도","en":"grape","ako":["포도송이"],"aen":["grapes"],"kko":["과일","음식","식물","자연"],"ken":["fruit","food","plant"],"x":null}
+{"k":"grater","ko":"강판","en":"grater","ako":["치즈 강판"],"aen":["food grater"],"kko":["주방","요리","조리"],"ken":["kitchen","cooking","tool"],"x":null}
+{"k":"grip","ko":"끌기 손잡이","en":"drag handle","ako":["이동 점 손잡이","잡기 점"],"aen":["grip","drag dots"],"kko":["손잡이","이동","드래그","순서"],"ken":["grip","drag","handle","reorder"],"x":null}
+{"k":"grip vertical","ko":"세로 끌기 손잡이","en":"vertical drag handle","ako":["세로 이동 손잡이"],"aen":["vertical grip"],"kko":["손잡이","세로","이동","드래그"],"ken":["grip","vertical","drag","handle"],"x":null}
+{"k":"group chat","ko":"단체 대화","en":"group chat","ako":["모둠 대화"],"aen":["team chat"],"kko":["토론","소통","협업"],"ken":["discussion","team","talk"],"x":null}
+{"k":"guitar","ko":"기타","en":"guitar","ako":["일렉기타","전자기타"],"aen":["electric guitar"],"kko":["악기","음악","연주","밴드"],"ken":["instrument","music","rock"],"x":null}
+{"k":"gymnastic rings","ko":"체조 링","en":"gymnastic rings","ako":["링 기구"],"aen":["gym rings"],"kko":["체조","스포츠","운동"],"ken":["gymnastics","sport","fitness"],"x":null}
+{"k":"hail","ko":"우박","en":"hail","ako":[],"aen":[],"kko":["날씨","얼음","비"],"ken":["weather","ice","storm"],"x":null}
+{"k":"hair dryer","ko":"헤어드라이어","en":"hair dryer","ako":["드라이기","머리 건조기"],"aen":["blow dryer"],"kko":["가전제품","미용","머리"],"ken":["appliance","hair","dryer"],"x":null}
+{"k":"hammer","ko":"망치","en":"hammer","ako":["장도리"],"aen":["claw hammer"],"kko":["공구","도구","수리","목공"],"ken":["tool","repair","carpentry"],"x":null}
+{"k":"hanger","ko":"옷걸이","en":"hanger","ako":[],"aen":["clothes hanger"],"kko":["옷","정리","옷장"],"ken":["clothes","closet","wardrobe"],"x":null}
+{"k":"hard drive","ko":"하드 드라이브","en":"hard drive","ako":["하드 디스크","저장 장치"],"aen":["hdd","hard disk"],"kko":["하드","저장","디스크","컴퓨터"],"ken":["drive","storage","disk","hdd"],"x":null}
+{"k":"headphones","ko":"헤드폰","en":"headphones","ako":["헤드셋"],"aen":["earphones"],"kko":["음악","소리","듣기"],"ken":["music","audio","listening"],"x":null}
+{"k":"headset","ko":"헤드셋","en":"headset","ako":["마이크 헤드폰"],"aen":["headphones with mic"],"kko":["통화","음성","듣기"],"ken":["call","voice","audio"],"x":null}
+{"k":"heart crack","ko":"금 간 하트","en":"cracked heart","ako":["깨진 마음","갈라진 하트"],"aen":["heart crack","heartbreak"],"kko":["하트","슬픔","상처","감정"],"ken":["heart","crack","sad"],"x":null}
+{"k":"heart eyes","ko":"하트 눈 얼굴","en":"heart eyes face","ako":["반한 얼굴"],"aen":["heart eyes"],"kko":["좋아함","감정","표정"],"ken":["love","face","emotion"],"x":null}
+{"k":"heart pulse","ko":"심장 박동","en":"heart pulse","ako":["심전도","맥박 하트"],"aen":["heartbeat","ecg heart"],"kko":["심장","박동","건강","보건"],"ken":["heartbeat","pulse","health"],"x":null}
+{"k":"helmet","ko":"헬멧","en":"helmet","ako":["안전모","보호 헬멧"],"aen":["safety helmet","hard hat"],"kko":["안전","보호","머리"],"ken":["safety","protection","head"],"x":null}
+{"k":"help circle","ko":"원형 도움말","en":"circle help","ako":["동그라미 물음표"],"aen":["question circle"],"kko":["안내","질문","도형"],"ken":["guide","question","circle"],"x":null}
+{"k":"hiking","ko":"등산","en":"hiking","ako":["트레킹","하이킹"],"aen":["trekking"],"kko":["등산","산행","야외"],"ken":["mountain","outdoor","trail"],"x":null}
+{"k":"hole punch","ko":"천공기","en":"hole punch","ako":["펀치"],"aen":["paper punch"],"kko":["문구","사무","종이"],"ken":["stationery","office","paper"],"x":null}
+{"k":"hospital bed","ko":"병원 침대","en":"hospital bed","ako":["병상"],"aen":["patient bed"],"kko":["병원","의료","입원"],"ken":["medical","patient","clinic"],"x":null}
+{"k":"hot air balloon","ko":"열기구","en":"hot air balloon","ako":[],"aen":[],"kko":["하늘","탈것","여행"],"ken":["flight","travel","sky"],"x":null}
+{"k":"hotdog","ko":"핫도그","en":"hotdog","ako":[],"aen":["hot dog"],"kko":["간식","음식","소시지"],"ken":["snack","food","fast food"],"x":null}
+{"k":"hotel","ko":"호텔","en":"hotel","ako":["숙소"],"aen":["lodging","inn"],"kko":["여행","숙박","건물"],"ken":["travel","accommodation","building"],"x":null}
+{"k":"hourglass","ko":"모래시계","en":"hourglass","ako":[],"aen":["sandglass","sand timer"],"kko":["시간","타이머","측정"],"ken":["time","timer","countdown"],"x":null}
+{"k":"http request","ko":"웹 요청 연결","en":"http request","ako":["네트워크 요청"],"aen":["web request"],"kko":["인터넷","통신","개발"],"ken":["web","network","api"],"x":null}
+{"k":"humidifier","ko":"가습기","en":"humidifier","ako":[],"aen":["air humidifier"],"kko":["겨울","가전","습도"],"ken":["home","appliance","moisture"],"x":null}
+{"k":"ice skates","ko":"스케이트화","en":"ice skates","ako":["아이스 스케이트"],"aen":["skates"],"kko":["겨울","스포츠","운동"],"ken":["winter","sport","ice"],"x":null}
+{"k":"icecream","ko":"아이스크림","en":"ice cream","ako":[],"aen":["icecream"],"kko":["디저트","간식","여름"],"ken":["dessert","sweet","summer"],"x":null}
+{"k":"id card","ko":"신분증","en":"id card","ako":["학생증","명찰"],"aen":["identity card","badge"],"kko":["카드","증명서","이름표"],"ken":["card","profile","identification"],"x":null}
+{"k":"image generation","ko":"이미지 생성","en":"image generation","ako":["그림 만들기","사진 생성"],"aen":["generate image","ai image"],"kko":["이미지","사진","생성","인공지능"],"ken":["image","ai","generate","sparkles"],"x":null}
+{"k":"image off","ko":"이미지 끄기","en":"image off","ako":["사진 없음","그림 숨기기"],"aen":["no image","hide photo"],"kko":["이미지","사진","금지","끄기"],"ken":["image","photo","disabled"],"x":null}
+{"k":"image plus","ko":"이미지 추가","en":"add image","ako":["사진 추가","그림 넣기"],"aen":["image plus","add photo"],"kko":["이미지","사진","추가","더하기"],"ken":["image","photo","add","plus"],"x":null}
+{"k":"images","ko":"여러 이미지","en":"images","ako":["사진첩","갤러리"],"aen":["gallery","photos"],"kko":["사진","이미지","앨범","목록"],"ken":["photo","gallery","album"],"x":null}
+{"k":"indent","ko":"들여쓰기","en":"indent","ako":["오른쪽 들여쓰기"],"aen":["increase indent"],"kko":["문서","문단","편집"],"ken":["text","paragraph","format"],"x":null}
+{"k":"ink bottle","ko":"잉크병","en":"ink bottle","ako":["잉크 병"],"aen":["inkwell"],"kko":["만년필","쓰기","문구"],"ken":["writing","stationery","pen"],"x":null}
+{"k":"invoice","ko":"청구서","en":"invoice","ako":["영수증","명세서"],"aen":["bill","receipt"],"kko":["청구서","영수증","계산","문서"],"ken":["invoice","bill","receipt","document"],"x":null}
+{"k":"iron","ko":"다리미","en":"clothes iron","ako":["스팀 다리미"],"aen":["iron"],"kko":["다림질","세탁","가전"],"ken":["laundry","appliance","pressing"],"x":null}
+{"k":"iv drip","ko":"수액 링거","en":"iv drip","ako":["링거"],"aen":["iv bag"],"kko":["병원","의료","치료"],"ken":["hospital","medical","care"],"x":null}
+{"k":"jackhammer","ko":"착암기","en":"jackhammer","ako":["브레이커"],"aen":["pneumatic drill"],"kko":["공사","건축","도구"],"ken":["construction","tool","drill"],"x":null}
+{"k":"jellyfish","ko":"해파리","en":"jellyfish","ako":[],"aen":[],"kko":["바다","해양생물","동물"],"ken":["ocean","sea","marine animal"],"x":null}
+{"k":"joystick","ko":"조이스틱","en":"joystick","ako":["게임 레버"],"aen":["arcade stick"],"kko":["게임","오락","컨트롤러","놀이"],"ken":["game","arcade","controller"],"x":null}
+{"k":"juice","ko":"주스","en":"juice","ako":["과일 주스"],"aen":["fruit juice"],"kko":["음료","음료수","과일","간식"],"ken":["drink","beverage","cup"],"x":null}
+{"k":"juicer","ko":"착즙기","en":"juicer","ako":["주스기"],"aen":["juice maker"],"kko":["음료","주방","가전"],"ken":["drink","kitchen","appliance"],"x":null}
+{"k":"jump rope","ko":"줄넘기","en":"jump rope","ako":["줄넘기 줄"],"aen":["skipping rope"],"kko":["줄넘기","체육","운동","놀이"],"ken":["jumprope","skipping","exercise","sport"],"x":null}
+{"k":"kanban","ko":"칸반 보드","en":"kanban board","ako":["작업 보드","칸반"],"aen":["kanban","task board"],"kko":["칸반","일정","계획","보드"],"ken":["kanban","board","task","workflow"],"x":null}
+{"k":"kebab","ko":"케밥","en":"kebab","ako":["꼬치구이","고기 꼬치"],"aen":["doner","skewer"],"kko":["케밥","음식","요리","꼬치"],"ken":["kebab","food","meat","skewer"],"x":null}
+{"k":"kettle","ko":"주전자","en":"kettle","ako":["물주전자"],"aen":["teapot"],"kko":["주방","찻주전자","요리","음료"],"ken":["kitchen","tea","boil"],"x":null}
+{"k":"kettlebell","ko":"케틀벨","en":"kettlebell","ako":["운동 아령","무게추"],"aen":["weight","gym weight"],"kko":["케틀벨","운동","헬스","근력"],"ken":["kettlebell","fitness","gym","workout"],"x":null}
+{"k":"keyboard","ko":"키보드","en":"keyboard","ako":["자판"],"aen":[],"kko":["컴퓨터","입력","타자","기기"],"ken":["computer","typing","input"],"x":null}
+{"k":"kiss","ko":"입맞춤","en":"kiss","ako":["키스","뽀뽀"],"aen":["couple kissing"],"kko":["사랑","애정","연인"],"ken":["love","affection","couple"],"x":null}
+{"k":"knife","ko":"칼","en":"knife","ako":["식칼","부엌칼"],"aen":["blade","kitchen knife"],"kko":["칼","도구","주방"],"ken":["blade","cut","kitchen"],"x":"unsafe"}
+{"k":"label maker","ko":"라벨기","en":"label maker","ako":["이름표 프린터"],"aen":["label printer"],"kko":["정리","사무","문구"],"ken":["office","stationery","tag"],"x":null}
+{"k":"ladder","ko":"사다리","en":"ladder","ako":[],"aen":[],"kko":["도구","오르기","안전"],"ken":["climb","tool","step"],"x":null}
+{"k":"lantern","ko":"등불","en":"lantern","ako":["초롱","제등"],"aen":["paper lantern","lamp"],"kko":["불빛","전통","축제"],"ken":["light","festival","lamp"],"x":null}
+{"k":"laugh","ko":"웃는 얼굴","en":"laughing face","ako":["박장대소","크게 웃음"],"aen":["laugh","smile"],"kko":["웃음","기쁨","표정"],"ken":["happy","smile","emoji"],"x":null}
+{"k":"layout dashboard","ko":"대시보드 배치","en":"dashboard layout","ako":["대시보드 구성","요약 화면"],"aen":["layout dashboard","dashboard grid"],"kko":["배치","대시보드","화면"],"ken":["layout","dashboard","grid"],"x":null}
+{"k":"layout template","ko":"템플릿 레이아웃","en":"template layout","ako":["화면 틀 배치"],"aen":["page template"],"kko":["레이아웃","템플릿","화면"],"ken":["layout","template","grid"],"x":null}
+{"k":"ledger","ko":"노란 공책","en":"ledger","ako":["장부","공책"],"aen":["notebook"],"kko":["학용품","기록","노트"],"ken":["notebook","stationery","record"],"x":null}
+{"k":"letter tray","ko":"서류함","en":"letter tray","ako":["문서 정리함"],"aen":["paper tray"],"kko":["사무","정리","서류"],"ken":["office","desk","document"],"x":null}
+{"k":"level","ko":"등급 배지","en":"level badge","ako":["레벨 배지"],"aen":["rank badge"],"kko":["등급","레벨","단계","보석"],"ken":["level","rank","tier","badge"],"x":null}
+{"k":"line chart","ko":"꺾은선 그래프","en":"trend chart","ako":["꺾은선 차트","선 그래프"],"aen":["trend graph"],"kko":["통계","변화","추이","그래프"],"ken":["statistics","trend","graph","data"],"x":null}
+{"k":"list check","ko":"체크 목록","en":"check list","ako":["할 일 목록","점검표"],"aen":["checklist","todo list"],"kko":["목록","체크","확인","할일"],"ken":["list","check","todo"],"x":null}
+{"k":"list plus","ko":"목록 항목 추가","en":"add to list","ako":["목록 추가"],"aen":["list plus","add list item"],"kko":["목록","추가","삽입"],"ken":["add","insert","items"],"x":null}
+{"k":"llm","ko":"신경망 연결망","en":"language model","ako":["언어 모델","인공지능 망"],"aen":["llm"],"kko":["인공지능","네트워크","기술"],"ken":["ai","network","tech"],"x":null}
+{"k":"loan","ko":"대출 저금","en":"loan","ako":["금융 계약"],"aen":["money loan"],"kko":["은행","경제","돈"],"ken":["bank","finance","money"],"x":null}
+{"k":"lobster","ko":"바닷가재","en":"lobster","ako":["랍스터"],"aen":["crayfish"],"kko":["갑각류","해산물","바다동물","음식"],"ken":["seafood","shellfish","ocean","animal"],"x":null}
+{"k":"localhost","ko":"로컬 서버 집","en":"localhost","ako":["내 컴퓨터 서버"],"aen":["local server"],"kko":["개발","서버","네트워크"],"ken":["server","dev","network"],"x":null}
+{"k":"locate","ko":"현재 위치","en":"current location","ako":["위치 찾기"],"aen":["find my location","gps target"],"kko":["위치","찾기","지도"],"ken":["locate","location","gps"],"x":null}
+{"k":"location off","ko":"위치 끔","en":"location off","ako":["위치 끄기"],"aen":["disabled location"],"kko":["위치","끄기","비활성"],"ken":["location","off","disabled"],"x":null}
+{"k":"login","ko":"로그인","en":"login","ako":["접속","들어가기"],"aen":["sign in","log in"],"kko":["계정","입장","인증"],"ken":["account","enter","access"],"x":null}
+{"k":"logout","ko":"로그아웃","en":"logout","ako":["나가기","접속 종료"],"aen":["sign out","log out"],"kko":["계정","종료","퇴장"],"ken":["account","exit","leave"],"x":null}
+{"k":"lollipop","ko":"막대사탕","en":"lollipop","ako":["롤리팝"],"aen":["sucker","candy pop"],"kko":["사탕","간식","과자","디저트"],"ken":["candy","sweet","snack","dessert"],"x":null}
+{"k":"luggage","ko":"여행 가방","en":"luggage","ako":["캐리어","트렁크"],"aen":["suitcase","baggage"],"kko":["여행","가방","짐","공항"],"ken":["travel","trip","bag","packing"],"x":null}
+{"k":"lunchbox","ko":"도시락","en":"lunchbox","ako":["도시락통"],"aen":["lunch box"],"kko":["점심","소풍","음식"],"ken":["lunch","food","school"],"x":null}
+{"k":"macaron","ko":"마카롱","en":"macaron","ako":[],"aen":["macaroon"],"kko":["디저트","과자","간식"],"ken":["dessert","sweet","snack"],"x":null}
+{"k":"magazine","ko":"잡지","en":"magazine","ako":["책자"],"aen":["journal"],"kko":["독서","읽기","미디어"],"ken":["reading","print","media"],"x":null}
+{"k":"magnet","ko":"자석","en":"magnet","ako":["말굽자석"],"aen":["horseshoe magnet"],"kko":["자기력","과학","실험","끌어당김"],"ken":["magnetic","science","physics","attraction"],"x":null}
+{"k":"mail check","ko":"메일 확인","en":"mail check","ako":["편지 확인","이메일 확인"],"aen":["checked email"],"kko":["메일","편지","확인","체크"],"ken":["mail","email","check"],"x":null}
+{"k":"mail lock","ko":"잠긴 편지","en":"locked mail","ako":["보안 메일"],"aen":["mail lock"],"kko":["편지","보안","비밀"],"ken":["email","security","private"],"x":null}
+{"k":"mail minus","ko":"메일 삭제","en":"remove mail","ako":["메일 빼기"],"aen":["delete email"],"kko":["메일","삭제","제거"],"ken":["email","remove","minus"],"x":null}
+{"k":"mail open","ko":"열린 편지","en":"open mail","ako":["개봉한 편지"],"aen":["opened email","open envelope"],"kko":["편지","읽음","메일"],"ken":["letter","read","email"],"x":null}
+{"k":"mail plus","ko":"새 메일 작성","en":"new mail","ako":["메일 추가"],"aen":["add email"],"kko":["메일","작성","추가"],"ken":["email","add","new"],"x":null}
+{"k":"mail question","ko":"메일 물음표","en":"mail question","ako":["편지 질문","문의 메일"],"aen":["email question"],"kko":["메일","편지","질문","물음표"],"ken":["mail","email","question"],"x":null}
+{"k":"mail x","ko":"메일 닫기","en":"close mail","ako":["메일 삭제"],"aen":["delete email"],"kko":["메일","취소","삭제"],"ken":["email","close","delete"],"x":null}
+{"k":"mango","ko":"망고","en":"mango","ako":["망고 열매"],"aen":["mango fruit"],"kko":["과일","음식","열대"],"ken":["fruit","food","tropical"],"x":null}
+{"k":"map pin check","ko":"지도 핀 확인","en":"map pin check","ako":["위치 핀 확인"],"aen":["checked map pin"],"kko":["지도","지도핀","위치","확인"],"ken":["map","pin","check"],"x":null}
+{"k":"map pin off","ko":"지도 핀 끔","en":"map pin off","ako":["위치 핀 비활성화"],"aen":["disabled map pin"],"kko":["지도","핀","해제","위치"],"ken":["map","pin","off"],"x":null}
+{"k":"map pin plus","ko":"지도 핀 추가","en":"map pin add","ako":["위치 핀 추가"],"aen":["map pin plus"],"kko":["지도","핀","추가","위치"],"ken":["map","pin","add","plus"],"x":null}
+{"k":"market","ko":"상점","en":"market","ako":["가게","시장"],"aen":["shop","store"],"kko":["매장","쇼핑","경제"],"ken":["shopping","stall","commerce"],"x":null}
+{"k":"medal","ko":"메달","en":"medal","ako":["훈장"],"aen":["award"],"kko":["상장","대회","우승"],"ken":["award","prize","winner"],"x":null}
+{"k":"medical glove","ko":"의료용 장갑","en":"medical glove","ako":["위생 장갑"],"aen":["latex glove"],"kko":["병원","위생","안전"],"ken":["hospital","hygiene","safety"],"x":null}
+{"k":"medical mask","ko":"보건용 마스크","en":"medical mask","ako":["마스크"],"aen":["face mask"],"kko":["병원","건강","위생"],"ken":["health","hygiene","care"],"x":null}
+{"k":"medical record","ko":"진료 기록","en":"medical record","ako":["환자 차트"],"aen":["health chart"],"kko":["병원","의료","차트"],"ken":["hospital","health","chart"],"x":null}
+{"k":"memo","ko":"압정 메모","en":"memo","ako":["메모지"],"aen":["pinned note"],"kko":["기록","알림","필기"],"ken":["note","reminder","paper"],"x":null}
+{"k":"message circle","ko":"동그란 말풍선","en":"round speech bubble","ako":["원형 말풍선","동그란 대화창"],"aen":["round chat bubble","circle speech bubble"],"kko":["말풍선","대화","메시지","원형"],"ken":["message","chat","bubble","circle"],"x":null}
+{"k":"message circle plus","ko":"더하기 원형 말풍선","en":"plus round speech bubble","ako":["더하기 동그란 말풍선","추가 원형 말풍선"],"aen":["plus circle speech bubble","add round speech bubble"],"kko":["말풍선","대화","더하기","추가"],"ken":["message","chat","circle","plus"],"x":null}
+{"k":"message square","ko":"네모 말풍선","en":"square speech bubble","ako":["사각 말풍선","네모 대화창"],"aen":["square chat bubble","rectangular speech bubble"],"kko":["말풍선","대화","네모","사각형"],"ken":["message","chat","bubble","square"],"x":null}
+{"k":"message square dots","ko":"대화 말풍선","en":"message bubble","ako":["대화 중 말풍선"],"aen":["chat dots"],"kko":["소통","대화","채팅"],"ken":["chat","talk","message"],"x":null}
+{"k":"message square plus","ko":"더하기 네모 말풍선","en":"plus square speech bubble","ako":["더하기 사각 말풍선","추가 네모 말풍선"],"aen":["plus square chat bubble","add square speech bubble"],"kko":["말풍선","대화","더하기","추가"],"ken":["message","chat","square","plus"],"x":null}
+{"k":"message square text","ko":"글자 네모 말풍선","en":"text square speech bubble","ako":["글자 사각 말풍선"],"aen":["text square chat bubble","text box speech bubble"],"kko":["말풍선","대화","글자","문장"],"ken":["message","chat","square","text"],"x":null}
+{"k":"messages","ko":"대화방","en":"messages","ako":["채팅","여러 메시지"],"aen":["chat","conversations"],"kko":["소통","대화","말풍선"],"ken":["talk","communication","bubbles"],"x":null}
+{"k":"mic off","ko":"마이크 끄기","en":"microphone off","ako":["음소거 마이크"],"aen":["muted microphone","mic muted"],"kko":["마이크","음소거","끄기"],"ken":["microphone","mic","mute","off"],"x":null}
+{"k":"microwave","ko":"전자레인지","en":"microwave","ako":["전자렌지"],"aen":["microwave oven"],"kko":["가전","주방","요리","데우기"],"ken":["kitchen","appliance","cook","oven"],"x":null}
+{"k":"minus circle","ko":"원형 빼기","en":"circle minus","ako":["동그라미 빼기","원형 마이너스"],"aen":["minus circle","subtract circle"],"kko":["빼기","감소","제거","원형"],"ken":["minus","remove","circle","subtract"],"x":null}
+{"k":"mirror","ko":"거울","en":"mirror","ako":["손거울"],"aen":["looking glass"],"kko":["생활","반사","사물"],"ken":["reflection","glass","object"],"x":null}
+{"k":"money mouth","ko":"돈 표정 얼굴","en":"money mouth face","ako":["달러 얼굴"],"aen":["money face"],"kko":["표정","감정","돈"],"ken":["face","emotion","money"],"x":null}
+{"k":"moon star","ko":"달과 별","en":"moon and star","ako":["밤하늘"],"aen":["night sky"],"kko":["별","우주","밤하늘"],"ken":["moon","star","night"],"x":null}
+{"k":"more horizontal","ko":"가로 더보기","en":"more horizontal","ako":["세 점 가로"],"aen":["ellipsis horizontal"],"kko":["메뉴","더보기","버튼"],"ken":["menu","more","dots"],"x":null}
+{"k":"more vertical","ko":"세로 더보기","en":"more vertical","ako":["세 점 세로"],"aen":["ellipsis vertical"],"kko":["메뉴","더보기","버튼"],"ken":["menu","more","dots"],"x":null}
+{"k":"multimeter","ko":"멀티미터","en":"multimeter","ako":["전기 측정기"],"aen":["voltmeter"],"kko":["과학","전기","실험"],"ken":["science","electric","measure"],"x":null}
+{"k":"nail","ko":"못","en":"nail","ako":["쇠못"],"aen":["iron nail"],"kko":["공구","목공","고정"],"ken":["tool","hardware","woodwork"],"x":null}
+{"k":"name tag","ko":"이름표","en":"name tag","ako":["명찰"],"aen":["badge tag"],"kko":["소개","학교","행사"],"ken":["badge","school","event"],"x":null}
+{"k":"navigation","ko":"내비게이션","en":"navigation","ako":["길 안내","길찾기"],"aen":["navigate"],"kko":["지도","방향","위치"],"ken":["map","direction","location"],"x":null}
+{"k":"nerd","ko":"안경 쓴 얼굴","en":"nerd face","ako":["공부 얼굴"],"aen":["nerd"],"kko":["안경","공부","표정"],"ken":["glasses","study","face"],"x":null}
+{"k":"nervous","ko":"긴장한 얼굴","en":"nervous face","ako":["식은땀 얼굴"],"aen":["nervous"],"kko":["걱정","긴장","표정"],"ken":["anxious","worry","face"],"x":null}
+{"k":"net","ko":"스포츠 네트","en":"sports net","ako":["배구 네트","테니스 네트"],"aen":["net"],"kko":["체육","경기","스포츠"],"ken":["sport","game","court"],"x":null}
+{"k":"neutral","ko":"무표정 얼굴","en":"neutral face","ako":["무덤덤한 얼굴"],"aen":["neutral"],"kko":["표정","감정","보통"],"ken":["face","emotion","plain"],"x":null}
+{"k":"newspaper","ko":"신문","en":"newspaper","ako":["뉴스지","일간지"],"aen":["paper","press"],"kko":["신문","뉴스","기사"],"ken":["newspaper","news","press"],"x":null}
+{"k":"no data","ko":"빈 상자","en":"empty box","ako":["자료 없음"],"aen":["no data"],"kko":["보관","없음","상자"],"ken":["empty","box","missing"],"x":null}
+{"k":"no entry","ko":"진입 금지","en":"no entry","ako":["출입 금지"],"aen":["do not enter"],"kko":["교통","표지판","금지"],"ken":["traffic","sign","stop"],"x":null}
+{"k":"noodle","ko":"국수 그릇","en":"noodle bowl","ako":["라면","면 요리"],"aen":["noodle","ramen"],"kko":["음식","식사","그릇"],"ken":["food","meal","bowl"],"x":null}
+{"k":"nut bolt","ko":"너트와 볼트","en":"nut and bolt","ako":["볼트 너트"],"aen":["nut bolt"],"kko":["공구","기계","조립"],"ken":["hardware","tool","mechanic"],"x":null}
+{"k":"office chair","ko":"사무용 의자","en":"office chair","ako":["회전 의자","책상 의자"],"aen":["desk chair","swivel chair"],"kko":["가구","의자","사무실"],"ken":["furniture","chair","office"],"x":null}
+{"k":"outdent","ko":"내어쓰기","en":"outdent","ako":["왼쪽 내어쓰기"],"aen":["decrease indent"],"kko":["문서","문단","편집"],"ken":["text","paragraph","format"],"x":null}
+{"k":"oven","ko":"오븐","en":"oven","ako":["전기오븐"],"aen":["baking oven"],"kko":["요리","주방","가전"],"ken":["cooking","kitchen","appliance"],"x":null}
+{"k":"paint roller","ko":"페인트 롤러","en":"paint roller","ako":["롤러 붓"],"aen":["roller brush"],"kko":["페인트","색칠","도구","작업"],"ken":["paint","roller","tool","diy"],"x":null}
+{"k":"paintbrush","ko":"붓","en":"paintbrush","ako":["미술 붓"],"aen":["paint brush","brush"],"kko":["미술","그리기","물감","그림"],"ken":["art","drawing","brush","painting"],"x":null}
+{"k":"palette","ko":"팔레트","en":"palette","ako":["물감 팔레트"],"aen":["paint palette"],"kko":["미술","물감","그림","색상"],"ken":["art","paint","drawing","hue"],"x":null}
+{"k":"pancake","ko":"팬케이크","en":"pancake","ako":["핫케이크"],"aen":["pancakes"],"kko":["아침","간식","디저트"],"ken":["breakfast","dessert","food"],"x":null}
+{"k":"panel bottom","ko":"아래쪽 패널","en":"bottom panel","ako":["하단 패널"],"aen":["footer panel"],"kko":["화면","배치","창","구성"],"ken":["layout","screen","window","ui"],"x":null}
+{"k":"panel right","ko":"오른쪽 패널","en":"right panel","ako":["우측 패널"],"aen":["right sidebar"],"kko":["화면","배치","창","구성"],"ken":["layout","sidebar","window","ui"],"x":null}
+{"k":"panel top","ko":"위쪽 패널","en":"top panel","ako":["상단 패널"],"aen":["header panel"],"kko":["화면","배치","창","구성"],"ken":["layout","screen","window","ui"],"x":null}
+{"k":"parachute","ko":"낙하산","en":"parachute","ako":[],"aen":[],"kko":["하늘","비행","스포츠"],"ken":["sky","flying","sport"],"x":null}
+{"k":"party","ko":"파티 모자 얼굴","en":"party face","ako":["축하 얼굴"],"aen":["celebrating face"],"kko":["축하","파티","생일"],"ken":["celebrate","birthday","happy"],"x":null}
+{"k":"passport","ko":"여권","en":"passport","ako":[],"aen":["travel document"],"kko":["여행","공항","신분증"],"ken":["travel","airport","id"],"x":null}
+{"k":"paste","ko":"붙여넣기","en":"paste","ako":["클립보드 붙여넣기"],"aen":["clipboard paste"],"kko":["붙여넣기","클립보드","편집","복사"],"ken":["paste","clipboard","edit","copy"],"x":null}
+{"k":"pause","ko":"일시 정지","en":"pause","ako":["잠시 멈춤"],"aen":["pause button"],"kko":["재생","정지","버튼"],"ken":["media","control","button"],"x":null}
+{"k":"pause circle","ko":"원형 일시 정지","en":"pause circle","ako":["동그란 일시 정지"],"aen":["round pause"],"kko":["일시정지","정지","재생","원형"],"ken":["pause","circle","media","playback"],"x":null}
+{"k":"peach","ko":"복숭아","en":"peach","ako":[],"aen":[],"kko":["과일","여름"],"ken":["fruit","summer"],"x":null}
+{"k":"peacock","ko":"공작새","en":"peacock","ako":["공작"],"aen":["peafowl"],"kko":["새","동물","자연"],"ken":["bird","animal","nature"],"x":null}
+{"k":"pedestrian crossing","ko":"횡단보도 표지판","en":"pedestrian crossing","ako":["보행자 횡단 표지"],"aen":["crosswalk sign"],"kko":["교통","안전","표지판"],"ken":["traffic","safety","sign"],"x":null}
+{"k":"pen holder","ko":"연필꽂이","en":"pen holder","ako":["필통 꽂이"],"aen":["pencil cup"],"kko":["책상","문구","정리"],"ken":["desk","stationery","school"],"x":null}
+{"k":"percent","ko":"퍼센트","en":"percent","ako":["백분율 기호"],"aen":["percent sign"],"kko":["퍼센트","백분율","비율","수학"],"ken":["percent","ratio","math","discount"],"x":null}
+{"k":"percentage","ko":"퍼센트","en":"percentage","ako":["백분율 기호"],"aen":["percent"],"kko":["수학","비율","백분율"],"ken":["math","ratio","discount"],"x":null}
+{"k":"petri dish","ko":"페트리 접시","en":"petri dish","ako":["배양 접시"],"aen":["culture dish"],"kko":["과학","생물","실험"],"ken":["science","biology","lab"],"x":null}
+{"k":"phone incoming","ko":"수신 전화","en":"incoming call","ako":["전화 수신","걸려 온 전화"],"aen":["incoming phone call"],"kko":["전화","통화","수신"],"ken":["receive","ring","contact"],"x":null}
+{"k":"phone missed","ko":"부재중 전화","en":"missed call","ako":["못 받은 전화"],"aen":["missed phone call"],"kko":["전화","알림","통화"],"ken":["notification","contact","alert"],"x":null}
+{"k":"phone off","ko":"전화 끄기","en":"phone off","ako":["통화 종료"],"aen":["call mute","hang up"],"kko":["무음","차단","통화금지"],"ken":["mute","quiet","classroom"],"x":null}
+{"k":"phone outgoing","ko":"발신 전화","en":"outgoing call","ako":["전화 발신","거는 전화"],"aen":["outgoing phone call"],"kko":["전화","통화","발신"],"ken":["dial","send","contact"],"x":null}
+{"k":"pickaxe","ko":"곡괭이","en":"pickaxe","ako":["채굴 도끼"],"aen":["mining pick"],"kko":["광산","채굴","도구"],"ken":["pickaxe","mining","tool"],"x":null}
+{"k":"pickup truck","ko":"픽업 트럭","en":"pickup truck","ako":["짐차"],"aen":["truck"],"kko":["화물","운반","탈것"],"ken":["vehicle","transport","truck"],"x":null}
+{"k":"picture in picture","ko":"화면 속 화면","en":"picture in picture","ako":["작은 창 모드"],"aen":["pip"],"kko":["화면","영상","작은창"],"ken":["pip","video","window"],"x":null}
+{"k":"pie","ko":"원 그래프","en":"pie chart","ako":["원형 차트","파이 차트"],"aen":["pie"],"kko":["비율","통계","그래프"],"ken":["ratio","statistics","chart"],"x":null}
+{"k":"pie chart","ko":"원 그래프","en":"pie chart","ako":["원형 차트","파이 차트"],"aen":["circle chart"],"kko":["비율","통계","그래프"],"ken":["ratio","statistics","graph"],"x":null}
+{"k":"piggy bank","ko":"돼지 저금통","en":"piggy bank","ako":["저금통"],"aen":["money box"],"kko":["저금","저축","경제"],"ken":["piggy bank","saving","money"],"x":null}
+{"k":"pill","ko":"알약","en":"pill","ako":["캡슐 약","알약 한 알"],"aen":["capsule","tablet"],"kko":["병원","건강","보건실"],"ken":["medicine","health","hospital"],"x":null}
+{"k":"pine tree","ko":"소나무","en":"pine tree","ako":["전나무","상록수"],"aen":["evergreen"],"kko":["나무","숲","자연"],"ken":["tree","forest","nature"],"x":null}
+{"k":"plant pot","ko":"화분","en":"flowerpot","ako":["식물 화분"],"aen":["plant pot","potted plant"],"kko":["식물","가꾸기","교실","자연"],"ken":["plant","garden","pot","nature"],"x":null}
+{"k":"play circle","ko":"원형 재생","en":"play circle","ako":["동그란 재생 버튼"],"aen":["circle play button","round play"],"kko":["재생","영상","음악","버튼"],"ken":["play","media","video","audio"],"x":null}
+{"k":"playing cards","ko":"트럼프 카드","en":"playing cards","ako":["카드 묶음","놀이 카드"],"aen":["card deck","game cards"],"kko":["카드","게임","놀이","묶음"],"ken":["cards","deck","game","play"],"x":null}
+{"k":"playlist","ko":"재생 목록","en":"playlist","ako":["플레이리스트","노래 목록"],"aen":["track list","music list"],"kko":["음악","노래","목록","영상"],"ken":["music","audio","songs","list"],"x":null}
+{"k":"pleading","ko":"간절한 얼굴","en":"pleading face","ako":["부탁하는 얼굴"],"aen":["pleading"],"kko":["표정","감정","애교"],"ken":["face","emotion","cute"],"x":null}
+{"k":"pliers","ko":"펜치","en":"pliers","ako":["플라이어"],"aen":["wire pliers"],"kko":["공구","수리","도구"],"ken":["tool","repair","hardware"],"x":null}
+{"k":"plug","ko":"플러그","en":"plug","ako":["전원 플러그"],"aen":["power plug","electric plug"],"kko":["전기","전원","콘센트"],"ken":["electricity","power","socket"],"x":null}
+{"k":"plunger","ko":"뚫어뻥","en":"plunger","ako":["압축기","배수구 뚫개"],"aen":["toilet plunger","drain plunger"],"kko":["청소","화장실","도구","생활"],"ken":["cleaning","bathroom","tool","drain"],"x":null}
+{"k":"plus circle","ko":"원형 더하기","en":"plus circle","ako":["동그란 더하기","원형 추가"],"aen":["circle plus","add circle"],"kko":["더하기","추가","수학","덧셈"],"ken":["add","math","plus","circle"],"x":null}
+{"k":"podium","ko":"시상대","en":"podium","ako":["단상"],"aen":["dais","rostrum"],"kko":["발표","시상","순위"],"ken":["award","stage","rank"],"x":null}
+{"k":"police station","ko":"경찰서","en":"police station","ako":["파출소"],"aen":["police building"],"kko":["공공기관","건물","안전"],"ken":["building","safety","town"],"x":null}
+{"k":"popcorn","ko":"팝콘","en":"popcorn","ako":[],"aen":[],"kko":["간식","과자","영화"],"ken":["snack","movie","food"],"x":null}
+{"k":"port","ko":"항구","en":"port","ako":["부두","선착장"],"aen":["harbor","dock"],"kko":["바다","배","무역"],"ken":["sea","ship","cargo"],"x":null}
+{"k":"post office","ko":"우체국","en":"post office","ako":[],"aen":["postal office"],"kko":["편지","소포","건물"],"ken":["mail","building","town"],"x":null}
+{"k":"postage stamp","ko":"우표","en":"postage stamp","ako":["기념 우표"],"aen":["mail stamp"],"kko":["편지","우편","수집"],"ken":["mail","letter","collect"],"x":null}
+{"k":"postcard","ko":"엽서","en":"postcard","ako":["그림 엽서"],"aen":["post card"],"kko":["편지","여행","인사"],"ken":["letter","travel","mail"],"x":null}
+{"k":"potato","ko":"감자","en":"potato","ako":[],"aen":[],"kko":["채소","작물","음식"],"ken":["vegetable","food","crop"],"x":null}
+{"k":"power bank","ko":"보조 배터리","en":"power bank","ako":["휴대용 충전기"],"aen":["portable charger"],"kko":["전자","충전","배터리"],"ken":["battery","charge","device"],"x":null}
+{"k":"power plant","ko":"발전소","en":"power plant","ako":["전기 발전소"],"aen":["power station"],"kko":["에너지","전기","산업"],"ken":["energy","electricity","industry"],"x":null}
+{"k":"presentation","ko":"프레젠테이션","en":"presentation","ako":["발표 화면","발표대"],"aen":["slide show"],"kko":["발표","수업","스크린"],"ken":["slide","lecture","meeting"],"x":null}
+{"k":"projector","ko":"빔프로젝터","en":"projector","ako":["프로젝터","영사기"],"aen":["video projector"],"kko":["발표","화면","교실","영상"],"ken":["presentation","screen","classroom","media"],"x":null}
+{"k":"prompt","ko":"명령 프롬프트","en":"prompt","ako":["명령줄","터미널"],"aen":["command prompt","terminal"],"kko":["코딩","명령어","콘솔"],"ken":["command","terminal","code"],"x":null}
+{"k":"queue","ko":"대기열","en":"queue","ako":["재생 목록","대기 목록"],"aen":["playlist","waiting list"],"kko":["순서","목록","음악"],"ken":["list","order","music"],"x":null}
+{"k":"radio tower","ko":"전파탑","en":"radio tower","ako":["송신탑","방송탑"],"aen":["broadcast tower","antenna tower"],"kko":["통신","방송","신호"],"ken":["tower","antenna","signal"],"x":null}
+{"k":"railway crossing","ko":"철길 건널목 표지","en":"railway crossing","ako":["기차 건널목"],"aen":["railroad sign"],"kko":["교통","기차","안전"],"ken":["train","safety","sign"],"x":null}
+{"k":"ram","ko":"메모리 램","en":"ram memory","ako":["주기억장치"],"aen":["ram"],"kko":["컴퓨터","부품","하드웨어"],"ken":["computer","hardware","memory"],"x":null}
+{"k":"range hood","ko":"주방 후드","en":"range hood","ako":["레인지 후드"],"aen":["kitchen hood"],"kko":["주방","환기","가전"],"ken":["kitchen","vent","appliance"],"x":null}
+{"k":"raspberry","ko":"라즈베리","en":"raspberry","ako":["산딸기"],"aen":[],"kko":["과일","베리","음식"],"ken":["fruit","berry","food"],"x":null}
+{"k":"razor","ko":"면도기","en":"razor","ako":[],"aen":["shaver"],"kko":["면도","욕실","위생"],"ken":["shave","bathroom","grooming"],"x":null}
+{"k":"refresh","ko":"새로고침","en":"refresh","ako":["다시 불러오기"],"aen":["reload"],"kko":["순환","화살표","업데이트"],"ken":["arrows","update","sync"],"x":null}
+{"k":"refrigerator","ko":"냉장고","en":"refrigerator","ako":[],"aen":["fridge"],"kko":["가전","주방","음식"],"ken":["kitchen","appliance","cold"],"x":null}
+{"k":"refund","ko":"환불 화살표","en":"refund","ako":["되돌려받기"],"aen":["money back"],"kko":["결제","돈","반품"],"ken":["money","return","shop"],"x":null}
+{"k":"relieved","ko":"안도하는 얼굴","en":"relieved face","ako":["편안한 얼굴"],"aen":["relieved"],"kko":["표정","감정","휴식"],"ken":["face","emotion","calm"],"x":null}
+{"k":"replace","ko":"바꾸기","en":"replace","ako":["교체","치환"],"aen":["swap"],"kko":["편집","변경","찾기"],"ken":["edit","change","find"],"x":null}
+{"k":"reply","ko":"답장","en":"reply","ako":["회신","답글"],"aen":["respond"],"kko":["메시지","이메일","화살표"],"ken":["message","mail","arrow"],"x":null}
+{"k":"rewind","ko":"되감기","en":"rewind","ako":["뒤로 감기"],"aen":["fast backward"],"kko":["재생","영상","음악"],"ken":["media","video","audio"],"x":null}
+{"k":"rice","ko":"쌀밥","en":"rice","ako":["밥","공기밥"],"aen":["rice bowl"],"kko":["음식","식사","쌀밥"],"ken":["food","meal","bowl"],"x":null}
+{"k":"rice cooker","ko":"전기밥솥","en":"rice cooker","ako":["밥솥"],"aen":["rice maker"],"kko":["주방","요리","가전"],"ken":["kitchen","cooking","appliance"],"x":null}
+{"k":"robot","ko":"로봇","en":"robot","ako":[],"aen":[],"kko":["기계","인공지능","과학"],"ken":["machine","ai","technology"],"x":null}
+{"k":"roll eyes","ko":"눈 굴리는 얼굴","en":"rolling eyes face","ako":["어이없는 얼굴"],"aen":["roll eyes"],"kko":["표정","감정","반응"],"ken":["face","emotion","reaction"],"x":null}
+{"k":"rope","ko":"밧줄","en":"rope","ako":["로프"],"aen":["cord"],"kko":["등산","캠핑","매듭"],"ken":["knot","camp","climb"],"x":null}
+{"k":"router","ko":"공유기","en":"router","ako":["와이파이 공유기","라우터"],"aen":["wifi router"],"kko":["인터넷","와이파이","네트워크"],"ken":["wifi","internet","network"],"x":null}
+{"k":"rowing","ko":"조정","en":"rowing","ako":["노 젓기"],"aen":["boating"],"kko":["보트","운동","스포츠"],"ken":["boat","sport","water"],"x":null}
+{"k":"rows","ko":"가로 행","en":"rows","ako":["가로줄","행 목록"],"aen":["table rows"],"kko":["도표","가로줄","정렬"],"ken":["table","layout","list"],"x":null}
+{"k":"rss","ko":"구독 피드","en":"rss feed","ako":["피드"],"aen":["rss"],"kko":["소식","알림","인터넷"],"ken":["feed","news","signal"],"x":null}
+{"k":"rubber stamp","ko":"도장","en":"rubber stamp","ako":["고무도장","스탬프"],"aen":["stamp"],"kko":["승인","확인","문서"],"ken":["stamp","approve","mark"],"x":null}
+{"k":"rugby","ko":"럭비공","en":"rugby ball","ako":["럭비"],"aen":["rugby"],"kko":["구기","운동","스포츠"],"ken":["sport","ball","football"],"x":null}
+{"k":"sad","ko":"슬픈 표정","en":"sad face","ako":["우울한 얼굴","슬픔"],"aen":["sad emoji"],"kko":["감정","표정","기분"],"ken":["emotion","feeling","emoji"],"x":null}
+{"k":"safe","ko":"금고","en":"safe","ako":["보관함"],"aen":["safe box","vault"],"kko":["보안","보관","자물쇠","은행"],"ken":["security","storage","vault","lock"],"x":null}
+{"k":"safety goggles","ko":"안전 보안경","en":"safety goggles","ako":["보호 안경","실험 고글"],"aen":["lab goggles"],"kko":["과학","실험","안전"],"ken":["science","lab","safety"],"x":null}
+{"k":"salad","ko":"샐러드","en":"salad","ako":["야채 샐러드","채소 그릇"],"aen":["salad bowl"],"kko":["음식","채소","건강"],"ken":["food","vegetable","healthy"],"x":null}
+{"k":"salt shaker","ko":"소금통","en":"salt shaker","ako":["양념통"],"aen":["seasoning shaker"],"kko":["요리","식탁","주방"],"ken":["cooking","table","kitchen"],"x":null}
+{"k":"sanitizer","ko":"손 소독제","en":"hand sanitizer","ako":["소독 젤"],"aen":["sanitizer"],"kko":["위생","청결","건강"],"ken":["hygiene","clean","health"],"x":null}
+{"k":"satellite dish","ko":"위성 안테나","en":"satellite dish","ako":["접시 안테나","전파 수신기"],"aen":["radar dish"],"kko":["통신","방송","신호"],"ken":["signal","antenna","broadcast"],"x":null}
+{"k":"saw","ko":"톱","en":"hand saw","ako":["목공 톱"],"aen":["saw"],"kko":["공구","목공","자르기"],"ken":["tool","woodwork","cut"],"x":null}
+{"k":"scalpel","ko":"수술용 메스","en":"scalpel","ako":["해부 칼"],"aen":["surgical knife"],"kko":["의료","수술","도구"],"ken":["medical","surgery"],"x":"unsafe"}
+{"k":"scan","ko":"스캔","en":"scan","ako":["스캔하기"],"aen":["scanner"],"kko":["인식","카메라","큐알","문서"],"ken":["recognize","camera","qr","document"],"x":null}
+{"k":"scanner","ko":"스캐너","en":"scanner","ako":["문서 스캐너"],"aen":["document scanner"],"kko":["스캐너","기기","복사"],"ken":["scanner","device","office"],"x":null}
+{"k":"scatter chart","ko":"산점도 그래프","en":"scatter chart","ako":["산포도","점 그래프"],"aen":["scatter plot","scatter graph"],"kko":["그래프","산점도","분포","통계"],"ken":["scatter","chart","plot","data"],"x":null}
+{"k":"scoreboard","ko":"점수판","en":"scoreboard","ako":["스코어보드"],"aen":["score board"],"kko":["점수","경기","체육","게임"],"ken":["score","game","sports","match"],"x":null}
+{"k":"scream","ko":"비명 지르는 얼굴","en":"screaming face","ako":["놀란 얼굴"],"aen":["scream"],"kko":["공포","놀람","표정"],"ken":["fear","shock","face"],"x":null}
+{"k":"screen share","ko":"화면 공유","en":"screen share","ako":["화면 전송","미러링"],"aen":["share screen","display share"],"kko":["화면","공유","수업"],"ken":["screen","share","present"],"x":null}
+{"k":"screw","ko":"나사","en":"screw","ako":["나사못","볼트"],"aen":["bolt","fastener"],"kko":["나사","공구","고정"],"ken":["screw","tool","hardware"],"x":null}
+{"k":"screwdriver","ko":"드라이버","en":"screwdriver","ako":["나사돌리개"],"aen":[],"kko":["공구","도구","수리","조립"],"ken":["tool","repair","hardware","fix"],"x":null}
+{"k":"sd card","ko":"메모리 카드","en":"sd card","ako":["SD 카드","저장 카드"],"aen":["memory card"],"kko":["저장","메모리","카메라","장치"],"ken":["storage","memory","camera","card"],"x":null}
+{"k":"seedling","ko":"새싹","en":"seedling","ako":[],"aen":["sprout"],"kko":["식물","자연","성장","새싹 키우기"],"ken":["plant","spring","nature","growth"],"x":null}
+{"k":"segway","ko":"세그웨이","en":"segway","ako":["전동 휠","자가균형 차"],"aen":["self-balancing scooter","transporter"],"kko":["세그웨이","전동","탈것"],"ken":["segway","transporter","ride"],"x":null}
+{"k":"select all","ko":"전체 선택","en":"select all","ako":["모두 선택"],"aen":["choose all","mark all"],"kko":["선택","전체","모두"],"ken":["select","all","edit"],"x":null}
+{"k":"server","ko":"서버","en":"server","ako":[],"aen":["server rack"],"kko":["컴퓨터","네트워크","데이터","저장"],"ken":["computer","network","data","storage"],"x":null}
+{"k":"service bell","ko":"호출 벨","en":"service bell","ako":["카운터 벨","퀴즈 벨"],"aen":["desk bell"],"kko":["알림","소리","안내"],"ken":["ring","counter","notice"],"x":null}
+{"k":"settings","ko":"설정","en":"settings","ako":["톱니바퀴","환경설정"],"aen":["setting","gear","cog"],"kko":["옵션","관리"],"ken":["options","preferences"],"x":null}
+{"k":"sewing machine","ko":"재봉틀","en":"sewing machine","ako":["미싱"],"aen":["sewing"],"kko":["바느질","가정","공예"],"ken":["craft","fabric","stitch"],"x":null}
+{"k":"shield alert","ko":"경고 방패","en":"shield alert","ako":["보안 주의"],"aen":["security alert"],"kko":["보안","주의","보호"],"ken":["security","warning","protect"],"x":null}
+{"k":"shield off","ko":"방패 끄기","en":"shield off","ako":["보호 해제 방패"],"aen":["unprotected shield"],"kko":["방패","끄기","해제"],"ken":["shield","off","disable"],"x":null}
+{"k":"ship","ko":"배","en":"ship","ako":["선박","여객선"],"aen":["vessel","boat"],"kko":["바다","교통","항해"],"ken":["sea","ocean","transport"],"x":null}
+{"k":"shirt","ko":"셔츠","en":"shirt","ako":["상의","남방"],"aen":["top","blouse"],"kko":["의류","상의","패션"],"ken":["clothing","apparel","top"],"x":null}
+{"k":"shopping bag","ko":"쇼핑백","en":"shopping bag","ako":["장바구니 가방","종이 가방"],"aen":["tote bag","carry bag"],"kko":["쇼핑","가방","구매"],"ken":["shopping","bag","retail"],"x":null}
+{"k":"shopping cart","ko":"쇼핑 카트","en":"shopping cart","ako":["장바구니","카트"],"aen":["trolley","cart"],"kko":["쇼핑","마트","구매"],"ken":["shopping","store","market"],"x":null}
+{"k":"shredder","ko":"문서 세단기","en":"shredder","ako":["종이 파쇄기","세단기"],"aen":["paper shredder"],"kko":["사무","문서","파쇄"],"ken":["office","paper","destroy"],"x":null}
+{"k":"shuffle","ko":"순서 섞기","en":"shuffle","ako":["무작위 재생","셔플"],"aen":["random play"],"kko":["음악","재생","무작위"],"ken":["music","random","playback"],"x":null}
+{"k":"shush","ko":"조용히 손가락 얼굴","en":"shushing face","ako":["쉿 얼굴"],"aen":["shush"],"kko":["조용","집중","표정"],"ken":["quiet","silence","face"],"x":null}
+{"k":"shy","ko":"부끄러운 얼굴","en":"shy face","ako":["수줍음"],"aen":["shy"],"kko":["표정","감정","수줍음"],"ken":["face","emotion","blush"],"x":null}
+{"k":"sick","ko":"아픈 얼굴","en":"sick face","ako":["병든 표정","감기 얼굴"],"aen":["ill face","nauseated"],"kko":["표정","건강","감정"],"ken":["emoji","health","ill"],"x":null}
+{"k":"sidebar","ko":"사이드바","en":"sidebar","ako":["측면 메뉴","보조 창"],"aen":["side panel","drawer"],"kko":["화면","메뉴","레이아웃"],"ken":["layout","panel","menu"],"x":null}
+{"k":"signal","ko":"신호","en":"signal","ako":["수신 감도","안테나 신호"],"aen":["reception","signal bars"],"kko":["통신","와이파이","연결"],"ken":["network","wireless","connection"],"x":null}
+{"k":"sink","ko":"세면대","en":"sink","ako":["싱크대"],"aen":["washbasin"],"kko":["위생","손 씻기","욕실"],"ken":["wash","bathroom","kitchen"],"x":null}
+{"k":"siren","ko":"사이렌","en":"siren","ako":["경광등","경보기"],"aen":["alarm light","beacon"],"kko":["경고","비상","안전"],"ken":["alarm","emergency","alert"],"x":null}
+{"k":"ski","ko":"스키","en":"ski","ako":["스키 장비"],"aen":["skis"],"kko":["겨울","스포츠","겨울운동"],"ken":["winter","sport","snow"],"x":null}
+{"k":"skip back","ko":"이전 곡","en":"skip back","ako":["이전으로","뒤로 넘기기"],"aen":["previous track"],"kko":["재생","음악","이전"],"ken":["media","previous","back"],"x":null}
+{"k":"skip forward","ko":"다음 곡","en":"skip forward","ako":["다음으로","앞으로 넘기기"],"aen":["next track"],"kko":["재생","음악","다음"],"ken":["media","next","forward"],"x":null}
+{"k":"skyscraper","ko":"고층 빌딩","en":"skyscraper","ako":["마천루","빌딩"],"aen":["tall building"],"kko":["도시","건물","풍경"],"ken":["city","building","tower"],"x":null}
+{"k":"sleepy","ko":"졸린 얼굴","en":"sleepy face","ako":["자는 얼굴"],"aen":["sleepy"],"kko":["수면","피곤","표정"],"ken":["sleep","tired","face"],"x":null}
+{"k":"sliders","ko":"조절기","en":"sliders","ako":["믹서","설정 막대"],"aen":["equalizer","controls"],"kko":["설정","조절","음향"],"ken":["settings","adjust","filter"],"x":null}
+{"k":"sliders vertical","ko":"세로 조절기","en":"vertical sliders","ako":["세로 설정 막대"],"aen":["vertical controls"],"kko":["설정","조절","음향"],"ken":["settings","adjust","equalizer"],"x":null}
+{"k":"slides","ko":"발표 스크린","en":"presentation slides","ako":["프레젠테이션 화면"],"aen":["slides"],"kko":["수업","발표","회의"],"ken":["presentation","lecture","screen"],"x":null}
+{"k":"smartphone","ko":"스마트폰","en":"smartphone","ako":["휴대전화","핸드폰"],"aen":["mobile phone","cellphone"],"kko":["전화","모바일","기기"],"ken":["phone","mobile","device"],"x":null}
+{"k":"smartwatch","ko":"스마트워치","en":"smartwatch","ako":["스마트 시계"],"aen":["smart watch"],"kko":["시계","웨어러블","기기"],"ken":["watch","device","tech"],"x":null}
+{"k":"smirk","ko":"능글맞은 얼굴","en":"smirking face","ako":["씩 웃는 얼굴"],"aen":["smirk"],"kko":["표정","감정","미소"],"ken":["face","emotion","grin"],"x":null}
+{"k":"snake","ko":"뱀","en":"snake","ako":[],"aen":["serpent"],"kko":["동물","파충류","자연"],"ken":["animal","reptile","nature"],"x":null}
+{"k":"snow globe","ko":"스노우볼","en":"snow globe","ako":["눈 구슬"],"aen":[],"kko":["겨울","크리스마스","장식"],"ken":["winter","holiday","decor"],"x":null}
+{"k":"snowboard","ko":"스노보드","en":"snowboard","ako":["눈 보드"],"aen":["winter board"],"kko":["겨울","스포츠","눈"],"ken":["winter","sport","snow"],"x":null}
+{"k":"soda","ko":"탄산음료 캔","en":"soda","ako":["음료수"],"aen":["soda can"],"kko":["음료","간식","식음료"],"ken":["drink","beverage","can"],"x":null}
+{"k":"sofa","ko":"소파","en":"sofa","ako":["긴의자"],"aen":["couch"],"kko":["가구","거실","의자"],"ken":["furniture","living room","chair"],"x":null}
+{"k":"solar panel","ko":"태양광 패널","en":"solar panel","ako":["태양전지판","태양열 판"],"aen":["solar module"],"kko":["태양광","패널","에너지","발전"],"ken":["solar","panel","energy","eco"],"x":null}
+{"k":"sort","ko":"정렬","en":"sort","ako":["순서 정렬"],"aen":["sorting"],"kko":["순서","목록","정리"],"ken":["order","list","arrange"],"x":null}
+{"k":"sort asc","ko":"오름차순 정렬","en":"sort ascending","ako":["작은 순 정렬"],"aen":["sort asc"],"kko":["정렬","목록","순서"],"ken":["sort","order","list"],"x":null}
+{"k":"sort desc","ko":"내림차순 정렬","en":"sort descending","ako":["큰 순 정렬"],"aen":["sort desc"],"kko":["정렬","목록","순서"],"ken":["sort","order","list"],"x":null}
+{"k":"soup","ko":"수프","en":"soup","ako":["국그릇"],"aen":["bowl of soup","stew"],"kko":["수프","음식","요리","식사"],"ken":["soup","food","bowl","meal"],"x":null}
+{"k":"space heater","ko":"전기 난로","en":"space heater","ako":["히터","온풍기"],"aen":["heater"],"kko":["겨울","난방","가전"],"ken":["winter","warm","appliance"],"x":null}
+{"k":"space shuttle","ko":"우주왕복선","en":"space shuttle","ako":["우주선"],"aen":["shuttle"],"kko":["우주","로켓","과학"],"ken":["space","rocket","science"],"x":null}
+{"k":"sparkles","ko":"반짝이 무리","en":"sparkles","ako":["여러 반짝임","반짝이"],"aen":["twinkles","glitter"],"kko":["반짝임","장식","인공지능","효과"],"ken":["sparkles","magic","shine","ai"],"x":null}
+{"k":"spatula","ko":"뒤집개","en":"spatula","ako":["요리 주걱"],"aen":["turner","cooking spatula"],"kko":["뒤집개","주걱","요리","주방"],"ken":["spatula","cooking","kitchen","utensil"],"x":null}
+{"k":"spinner","ko":"로딩 스피너","en":"spinner","ako":["로딩 원"],"aen":["loading spinner","preloader"],"kko":["로딩","대기","화면"],"ken":["loading","wait","progress"],"x":null}
+{"k":"sponge","ko":"스펀지 수세미","en":"sponge","ako":["수세미"],"aen":["cleaning sponge"],"kko":["청소","설거지","생활"],"ken":["clean","wash","home"],"x":null}
+{"k":"squid","ko":"오징어","en":"squid","ako":[],"aen":["cuttlefish"],"kko":["바다","해양생물","동물"],"ken":["ocean","sea","animal"],"x":null}
+{"k":"stairs","ko":"계단","en":"stairs","ako":["층계"],"aen":["staircase","steps"],"kko":["건물","이동","계단"],"ken":["staircase","building","climb"],"x":null}
+{"k":"stamp pad","ko":"인주 스탬프 패드","en":"stamp pad","ako":["스탬프 잉크패드"],"aen":["ink pad"],"kko":["도장","문구","사무"],"ken":["stamp","office","craft"],"x":null}
+{"k":"stapler","ko":"스테이플러","en":"stapler","ako":["호치키스"],"aen":[],"kko":["문구","사무용품","종이"],"ken":["stationery","office","paper"],"x":null}
+{"k":"star eyes","ko":"반짝 눈 얼굴","en":"starry eyes face","ako":["눈이 빛나는 얼굴"],"aen":["star eyes"],"kko":["표정","감탄","기쁨"],"ken":["face","amazed","happy"],"x":null}
+{"k":"star half","ko":"반쪽 별","en":"half star","ako":["반 별"],"aen":["half rating star"],"kko":["별","반","점수","평가"],"ken":["star","half","rating","score"],"x":null}
+{"k":"starfish","ko":"불가사리","en":"starfish","ako":[],"aen":["sea star"],"kko":["바다","해양생물","동물"],"ken":["ocean","sea","animal"],"x":null}
+{"k":"steak","ko":"스테이크","en":"steak","ako":["고기 요리"],"aen":["beef steak"],"kko":["음식","식사","고기"],"ken":["food","meat","dinner"],"x":null}
+{"k":"stock ticker","ko":"주가 상승 그래프","en":"stock chart","ako":["시세 전광판"],"aen":["stock ticker"],"kko":["경제","주식","그래프"],"ken":["finance","chart","market"],"x":null}
+{"k":"stop circle","ko":"동그란 정지 버튼","en":"stop circle","ako":["원형 정지"],"aen":["circle stop button"],"kko":["정지","멈춤","버튼"],"ken":["stop","media","control"],"x":null}
+{"k":"stop sign","ko":"정지 표지판","en":"stop sign","ako":["멈춤 표지판"],"aen":[],"kko":["교통","안전","규칙"],"ken":["traffic","safety","stop"],"x":null}
+{"k":"stopwatch","ko":"초시계","en":"stopwatch","ako":["스톱워치"],"aen":["timer"],"kko":["시간","측정","체육"],"ken":["time","clock","race"],"x":null}
+{"k":"store","ko":"가게","en":"store","ako":["상점"],"aen":["shop"],"kko":["상점","건물","쇼핑"],"ken":["shop","market","retail"],"x":null}
+{"k":"strikethrough","ko":"취소선","en":"strikethrough","ako":[],"aen":[],"kko":[],"ken":[],"x":"text"}
+{"k":"sunrise","ko":"일출","en":"sunrise","ako":["해돋이"],"aen":["dawn"],"kko":["아침","날씨","태양"],"ken":["morning","sun","weather"],"x":null}
+{"k":"sunset","ko":"일몰","en":"sunset","ako":["해넘이","노을"],"aen":["sundown"],"kko":["날씨","저녁","태양","풍경"],"ken":["weather","evening","sun"],"x":null}
+{"k":"surfboard","ko":"서핑보드","en":"surfboard","ako":["서프보드"],"aen":["surf board"],"kko":["서핑","바다","여름","스포츠"],"ken":["surfing","beach","ocean","summer"],"x":null}
+{"k":"surprised","ko":"놀란 얼굴","en":"surprised face","ako":["깜짝 얼굴"],"aen":["surprised"],"kko":["감정","표정","놀람"],"ken":["face","emotion","shock"],"x":null}
+{"k":"swan","ko":"백조","en":"swan","ako":["고니"],"aen":[],"kko":["새","동물","호수"],"ken":["bird","animal","nature"],"x":null}
+{"k":"swimming pool","ko":"수영장","en":"swimming pool","ako":["풀장"],"aen":["pool"],"kko":["수영","물놀이","여름"],"ken":["swim","water","summer"],"x":null}
+{"k":"tape measure","ko":"줄자","en":"tape measure","ako":[],"aen":["measuring tape"],"kko":["측정","길이","도구","재기","수학"],"ken":["measure","length","ruler","tool","math"],"x":null}
+{"k":"tax","ko":"세금","en":"tax","ako":["세금 계산"],"aen":["taxation"],"kko":["경제","돈","세금"],"ken":["finance","money","economy"],"x":null}
+{"k":"tea","ko":"찻잔","en":"tea","ako":["따뜻한 차"],"aen":["cup of tea"],"kko":["음료","녹차","홍차","휴식"],"ken":["drink","beverage","hot","cup"],"x":null}
+{"k":"tent","ko":"텐트","en":"tent","ako":["천막"],"aen":["camping tent"],"kko":["캠핑","야영","여행","야외"],"ken":["camping","outdoor","shelter","camp"],"x":null}
+{"k":"test tube","ko":"시험관","en":"test tube","ako":[],"aen":["lab tube"],"kko":["과학","실험","화학","실험실"],"ken":["science","experiment","chemistry","lab"],"x":null}
+{"k":"text align","ko":"문단 정렬","en":"text align","ako":["글자 정렬"],"aen":["align paragraph"],"kko":["문서","편집","정렬"],"ken":["text","document","format"],"x":null}
+{"k":"text message","ko":"문자 메시지","en":"text message","ako":["문자","말풍선"],"aen":["sms","chat message"],"kko":["메시지","채팅","대화","알림","소통"],"ken":["message","chat","bubble","communication","sms"],"x":null}
+{"k":"thermos","ko":"보온병","en":"thermos","ako":["보온 물통"],"aen":["vacuum flask"],"kko":["음료","캠핑","소풍"],"ken":["bottle","drink","camp"],"x":null}
+{"k":"thinking","ko":"생각하는 얼굴","en":"thinking face","ako":["고민하는 얼굴"],"aen":["thinking"],"kko":["생각","질문","표정"],"ken":["thought","wonder","face"],"x":null}
+{"k":"three d printer","ko":"입체 프린터","en":"three d printer","ako":["삼차원 프린터"],"aen":["additive printer"],"kko":["발명","메이커","기술"],"ken":["maker","tech","craft"],"x":null}
+{"k":"timesheet","ko":"시간 기록표","en":"timesheet","ako":["출퇴근 시간표"],"aen":["time log"],"kko":["일정","관리","시간"],"ken":["schedule","work","time"],"x":null}
+{"k":"tissue box","ko":"갑티슈","en":"tissue box","ako":["티슈 상자"],"aen":[],"kko":["생활","위생","청소"],"ken":["home","clean","paper"],"x":null}
+{"k":"toaster","ko":"토스터","en":"toaster","ako":["토스트기","빵 굽기 기계"],"aen":["bread toaster"],"kko":["주방","가전","식빵"],"ken":["kitchen","appliance","bread"],"x":null}
+{"k":"toggle left","ko":"꺼짐 스위치","en":"toggle left","ako":["왼쪽 스위치","토글 끄기"],"aen":["switch off","toggle off"],"kko":["스위치","설정","끄기"],"ken":["switch","off","control"],"x":null}
+{"k":"toggle right","ko":"켜짐 스위치","en":"toggle right","ako":["오른쪽 스위치","토글 켜기"],"aen":["switch on","toggle on"],"kko":["스위치","설정","켜기"],"ken":["switch","on","control"],"x":null}
+{"k":"tongue out","ko":"혀 내민 얼굴","en":"tongue out face","ako":["메롱 얼굴"],"aen":["tongue out"],"kko":["장난","표정","감정"],"ken":["playful","face","emotion"],"x":null}
+{"k":"towel","ko":"수건","en":"towel","ako":["타월","손수건"],"aen":["bath towel","hand towel"],"kko":["욕실","세면","청소","위생"],"ken":["bath","bathroom","clean"],"x":null}
+{"k":"traffic","ko":"신호등","en":"traffic light","ako":["교통신호등"],"aen":["stoplight"],"kko":["교통","도로","안전"],"ken":["traffic","road","signal"],"x":null}
+{"k":"traffic cone","ko":"안전 고깔","en":"traffic cone","ako":["라바콘","교통 콘"],"aen":["safety cone","road cone"],"kko":["안전","공사","도로"],"ken":["safety","road","warning"],"x":null}
+{"k":"train station","ko":"기차역","en":"train station","ako":["전철역"],"aen":["railway station"],"kko":["교통","여행","건물"],"ken":["train","travel","building"],"x":null}
+{"k":"treadmill","ko":"러닝머신","en":"treadmill","ako":["트레드밀","걷기 운동기구"],"aen":["running machine"],"kko":["운동","달리기","체육","건강"],"ken":["exercise","running","fitness"],"x":null}
+{"k":"trending up","ko":"상승 그래프","en":"trending up","ako":["상승 추세","증가 화살표"],"aen":["upward trend","growth chart"],"kko":["그래프","증가","통계","화살표"],"ken":["chart","growth","up"],"x":null}
+{"k":"tripod","ko":"삼각대","en":"tripod","ako":["카메라 삼각대"],"aen":["camera tripod"],"kko":["사진","촬영","영상"],"ken":["photo","camera","video"],"x":null}
+{"k":"trophy","ko":"트로피","en":"trophy","ako":["우승컵"],"aen":["award cup"],"kko":["우승","시상","상장","대회","일등"],"ken":["award","winner","prize","champion"],"x":null}
+{"k":"trowel","ko":"미장 흙손","en":"trowel","ako":["흙손","원예 모종삽"],"aen":["hand trowel","garden trowel"],"kko":["도구","원예","건축"],"ken":["tool","garden","build"],"x":null}
+{"k":"trumpet","ko":"트럼펫","en":"trumpet","ako":["나팔"],"aen":["brass horn"],"kko":["악기","음악","관악기","연주"],"ken":["instrument","music","brass"],"x":null}
+{"k":"turn left","ko":"좌회전 화살표","en":"turn left","ako":["왼쪽 돌기"],"aen":["left turn"],"kko":["방향","교통","화살표"],"ken":["direction","arrow","traffic"],"x":null}
+{"k":"turn right","ko":"우회전 화살표","en":"turn right","ako":["오른쪽 돌기"],"aen":["right turn"],"kko":["방향","교통","화살표"],"ken":["direction","arrow","traffic"],"x":null}
+{"k":"tv","ko":"텔레비전","en":"television","ako":["티비"],"aen":["tv"],"kko":["방송","화면","투발루 국기"],"ken":["broadcast","screen","tuvalu flag"],"x":null}
+{"k":"tv remote","ko":"리모컨","en":"remote control","ako":["티비 리모컨"],"aen":["tv remote"],"kko":["가전","텔레비전","버튼"],"ken":["tv","control","device"],"x":null}
+{"k":"u turn","ko":"유턴 화살표","en":"u turn","ako":["되돌아가기 화살표"],"aen":["turn around"],"kko":["방향","교통","화살표"],"ken":["direction","arrow","traffic"],"x":null}
+{"k":"university","ko":"대학교","en":"university","ako":["대학","캠퍼스"],"aen":["college","campus"],"kko":["학교","건물","교육","진로"],"ken":["school","college","building"],"x":null}
+{"k":"unlink","ko":"연결 해제","en":"unlink","ako":["링크 해제","연결 끊기"],"aen":["disconnect link"],"kko":["링크","연결","끊기","사슬"],"ken":["link","chain","disconnect","url"],"x":null}
+{"k":"usb","ko":"USB 단자","en":"usb","ako":["유에스비","USB 기호"],"aen":["usb symbol","usb connector"],"kko":["연결","컴퓨터","단자","기기"],"ken":["connector","port","computer","device"],"x":null}
+{"k":"user check","ko":"사용자 확인","en":"user check","ako":["승인된 사용자","확인된 사용자"],"aen":["verified user","approved user"],"kko":["사람","확인","승인"],"ken":["people","check","verify"],"x":null}
+{"k":"user circle","ko":"원형 사용자","en":"user circle","ako":["원형 프로필","동그란 사람"],"aen":["circle profile","round user"],"kko":["사람","프로필","동그라미"],"ken":["people","profile","circle"],"x":null}
+{"k":"user minus","ko":"사용자 빼기","en":"user minus","ako":["사용자 제거","회원 삭제"],"aen":["remove user","delete user"],"kko":["사람","빼기","제거"],"ken":["people","minus","remove"],"x":null}
+{"k":"user plus","ko":"사용자 더하기","en":"user plus","ako":["사용자 추가","회원 가입"],"aen":["add user","new user"],"kko":["사람","더하기","추가"],"ken":["people","plus","add"],"x":null}
+{"k":"user x","ko":"사용자 엑스","en":"user x","ako":["사용자 삭제","사용자 제외"],"aen":["remove user","delete user"],"kko":["사람","삭제","취소"],"ken":["people","remove","cancel"],"x":null}
+{"k":"utility knife","ko":"커터칼","en":"utility knife","ako":["칼","문구용 칼"],"aen":["box cutter"],"kko":["문구","자르기","도구"],"ken":["craft","cutter","tool"],"x":"unsafe"}
+{"k":"vaccine vial","ko":"백신 약병","en":"vaccine vial","ako":["주사 약병"],"aen":["medicine vial"],"kko":["의료","과학","건강"],"ken":["medical","health","science"],"x":null}
+{"k":"vacuum cleaner","ko":"진공청소기","en":"vacuum cleaner","ako":["청소기"],"aen":["vacuum"],"kko":["청소","가전","교실","집안일"],"ken":["cleaning","appliance","clean","chore"],"x":null}
+{"k":"van","ko":"승합차","en":"van","ako":["봉고차","미니밴"],"aen":["minivan"],"kko":["자동차","교통","차량"],"ken":["vehicle","transport","car"],"x":null}
+{"k":"video off","ko":"영상 끄기","en":"video off","ako":["화면 끄기"],"aen":["no video"],"kko":["화상","중지","미디어"],"ken":["media","disabled","off"],"x":null}
+{"k":"video plus","ko":"영상 추가","en":"add video","ako":["영상 더하기"],"aen":["video plus"],"kko":["영상","추가","업로드"],"ken":["media","add","create"],"x":null}
+{"k":"vinyl","ko":"레코드판","en":"vinyl","ako":["LP판","음반"],"aen":["vinyl disc"],"kko":["음악","음반","노래"],"ken":["music","disc","record"],"x":null}
+{"k":"voice prompt","ko":"음성 마이크","en":"voice prompt","ako":["음성 명령"],"aen":["voice input"],"kko":["말하기","녹음","발표"],"ken":["mic","audio","speech"],"x":null}
+{"k":"voicemail","ko":"음성 사서함","en":"voicemail","ako":["음성 메일"],"aen":["voice mail"],"kko":["전화","녹음","메시지"],"ken":["phone","message","audio"],"x":null}
+{"k":"volume","ko":"음량","en":"volume","ako":["볼륨","스피커 음량"],"aen":["sound volume","audio level"],"kko":["소리","음향","스피커"],"ken":["sound","audio","speaker"],"x":null}
+{"k":"volume 1","ko":"1단계 음량","en":"low volume","ako":["작은 음량","약한 소리"],"aen":["quiet volume","volume level one"],"kko":["음량","소리","스피커"],"ken":["volume","sound","speaker"],"x":null}
+{"k":"volume 2","ko":"2단계 음량","en":"medium volume","ako":["보통 음량","중간 소리"],"aen":["moderate volume","volume level two"],"kko":["음량","소리","스피커"],"ken":["volume","sound","speaker"],"x":null}
+{"k":"volume x","ko":"음소거 표시","en":"muted volume","ako":["소리 차단","무음"],"aen":["volume disabled","no sound"],"kko":["음량","음소거","스피커"],"ken":["mute","silent","sound"],"x":null}
+{"k":"vr headset","ko":"가상현실 헤드셋","en":"vr headset","ako":["브이알 고글"],"aen":["virtual reality"],"kko":["기술","체험","기기"],"ken":["tech","gaming","device"],"x":null}
+{"k":"waffle","ko":"와플","en":"waffle","ako":["와플 과자"],"aen":["belgian waffle"],"kko":["간식","디저트","빵"],"ken":["snack","dessert","breakfast"],"x":null}
+{"k":"walker","ko":"보행 보조기","en":"walker","ako":["실버 보행기"],"aen":["mobility walker"],"kko":["의료","복지","건강"],"ken":["medical","care","health"],"x":null}
+{"k":"wallet","ko":"지갑","en":"wallet","ako":[],"aen":["purse"],"kko":["화폐","경제","현금"],"ken":["money","cash","finance"],"x":null}
+{"k":"washing machine","ko":"세탁기","en":"washing machine","ako":["빨래통"],"aen":["washer"],"kko":["가전제품","빨래","청소"],"ken":["laundry","appliance","clean"],"x":null}
+{"k":"water cup","ko":"물컵","en":"water cup","ako":["유리컵"],"aen":["drinking cup"],"kko":["물","음료","생활"],"ken":["water","drink","cup"],"x":null}
+{"k":"water heater","ko":"온수기","en":"water heater","ako":["전기 온수기"],"aen":["boiler"],"kko":["난방","가전","생활"],"ken":["warm","home","appliance"],"x":null}
+{"k":"watering can","ko":"물뿌리개","en":"watering can","ako":["조루","물조리개"],"aen":["garden can","plant waterer"],"kko":["식물","원예","화분"],"ken":["plant","garden","water"],"x":null}
+{"k":"waypoint","ko":"경유지 지점","en":"waypoint","ako":["이동 경로점"],"aen":["route point"],"kko":["지도","탐색","경로"],"ken":["map","route","navigation"],"x":null}
+{"k":"webcam","ko":"웹캠","en":"webcam","ako":["화상 카메라"],"aen":["web camera"],"kko":["화상 회의","촬영","컴퓨터"],"ken":["camera","video","computer"],"x":null}
+{"k":"wheat","ko":"밀 이삭","en":"wheat","ako":["밀","곡식"],"aen":["grain","barley"],"kko":["밀","곡식","농사","식물"],"ken":["wheat","grain","harvest","plant"],"x":null}
+{"k":"whisk","ko":"거품기","en":"whisk","ako":["달걀 거품기"],"aen":["egg beater"],"kko":["거품기","요리","베이킹","주방"],"ken":["whisk","cooking","baking","kitchen"],"x":null}
+{"k":"whistle","ko":"호루라기","en":"whistle","ako":["심판 호루라기"],"aen":["referee whistle"],"kko":["호루라기","체육","심판","신호"],"ken":["whistle","sport","referee","signal"],"x":null}
+{"k":"whiteboard","ko":"화이트보드","en":"whiteboard","ako":["칠판","게시판"],"aen":["board","dry erase board"],"kko":["칠판","화이트보드","수업","발표"],"ken":["whiteboard","board","classroom","teaching"],"x":null}
+{"k":"whiteboard eraser","ko":"칠판 지우개","en":"whiteboard eraser","ako":["보드 지우개"],"aen":["board eraser"],"kko":["교실","수업","칠판"],"ken":["classroom","board","school"],"x":null}
+{"k":"wifi","ko":"와이파이","en":"wifi","ako":["무선 인터넷"],"aen":["wireless network"],"kko":["인터넷","신호","연결","무선","통신"],"ken":["internet","signal","wireless","connection"],"x":null}
+{"k":"wifi off","ko":"와이파이 끄기","en":"wifi off","ako":["와이파이 꺼짐"],"aen":["wireless off"],"kko":["와이파이","끄기","연결","차단"],"ken":["wifi","off","disconnected","wireless"],"x":null}
+{"k":"wind","ko":"바람","en":"wind","ako":[],"aen":[],"kko":["공기","산들바람","강풍","날씨"],"ken":["breeze","air","weather"],"x":null}
+{"k":"wine","ko":"와인","en":"wine","ako":["포도주","와인잔"],"aen":["red wine","wineglass"],"kko":["와인","술","포도주","음료"],"ken":["wine","alcohol","drink","glass"],"x":"unsafe"}
+{"k":"wink","ko":"윙크 얼굴","en":"winking face","ako":["윙크"],"aen":["wink"],"kko":["표정","인사","감정"],"ken":["face","emotion","happy"],"x":null}
+{"k":"worried","ko":"걱정하는 얼굴","en":"worried face","ako":["근심 얼굴"],"aen":["worried"],"kko":["감정","걱정","표정"],"ken":["emotion","concern","face"],"x":null}
+{"k":"wrench","ko":"스패너","en":"wrench","ako":["렌치","공구"],"aen":["spanner"],"kko":["스패너","렌치","공구","수리"],"ken":["wrench","spanner","tool","repair"],"x":null}
+{"k":"x circle","ko":"동그라미 엑스","en":"circle x","ako":["원형 엑스","오답 동그라미"],"aen":["round cross","circle cancel"],"kko":["동그라미","엑스","취소","오류"],"ken":["circle","cancel","close","error"],"x":null}
+{"k":"x ray","ko":"엑스레이 촬영","en":"x ray","ako":["엑스선 사진"],"aen":["radiograph"],"kko":["병원","의료","뼈"],"ken":["hospital","medical","bone"],"x":null}
+{"k":"yacht","ko":"요트","en":"yacht","ako":["범선","돛단배"],"aen":["sailboat"],"kko":["바다","여행","배"],"ken":["sea","boat","travel"],"x":null}
+{"k":"yield sign","ko":"양보 표지판","en":"yield sign","ako":["서행 양보 표지"],"aen":[],"kko":["교통","안전","표지판"],"ken":["traffic","safety","sign"],"x":null}
+{"k":"yoga","ko":"요가","en":"yoga","ako":["요가 자세","명상 자세"],"aen":["yoga pose","meditation pose"],"kko":["요가","운동","명상","스트레칭"],"ken":["yoga","exercise","meditation","health"],"x":null}
+{"k":"yoyo","ko":"요요","en":"yoyo","ako":[],"aen":["yo-yo"],"kko":["장난감","놀이","추억"],"ken":["toy","play","game"],"x":null}

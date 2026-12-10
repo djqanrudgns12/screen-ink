@@ -33,12 +33,6 @@ pub const ALLOWED_MAX_ITEMS: &[i64] = &[5, 10, 20, 30, 50];
 /// 기본 최대 보관 개수
 pub const DEFAULT_MAX_ITEMS: usize = 20;
 
-/// 설정 가능한 최대 용량 목록 (100 / 250 / 500 MiB)
-pub const ALLOWED_MAX_BYTES: &[i64] = &[104_857_600, 262_144_000, 524_288_000];
-
-/// 기본 최대 보관 용량 (250 MiB)
-pub const DEFAULT_MAX_BYTES: u64 = 262_144_000;
-
 /// 자기 복사 루프 방지 시간 창 (ms)
 pub const SELF_COPY_WINDOW_MS: u64 = 800;
 
@@ -266,7 +260,6 @@ pub struct VaultImageMeta {
 pub struct VaultPolicy {
     pub enabled: bool,
     pub max_items: usize,
-    pub max_bytes: u64,
     pub retention: VaultRetention,
     pub auto_paste: bool,
     pub ignore_concealed: bool,
@@ -279,7 +272,6 @@ impl Default for VaultPolicy {
         Self {
             enabled: true,
             max_items: DEFAULT_MAX_ITEMS,
-            max_bytes: DEFAULT_MAX_BYTES,
             retention: VaultRetention::Session,
             auto_paste: false,
             ignore_concealed: true,
@@ -298,12 +290,6 @@ impl VaultPolicy {
             .filter(|v| ALLOWED_MAX_ITEMS.contains(v))
             .map(|v| v as usize)
             .unwrap_or(DEFAULT_MAX_ITEMS);
-        let max_bytes = s
-            .get("clipboard.maxBytes")
-            .and_then(|v| v.as_i64())
-            .filter(|v| ALLOWED_MAX_BYTES.contains(v))
-            .map(|v| v as u64)
-            .unwrap_or(DEFAULT_MAX_BYTES);
         let excluded_apps = s
             .get("clipboard.excludedApps")
             .and_then(|v| v.as_array())
@@ -319,7 +305,6 @@ impl VaultPolicy {
         Self {
             enabled: s.bool("clipboard.enabled"),
             max_items,
-            max_bytes,
             retention: VaultRetention::from_str_lossy(s.str("clipboard.retention")),
             auto_paste: s.bool("clipboard.autoPaste"),
             ignore_concealed: s.bool("clipboard.ignoreConcealed"),
@@ -339,6 +324,10 @@ pub struct VaultEntry {
     pub created_at: u64,
     pub updated_at: u64,
     pub pinned: bool,
+    #[serde(default)]
+    pub pinned_at: u64,
+    #[serde(default)]
+    pub last_used_at: u64,
     pub bytes: u64,
     pub preview: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -405,13 +394,6 @@ pub enum IngestOutcome {
     },
     Promoted {
         entry_id: String,
-    },
-    SkippedCapacity {
-        needed_bytes: u64,
-        max_bytes: u64,
-    },
-    SkippedSlotLimit {
-        max_items: usize,
     },
 }
 
@@ -491,6 +473,8 @@ pub fn prepare_text_entry(id: String, raw_text: &str, now_ms: u64) -> Option<Vau
         created_at: now_ms,
         updated_at: now_ms,
         pinned: false,
+        pinned_at: 0,
+        last_used_at: 0,
         bytes,
         preview,
         text: Some(stored_string),
@@ -521,6 +505,8 @@ pub fn prepare_image_entry(
         created_at: now_ms,
         updated_at: now_ms,
         pinned: false,
+        pinned_at: 0,
+        last_used_at: 0,
         bytes: blob_bytes.saturating_add(thumb_bytes),
         preview,
         text: None,
@@ -592,6 +578,13 @@ pub fn is_excluded_app(excluded: &[String], current_app: Option<&str>) -> bool {
     })
 }
 
+impl VaultEntry {
+    /// 최근 사용(`last_used_at`)과 최근 수집·승격(`updated_at`) 중 더 최근인 activity 시각을 반환한다.
+    pub fn effective_activity(&self) -> u64 {
+        self.updated_at.max(self.last_used_at)
+    }
+}
+
 impl VaultIndex {
     /// 현재 보관된 모든 항목의 합계 바이트를 반환한다.
     pub fn total_bytes(&self) -> u64 {
@@ -619,15 +612,34 @@ impl VaultIndex {
         false
     }
 
-    /// 잠긴 항목 우선 + 최신 `updated_at` 내림차순으로 정렬한다.
+    /// 잠긴 항목 우선 + 잠긴 항목은 `pinned_at.max(updated_at)` · 비잠금 항목은 최신 `updated_at` 내림차순으로 정렬한다.
     pub fn sort_entries(&mut self) {
         self.entries.sort_by(|a, b| {
             b.pinned
                 .cmp(&a.pinned)
-                .then_with(|| b.updated_at.cmp(&a.updated_at))
+                .then_with(|| {
+                    if b.pinned && a.pinned {
+                        b.pinned_at
+                            .max(b.updated_at)
+                            .cmp(&a.pinned_at.max(a.updated_at))
+                    } else {
+                        b.updated_at.cmp(&a.updated_at)
+                    }
+                })
                 .then_with(|| b.created_at.cmp(&a.created_at))
                 .then_with(|| b.id.cmp(&a.id))
         });
+    }
+
+    /// 항목을 다시 꺼내 썼을 때 표시 순서(`updated_at`)는 유지하고 스마트 LRU·수명용 `last_used_at`만 갱신한다.
+    pub fn touch_used(&mut self, id: &str, now_ms: u64) -> bool {
+        let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) else {
+            return false;
+        };
+        if now_ms > entry.last_used_at {
+            entry.last_used_at = now_ms;
+        }
+        true
     }
 
     /// 동일한 SHA-256 항목이 있으면 새 슬롯을 쓰지 않고 `updated_at`을 갱신해 최상단으로 승격한다.
@@ -641,14 +653,14 @@ impl VaultIndex {
         Some(id)
     }
 
-    /// 수명(TTL)이 지난 비잠금 항목만 제거하고 제거된 ID를 반환한다.
+    /// 수명(TTL)이 지난 비잠금 항목만 제거하고 제거된 ID를 반환한다(최근 재사용 `last_used_at` 포함 기준).
     pub fn prune_expired(&mut self, retention: VaultRetention, now_ms: u64) -> Vec<String> {
         let Some(ttl_ms) = retention.ttl_ms() else {
             return Vec::new();
         };
         let mut removed = Vec::new();
         self.entries.retain(|e| {
-            if !e.pinned && now_ms.saturating_sub(e.updated_at) >= ttl_ms {
+            if !e.pinned && now_ms.saturating_sub(e.effective_activity()) >= ttl_ms {
                 removed.push(e.id.clone());
                 false
             } else {
@@ -658,15 +670,15 @@ impl VaultIndex {
         removed
     }
 
-    /// 개수·용량·수명 정책을 현재 목록에 적용해 제거해야 할 ID 목록을 반환한다. 잠긴 항목은 절대 삭제하지 않는다.
+    /// 개수·수명 정책을 현재 목록에 적용해 제거해야 할 ID 목록을 반환한다. 잠긴 항목은 절대 삭제하지 않고 비잠금 개수 상한(`max_items`)을 독립 적용한다.
     pub fn apply_policy(&mut self, policy: &VaultPolicy, now_ms: u64) -> Vec<String> {
         let mut removed = self.prune_expired(policy.retention, now_ms);
-        removed.extend(self.evict_excess_unpinned(policy.max_items, policy.max_bytes));
+        removed.extend(self.evict_excess_unpinned(policy.max_items));
         self.sort_entries();
         removed
     }
 
-    /// 새 항목을 수집한다. 용량 초과로 확보가 불가능하면 기존 항목을 지우지 않고 스킵한다.
+    /// 새 항목을 수집한다. 잠금 항목(최대 10개)을 보호하며 비잠금 항목 수 상한(`policy.max_items`)을 독립 적용한다.
     pub fn ingest(
         &mut self,
         mut candidate: VaultEntry,
@@ -679,35 +691,9 @@ impl VaultIndex {
 
         let mut evicted_ids = self.prune_expired(policy.retention, now_ms);
 
-        let pinned_count = self.pinned_count();
-        if pinned_count >= policy.max_items {
-            self.sort_entries();
-            return IngestOutcome::SkippedSlotLimit {
-                max_items: policy.max_items,
-            };
-        }
-
-        let pinned_bytes: u64 = self
-            .entries
-            .iter()
-            .filter(|e| e.pinned)
-            .map(|e| e.bytes)
-            .sum();
-        let min_needed = pinned_bytes.saturating_add(candidate.bytes);
-        if min_needed > policy.max_bytes {
-            self.sort_entries();
-            return IngestOutcome::SkippedCapacity {
-                needed_bytes: min_needed,
-                max_bytes: policy.max_bytes,
-            };
-        }
-
-        // 추가될 1칸과 새 항목 용량을 반영해 비잠금 가장 오래된 항목부터 정리한다.
-        let target_items_before_insert = policy.max_items.saturating_sub(1);
-        let target_bytes_before_insert = policy.max_bytes.saturating_sub(candidate.bytes);
-        evicted_ids.extend(
-            self.evict_excess_unpinned(target_items_before_insert, target_bytes_before_insert),
-        );
+        // 추가될 비잠금 1칸을 비우기 위해 기존 비잠금 항목에서 가장 오래 미사용된 항목을 정리한다.
+        let target_unpinned_before_insert = policy.max_items.saturating_sub(1);
+        evicted_ids.extend(self.evict_excess_unpinned(target_unpinned_before_insert));
 
         if candidate.created_at == 0 {
             candidate.created_at = now_ms;
@@ -724,14 +710,7 @@ impl VaultIndex {
         }
     }
 
-    fn evict_excess_unpinned(&mut self, max_total_items: usize, max_total_bytes: u64) -> Vec<String> {
-        let mut total_bytes = self.total_bytes();
-        let mut total_count = self.entries.len();
-        if total_count <= max_total_items && total_bytes <= max_total_bytes {
-            return Vec::new();
-        }
-
-        // 가장 오래된 비잠금 항목 순서대로 인덱스를 모은다.
+    fn evict_excess_unpinned(&mut self, max_unpinned_items: usize) -> Vec<String> {
         let mut unpinned_indices: Vec<usize> = self
             .entries
             .iter()
@@ -739,25 +718,28 @@ impl VaultIndex {
             .filter(|(_, e)| !e.pinned)
             .map(|(idx, _)| idx)
             .collect();
+        let unpinned_count = unpinned_indices.len();
+        if unpinned_count <= max_unpinned_items {
+            return Vec::new();
+        }
+        let excess = unpinned_count - max_unpinned_items;
+
+        // 가장 오래 미사용된(effective_activity 오름차순) 비잠금 항목 순서대로 인덱스를 모은다.
         unpinned_indices.sort_by(|&ia, &ib| {
             let a = &self.entries[ia];
             let b = &self.entries[ib];
-            a.updated_at
-                .cmp(&b.updated_at)
+            a.effective_activity()
+                .cmp(&b.effective_activity())
+                .then_with(|| a.updated_at.cmp(&b.updated_at))
                 .then_with(|| a.created_at.cmp(&b.created_at))
                 .then_with(|| a.id.cmp(&b.id))
         });
 
         let mut drop_flags = vec![false; self.entries.len()];
-        let mut evicted_ids = Vec::new();
-        for idx in unpinned_indices {
-            if total_count <= max_total_items && total_bytes <= max_total_bytes {
-                break;
-            }
+        let mut evicted_ids = Vec::with_capacity(excess);
+        for &idx in unpinned_indices.iter().take(excess) {
             drop_flags[idx] = true;
             evicted_ids.push(self.entries[idx].id.clone());
-            total_count -= 1;
-            total_bytes = total_bytes.saturating_sub(self.entries[idx].bytes);
         }
 
         if !evicted_ids.is_empty() {
@@ -771,14 +753,13 @@ impl VaultIndex {
         evicted_ids
     }
 
-    /// 잠금(상단 고정) 상태를 토글한다. 최대 `MAX_PINNED_ITEMS`(10)개 제한.
+    /// 잠금(상단 고정) 상태를 토글한다. 고정 시 원복 순서를 지키기 위해 `updated_at`을 보존하고 `pinned_at`만 기록한다.
     pub fn toggle_pin(&mut self, id: &str, now_ms: u64) -> TogglePinOutcome {
         let Some(pos) = self.entries.iter().position(|e| e.id == id) else {
             return TogglePinOutcome::NotFound;
         };
         if self.entries[pos].pinned {
             self.entries[pos].pinned = false;
-            self.entries[pos].updated_at = now_ms;
             self.sort_entries();
             return TogglePinOutcome::Pinned(false);
         }
@@ -788,7 +769,7 @@ impl VaultIndex {
             };
         }
         self.entries[pos].pinned = true;
-        self.entries[pos].updated_at = now_ms;
+        self.entries[pos].pinned_at = now_ms;
         self.sort_entries();
         TogglePinOutcome::Pinned(true)
     }
@@ -954,7 +935,7 @@ mod tests {
     }
 
     #[test]
-    fn 잠금은_최대_10개이고_개수_상한_축소시에도_삭제하지_않는다() {
+    fn 잠금은_최대_10개이고_개수_상한_축소시에도_삭제하지_않고_비잠금_슬롯은_독립_유지한다() {
         let mut idx = VaultIndex::default();
         let policy = VaultPolicy {
             max_items: 20,
@@ -975,41 +956,57 @@ mod tests {
             TogglePinOutcome::PinLimitReached { max: 10 }
         );
 
-        // 상한을 5로 낮춰도 잠긴 10개는 보존하고 일반 항목만 정리
+        // 비잠금 상한을 5로 낮춰도 잠긴 10개는 보존되고 남은 2개 비잠금도 5 이하이므로 유지됨
         let small = VaultPolicy {
             max_items: 5,
             ..Default::default()
         };
         let removed = idx.apply_policy(&small, 300);
-        assert_eq!(removed.len(), 2);
-        assert_eq!(idx.entries.len(), 10);
-        assert!(idx.entries.iter().all(|e| e.pinned));
+        assert!(removed.is_empty());
+        assert_eq!(idx.entries.len(), 12);
 
-        // 슬롯 포화 상태에서도 일반 새 항목 수집은 잠금을 지우지 않고 제한
-        assert_eq!(
-            idx.ingest(text_entry("extra", "new", 400), &small, 400),
-            IngestOutcome::SkippedSlotLimit { max_items: 5 }
-        );
-        assert_eq!(idx.entries.len(), 10);
+        // 비잠금 4건 추가 수집 시 총 비잠금 5건(2+3)까지 채워지고 가장 오래된 비잠금이 순환 퇴거된다(잠금 10개는 불변).
+        for k in 0..4 {
+            idx.ingest(text_entry(&format!("n{k}"), &format!("nv{k}"), 400 + k), &small, 400 + k);
+        }
+        assert_eq!(idx.pinned_count(), 10);
+        let unpinned_count = idx.entries.iter().filter(|e| !e.pinned).count();
+        assert_eq!(unpinned_count, 5);
+        assert_eq!(idx.entries.len(), 15);
+        assert!(!idx.entries.iter().any(|e| e.id == "e10"));
     }
 
     #[test]
-    fn 총_용량_초과시_잠금_보호후_기존항목_유지하고_스킵한다() {
+    fn 비잠금_상한_5개와_잠금_5개_상태에서_일반_항목_순환_퇴거가_독립_동작한다() {
         let mut idx = VaultIndex::default();
         let policy = VaultPolicy {
-            max_items: 20,
-            max_bytes: 100_000,
+            max_items: 5,
             ..Default::default()
         };
-        idx.ingest(sized_image_entry("p1", "p1", 60_000, 1), &policy, 1);
-        assert_eq!(idx.toggle_pin("p1", 2), TogglePinOutcome::Pinned(true));
-        idx.ingest(sized_image_entry("u1", "u1", 20_000, 3), &policy, 3);
+        for i in 0..5 {
+            idx.ingest(sized_image_entry(&format!("p{i}"), &format!("p{i}"), 60_000_000, i + 1), &policy, i + 1);
+            assert_eq!(idx.toggle_pin(&format!("p{i}"), 10 + i), TogglePinOutcome::Pinned(true));
+        }
+        for i in 0..5 {
+            assert!(matches!(
+                idx.ingest(sized_image_entry(&format!("u{i}"), &format!("u{i}"), 60_000_000, 20 + i), &policy, 20 + i),
+                IngestOutcome::Inserted { .. }
+            ));
+        }
+        assert_eq!(idx.entries.len(), 10);
 
-        // p1(64_096) + new(40_000) > 100_000 이므로 u1을 지우지 않고 그대로 둔 채 스킵해야 함
-        let outcome = idx.ingest(sized_image_entry("big", "big", 36_000, 4), &policy, 4);
-        assert!(matches!(outcome, IngestOutcome::SkippedCapacity { .. }));
-        assert_eq!(idx.entries.len(), 2);
-        assert!(idx.entries.iter().any(|e| e.id == "u1"));
+        // 6번째 일반 항목 수집 시 잠금 5개는 보호하고 가장 오래된 u0만 퇴거한다(총 용량 상한 없음).
+        let outcome = idx.ingest(sized_image_entry("u5", "u5", 60_000_000, 30), &policy, 30);
+        assert_eq!(
+            outcome,
+            IngestOutcome::Inserted {
+                entry_id: "u5".into(),
+                evicted_ids: vec!["u0".into()],
+            }
+        );
+        assert_eq!(idx.pinned_count(), 5);
+        assert_eq!(idx.entries.iter().filter(|e| !e.pinned).count(), 5);
+        assert!(!idx.entries.iter().any(|e| e.id == "u0"));
     }
 
     #[test]
@@ -1064,7 +1061,6 @@ mod tests {
         let p0 = VaultPolicy::from_settings(&s);
         assert!(p0.enabled);
         assert_eq!(p0.max_items, 20);
-        assert_eq!(p0.max_bytes, 262_144_000);
         assert_eq!(p0.retention, VaultRetention::Session);
         assert!(!p0.auto_paste);
         assert!(p0.ignore_concealed);
@@ -1073,7 +1069,6 @@ mod tests {
 
         s.set("clipboard.enabled", &serde_json::json!(false)).unwrap();
         s.set("clipboard.maxItems", &serde_json::json!(50)).unwrap();
-        s.set("clipboard.maxBytes", &serde_json::json!(524_288_000_i64)).unwrap();
         s.set("clipboard.retention", &serde_json::json!("7d")).unwrap();
         s.set("clipboard.autoPaste", &serde_json::json!(true)).unwrap();
         s.set("clipboard.ignoreConcealed", &serde_json::json!(false)).unwrap();
@@ -1083,11 +1078,101 @@ mod tests {
         let p1 = VaultPolicy::from_settings(&s);
         assert!(!p1.enabled);
         assert_eq!(p1.max_items, 50);
-        assert_eq!(p1.max_bytes, 524_288_000);
         assert_eq!(p1.retention, VaultRetention::Days7);
         assert!(p1.auto_paste);
         assert!(!p1.ignore_concealed);
         assert_eq!(p1.excluded_apps, vec!["1Password", "Bitwarden.exe"]);
         assert!(p1.clear_os_on_purge);
+    }
+
+    #[test]
+    fn 고정_해제는_updated_at을_보존하고_해제_시_즉시_퇴거하지_않는다() {
+        let mut idx = VaultIndex::default();
+        let policy = VaultPolicy {
+            max_items: 5,
+            ..Default::default()
+        };
+        idx.ingest(text_entry("old", "old", 100), &policy, 100);
+        assert_eq!(idx.toggle_pin("old", 900), TogglePinOutcome::Pinned(true));
+        let pinned_entry = idx.entries.iter().find(|e| e.id == "old").unwrap();
+        assert_eq!(pinned_entry.updated_at, 100);
+        assert_eq!(pinned_entry.pinned_at, 900);
+
+        for i in 1..=5 {
+            idx.ingest(text_entry(&format!("u{i}"), &format!("u{i}"), 200 + i * 10), &policy, 200 + i * 10);
+        }
+        assert_eq!(idx.entries.len(), 6);
+
+        // 잠금 해제 순간에는 즉시 apply_policy로 항목을 날리지 않는다(비잠금 6개 공존 허용).
+        assert_eq!(idx.toggle_pin("old", 1000), TogglePinOutcome::Pinned(false));
+        assert_eq!(idx.entries.len(), 6);
+        assert_eq!(idx.entries.iter().find(|e| e.id == "old").unwrap().updated_at, 100);
+    }
+
+    #[test]
+    fn 최근_재사용_항목은_표시_순서를_유지한_채_스마트_lru_퇴거에서_생존한다() {
+        let mut idx = VaultIndex::default();
+        let policy = VaultPolicy {
+            max_items: 5,
+            ..Default::default()
+        };
+        for i in 1..=5 {
+            idx.ingest(text_entry(&format!("e{i}"), &format!("text-{i}"), i * 100), &policy, i * 100);
+        }
+        // e1(updated_at=100)을 시각 900에 재사용 -> 표시 순서는 여전히 updated_at 기준(맨 뒤)이지만, LRU에서 e2(200)보다 생존한다.
+        assert!(idx.touch_used("e1", 900));
+        assert_eq!(idx.entries[0].id, "e5");
+        assert_eq!(idx.entries.last().unwrap().id, "e1");
+
+        let outcome = idx.ingest(text_entry("e6", "text-6", 1000), &policy, 1000);
+        assert_eq!(
+            outcome,
+            IngestOutcome::Inserted {
+                entry_id: "e6".into(),
+                evicted_ids: vec!["e2".into()],
+            }
+        );
+        assert!(idx.entries.iter().any(|e| e.id == "e1"));
+        assert!(!idx.entries.iter().any(|e| e.id == "e2"));
+    }
+
+    #[test]
+    fn 최근_재사용은_수명_만료에서도_항목을_보호하고_v1_스키마와_양방향_호환된다() {
+        let mut idx = VaultIndex::default();
+        let policy = VaultPolicy {
+            retention: VaultRetention::Hours24,
+            ..Default::default()
+        };
+        let ttl = VaultRetention::Hours24.ttl_ms().unwrap();
+        idx.ingest(text_entry("reused", "a", 1000), &policy, 1000);
+        idx.ingest(text_entry("idle", "b", 2000), &policy, 2000);
+        assert!(idx.touch_used("reused", ttl - 100));
+
+        let removed = idx.prune_expired(VaultRetention::Hours24, 2000 + ttl);
+        assert_eq!(removed, vec!["idle".to_string()]);
+        assert_eq!(idx.entries.len(), 1);
+        assert_eq!(idx.entries[0].id, "reused");
+
+        // pinnedAt/lastUsedAt이 없는 구 v1 JSON도 역직렬화 가능
+        let v1_json = serde_json::json!({
+            "id": "v1-1",
+            "kind": "text",
+            "sha256": "abc",
+            "createdAt": 10,
+            "updatedAt": 20,
+            "pinned": false,
+            "bytes": 5,
+            "preview": "hello",
+            "text": "hello",
+            "truncated": false
+        });
+        let parsed: VaultEntry = serde_json::from_value(v1_json).unwrap();
+        assert_eq!(parsed.pinned_at, 0);
+        assert_eq!(parsed.last_used_at, 0);
+
+        // 신규 필드가 포함된 JSON도 미지 필드 무시(구버전 호환 계약) 전제를 만족한다.
+        let v2_val = serde_json::to_value(&parsed).unwrap();
+        assert!(v2_val.get("pinnedAt").is_some());
+        assert!(v2_val.get("lastUsedAt").is_some());
     }
 }

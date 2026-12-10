@@ -45,6 +45,8 @@ pub mod sound;
 #[cfg(windows)]
 pub mod dxgi_duplication;
 pub mod magnifier;
+// 화면 공유 호환 확대의 창별 DWM 썸네일 합성(좌표 계산은 어느 OS에서나 시험)
+pub mod thumb_lens;
 #[cfg(windows)]
 pub mod wgc_magnifier;
 pub mod zoom_policy;

@@ -98,6 +98,7 @@ export const ICON_NAMES = [
   'clipboard',
   'select',
   'element',
+  'eye',
 ];
 
 /** "지금 고른 도구"용 채움 변형 11종 */
@@ -953,6 +954,14 @@ export const ICONS = {
       { tag: 'rect', attrs: { x: 4, y: 11.5, width: 8, height: 8, rx: 2 }, role: 'fill' },
       { tag: 'circle', attrs: { cx: 15.5, cy: 15.5, r: 4 }, role: 'fill' },
       { tag: 'path', attrs: { d: 'M9 4.5l1.6 3.1 3.4.5-2.5 2.4.6 3.4L9 12.3l-3.1 1.6.6-3.4L4 8.1l3.4-.5z' }, role: 'fill' },
+    ],
+  },
+  eye: {
+    label: '미리보기',
+    labelKey: 'icon.eye',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M2.5 12s3.6-6.25 9.5-6.25S21.5 12 21.5 12s-3.6 6.25-9.5 6.25S2.5 12 2.5 12z' } },
+      { tag: 'circle', attrs: { cx: 12, cy: 12, r: 2.75 } },
     ],
   },
 };

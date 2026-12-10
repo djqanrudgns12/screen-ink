@@ -3,7 +3,7 @@
 //! `#[cfg(windows)]` 밖에서도 컴파일·테스트할 수 있도록 Win32/DXGI 타입 없이 순수 로직만 둔다.
 
 use ink_domain::zoom::ViewportF;
-use ink_domain::zoom_filter::{compute_v3_luma_gain, compute_zoom_shader_uniforms, FilterMode, ZoomShaderUniforms};
+use ink_domain::zoom_filter::{compute_zoom_shader_uniforms, FilterMode, ZoomShaderUniforms};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WinZoomBackend {
@@ -121,7 +121,8 @@ pub fn build_win_shader_uniforms_v3(
         out_size,
         monitor_size,
         FilterMode::from_crisp_setting(crisp_text),
-        compute_v3_luma_gain(vp.scale, crisp_text),
+        // Luma RCAS 기본 강도 0: 켜면 분수 배율에서 획 잉크량이 흔들린다(zoom_filter 모듈 설명).
+        0.0,
         false,
         hdr_tonemap,
     )

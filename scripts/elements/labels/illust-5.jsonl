@@ -1,0 +1,310 @@
+{"k":"standing blazer pants","ko":"재킷 입은 서 있는 사람","en":"standing person in blazer","ako":["서 있는 인물","발표자"],"aen":["standing blazer"],"kko":["인물","발표","사람"],"ken":["person","standing"],"x":null}
+{"k":"standing blazer tee","ko":"캐주얼 재킷 서 있는 사람","en":"standing person blazer tee","ako":["서 있는 인물","학생"],"aen":["blazer tee"],"kko":["인물","사람","일상"],"ken":["person","standing"],"x":null}
+{"k":"standing cross arm pants","ko":"팔짱 낀 서 있는 사람","en":"standing crossed arms person","ako":["팔짱 낀 인물"],"aen":["crossed arms"],"kko":["인물","자세","사람"],"ken":["person","standing"],"x":null}
+{"k":"standing cross arm tee","ko":"반팔 팔짱 낀 사람","en":"standing crossed arms tee","ako":["팔짱 낀 인물"],"aen":["crossed arms tee"],"kko":["인물","사람","발표"],"ken":["person","standing"],"x":null}
+{"k":"standing dancer","ko":"춤추는 사람","en":"dancing person","ako":["신난 인물","율동"],"aen":["dancer"],"kko":["인물","춤","기쁨"],"ken":["person","dance"],"x":null}
+{"k":"standing doc","ko":"가운 입은 의사","en":"standing doctor","ako":["의사","의료진"],"aen":["doctor"],"kko":["인물","병원","직업"],"ken":["doctor","medical"],"x":null}
+{"k":"standing doc hazardous","ko":"방호복 입은 인물","en":"protective suit person","ako":["방호복 인물","연구원"],"aen":["hazmat person"],"kko":["인물","과학","안전"],"ken":["person","safety"],"x":null}
+{"k":"standing doc stethoscope","ko":"청진기 든 의사","en":"doctor with stethoscope","ako":["청진기 의사","의료인"],"aen":["doctor stethoscope"],"kko":["인물","병원","건강"],"ken":["doctor","health"],"x":null}
+{"k":"standing easing pants","ko":"편하게 서 있는 사람","en":"relaxed standing person","ako":["서 있는 인물"],"aen":["relaxed pose"],"kko":["인물","사람","휴식"],"ken":["person","standing"],"x":null}
+{"k":"standing easing tee","ko":"티셔츠 차림 서 있는 사람","en":"relaxed person in tee","ako":["서 있는 인물"],"aen":["standing tee"],"kko":["인물","사람","일상"],"ken":["person","standing"],"x":null}
+{"k":"standing pointing finger pants","ko":"손가락 가리키는 발표자","en":"pointing standing person","ako":["가리키는 사람","안내자"],"aen":["pointing person"],"kko":["인물","발표","안내"],"ken":["person","pointing"],"x":null}
+{"k":"standing pointing finger tee","ko":"가리키며 설명하는 사람","en":"pointing presenter","ako":["설명하는 인물"],"aen":["pointing tee"],"kko":["인물","설명","발표"],"ken":["person","pointing"],"x":null}
+{"k":"standing polkadots","ko":"점무늬 옷 서 있는 사람","en":"polka dot standing person","ako":["점무늬 옷 인물"],"aen":["polkadot person"],"kko":["인물","사람","의상"],"ken":["person","standing"],"x":null}
+{"k":"standing prothesis pants","ko":"의족 착용 서 있는 사람","en":"standing person with prosthesis","ako":["의족 인물","보행자"],"aen":["person prosthesis"],"kko":["인물","다양성","사람"],"ken":["person","diversity"],"x":null}
+{"k":"standing prothesis tee","ko":"의족 착용 반팔 인물","en":"standing tee prosthesis","ako":["의족 인물"],"aen":["tee prosthesis"],"kko":["인물","다양성","사람"],"ken":["person","diversity"],"x":null}
+{"k":"standing resting pants","ko":"기대어 쉬는 사람","en":"resting standing person","ako":["쉬고 있는 인물"],"aen":["resting person"],"kko":["인물","휴식","사람"],"ken":["person","resting"],"x":null}
+{"k":"standing resting tee","ko":"주머니 손 넣고 쉬는 사람","en":"resting person in tee","ako":["편안한 인물"],"aen":["resting tee"],"kko":["인물","휴식","일상"],"ken":["person","resting"],"x":null}
+{"k":"standing shirt pants","ko":"셔츠 입은 서 있는 사람","en":"standing person in shirt","ako":["셔츠 인물","직장인"],"aen":["shirt person"],"kko":["인물","사람","일상"],"ken":["person","standing"],"x":null}
+{"k":"standing shirt tee","ko":"단정한 반팔 셔츠 인물","en":"standing short shirt person","ako":["서 있는 인물"],"aen":["short shirt"],"kko":["인물","사람","일상"],"ken":["person","standing"],"x":null}
+{"k":"standing shirt prothesis pants","ko":"셔츠와 의족 서 있는 사람","en":"shirt person with prosthesis","ako":["의족 인물"],"aen":["shirt prosthesis"],"kko":["인물","다양성","사람"],"ken":["person","diversity"],"x":null}
+{"k":"standing shirt prothesis tee","ko":"반팔 셔츠와 의족 인물","en":"short shirt prosthesis","ako":["의족 인물"],"aen":["tee prosthesis"],"kko":["인물","다양성","사람"],"ken":["person","diversity"],"x":null}
+{"k":"standing walking pants","ko":"걸어가는 사람","en":"walking person","ako":["걷는 인물","보행자"],"aen":["walker"],"kko":["인물","이동","걷기"],"ken":["person","walking"],"x":null}
+{"k":"standing walking tee","ko":"활기차게 걷는 사람","en":"walking person in tee","ako":["걷는 인물"],"aen":["walking tee"],"kko":["인물","산책","이동"],"ken":["person","walking"],"x":null}
+{"k":"sitting bike","ko":"자전거 탄 사람","en":"person on bicycle","ako":["자전거 인물","라이더"],"aen":["cyclist"],"kko":["인물","자전거","운동"],"ken":["person","bicycle"],"x":null}
+{"k":"sitting closed legs pants","ko":"가지런히 앉아 있는 사람","en":"sitting neatly person","ako":["앉은 인물"],"aen":["sitting person"],"kko":["인물","착석","대화"],"ken":["person","sitting"],"x":null}
+{"k":"sitting closed legs tee","ko":"반팔 차림 앉은 사람","en":"sitting neatly in tee","ako":["앉은 인물"],"aen":["sitting tee"],"kko":["인물","착석","휴식"],"ken":["person","sitting"],"x":null}
+{"k":"sitting crossed legs","ko":"다리 꼬고 앉은 사람","en":"sitting cross legged person","ako":["책상다리 앉은 인물"],"aen":["crossed legs"],"kko":["인물","착석","생각"],"ken":["person","sitting"],"x":null}
+{"k":"sitting hands back pants","ko":"뒤로 손 짚고 앉은 사람","en":"sitting leaning back person","ako":["쉬며 앉은 인물"],"aen":["leaning back"],"kko":["인물","휴식","착석"],"ken":["person","sitting"],"x":null}
+{"k":"sitting hands back tee","ko":"편하게 기대앉은 사람","en":"sitting relaxed in tee","ako":["기대앉은 인물"],"aen":["relaxed sitting"],"kko":["인물","휴식","착석"],"ken":["person","sitting"],"x":null}
+{"k":"sitting mid pants","ko":"의자에 앉아 있는 사람","en":"sitting upright person","ako":["앉아 있는 인물"],"aen":["sitting upright"],"kko":["인물","수업","착석"],"ken":["person","sitting"],"x":null}
+{"k":"sitting mid tee","ko":"수업 듣듯 앉은 사람","en":"sitting in tee","ako":["앉은 인물"],"aen":["sitting pupil"],"kko":["인물","수업","착석"],"ken":["person","sitting"],"x":null}
+{"k":"sitting one leg pants","ko":"한쪽 다리 접고 앉은 사람","en":"sitting one leg tucked","ako":["앉은 인물"],"aen":["one leg sitting"],"kko":["인물","대화","착석"],"ken":["person","sitting"],"x":null}
+{"k":"sitting one leg tee","ko":"자유롭게 앉아 있는 사람","en":"casual sitting person","ako":["앉은 인물"],"aen":["casual sitting"],"kko":["인물","대화","휴식"],"ken":["person","sitting"],"x":null}
+{"k":"sitting wheelchair","ko":"휠체어 탄 사람","en":"person in wheelchair","ako":["휠체어 인물"],"aen":["wheelchair user"],"kko":["인물","다양성","배려"],"ken":["person","wheelchair"],"x":null}
+{"k":"effigy explaining","ko":"설명하는 상반신 인물","en":"explaining bust character","ako":["발표자","설명 인물"],"aen":["explaining person"],"kko":["인물","설명","발표"],"ken":["person","explain"],"x":null}
+{"k":"effigy computer","ko":"노트북 보는 상반신 인물","en":"person using laptop","ako":["컴퓨터 작업 인물"],"aen":["laptop person"],"kko":["인물","노트북","공부"],"ken":["person","computer"],"x":null}
+{"k":"ballet","ko":"발레하는 사람","en":"ballet dancer doodle","ako":["발레 동작","무용수"],"aen":["ballet"],"kko":["인물","무용","예술"],"ken":["dance","ballet"],"x":null}
+{"k":"chilling","ko":"느긋하게 쉬는 사람","en":"chilling person doodle","ako":["휴식하는 인물"],"aen":["chilling"],"kko":["인물","휴식","여유"],"ken":["person","relax"],"x":null}
+{"k":"clumsy","ko":"우당탕 넘어지는 사람","en":"clumsy falling person","ako":["허둥대는 인물"],"aen":["clumsy"],"kko":["인물","동작","실수"],"ken":["person","fall"],"x":null}
+{"k":"dancing","ko":"춤추며 즐거워하는 사람","en":"dancing doodle character","ako":["신나게 춤추는 인물"],"aen":["dancing"],"kko":["인물","춤","축제"],"ken":["person","dance"],"x":null}
+{"k":"dog jump","ko":"강아지와 뛰어오르는 사람","en":"jumping with dog","ako":["반려견과 점프"],"aen":["dog jump"],"kko":["인물","강아지","놀이"],"ken":["dog","jump"],"x":null}
+{"k":"doggie","ko":"반려견과 함께 있는 사람","en":"person with dog","ako":["강아지 산책 인물"],"aen":["doggie"],"kko":["인물","강아지","반려동물"],"ken":["dog","person"],"x":null}
+{"k":"float","ko":"물놀이 튜브","en":"swim ring","ako":["구명튜브","수영 튜브"],"aen":["float ring","lifebuoy"],"kko":["물놀이","수영","여름","안전","바다"],"ken":["swim","pool","summer","safety"],"x":null}
+{"k":"groovy","ko":"리듬 타며 걷는 사람","en":"groovy walking person","ako":["리듬 타는 인물"],"aen":["groovy"],"kko":["인물","음악","산책"],"ken":["person","music"],"x":null}
+{"k":"jumping","ko":"높이 뛰어오르는 사람","en":"jumping person","ako":["점프하는 인물"],"aen":["jumping"],"kko":["인물","환호","도약"],"ken":["person","jump"],"x":null}
+{"k":"laying","ko":"엎드려 쉬고 있는 사람","en":"laying down person","ako":["누워 쉬는 인물"],"aen":["laying"],"kko":["인물","독서","휴식"],"ken":["person","rest"],"x":null}
+{"k":"levitate","ko":"공중에 뜬 명상 인물","en":"levitating person","ako":["둥실 뜬 사람"],"aen":["levitate"],"kko":["인물","상상","명상"],"ken":["person","float"],"x":null}
+{"k":"loving","ko":"하트 안고 사랑하는 사람","en":"loving person with heart","ako":["사랑 표현 인물"],"aen":["loving"],"kko":["인물","사랑","마음"],"ken":["person","love"],"x":null}
+{"k":"meditating","ko":"가부좌 명상하는 사람","en":"meditating person","ako":["명상하는 인물"],"aen":["meditating"],"kko":["인물","명상","집중"],"ken":["person","meditation"],"x":null}
+{"k":"moshing","ko":"신나게 환호하는 사람","en":"cheering energetic person","ako":["환호하는 인물"],"aen":["moshing"],"kko":["인물","공연","응원"],"ken":["person","cheer"],"x":null}
+{"k":"petting","ko":"반려동물 쓰다듬는 사람","en":"petting animal person","ako":["강아지 안은 인물"],"aen":["petting"],"kko":["인물","동물","돌봄"],"ken":["person","pet"],"x":null}
+{"k":"reading","ko":"독서","en":"reading","ako":["책 읽기"],"aen":["reading book"],"kko":["도서","공부","학습","읽기"],"ken":["book","study","learn"],"x":null}
+{"k":"reading side","ko":"책 읽고 있는 사람","en":"reading side view person","ako":["독서하는 인물"],"aen":["reading"],"kko":["인물","독서","학습"],"ken":["person","reading"],"x":null}
+{"k":"roller skating","ko":"롤러스케이트","en":"roller skate","ako":["롤러스케이팅"],"aen":["roller skating","quad skate"],"kko":["운동","신발","놀이","스포츠"],"ken":["sport","skate","exercise","play"],"x":null}
+{"k":"rolling","ko":"인라인 스케이트 타는 사람","en":"roller skating person","ako":["스케이트 인물"],"aen":["rolling"],"kko":["인물","운동","놀이"],"ken":["person","skate"],"x":null}
+{"k":"selfie","ko":"셀카","en":"selfie","ako":["셀프 카메라"],"aen":["self portrait"],"kko":["사진","카메라","촬영","스마트폰"],"ken":["photo","camera","picture","phone"],"x":null}
+{"k":"sitting","ko":"걸터앉아 있는 사람","en":"sitting doodle person","ako":["앉아 있는 인물"],"aen":["sitting"],"kko":["인물","휴식","대화"],"ken":["person","sitting"],"x":null}
+{"k":"sitting reading","ko":"앉아서 책 읽는 사람","en":"sitting and reading person","ako":["독서 중인 인물"],"aen":["sitting reading"],"kko":["인물","독서","공부"],"ken":["person","reading"],"x":null}
+{"k":"sleek","ko":"멋지게 걸어가는 사람","en":"confident walking person","ako":["당당한 인물"],"aen":["sleek"],"kko":["인물","산책","자신감"],"ken":["person","walk"],"x":null}
+{"k":"sprinting","ko":"힘차게 달리는 사람","en":"sprinting person","ako":["전력 질주 인물"],"aen":["sprinting"],"kko":["인물","달리기","운동"],"ken":["person","run"],"x":null}
+{"k":"strolling","ko":"여유롭게 산책하는 사람","en":"strolling person","ako":["산책하는 인물"],"aen":["strolling"],"kko":["인물","산책","여유"],"ken":["person","stroll"],"x":null}
+{"k":"swinging","ko":"그네 타며 즐기는 사람","en":"swinging person","ako":["그네 타는 인물"],"aen":["swinging"],"kko":["인물","놀이","휴식"],"ken":["person","swing"],"x":null}
+{"k":"unboxing","ko":"선물 상자 여는 사람","en":"unboxing person","ako":["상자 여는 인물"],"aen":["unboxing"],"kko":["인물","선물","택배"],"ken":["person","box"],"x":null}
+{"k":"zombieing","ko":"앞으로 나란히 걷는 사람","en":"sleepwalking person","ako":["두 팔 뻗은 인물"],"aen":["zombieing"],"kko":["인물","동작","캐릭터"],"ken":["person","walk"],"x":null}
+{"k":"sitting 1","ko":"소파에 앉은 남성 인물","en":"sitting person one","ako":["앉은 인물"],"aen":["sitting character"],"kko":["인물","착석","일상"],"ken":["person","sitting"],"x":null}
+{"k":"sitting 2","ko":"다정하게 앉은 여성 인물","en":"sitting person two","ako":["앉은 인물"],"aen":["sitting character"],"kko":["인물","착석","대화"],"ken":["person","sitting"],"x":null}
+{"k":"sitting 3","ko":"편하게 앉은 안경 쓴 인물","en":"sitting person three","ako":["앉은 인물"],"aen":["sitting character"],"kko":["인물","착석","공부"],"ken":["person","sitting"],"x":null}
+{"k":"sitting 4","ko":"모자 쓰고 앉아 있는 인물","en":"sitting person four","ako":["앉은 인물"],"aen":["sitting character"],"kko":["인물","착석","휴식"],"ken":["person","sitting"],"x":null}
+{"k":"sitting 5","ko":"휴식을 취하며 앉은 인물","en":"sitting person five","ako":["앉은 인물"],"aen":["sitting character"],"kko":["인물","착석","일상"],"ken":["person","sitting"],"x":null}
+{"k":"sitting 6","ko":"차분히 앉아 듣는 인물","en":"sitting person six","ako":["앉은 인물"],"aen":["sitting character"],"kko":["인물","수업","착석"],"ken":["person","sitting"],"x":null}
+{"k":"sitting 7","ko":"생각에 잠겨 앉은 인물","en":"sitting person seven","ako":["앉은 인물"],"aen":["sitting character"],"kko":["인물","생각","착석"],"ken":["person","sitting"],"x":null}
+{"k":"sitting 8","ko":"휠체어에 앉아 이동하는 인물","en":"sitting person eight","ako":["휠체어 인물"],"aen":["wheelchair character"],"kko":["인물","다양성","착석"],"ken":["person","wheelchair"],"x":null}
+{"k":"standing 1","ko":"손 흔들며 서 있는 인물","en":"standing person one","ako":["서 있는 인물"],"aen":["standing character"],"kko":["인물","인사","일상"],"ken":["person","standing"],"x":null}
+{"k":"standing 10","ko":"반바지 차림으로 걷는 인물","en":"standing person ten","ako":["걷는 인물"],"aen":["walking character"],"kko":["인물","산책","여름"],"ken":["person","walking"],"x":null}
+{"k":"standing 11","ko":"후드티 입고 서 있는 인물","en":"standing person eleven","ako":["학생 인물"],"aen":["hoodie character"],"kko":["인물","학생","일상"],"ken":["person","standing"],"x":null}
+{"k":"standing 12","ko":"자신감 있게 서 있는 인물","en":"standing person twelve","ako":["서 있는 인물"],"aen":["standing character"],"kko":["인물","발표","사람"],"ken":["person","standing"],"x":null}
+{"k":"standing 13","ko":"치마 입고 서 있는 인물","en":"standing person thirteen","ako":["서 있는 인물"],"aen":["standing character"],"kko":["인물","사람","일상"],"ken":["person","standing"],"x":null}
+{"k":"standing 14","ko":"따뜻한 스웨터 차림 인물","en":"standing person fourteen","ako":["서 있는 인물"],"aen":["standing character"],"kko":["인물","가을","겨울"],"ken":["person","standing"],"x":null}
+{"k":"standing 15","ko":"발걸음을 내딛는 인물","en":"standing person fifteen","ako":["걷는 인물"],"aen":["walking character"],"kko":["인물","산책","이동"],"ken":["person","walking"],"x":null}
+{"k":"standing 16","ko":"앞을 가리키며 서 있는 인물","en":"standing person sixteen","ako":["가리키는 인물"],"aen":["pointing character"],"kko":["인물","안내","발표"],"ken":["person","pointing"],"x":null}
+{"k":"standing 17","ko":"위쪽을 가리키는 발표자","en":"standing person seventeen","ako":["발표자","안내 인물"],"aen":["pointing up character"],"kko":["인물","발표","설명"],"ken":["person","pointing"],"x":null}
+{"k":"standing 18","ko":"가벼운 차림으로 걷는 인물","en":"standing person eighteen","ako":["걷는 인물"],"aen":["walking character"],"kko":["인물","일상","산책"],"ken":["person","walking"],"x":null}
+{"k":"standing 19","ko":"질문하듯 손 올린 인물","en":"standing person nineteen","ako":["손 든 인물"],"aen":["hand raised character"],"kko":["인물","질문","발표"],"ken":["person","question"],"x":null}
+{"k":"standing 2","ko":"반갑게 서 있는 여성 인물","en":"standing person two","ako":["서 있는 인물"],"aen":["standing character"],"kko":["인물","발표","사람"],"ken":["person","standing"],"x":null}
+{"k":"standing 20","ko":"여유 있게 서 있는 인물","en":"standing person twenty","ako":["서 있는 인물"],"aen":["standing character"],"kko":["인물","휴식","사람"],"ken":["person","standing"],"x":null}
+{"k":"standing 21","ko":"긴 외투 입고 서 있는 인물","en":"standing person twenty one","ako":["코트 인물"],"aen":["coat character"],"kko":["인물","겨울","사람"],"ken":["person","standing"],"x":null}
+{"k":"standing 22","ko":"연구원 가운 입은 인물","en":"standing person twenty two","ako":["연구자","과학자"],"aen":["scientist character"],"kko":["인물","과학","실험"],"ken":["scientist","science"],"x":null}
+{"k":"standing 23","ko":"안내하며 서 있는 인물","en":"standing person twenty three","ako":["서 있는 인물"],"aen":["standing character"],"kko":["인물","안내","사람"],"ken":["person","standing"],"x":null}
+{"k":"standing 24","ko":"힘차게 전력 질주하는 인물","en":"standing person twenty four","ako":["뛰는 인물"],"aen":["sprinting character"],"kko":["인물","운동","달리기"],"ken":["person","running"],"x":null}
+{"k":"standing 3","ko":"단정하게 서 있는 남성 인물","en":"standing person three","ako":["서 있는 인물"],"aen":["standing character"],"kko":["인물","발표","사람"],"ken":["person","standing"],"x":null}
+{"k":"standing 4","ko":"코트 입고 걸어가는 인물","en":"standing person four","ako":["걷는 인물"],"aen":["walking character"],"kko":["인물","산책","사람"],"ken":["person","walking"],"x":null}
+{"k":"standing 5","ko":"발표 준비하며 서 있는 인물","en":"standing person five","ako":["서 있는 인물"],"aen":["standing character"],"kko":["인물","발표","회의"],"ken":["person","standing"],"x":null}
+{"k":"standing 6","ko":"의견을 말하는 인물","en":"standing person six","ako":["설명하는 인물"],"aen":["speaker character"],"kko":["인물","토론","발표"],"ken":["person","speaking"],"x":null}
+{"k":"standing 7","ko":"캐주얼 복장의 서 있는 인물","en":"standing person seven","ako":["서 있는 인물"],"aen":["standing character"],"kko":["인물","학생","일상"],"ken":["person","standing"],"x":null}
+{"k":"standing 8","ko":"활기차게 뛰는 인물","en":"standing person eight","ako":["달리는 인물"],"aen":["running character"],"kko":["인물","운동","달리기"],"ken":["person","running"],"x":null}
+{"k":"standing 9","ko":"목표 향해 달려가는 인물","en":"standing person nine","ako":["달리는 인물"],"aen":["running character"],"kko":["인물","달리기","도전"],"ken":["person","running"],"x":null}
+{"k":"scene home","ko":"거실 인테리어 배경 장면","en":"living room scene","ako":["집 내부 장면","배경 일러스트"],"aen":["home scene"],"kko":["배경","거실","인테리어"],"ken":["home","room"],"x":null}
+{"k":"scene plants","ko":"화분과 식물 배경 장면","en":"indoor plants scene","ako":["식물 배경","화분 모음"],"aen":["plants scene"],"kko":["배경","식물","자연"],"ken":["plants","nature"],"x":null}
+{"k":"scene whiteboard","ko":"화이트보드 회의실 장면","en":"whiteboard presentation scene","ako":["칠판 배경","회의 장면"],"aen":["whiteboard scene"],"kko":["배경","칠판","수업"],"ken":["whiteboard","meeting"],"x":null}
+{"k":"scene wireframe","ko":"화면 설계 보드 배경 장면","en":"wireframe layout scene","ako":["화면 기획 장면"],"aen":["wireframe scene"],"kko":["배경","기획","설계"],"ken":["design","layout"],"x":null}
+{"k":"access denied","ko":"출입 제한 자물쇠 일러스트","en":"access denied scene","ako":["접근 거부 그림"],"aen":["access denied"],"kko":["보안","자물쇠","제한"],"ken":["security","lock"],"x":null}
+{"k":"detail","ko":"문서 확대 돋보기 일러스트","en":"detail inspection scene","ako":["자세히 보기 그림"],"aen":["detail view"],"kko":["문서","검색","자세히"],"ken":["document","inspect"],"x":null}
+{"k":"disk","ko":"저장 디스크","en":"floppy disk","ako":["플로피 디스크","디스크"],"aen":["disk","save disk"],"kko":["저장","기록","컴퓨터"],"ken":["save","storage","disk"],"x":null}
+{"k":"feature","ko":"반짝이는 새 기능 일러스트","en":"new feature illustration","ako":["새 기능 소개"],"aen":["feature spotlight"],"kko":["아이디어","소개","강조"],"ken":["feature","sparkle"],"x":null}
+{"k":"history","ko":"기록","en":"history","ako":["방문 기록","이전 내역"],"aen":["recent","past records"],"kko":["시간","되돌리기","내역"],"ken":["time","log","archive"],"x":null}
+{"k":"identity","ko":"신분증과 프로필 일러스트","en":"identity profile illustration","ako":["프로필 카드 그림"],"aen":["identity card"],"kko":["프로필","계정","정보"],"ken":["profile","identity"],"x":null}
+{"k":"internal error","ko":"시스템 점검 경고 일러스트","en":"system error illustration","ako":["점검 중 그림"],"aen":["error notice"],"kko":["오류","점검","알림"],"ken":["error","warning"],"x":null}
+{"k":"no search results","ko":"검색 결과 없음 일러스트","en":"no search results scene","ako":["빈 검색 그림"],"aen":["empty search"],"kko":["검색","안내","결과"],"ken":["search","empty"],"x":null}
+{"k":"not found","ko":"길 잃은 안내 표지 일러스트","en":"page not found scene","ako":["찾을 수 없음"],"aen":["not found"],"kko":["안내","길찾기","표지"],"ken":["missing","guide"],"x":null}
+{"k":"project","ko":"프로젝트 기획 폴더 일러스트","en":"project planning scene","ako":["기획 보드 그림"],"aen":["project board"],"kko":["기획","발표","업무"],"ken":["project","plan"],"x":null}
+{"k":"snapshot","ko":"화면 기록 스냅샷 일러스트","en":"snapshot capture scene","ako":["캡처 스냅샷"],"aen":["snapshot"],"kko":["사진","기록","저장"],"ken":["snapshot","save"],"x":null}
+{"k":"success operation","ko":"작업 완료 성공 일러스트","en":"success checkmark scene","ako":["성공 완료 그림"],"aen":["operation success"],"kko":["성공","완료","체크"],"ken":["success","done"],"x":null}
+{"k":"template","ko":"템플릿","en":"template","ako":["서식","양식"],"aen":["layout"],"kko":["문서","배치","디자인","양식지"],"ken":["document","design","format","wireframe"],"x":null}
+{"k":"unable to display","ko":"화면 표시 대기 일러스트","en":"display placeholder scene","ako":["미리보기 대기"],"aen":["placeholder screen"],"kko":["화면","대기","안내"],"ken":["screen","wait"],"x":null}
+{"k":"virtual machine","ko":"클라우드 서버 장치 일러스트","en":"virtual machine scene","ako":["서버 장비 그림"],"aen":["server box"],"kko":["컴퓨터","서버","기술"],"ken":["server","computer"],"x":null}
+{"k":"add user","ko":"사용자 추가","en":"add user","ako":["회원 추가","인물 추가"],"aen":["add person"],"kko":["사람","등록","친구"],"ken":["person","invite","member"],"x":null}
+{"k":"catalog","ko":"도감 목록 책자 일러스트","en":"catalog book illustration","ako":["목록 카탈로그"],"aen":["catalog"],"kko":["목록","책자","정리"],"ken":["catalog","list"],"x":null}
+{"k":"cloud check","ko":"클라우드 완료","en":"cloud check","ako":["클라우드 확인","구름 체크"],"aen":["cloud verified"],"kko":["저장","확인","동기화"],"ken":["storage","done","sync"],"x":null}
+{"k":"cloud user","ko":"구름 위 사용자 일러스트","en":"cloud user illustration","ako":["클라우드 인물"],"aen":["cloud profile"],"kko":["구름","계정","연결"],"ken":["cloud","user"],"x":null}
+{"k":"empty todos all done","ko":"할 일 모두 완료 축하 그림","en":"all tasks completed","ako":["모두 완료 그림"],"aen":["all done"],"kko":["완료","축하","목표"],"ken":["done","complete"],"x":null}
+{"k":"empty todos","ko":"할 일 체크리스트 메모 그림","en":"todo checklist illustration","ako":["할 일 메모"],"aen":["todo list"],"kko":["메모","체크","계획"],"ken":["todo","checklist"],"x":null}
+{"k":"group new","ko":"모둠과 팀 결성 일러스트","en":"new group illustration","ako":["새 그룹 모임"],"aen":["team group"],"kko":["모둠","협동","친구"],"ken":["team","group"],"x":null}
+{"k":"package","ko":"택배 상자","en":"package","ako":["소포","포장 상자"],"aen":["parcel","box"],"kko":["배송","상자","포장"],"ken":["delivery","box","shipping"],"x":null}
+{"k":"purchase success","ko":"영수증과 완료 리본 그림","en":"completion ribbon card","ako":["결제 완료 그림"],"aen":["success receipt"],"kko":["완료","확인","보상"],"ken":["success","badge"],"x":null}
+{"k":"rocket launch","ko":"로켓 발사","en":"rocket launch","ako":["우주선 발사"],"aen":["spaceship launch","liftoff"],"kko":["우주","과학","로켓","시작"],"ken":["space","science","rocket","start"],"x":null}
+{"k":"schedule","ko":"일정","en":"schedule","ako":["스케줄","일정표"],"aen":["calendar","timetable"],"kko":["달력","시간표","계획","약속"],"ken":["planner","plan","date","appointment"],"x":null}
+{"k":"secure","ko":"보안 방패 잠금 일러스트","en":"security shield lock","ako":["안전 보호 그림"],"aen":["security shield"],"kko":["보안","안전","보호"],"ken":["security","safe"],"x":null}
+{"k":"service desk","ko":"안내 창구 상담 일러스트","en":"help desk illustration","ako":["상담 데스크"],"aen":["help desk"],"kko":["질문","도움","안내"],"ken":["help","support"],"x":null}
+{"k":"status alert","ko":"주의 알림 상태 일러스트","en":"status alert illustration","ako":["경고 알림 그림"],"aen":["alert status"],"kko":["알림","주의","확인"],"ken":["alert","notice"],"x":null}
+{"k":"status fail","ko":"오류 확인 엑스 일러스트","en":"status fail illustration","ako":["실패 상태 그림"],"aen":["fail status"],"kko":["오류","다시","확인"],"ken":["fail","error"],"x":null}
+{"k":"status new","ko":"새 소식 반짝임 일러스트","en":"status new sparkle","ako":["새 소식 그림"],"aen":["new status"],"kko":["새소식","강조","알림"],"ken":["new","sparkle"],"x":null}
+{"k":"status nothing","ko":"빈 상태 구름 일러스트","en":"empty neutral status","ako":["비어 있음 그림"],"aen":["empty status"],"kko":["대기","빈화면","안내"],"ken":["empty","wait"],"x":null}
+{"k":"status settings","ko":"톱니바퀴 설정 일러스트","en":"settings status illustration","ako":["환경 설정 그림"],"aen":["settings status"],"kko":["설정","도구","조정"],"ken":["settings","gear"],"x":null}
+{"k":"status success","ko":"통과 확인 배지 일러스트","en":"success status badge","ako":["통과 배지 그림"],"aen":["success badge"],"kko":["성공","통과","확인"],"ken":["success","check"],"x":null}
+{"k":"success","ko":"성공","en":"success","ako":["완료","통과"],"aen":["done","verified"],"kko":["체크","확인","배지"],"ken":["check","complete","badge"],"x":null}
+{"k":"empty access","ko":"열쇠 잠금 안내 일러스트","en":"access locked notice","ako":["접근 제한 그림"],"aen":["access guide"],"kko":["열쇠","안전","안내"],"ken":["lock","key"],"x":null}
+{"k":"empty activity","ko":"활동 기록 타임라인 그림","en":"activity timeline illustration","ako":["활동 내역"],"aen":["activity log"],"kko":["기록","활동","순서"],"ken":["activity","history"],"x":null}
+{"k":"empty catalog","ko":"열린 서랍과 도감 일러스트","en":"empty catalog illustration","ako":["빈 목록 그림"],"aen":["empty catalog"],"kko":["목록","정리","탐색"],"ken":["catalog","browse"],"x":null}
+{"k":"empty chart","ko":"막대 그래프 준비 일러스트","en":"chart placeholder scene","ako":["통계 그래프"],"aen":["empty chart"],"kko":["차트","통계","자료"],"ken":["chart","data"],"x":null}
+{"k":"empty cloud","ko":"구름 저장소 일러스트","en":"cloud storage illustration","ako":["구름 저장 그림"],"aen":["cloud storage"],"kko":["저장","연결","자료"],"ken":["cloud","storage"],"x":null}
+{"k":"empty friends","ko":"함께 웃는 친구들 일러스트","en":"friends group illustration","ako":["친구 모임"],"aen":["friends"],"kko":["친구","협동","인물"],"ken":["friends","community"],"x":null}
+{"k":"empty geo","ko":"지도와 지구본 핀 일러스트","en":"geography globe pin","ako":["위치 지도 그림"],"aen":["map location"],"kko":["지도","지리","위치"],"ken":["map","geography"],"x":null}
+{"k":"empty groups","ko":"연결된 모둠 원 일러스트","en":"connected groups scene","ako":["그룹 연결 그림"],"aen":["team circles"],"kko":["모둠","협동","연결"],"ken":["group","network"],"x":null}
+{"k":"empty key","ko":"황금 열쇠 고리 일러스트","en":"key illustration","ako":["핵심 열쇠 그림"],"aen":["key graphic"],"kko":["열쇠","해결","암호"],"ken":["key","access"],"x":null}
+{"k":"empty labels starred","ko":"별표 붙은 이름표 일러스트","en":"starred label tag","ako":["즐겨찾기 꼬리표"],"aen":["starred label"],"kko":["꼬리표","즐겨찾기","분류"],"ken":["tag","bookmark"],"x":null}
+{"k":"empty piechart","ko":"원형 그래프 분할 일러스트","en":"pie chart illustration","ako":["원그래프"],"aen":["pie chart"],"kko":["차트","비율","통계"],"ken":["chart","pie"],"x":null}
+{"k":"empty private","ko":"비밀 문서 자물쇠 일러스트","en":"private lock document","ako":["비공개 잠금"],"aen":["private lock"],"kko":["비밀","보호","문서"],"ken":["private","lock"],"x":null}
+{"k":"empty radar","ko":"신호 탐색 레이더 일러스트","en":"radar scan illustration","ako":["레이더 탐지"],"aen":["radar scan"],"kko":["탐색","신호","과학"],"ken":["radar","scan"],"x":null}
+{"k":"empty schedule","ko":"달력과 일정표 일러스트","en":"schedule calendar scene","ako":["일정 계획 그림"],"aen":["schedule planner"],"kko":["일정","계획","달력"],"ken":["schedule","calendar"],"x":null}
+{"k":"empty search","ko":"돋보기로 자료 찾는 그림","en":"search magnifying glass","ako":["검색 탐색 그림"],"aen":["search glass"],"kko":["검색","탐구","발견"],"ken":["search","discover"],"x":null}
+{"k":"trash 2","ko":"스케치 휴지통","en":"pencil trash bin","ako":["연필선 휴지통"],"aen":["trash bin"],"kko":["삭제","정리","필기"],"ken":["trash","delete"],"x":null}
+{"k":"rotate ccw","ko":"반시계 방향 회전","en":"rotate counterclockwise","ako":["왼쪽 회전","되돌리기"],"aen":["rotate ccw","counterclockwise"],"kko":["회전","방향","반시계","취소"],"ken":["rotate","ccw","undo","turn"],"x":null}
+{"k":"filter x","ko":"필터 지우기","en":"clear filter","ako":["필터 해제"],"aen":["close filter"],"kko":["필터","해제","닫기"],"ken":["filter","clear","close"],"x":null}
+{"k":"circle check","ko":"원형 체크","en":"circle check","ako":["동그라미 체크"],"aen":["round check"],"kko":["체크","원","확인","완료"],"ken":["circle","check","done"],"x":null}
+{"k":"triangle alert","ko":"스케치 주의 삼각형","en":"pencil warning triangle","ako":["경고 삼각 표지"],"aen":["warning triangle"],"kko":["주의","경고","강조"],"ken":["alert","warning"],"x":null}
+{"k":"rotate cw","ko":"시계 방향 회전","en":"rotate clockwise","ako":["오른쪽 회전","다시 실행"],"aen":["rotate cw","clockwise"],"kko":["회전","방향","시계","다시"],"ken":["rotate","cw","redo","turn"],"x":null}
+{"k":"log in","ko":"로그인","en":"log in","ako":["접속하기"],"aen":["sign in","enter account"],"kko":["로그인","접속","입장"],"ken":["login","signin","enter"],"x":null}
+{"k":"square pen","ko":"사각 글 쓰기","en":"square pen","ako":["메모 수정","네모 편집"],"aen":["edit square","compose box"],"kko":["편집","쓰기","사각"],"ken":["edit","write","compose"],"x":null}
+{"k":"circle x","ko":"원형 엑스","en":"circle x","ako":["원형 닫기","원형 취소"],"aen":["circle close","circle cross"],"kko":["엑스","취소","닫기","오답"],"ken":["close","cancel","wrong","cross"],"x":null}
+{"k":"circle plus","ko":"원형 더하기","en":"circle plus","ako":["원형 추가","플러스 원"],"aen":["circle add","plus button"],"kko":["더하기","추가","덧셈","플러스"],"ken":["plus","add","math","circle"],"x":null}
+{"k":"circle minus","ko":"원형 빼기","en":"circle minus","ako":["동그라미 빼기","원형 마이너스"],"aen":["round minus","circle subtract"],"kko":["빼기","삭제","감소","수학"],"ken":["minus","subtract","remove","math"],"x":null}
+{"k":"circle help","ko":"스케치 물음표 원","en":"pencil question circle","ako":["질문 원 기호"],"aen":["help circle"],"kko":["질문","도움","안내"],"ken":["help","question"],"x":null}
+{"k":"life buoy","ko":"구명 튜브","en":"life buoy","ako":["구명부환","안전 튜브"],"aen":["lifebuoy","life ring","rescue ring"],"kko":["안전","구조","수영","바다"],"ken":["safety","rescue","swim"],"x":null}
+{"k":"square check","ko":"네모 체크","en":"square check","ako":["사각 체크박스"],"aen":["checkbox"],"kko":["체크","확인","네모","완료"],"ken":["check","square","checkbox","done"],"x":null}
+{"k":"loader","ko":"로딩 회전","en":"loading spinner","ako":["불러오기 회전"],"aen":["spinner"],"kko":["로딩","대기","불러오기"],"ken":["loader","loading","spinner"],"x":null}
+{"k":"unlock","ko":"잠금 해제","en":"unlock","ako":["열린 자물쇠"],"aen":["unlocked padlock","open lock"],"kko":["자물쇠","잠금","열기","보안"],"ken":["lock","padlock","open","security"],"x":null}
+{"k":"repeat","ko":"반복","en":"repeat","ako":["되풀이"],"aen":["loop"],"kko":["재생","음악","순환"],"ken":["music","play","cycle"],"x":null}
+{"k":"zap","ko":"번개","en":"zap","ako":["번갯불","전기 충격"],"aen":["lightning bolt","thunderbolt"],"kko":["번개","전기","에너지","속도"],"ken":["lightning","bolt","electric","energy"],"x":null}
+{"k":"waves","ko":"음파","en":"sound waves","ako":["소리 파형"],"aen":["audio waves"],"kko":["소리","음악","파형"],"ken":["audio","music","wave"],"x":null}
+{"k":"trending down","ko":"하락 그래프","en":"trending down","ako":["하락 추세","감소 화살표"],"aen":["downward trend","decrease chart"],"kko":["그래프","감소","통계","화살표"],"ken":["chart","decrease","down"],"x":null}
+{"k":"plane","ko":"비행기","en":"airplane","ako":["여객기","항공기"],"aen":["plane","aircraft"],"kko":["여행","교통","하늘","공항"],"ken":["travel","flight","sky","airport"],"x":null}
+{"k":"lightbulb","ko":"전구","en":"lightbulb","ako":["백열전구"],"aen":["light bulb","bulb"],"kko":["아이디어","생각","발명","전기"],"ken":["idea","electric","lamp"],"x":null}
+{"k":"award","ko":"상패","en":"award","ako":["상장 메달","시상 배지"],"aen":["ribbon medal","prize badge"],"kko":["상패","상장","메달","칭찬"],"ken":["award","prize","medal","achievement"],"x":null}
+{"k":"gem","ko":"보석","en":"gem","ako":["다이아몬드","원석"],"aen":["jewel","diamond","gemstone"],"kko":["보물","보상","장식","가치"],"ken":["jewel","diamond","treasure"],"x":null}
+{"k":"medical cross","ko":"구급 십자","en":"medical cross","ako":["의료 십자가","병원 표시"],"aen":["first aid cross","hospital cross"],"kko":["의료","병원","구급","십자가"],"ken":["medical","hospital","health","cross"],"x":null}
+{"k":"venus","ko":"여성 기호","en":"female symbol","ako":["금성 기호"],"aen":["venus"],"kko":["성별","여성","기호"],"ken":["gender","female","symbol"],"x":null}
+{"k":"face mask","ko":"마스크","en":"face mask","ako":["얼굴 마스크","방역 마스크"],"aen":["medical mask","surgical mask"],"kko":["마스크","건강","방역"],"ken":["mask","health","safety"],"x":null}
+{"k":"pipette","ko":"스포이드","en":"pipette","ako":["피펫","점적기"],"aen":["dropper","eyedropper"],"kko":["과학","실험","스포이드","방울"],"ken":["science","experiment","drop","lab"],"x":null}
+{"k":"target","ko":"과녁","en":"target","ako":["표적","목표"],"aen":["bullseye"],"kko":["양궁","명중","집중","달성"],"ken":["goal","aim","archery","focus"],"x":null}
+{"k":"grid 3x3","ko":"3x3 격자","en":"3x3 grid","ako":["구분할 격자","아홉 칸 격자"],"aen":["nine cell grid"],"kko":["격자","배열","아홉칸","보기"],"ken":["grid","layout","cells"],"x":null}
+{"k":"frame","ko":"액자","en":"frame","ako":["액자 틀","프레임"],"aen":["picture frame"],"kko":["사진","그림","테두리","장식"],"ken":["photo","picture","border"],"x":null}
+{"k":"drafting compass","ko":"제도 컴퍼스","en":"drafting compass","ako":["컴퍼스"],"aen":["drawing compass"],"kko":["수학","도형","그리기","도구"],"ken":["geometry","math","tool"],"x":null}
+{"k":"set square","ko":"스케치 직각 삼각자","en":"pencil set square ruler","ako":["삼각자"],"aen":["triangle ruler"],"kko":["수학","도구","제도"],"ken":["ruler","math"],"x":null}
+{"k":"protractor","ko":"스케치 각도기","en":"pencil protractor","ako":["반원 각도기"],"aen":["protractor"],"kko":["수학","각도","측정"],"ken":["protractor","geometry"],"x":null}
+{"k":"t square","ko":"스케치 T자 제도자","en":"pencil t square","ako":["T자 제도자"],"aen":["t square"],"kko":["도구","제도","측정"],"ken":["ruler","drafting"],"x":null}
+{"k":"pen nib","ko":"만년필 촉","en":"pen nib","ako":["펜촉","만년필"],"aen":["fountain pen nib","nib"],"kko":["만년필","필기구","그리기"],"ken":["nib","fountain","draw"],"x":null}
+{"k":"mouse pointer","ko":"마우스 포인터","en":"mouse pointer","ako":["마우스 커서"],"aen":["mouse cursor"],"kko":["마우스","포인터","커서"],"ken":["mouse","pointer","cursor"],"x":null}
+{"k":"dimension","ko":"스케치 길이 치수선","en":"pencil dimension measure","ako":["치수 눈금선"],"aen":["dimension measure"],"kko":["측정","길이","수학"],"ken":["measure","dimension"],"x":null}
+{"k":"angle","ko":"각도","en":"angle","ako":["사잇각"],"aen":["geometric angle"],"kko":["수학","도형","각도기","기하"],"ken":["math","geometry","degree"],"x":null}
+{"k":"bezier","ko":"스케치 베지어 곡선","en":"pencil bezier curve","ako":["조절점 곡선"],"aen":["bezier curve"],"kko":["곡선","그리기","도형"],"ken":["curve","draw"],"x":null}
+{"k":"meh","ko":"무표정","en":"meh face","ako":["덤덤한 얼굴","보통 표정"],"aen":["neutral face","meh"],"kko":["표정","감정","보통"],"ken":["face","emoji","neutral"],"x":null}
+{"k":"infinity","ko":"무한대","en":"infinity","ako":["무한 기호","무한"],"aen":["infinity symbol","infinity sign"],"kko":["수학","기호","영원","끝없음"],"ken":["math","symbol","forever","endless"],"x":null}
+{"k":"square root","ko":"제곱근","en":"square root","ako":["루트","근호"],"aen":["radical"],"kko":["제곱근","루트","수학"],"ken":["root","math","algebra"],"x":null}
+{"k":"plus minus","ko":"더하기 빼기","en":"plus minus","ako":["플러스 마이너스","덧셈 뺄셈"],"aen":["plus or minus","tolerance symbol"],"kko":["수학","연산","기호","계산"],"ken":["math","operator","symbol","calculate"],"x":null}
+{"k":"beaker","ko":"비커","en":"beaker","ako":["실험 컵","계량 비커"],"aen":["lab beaker","measuring cup"],"kko":["과학","실험","도구"],"ken":["science","lab","experiment"],"x":null}
+{"k":"orbit","ko":"궤도","en":"orbit","ako":["행성 궤도"],"aen":["planetary orbit"],"kko":["우주","과학","회전","행성"],"ken":["space","science","planet","rotation"],"x":null}
+{"k":"planet","ko":"행성","en":"planet","ako":[],"aen":[],"kko":["우주","과학","천체"],"ken":["space","science","astronomy"],"x":null}
+{"k":"molecule","ko":"스케치 분자 구조","en":"pencil molecule diagram","ako":["분자 결합 그림"],"aen":["molecule"],"kko":["과학","화학","분자"],"ken":["science","molecule"],"x":null}
+{"k":"cell","ko":"세포","en":"cell","ako":["생물 세포"],"aen":["biological cell"],"kko":["과학","생물","현미경"],"ken":["science","biology","microscope"],"x":null}
+{"k":"first aid kit","ko":"구급상자","en":"first aid kit","ako":["응급 상자","비상약 상자"],"aen":["medical kit","first aid box"],"kko":["응급","치료","보건실","의료"],"ken":["emergency","medical","health","box"],"x":null}
+{"k":"prescription","ko":"처방전","en":"prescription","ako":["진료 처방서"],"aen":["medical prescription","rx"],"kko":["병원","약국","의사","문서"],"ken":["hospital","pharmacy","medicine","medical"],"x":null}
+{"k":"prescription 2","ko":"스케치 처방전 종이","en":"pencil prescription note","ako":["약 처방 메모"],"aen":["prescription"],"kko":["병원","건강","약"],"ken":["medical","note"],"x":null}
+{"k":"peanut","ko":"스케치 땅콩","en":"pencil peanut","ako":["견과류 땅콩"],"aen":["peanut"],"kko":["음식","견과","자연"],"ken":["food","nut"],"x":null}
+{"k":"chefs pick","ko":"스케치 요리사 추천 마크","en":"pencil chefs pick","ako":["추천 접시 마크"],"aen":["chefs pick"],"kko":["음식","요리","추천"],"ken":["food","chef"],"x":null}
+{"k":"board menu","ko":"스케치 입간판 메뉴판","en":"pencil menu board","ako":["칠판 안내판"],"aen":["board menu"],"kko":["안내판","가게","메뉴"],"ken":["menu","board"],"x":null}
+{"k":"cloche","ko":"스케치 음식 덮개 종","en":"pencil cloche dome","ako":["요리 뚜껑"],"aen":["cloche"],"kko":["음식","요리","서빙"],"ken":["food","dish"],"x":null}
+{"k":"folded menu","ko":"스케치 접힌 메뉴판","en":"pencil folded menu","ako":["삼단 안내지"],"aen":["folded menu"],"kko":["안내지","책자","음식"],"ken":["menu","brochure"],"x":null}
+{"k":"food app","ko":"스케치 음식 주문 스마트폰","en":"pencil food app screen","ako":["주문 화면"],"aen":["food screen"],"kko":["음식","주문","모바일"],"ken":["food","mobile"],"x":null}
+{"k":"food menu","ko":"스케치 차림표 공책","en":"pencil menu notebook","ako":["식단 메뉴표"],"aen":["food menu"],"kko":["식단","음식","급식"],"ken":["menu","meal"],"x":null}
+{"k":"order food","ko":"스케치 쟁반과 주문서","en":"pencil order tray","ako":["음식 주문"],"aen":["order tray"],"kko":["음식","주문","식당"],"ken":["order","meal"],"x":null}
+{"k":"prices menu","ko":"스케치 가격표 목록","en":"pencil price list","ako":["요금 안내표"],"aen":["price list"],"kko":["가격","표","문서"],"ken":["price","list"],"x":null}
+{"k":"utensils","ko":"포크와 나이프","en":"utensils","ako":["식기","수저"],"aen":["cutlery","fork and knife"],"kko":["식사","음식","급식","식당"],"ken":["food","dining","meal"],"x":null}
+{"k":"bowl","ko":"그릇","en":"bowl","ako":["밥그릇"],"aen":["dish"],"kko":["식기","주방","음식"],"ken":["food","kitchen","tableware"],"x":null}
+{"k":"drink","ko":"음료","en":"drink","ako":["음료수","주스"],"aen":["beverage"],"kko":["마실 것","음료 컵","간식"],"ken":["cup","refreshment","snack"],"x":null}
+{"k":"pizza slice","ko":"스케치 피자 한 조각","en":"pencil pizza slice","ako":["피자 조각"],"aen":["pizza slice"],"kko":["음식","간식","피자"],"ken":["pizza","food"],"x":null}
+{"k":"toast","ko":"토스트","en":"toast","ako":["구운 식빵","토스트 빵"],"aen":["toasted bread"],"kko":["식빵","음식","아침"],"ken":["bread","food","breakfast"],"x":null}
+{"k":"arrow down from","ko":"기준선 아래 화살표","en":"down arrow from bar","ako":["위 막대 아래 화살표","선에서 아래 화살표"],"aen":["arrow down from top bar","drop down arrow"],"kko":["방향","내려받기"],"ken":["direction","download"],"x":null}
+{"k":"arrow up from","ko":"기준선 위 화살표","en":"arrow up from bar","ako":["올리기 화살표","업로드 화살표"],"aen":["up arrow from base","upload bar arrow"],"kko":["화살표","위쪽","올리기","업로드"],"ken":["arrow","up","upload","base"],"x":null}
+{"k":"circle arrow left","ko":"원형 왼쪽 화살표","en":"circle arrow left","ako":["동그라미 왼쪽 화살표","원 안 왼쪽 화살표"],"aen":["left circle arrow","round left arrow"],"kko":["화살표","방향","원형","왼쪽"],"ken":["arrow","direction","circle","left"],"x":null}
+{"k":"refresh ccw","ko":"반시계 새로고침","en":"refresh ccw","ako":["반시계 방향 새로고침"],"aen":["counterclockwise refresh"],"kko":["새로고침","반시계","회전"],"ken":["refresh","counterclockwise","rotate"],"x":null}
+{"k":"building complex","ko":"건물 단지","en":"building complex","ako":["복합 단지"],"aen":["building cluster"],"kko":["도시","단지","건물"],"ken":["city","campus","buildings"],"x":null}
+{"k":"footprints","ko":"발자국","en":"footprints","ako":["발자국 모양"],"aen":["footsteps"],"kko":["걷기","흔적","산책","발자취"],"ken":["walk","tracks","steps"],"x":null}
+{"k":"clipboard paste","ko":"붙여넣기","en":"clipboard paste","ako":["클립보드 붙여넣기"],"aen":["paste"],"kko":["붙여넣기","클립보드","문서","편집"],"ken":["paste","clipboard","insert","edit"],"x":null}
+{"k":"clipboard paste down","ko":"스케치 붙여넣기 판","en":"pencil clipboard paste","ako":["문서 붙여넣기"],"aen":["clipboard paste"],"kko":["문서","편집","클립보드"],"ken":["clipboard","paste"],"x":null}
+{"k":"clipboard paste right","ko":"스케치 옆으로 붙여넣기","en":"pencil clipboard insert","ako":["문서 옮겨 붙이기"],"aen":["clipboard insert"],"kko":["문서","편집","클립보드"],"ken":["clipboard","paste"],"x":null}
+{"k":"file archive","ko":"압축 파일","en":"archive file","ako":["묶음 파일"],"aen":["zip file","compressed file"],"kko":["압축","보관","파일"],"ken":["zip","compress","storage"],"x":null}
+{"k":"file archive zip","ko":"스케치 압축 파일 묶음","en":"pencil zip archive file","ako":["압축 문서"],"aen":["archive file"],"kko":["문서","파일","보관"],"ken":["file","archive"],"x":null}
+{"k":"file chart column","ko":"막대 그래프 문서","en":"bar chart document","ako":["막대 차트 파일","통계 보고서"],"aen":["column chart file","bar report file"],"kko":["문서","막대","그래프","보고서"],"ken":["file","column","chart","document"],"x":null}
+{"k":"file exclamation point","ko":"느낌표 파일","en":"exclamation file","ako":["주의 파일","경고 파일"],"aen":["warning file","alert file"],"kko":["느낌표","경고","주의"],"ken":["warning","alert","file"],"x":null}
+{"k":"folder search","ko":"폴더 검색","en":"search folder","ako":["폴더 찾기"],"aen":["folder search","find folder"],"kko":["폴더","검색","돋보기","찾기","파일"],"ken":["folder","search","find","magnifier"],"x":null}
+{"k":"languages","ko":"다국어","en":"languages","ako":["번역","언어 선택"],"aen":["translate","multilingual"],"kko":["언어","번역","외국어"],"ken":["language","translate","global"],"x":null}
+{"k":"list filter","ko":"목록 필터","en":"list filter","ako":["목록 걸러내기"],"aen":["filter items","sort filter"],"kko":["필터","분류","검색","정렬"],"ken":["filter","sort","search"],"x":null}
+{"k":"text wrap","ko":"글자 줄바꿈","en":"text wrap","ako":["텍스트 감싸기","줄 바꿈"],"aen":["word wrap"],"kko":["줄바꿈","정렬","문서","편집"],"ken":["wrap","text","layout","paragraph"],"x":null}
+{"k":"circle stop","ko":"원형 정지","en":"circle stop","ako":["정지 버튼","원형 멈춤"],"aen":["stop button"],"kko":["정지","멈춤","버튼","재생"],"ken":["stop","media","button","pause"],"x":null}
+{"k":"brain circuit","ko":"회로 두뇌","en":"circuit brain","ako":["디지털 두뇌","인공지능 회로"],"aen":["brain circuit","neural network"],"kko":["인공지능","회로","과학"],"ken":["brain","circuit","ai"],"x":null}
+{"k":"chart pie 2","ko":"원 그래프","en":"pie chart","ako":["파이 차트","원형 그래프"],"aen":["pie graph","circle chart"],"kko":["그래프","비율","통계","수학"],"ken":["pie","chart","ratio","graph"],"x":null}
+{"k":"copy plus","ko":"복사 추가","en":"copy plus","ako":["추가 복제"],"aen":["copy add"],"kko":["추가","더하기","편집"],"ken":["add","plus","edit"],"x":null}
+{"k":"app window","ko":"앱 창","en":"app window","ako":["프로그램 창","화면 창"],"aen":["application window","software window"],"kko":["화면","프로그램","컴퓨터","브라우저"],"ken":["window","app","screen","browser"],"x":null}
+{"k":"blocks","ko":"블록","en":"blocks","ako":["모듈","쌓기 블록"],"aen":["building blocks","modules"],"kko":["놀이","구성","조립","코딩"],"ken":["toy","cube","build","component"],"x":null}
+{"k":"chevrons up down","ko":"위아래 펼치기 꺾쇠","en":"chevrons outward vertical","ako":["세로 확장 화살표"],"aen":["expand vertical chevrons"],"kko":["확장","세로","화살표"],"ken":["expand","vertical","chevron"],"x":null}
+{"k":"columns 3","ko":"3단 배치","en":"three columns","ako":["3열 배치","세 단"],"aen":["triple column"],"kko":["배치","화면","다단"],"ken":["columns","layout","grid"],"x":null}
+{"k":"gallery vertical end","ko":"세로 사진 묶음","en":"gallery vertical end","ako":["세로 카드 묶음","세로 사진 끝"],"aen":["stacked vertical gallery"],"kko":["사진","세로","카드","슬라이드"],"ken":["gallery","vertical","cards","stack"],"x":null}
+{"k":"panels top left","ko":"왼쪽 위 분할 패널","en":"top left panels","ako":["좌상단 분할 패널"],"aen":["split top left"],"kko":["화면","분할","배치","패널"],"ken":["layout","split","panel","ui"],"x":null}
+{"k":"square centerline dashed horizontal","ko":"가로 중심점선 사각형","en":"square dashed horizontal center","ako":["가로 중심선 네모"],"aen":["square horizontal midline"],"kko":["도형","중심선","점선"],"ken":["center","dashed","symmetry"],"x":null}
+{"k":"square centerline dashed vertical","ko":"세로 중심점선 사각형","en":"square dashed vertical center","ako":["세로 중심선 네모"],"aen":["square vertical midline"],"kko":["도형","중심선","점선"],"ken":["center","dashed","symmetry"],"x":null}
+{"k":"archive x","ko":"보관함 삭제","en":"archive remove","ako":["보관함 엑스","보관함 비우기"],"aen":["archive delete","archive x"],"kko":["보관","삭제","취소","상자"],"ken":["archive","delete","remove","x"],"x":null}
+{"k":"circle dashed","ko":"점선 원","en":"dashed circle","ako":["점선 동그라미"],"aen":["dotted circle"],"kko":["원형","점선","도형"],"ken":["circle","dashed","shape"],"x":null}
+{"k":"circle fading arrow up","ko":"점선 원 위 화살표","en":"fading circle arrow up","ako":["희미한 원 위 화살표","반원 위쪽 화살표"],"aen":["circle fading arrow up","progress arrow up"],"kko":["화살표","방향","원형","진행"],"ken":["arrow","direction","circle","progress"],"x":null}
+{"k":"clock 2","ko":"2시 시계","en":"two o'clock","ako":["두 시 시계"],"aen":["clock two"],"kko":["시계","시간","2시","두시"],"ken":["clock","time","two","hour"],"x":null}
+{"k":"message circle question mark","ko":"물음표 둥근 말풍선","en":"question mark speech bubble","ako":["둥근 말풍선 물음표"],"aen":["circle message question mark"],"kko":["말풍선","질문","물음표","메시지"],"ken":["message","question","chat"],"x":null}
+{"k":"octagon x","ko":"팔각형 엑스","en":"octagon x","ako":["팔각 닫기","팔각형 취소"],"aen":["octagon close","octagon cancel"],"kko":["닫기","취소","도형"],"ken":["close","cancel","error"],"x":null}
+{"k":"shield exclamation point","ko":"경고 느낌표 방패","en":"shield warning","ako":["주의 방패"],"aen":["shield exclamation point"],"kko":["방패","경고","느낌표"],"ken":["shield","warning","alert"],"x":null}
+{"k":"star off","ko":"별 끄기","en":"star off","ako":["별 해제"],"aen":["unstar"],"kko":["별","해제","취소","끄기"],"ken":["star","off","unfavorite","disable"],"x":null}
+{"k":"highlight yellow long","ko":"노란 긴 형광펜 획","en":"yellow highlighter marker","ako":["노란 형광펜"],"aen":["yellow marker"],"kko":["형광펜","강조","필기"],"ken":["highlight","marker"],"x":null}
+{"k":"highlight pink long","ko":"분홍 긴 형광펜 획","en":"pink highlighter marker","ako":["분홍 형광펜"],"aen":["pink marker"],"kko":["형광펜","강조","필기"],"ken":["highlight","marker"],"x":null}
+{"k":"highlight mint long","ko":"민트 긴 형광펜 획","en":"mint highlighter marker","ako":["민트 형광펜"],"aen":["mint marker"],"kko":["형광펜","강조","필기"],"ken":["highlight","marker"],"x":null}
+{"k":"highlight blue long","ko":"파랑 긴 형광펜 획","en":"blue highlighter marker","ako":["파란 형광펜"],"aen":["blue marker"],"kko":["형광펜","강조","필기"],"ken":["highlight","marker"],"x":null}
+{"k":"highlight lime short","ko":"연두 짧은 형광펜 획","en":"lime short highlighter","ako":["연두 형광펜"],"aen":["lime marker"],"kko":["형광펜","강조","필기"],"ken":["highlight","marker"],"x":null}
+{"k":"highlight peach short","ko":"주황 짧은 형광펜 획","en":"peach short highlighter","ako":["살구 형광펜"],"aen":["peach marker"],"kko":["형광펜","강조","필기"],"ken":["highlight","marker"],"x":null}
+{"k":"highlight yellow wave","ko":"노란 물결 형광펜","en":"yellow wavy highlighter","ako":["노란 물결 마커"],"aen":["wavy marker"],"kko":["형광펜","물결","강조"],"ken":["highlight","wave"],"x":null}
+{"k":"highlight pink curve","ko":"분홍 곡선 형광펜","en":"pink curved highlighter","ako":["분홍 아치 마커"],"aen":["curved marker"],"kko":["형광펜","곡선","강조"],"ken":["highlight","curve"],"x":null}
+{"k":"highlight blue double","ko":"파랑 두 줄 형광펜","en":"blue double highlighter","ako":["파란 이중 마커"],"aen":["double marker"],"kko":["형광펜","밑줄","강조"],"ken":["highlight","double"],"x":null}
+{"k":"highlight yellow circle","ko":"노란 동그라미 형광펜","en":"yellow circle highlighter","ako":["노란 원 마커"],"aen":["circle marker"],"kko":["형광펜","동그라미","강조"],"ken":["highlight","circle"],"x":null}
+{"k":"highlight mint underline","ko":"민트 밑줄 형광펜","en":"mint underline highlighter","ako":["민트 밑줄 마커"],"aen":["underline marker"],"kko":["형광펜","밑줄","강조"],"ken":["highlight","underline"],"x":null}
+{"k":"highlight pink bracket","ko":"분홍 대괄호 형광펜","en":"pink bracket highlighter","ako":["분홍 괄호 마커"],"aen":["bracket marker"],"kko":["형광펜","괄호","강조"],"ken":["highlight","bracket"],"x":null}
+{"k":"arrow brush right","ko":"손그림 오른쪽 붓 화살표","en":"hand drawn right arrow","ako":["손그림 오른쪽 화살표"],"aen":["brush arrow right"],"kko":["화살표","손그림","방향"],"ken":["arrow","right"],"x":null}
+{"k":"arrow brush left","ko":"손그림 왼쪽 붓 화살표","en":"hand drawn left arrow","ako":["손그림 왼쪽 화살표"],"aen":["brush arrow left"],"kko":["화살표","손그림","방향"],"ken":["arrow","left"],"x":null}
+{"k":"arrow brush up","ko":"손그림 위쪽 붓 화살표","en":"hand drawn up arrow","ako":["손그림 위 화살표"],"aen":["brush arrow up"],"kko":["화살표","손그림","방향"],"ken":["arrow","up"],"x":null}
+{"k":"arrow brush down","ko":"손그림 아래쪽 붓 화살표","en":"hand drawn down arrow","ako":["손그림 아래 화살표"],"aen":["brush arrow down"],"kko":["화살표","손그림","방향"],"ken":["arrow","down"],"x":null}
+{"k":"arrow curve up","ko":"손그림 위로 휜 화살표","en":"hand drawn curved up arrow","ako":["곡선 위 화살표"],"aen":["curved arrow up"],"kko":["화살표","곡선","손그림"],"ken":["arrow","curved"],"x":null}
+{"k":"arrow curve down","ko":"손그림 아래로 휜 화살표","en":"hand drawn curved down arrow","ako":["곡선 아래 화살표"],"aen":["curved arrow down"],"kko":["화살표","곡선","손그림"],"ken":["arrow","curved"],"x":null}
+{"k":"arrow diag up right","ko":"손그림 오른쪽 위 대각 화살표","en":"hand drawn diagonal up arrow","ako":["대각선 상승 화살표"],"aen":["diagonal arrow up"],"kko":["화살표","대각선","상승"],"ken":["arrow","diagonal"],"x":null}
+{"k":"arrow diag down right","ko":"오른쪽 아래 대각 화살표","en":"hand drawn diagonal down arrow","ako":["대각선 하강 화살표"],"aen":["diagonal arrow down"],"kko":["화살표","대각선","하강"],"ken":["arrow","diagonal"],"x":null}
+{"k":"arrow loop right","ko":"오른쪽 고리 화살표","en":"right loop arrow","ako":["오른쪽 매듭 화살표"],"aen":["right return loop arrow"],"kko":["반복 흐름","화살표"],"ken":["loop","return"],"x":null}
+{"k":"arrow loop left","ko":"왼쪽 고리 화살표","en":"left loop arrow","ako":["왼쪽 매듭 화살표"],"aen":["left return loop arrow"],"kko":["반복 흐름","화살표"],"ken":["loop","return"],"x":null}
+{"k":"arrow uturn top","ko":"손그림 위 유턴 화살표","en":"hand drawn top uturn arrow","ako":["되돌이 위 화살표"],"aen":["uturn arrow top"],"kko":["화살표","유턴","반환"],"ken":["arrow","uturn"],"x":null}
+{"k":"arrow uturn bottom","ko":"손그림 아래 유턴 화살표","en":"hand drawn bottom uturn arrow","ako":["되돌이 아래 화살표"],"aen":["uturn arrow bottom"],"kko":["화살표","되돌리기","유턴"],"ken":["arrow","return"],"x":null}
+{"k":"arrow double horiz","ko":"손그림 가로 양방향 화살표","en":"hand drawn horizontal double arrow","ako":["양방향 가로 화살표"],"aen":["horizontal both arrow"],"kko":["화살표","양방향","비교"],"ken":["arrow","horizontal"],"x":null}
+{"k":"arrow double vert","ko":"손그림 세로 양방향 화살표","en":"hand drawn vertical double arrow","ako":["양방향 세로 화살표"],"aen":["vertical both arrow"],"kko":["화살표","양방향","높이"],"ken":["arrow","vertical"],"x":null}
+{"k":"arrow dashed right","ko":"손그림 점선 화살표","en":"hand drawn dashed arrow","ako":["점선 오른쪽 화살표"],"aen":["dashed arrow"],"kko":["화살표","점선","흐름"],"ken":["arrow","dashed"],"x":null}
+{"k":"arrow split branch","ko":"손그림 두 갈래 화살표","en":"hand drawn branch arrow","ako":["분기 화살표"],"aen":["split arrow"],"kko":["화살표","분기","분류"],"ken":["arrow","branch"],"x":null}
+{"k":"underline single","ko":"손그림 강조 외줄 밑줄","en":"hand drawn single underline","ako":["굵은 손그림 밑줄"],"aen":["hand underline"],"kko":["밑줄","강조","필기"],"ken":["underline","emphasis"],"x":null}
+{"k":"underline double drawn","ko":"손그림 두 줄 밑줄","en":"hand drawn double underline","ako":["이중 밑줄"],"aen":["double underline"],"kko":["밑줄","강조","필기"],"ken":["underline","double"],"x":null}
+{"k":"underline wavy smooth","ko":"손그림 물결 밑줄","en":"hand drawn wavy underline","ako":["물결선 밑줄"],"aen":["wavy underline"],"kko":["밑줄","물결","필기"],"ken":["underline","wave"],"x":null}
+{"k":"underline zigzag","ko":"손그림 지그재그 밑줄","en":"hand drawn zigzag underline","ako":["뾰족 지그재그 선"],"aen":["zigzag underline"],"kko":["밑줄","지그재그","강조"],"ken":["underline","zigzag"],"x":null}
+{"k":"underline swoosh check","ko":"손그림 붓터치 스우시 획","en":"hand drawn swoosh stroke","ako":["스우시 밑줄"],"aen":["swoosh stroke"],"kko":["밑줄","강조","붓터치"],"ken":["swoosh","stroke"],"x":null}
+{"k":"line strikethrough slash","ko":"손그림 빗금 취소선","en":"hand drawn strikethrough slash","ako":["지우기 취소선"],"aen":["strikethrough"],"kko":["취소선","지우기","필기"],"ken":["strikethrough","slash"],"x":null}
+{"k":"line divider brush","ko":"손그림 가로 구분선","en":"hand drawn brush divider","ako":["필압 구분선"],"aen":["brush divider"],"kko":["구분선","단락","필기"],"ken":["divider","separator"],"x":null}
+{"k":"line arc parabola","ko":"손그림 포물선 곡선","en":"hand drawn parabola arc","ako":["연결 아치 곡선"],"aen":["parabola curve"],"kko":["곡선","연결","포물선"],"ken":["arc","curve"],"x":null}
+{"k":"underline taper fast","ko":"손그림 되감기 강조 밑줄","en":"hand drawn return underline","ako":["왕복 강조 밑줄"],"aen":["return underline"],"kko":["밑줄","강조","필기"],"ken":["underline","emphasis"],"x":null}
+{"k":"line cross mark","ko":"손그림 가위표 엑스","en":"hand drawn cross mark","ako":["손그림 엑스표"],"aen":["cross mark"],"kko":["오답","엑스","기호"],"ken":["cross","wrong"],"x":null}
+{"k":"emph circle loop","ko":"손그림 동그라미 강조","en":"hand drawn circle loop","ako":["동그라미 치기"],"aen":["circle emphasis"],"kko":["동그라미","강조","정답"],"ken":["circle","emphasis"],"x":null}
+{"k":"emph circle double","ko":"손그림 두 번 감은 동그라미","en":"hand drawn double circle","ako":["이중 동그라미 강조"],"aen":["double circle"],"kko":["동그라미","강조","중요"],"ken":["circle","double"],"x":null}
+{"k":"emph oval wide","ko":"손그림 가로 타원 강조","en":"hand drawn wide oval","ako":["가로 타원 테두리"],"aen":["wide oval"],"kko":["타원","강조","핵심"],"ken":["oval","highlight"],"x":null}
+{"k":"doodle star drawn","ko":"손그림 오각 별","en":"hand drawn five point star","ako":["손그림 별표"],"aen":["doodle star"],"kko":["별표","강조","칭찬"],"ken":["star","doodle"],"x":null}
+{"k":"doodle heart drawn","ko":"손그림 하트","en":"hand drawn heart","ako":["손그림 마음 하트"],"aen":["doodle heart"],"kko":["하트","칭찬","마음"],"ken":["heart","love"],"x":null}
+{"k":"emph checkmark","ko":"손그림 굵은 체크표","en":"hand drawn checkmark","ako":["손그림 체크"],"aen":["doodle check"],"kko":["체크","정답","확인"],"ken":["check","ok"],"x":null}
+{"k":"emph exclamation","ko":"손그림 느낌표 강조","en":"hand drawn exclamation mark","ako":["중요 느낌표"],"aen":["doodle exclamation"],"kko":["느낌표","중요","강조"],"ken":["exclamation","alert"],"x":null}
+{"k":"emph question","ko":"손그림 물음표 강조","en":"hand drawn question mark","ako":["궁금 물음표"],"aen":["doodle question"],"kko":["물음표","질문","탐구"],"ken":["question","ask"],"x":null}
+{"k":"emph brace left","ko":"손그림 왼쪽 중괄호","en":"hand drawn left curly brace","ako":["여는 중괄호"],"aen":["left brace"],"kko":["괄호","묶기","정리"],"ken":["brace","group"],"x":null}
+{"k":"emph brace right","ko":"손그림 오른쪽 중괄호","en":"hand drawn right curly brace","ako":["닫는 중괄호"],"aen":["right brace"],"kko":["괄호","요약","정리"],"ken":["brace","group"],"x":null}
+{"k":"emph bracket left","ko":"손그림 왼쪽 대괄호","en":"hand drawn left square bracket","ako":["여는 대괄호"],"aen":["left bracket"],"kko":["괄호","구분","인용"],"ken":["bracket","left"],"x":null}
+{"k":"emph bracket right","ko":"손그림 오른쪽 대괄호","en":"hand drawn right square bracket","ako":["닫는 대괄호"],"aen":["right bracket"],"kko":["괄호","구분","인용"],"ken":["bracket","right"],"x":null}
+{"k":"doodle speech bubble","ko":"손그림 말풍선","en":"hand drawn speech bubble","ako":["손그림 대화 말풍선"],"aen":["doodle speech bubble"],"kko":["말풍선","대화","발표"],"ken":["speech","bubble"],"x":null}
+{"k":"doodle thought cloud","ko":"손그림 생각 구름 말풍선","en":"hand drawn thought cloud","ako":["생각 주머니"],"aen":["thought bubble"],"kko":["생각","말풍선","상상"],"ken":["thought","cloud"],"x":null}
+{"k":"frame drawn box","ko":"손그림 네모 프레임","en":"hand drawn box frame","ako":["사각 손그림 틀"],"aen":["doodle box frame"],"kko":["프레임","상자","테두리"],"ken":["frame","box"],"x":null}
+{"k":"frame rounded pill","ko":"손그림 둥근 캡슐 틀","en":"hand drawn pill frame","ako":["둥근 제목 틀"],"aen":["pill frame"],"kko":["프레임","제목","배지"],"ken":["frame","pill"],"x":null}
+{"k":"frame ribbon banner","ko":"손그림 리본 현수막 틀","en":"hand drawn ribbon banner","ako":["리본 제목 배너"],"aen":["ribbon banner"],"kko":["리본","배너","제목"],"ken":["ribbon","banner"],"x":null}
+{"k":"doodle crown drawn","ko":"손그림 왕관","en":"hand drawn crown","ako":["일등 왕관"],"aen":["doodle crown"],"kko":["왕관","칭찬","일등"],"ken":["crown","winner"],"x":null}
+{"k":"audio waveform","ko":"오디오 파형","en":"audio waveform","ako":["소리 물결","음성 파형"],"aen":["sound wave","voice waveform"],"kko":["소리","파형","음성","음악"],"ken":["audio","waveform","sound","music"],"x":null}

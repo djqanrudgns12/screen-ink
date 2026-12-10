@@ -1,12 +1,20 @@
 //! 분할 `.pak` 지연 로드 · 5분 유휴 메모리 해제 · Degraded 상태 관리.
 
-use crate::elements::pak::{load_pak_index, read_pak_payload, PakHealthReport, PakIndexEntry, PakSourceMeta};
+use crate::elements::pak::{
+    load_pak_index, read_pak_block, read_pak_payload, PakHealthReport, PakIndexEntry, PakSourceMeta,
+    COMP_ZSTD_BLOCK,
+};
 use crate::elements::search::{ElementMetaDto, ElementSearchQuery, ElementSearchResult, SearchEngine};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+const BLOCK_CACHE_CAP: usize = 12;
+
+type PakBlockKey = (usize, u64);
+type BlockCacheEntry = (PakBlockKey, Arc<Vec<u8>>);
 
 pub const PAK_FILES: [&str; 5] = [
     "emoji-3d.pak",
@@ -56,6 +64,7 @@ pub fn asset_base_url() -> &'static str {
 pub(crate) struct LoadedIndex {
     pak_paths: Vec<PathBuf>,
     engine: SearchEngine,
+    block_cache: Mutex<Vec<BlockCacheEntry>>,
 }
 
 #[derive(Default)]
@@ -159,7 +168,11 @@ impl ElementService {
         }
         let engine = SearchEngine::build(raw_rows);
         let total_count = engine.items.len();
-        let arc = Arc::new(LoadedIndex { pak_paths, engine });
+        let arc = Arc::new(LoadedIndex {
+            pak_paths,
+            engine,
+            block_cache: Mutex::new(Vec::new()),
+        });
 
         {
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -310,7 +323,44 @@ impl ElementService {
             .pak_paths
             .get(item.pak_path_idx)
             .ok_or_else(|| "invalid pak path idx".to_string())?;
-        let bytes = read_pak_payload(pak_path, item.offset, item.len, item.comp)?;
+        let bytes = if item.comp == COMP_ZSTD_BLOCK {
+            let cache_key = (item.pak_path_idx, item.offset);
+            let cached = {
+                let mut cache = idx.block_cache.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(pos) = cache.iter().position(|(k, _)| *k == cache_key) {
+                    let entry = cache.remove(pos);
+                    let arc = Arc::clone(&entry.1);
+                    cache.push(entry);
+                    Some(arc)
+                } else {
+                    None
+                }
+            };
+            let block = match cached {
+                Some(arc) => arc,
+                None => {
+                    let decoded = Arc::new(read_pak_block(pak_path, item.offset, item.len)?);
+                    let mut cache = idx.block_cache.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(pos) = cache.iter().position(|(k, _)| *k == cache_key) {
+                        cache.remove(pos);
+                    } else if cache.len() >= BLOCK_CACHE_CAP {
+                        cache.remove(0);
+                    }
+                    cache.push((cache_key, Arc::clone(&decoded)));
+                    decoded
+                }
+            };
+            let start = item.block_offset as usize;
+            let end = start
+                .checked_add(item.raw_len as usize)
+                .ok_or_else(|| "block slice overflow".to_string())?;
+            if end > block.len() {
+                return Err(format!("entry out of block bounds: {end} > {}", block.len()));
+            }
+            block[start..end].to_vec()
+        } else {
+            read_pak_payload(pak_path, item.offset, item.len, item.comp)?
+        };
         let ct = if item.dto.asset_kind == "webp" {
             "image/webp"
         } else {

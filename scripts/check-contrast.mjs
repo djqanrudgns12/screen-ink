@@ -250,6 +250,11 @@ export const CONTRAST_PAIRS = Object.freeze([
   { fg: '--ink-text', bg: '--ink-vault-drawer-bg', min: 4.5, kind: 'text' },
   { fg: '--ink-text-2', bg: '--ink-vault-drawer-bg', min: 4.5, kind: 'text' },
   { fg: '--ink-accent-text', bg: '--ink-vault-mark-bg', under: '--ink-vault-glass-solid', min: 4.5, kind: 'text' },
+  { fg: '--ink-vault-mark-fg', bg: '--ink-vault-mark-bg', under: '--ink-vault-glass-solid', min: 4.5, kind: 'text' },
+  { fg: '--ink-text', bg: '--ink-vault-menu-bg', min: 4.5, kind: 'text' },
+  { fg: '--ink-danger-text', bg: '--ink-vault-menu-bg', min: 4.5, kind: 'text' },
+  { fg: '--ink-accent-icon', bg: '--ink-accent-soft', under: '--ink-vault-dir-bg', min: 3.0, kind: 'ui' },
+  { fg: '--ink-text-2', bg: '--ink-vault-dir-bg', min: 4.5, kind: 'text' },
 ]);
 
 /**

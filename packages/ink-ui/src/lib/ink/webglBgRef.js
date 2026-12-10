@@ -1,5 +1,5 @@
 // WebGL2 Shader v3 CPU 참조 렌더러 — Node 단위 테스트/검증 전용으로 운영 번들(webglBg.js)에서 분리.
-import { AREA_GAMMA_BLEND_HI, computeBgShaderParams, computeV3LumaGain } from './webglBg.js';
+import { AREA_GAMMA_BLEND_HI, DEFAULT_LUMA_RCAS, computeBgShaderParams } from './webglBg.js';
 
 /**
  * 순수 JS CPU 참조 샘플러(WebGL2 `FRAG_SRC` 및 Rust `ink_domain::zoom_filter`와 1:1 동일 수식).
@@ -24,8 +24,7 @@ export function cpuReferenceRenderRgba8(src, texW, texH, view, docSize, outSize,
   const out = new Uint8Array(outW * outH * 4);
   const crispText = opts?.crispText !== false;
   const swizzle = Boolean(opts?.swizzleBgra);
-  const effScale = Math.max(1, Math.min(1 / Math.max(p.stepX, 1e-4), 1 / Math.max(p.stepY, 1e-4)));
-  const casStrength = typeof opts?.casStrength === 'number' ? opts.casStrength : computeV3LumaGain(effScale, crispText);
+  const casStrength = typeof opts?.casStrength === 'number' ? opts.casStrength : DEFAULT_LUMA_RCAS;
   const clampI = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
   const load = (px, py) => {
     const cx = clampI(px, 0, maxX);
@@ -116,12 +115,9 @@ export function cpuReferenceRenderRgba8(src, texW, texH, view, docSize, outSize,
     const edgeW = smoothstep01((contrast - 0.08) / 0.27);
     const photoW = smoothstep01((contrast - 0.05) / 0.25);
 
-    const wx = Math.max(1e-5, p.stepX * (1 - 0.52 * edgeW));
-    const wy = Math.max(1e-5, p.stepY * (1 - 0.52 * edgeW));
-    const ux0 = Math.max(0, Math.min(1, (fx - 0.5) / wx + 0.5));
-    const uy0 = Math.max(0, Math.min(1, (fy - 0.5) / wy + 0.5));
-    const ux = ux0 + (smoothstep01(ux0) - ux0) * edgeW;
-    const uy = uy0 + (smoothstep01(uy0) - uy0) * edgeW;
+    // 전이 폭 = 출력 1px(선형): 획 잉크량 보존 → 확대·이동 중 글자 떨림 0
+    const ux = Math.max(0, Math.min(1, (fx - 0.5) / Math.max(p.stepX, 1e-5) + 0.5));
+    const uy = Math.max(0, Math.min(1, (fy - 0.5) / Math.max(p.stepY, 1e-5) + 0.5));
     const bSharp = mix3(mix3(p5, p6, ux), mix3(p9, p10, ux), uy);
     const bAxis = mix3(bCubic, bSharp, photoW);
 

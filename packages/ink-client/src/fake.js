@@ -69,7 +69,6 @@ function defaultSettingsFor(platform, lang = 'ko') {
     'timer.excludeFromCapture': false,
     'clipboard.enabled': true,
     'clipboard.maxItems': 20,
-    'clipboard.maxBytes': 262_144_000,
     'clipboard.retention': 'session',
     'clipboard.autoPaste': false,
     'clipboard.ignoreConcealed': true,
@@ -347,6 +346,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   let vaultPausedUntil = /** @type {number | null} */ (null);
   let vaultPauseIndefinite = false;
   let vaultAccessDenied = false;
+  let vaultStorageDegraded = false;
   /** @type {Array<{ id: string, action: string }>} */
   const vaultActionsLog = [];
 
@@ -364,7 +364,6 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       vaultPausedUntil = null;
     }
     const maxItems = Number(settings['clipboard.maxItems'] ?? 20);
-    const maxBytes = Number(settings['clipboard.maxBytes'] ?? 262_144_000);
     const totalBytes = vaultEntries.reduce((acc, e) => acc + Number(e.bytes || 0), 0);
     const pinnedCount = vaultEntries.filter((e) => e.pinned).length;
     return {
@@ -374,11 +373,11 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       pauseIndefinite: vaultPauseIndefinite,
       accessDenied: vaultAccessDenied,
       totalBytes,
-      maxBytes,
       maxItems,
       pinnedCount,
       autoPaste: Boolean(settings['clipboard.autoPaste']),
       retention: /** @type {'session'|'24h'|'7d'|'manual'} */ (settings['clipboard.retention'] ?? 'session'),
+      storageDegraded: vaultStorageDegraded,
       entries: structuredClone(vaultEntries),
     };
   }
@@ -389,7 +388,6 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
 
   function syncVaultFromSettings() {
     const maxItems = Math.max(5, Number(settings['clipboard.maxItems'] ?? 20));
-    const maxBytes = Math.max(104_857_600, Number(settings['clipboard.maxBytes'] ?? 262_144_000));
     const dropUnpinnedOldest = () => {
       const idx = [...vaultEntries]
         .map((e, i) => ({ e, i }))
@@ -399,8 +397,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       vaultEntries.splice(idx, 1);
       return true;
     };
-    while (vaultEntries.length > maxItems && dropUnpinnedOldest()) {}
-    while (vaultEntries.reduce((acc, e) => acc + Number(e.bytes || 0), 0) > maxBytes && dropUnpinnedOldest()) {}
+    while (vaultEntries.filter((e) => !e.pinned).length > maxItems && dropUnpinnedOldest()) {}
     sortVaultEntries();
     emitVault();
   }
@@ -783,7 +780,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       platform, theme: settings['general.theme'], hotkeysEnabled, pinnedCount: 2, pins: pins.size, hiddenPins, recording: { active: false, elapsedMs: 0, micSupported: isMac },
       recentCaptures: recent.filter((entry) => Date.now() - entry.at < recentTtl)
         .map(({ id, at, thumbUrl }) => ({ id, capturedAt: Math.floor(at / 1000), thumbUrl })),
-      settings: { ...settings }, settingsRevision, shortcuts: r, version: '2.0.5',
+      settings: { ...settings }, settingsRevision, shortcuts: r, version: '2.0.6',
       conflicts: { count: bad.length, app: owners.length === 1 && owners[0] !== '슉쇽' ? owners[0] : undefined, combos: bad.map((x) => x.combo) },
       readonly: false,
       location: {
@@ -943,16 +940,16 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   /** @type {import('./index.js').UpdateState} */
   let updateState = {
     revision: 1,
-    offerId: `fake:1:2.0.5:${defaultUpdateChannel}`,
+    offerId: `fake:1:2.0.6:${defaultUpdateChannel}`,
     actionKind: defaultUpdateChannel === 'win-portable' ? 'downloadPortable' : 'install',
     status: 'available',
     channel: defaultUpdateChannel,
-    currentVersion: '2.0.5',
-    nextVersion: '2.0.5',
+    currentVersion: '2.0.6',
+    nextVersion: '2.0.6',
     releaseDate: '2026-12-04',
     sizeBytes: defaultTotalBytes,
     signatureState: 'trusted',
-    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v2.0.5',
+    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v2.0.6',
     notes: {
       highlights: [
         '클립보드 보관함: 최근 복사한 글과 그림을 한곳에서 바로 다시 써요',
@@ -3204,10 +3201,14 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     },
     /** 클립보드 보관함: 우클릭 슉쇽 연동 */
     async vaultAction(id, action) {
-      vaultActionsLog.push({ id: String(id), action: String(action) });
-      if (action === 'saveFile') {
+      const act = String(action);
+      vaultActionsLog.push({ id: String(id), action: act });
+      if (act === 'saveFile') {
         island({ kind: 'result', text: '클립보드 이미지를 저장했어요' });
+      } else if (act === 'openDir' || act.startsWith('copyText:')) {
+        return { ok: true };
       }
+      return { ok: true };
     },
     /** 클립보드 보관함: 설정창 보관함 탭 열기 */
     async vaultOpenSettings() {
@@ -3235,6 +3236,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       if ('accessDenied' in (patch ?? {})) vaultAccessDenied = Boolean(patch.accessDenied);
       if ('pausedUntil' in (patch ?? {})) vaultPausedUntil = patch.pausedUntil;
       if ('pauseIndefinite' in (patch ?? {})) vaultPauseIndefinite = Boolean(patch.pauseIndefinite);
+      if ('storageDegraded' in (patch ?? {})) vaultStorageDegraded = Boolean(patch.storageDegraded);
       emitVault();
       return vaultSnapshot();
     },
@@ -3267,7 +3269,19 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         if (noAttr && it.attribution?.requiresUserAttribution) return false;
         if (safeOnly && !it.classroomSafe) return false;
         if (cat && it.category !== cat) return false;
-        if (sty && it.style !== sty) return false;
+        if (sty) {
+          if (sty === 'hand-drawn') {
+            if (!['hand-drawn', 'doodle', 'naive', 'sketch'].includes(it.style)) return false;
+          } else if (sty === 'color') {
+            if (!['color', 'fluent-color', 'flat-color', 'icon-park', 'noto', 'weather', 'flag', 'gradient', 'duotone', 'bold-duotone', 'print'].includes(it.style)) return false;
+          } else if (sty === 'illust') {
+            if (!(it.pak === 'illust.pak' || ['illust', 'pastel', 'scene', 'flat-illust', 'isometric', 'doodle', 'naive', 'sketch', 'hand-drawn', 'bio', 'crest', 'game-ui', 'silhouette'].includes(it.style))) return false;
+          } else if (sty === 'icons') {
+            if (!(it.pak === 'icons.pak' || ['icons', 'line', 'outline', 'duotone', 'bold-duotone', 'map', 'pixel'].includes(it.style))) return false;
+          } else if (it.style !== sty) {
+            return false;
+          }
+        }
         if (!q) return true;
         const hay = `${it.koName} ${it.enName} ${(it.tags || []).join(' ')} ${it.category} ${it.style}`.toLowerCase();
         return hay.includes(q);

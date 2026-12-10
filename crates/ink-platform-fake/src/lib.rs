@@ -373,6 +373,8 @@ pub struct OverlayLog {
     pub overlay_handles: BTreeMap<u32, isize>,
     /// 최근 캡처 썸네일 저장소 등록 현황(`id -> (w, h)`)
     pub recent_thumbnails: BTreeMap<u64, (u32, u32)>,
+    /// 첫 장면이 늦어 다시 띄우라고 부탁받은 세션(받은 순서)
+    pub stall_recoveries: Vec<u64>,
 }
 
 #[derive(Clone, Default)]
@@ -402,6 +404,11 @@ impl OverlayHost for FakeOverlay {
         if o.showing.map(|(s, _)| s) == Some(session) {
             o.showing = None;
         }
+    }
+
+    fn recover_stalled(&mut self, session: u64) -> Option<String> {
+        self.0.lock().unwrap().stall_recoveries.push(session);
+        Some(format!("fake re-shown {session}"))
     }
 
     fn thumbnail(&mut self, w: u32, h: u32, bgra: Vec<u8>) -> Option<String> {
@@ -1133,6 +1140,11 @@ impl OverlayHost for TracedOverlay {
 
     fn set_keep_warm(&mut self, warm: bool) {
         self.0.set_keep_warm(warm);
+    }
+
+    fn recover_stalled(&mut self, session: u64) -> Option<String> {
+        self.1.push("overlay.recover_stalled");
+        self.0.recover_stalled(session)
     }
 }
 
