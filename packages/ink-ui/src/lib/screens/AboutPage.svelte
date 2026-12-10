@@ -19,7 +19,7 @@
    */
   let { client } = $props();
 
-  let version = $state('2.0.7');
+  let version = $state('2.0.8');
   let appChannel = $state('');
   let readonly = $state(false);
   let telemetryEnabled = $state(true);
@@ -132,7 +132,7 @@
     c.getState()
       .then((s) => {
         if (!alive) return;
-        version = s.version ?? '2.0.7';
+        version = s.version ?? '2.0.8';
         appChannel = s.channel ?? '';
         readonly = Boolean(s.readonly);
         telemetryEnabled = s.settings?.['telemetry.enabled'] ?? true;
