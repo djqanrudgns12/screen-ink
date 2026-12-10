@@ -9,7 +9,6 @@ const {
   FLAG_SWIZZLE_BGRA,
   acquirePooledWebglBg,
   computeBgShaderParams,
-  computeV3LumaGain,
   createWebglBg,
   disposePooledWebglBg,
   isAxisGridAligned,
@@ -239,7 +238,7 @@ test('webgl_배경_destroy는_WEBGL_lose_context와_캔버스_0x0을_해제한�
   assert.deepEqual(deleted, { tex: 20, vao: 20, prog: 20 });
 });
 
-test('webgl_v3_백위상_1점2배_선명도_및_raw_bgra_직행업로드_검증', () => {
+test('webgl_v3_백위상_획_잉크량_보존과_raw_bgra_직행업로드_검증', () => {
   const w = 96;
   const h = 96;
   const src = new Uint8Array(w * h * 4);
@@ -249,29 +248,39 @@ test('webgl_v3_백위상_1점2배_선명도_및_raw_bgra_직행업로드_검증'
     src[i] = src[i + 1] = src[i + 2] = 0;
   }
 
-  for (const [scale, limit] of [
-    [1.2, 55],
-    [1.5, 20],
-    [1.8, 12],
-    [4.0, 0],
-  ]) {
-    let worstDark = 0;
-    for (let phase = 0; phase < 100; phase++) {
-      const ox = 20 + phase * 0.01;
-      const out = cpuReferenceRenderRgba8(src, w, h, { s: scale, tx: -ox * scale, ty: -12 * scale }, { w, h }, { w, h }, 1);
-      const jy = Math.min(h - 1, Math.floor((24.5 - 12) * scale));
-      let rowMin = 255;
-      for (let jx = 0; jx < w; jx++) {
-        const sx0 = ox + jx / scale;
-        if (sx0 > w) continue;
-        const idx = (jy * w + jx) * 4;
-        assert.equal(out[idx], out[idx + 1]);
-        assert.equal(out[idx + 1], out[idx + 2]);
-        rowMin = Math.min(rowMin, out[idx]);
-      }
-      worstDark = Math.max(worstDark, rowMin);
+  // 분수 배율 100-위상: 1px 흑획 잉크 합(÷배율)이 위상과 무관하게 일정(확대·이동 중 획 떨림 0, Rust zoom_filter 규격과 같음).
+  // 옛 v3(전이 폭 52% 축소 + smoothstep + RCAS)는 1.25×·1.5×·2.5×에서 변동계수 15~26%로 여기서 걸린다.
+  const strokeRow = (scale, ox) => {
+    const out = cpuReferenceRenderRgba8(src, w, h, { s: scale, tx: -ox * scale, ty: -12 * scale }, { w, h }, { w, h }, 1);
+    const jy = Math.min(h - 1, Math.floor((24.5 - 12) * scale));
+    const row = [];
+    for (let jx = 0; jx < w; jx++) {
+      const sx0 = ox + jx / scale;
+      if (sx0 > w) continue;
+      const idx = (jy * w + jx) * 4;
+      assert.equal(out[idx], out[idx + 1]);
+      assert.equal(out[idx + 1], out[idx + 2]);
+      row.push(out[idx]);
     }
-    assert.ok(worstDark <= limit, `WebGL Shader v3 ${scale}x 최악 1px 흑획=${worstDark} > ${limit}`);
+    return row;
+  };
+  for (const scale of [1.2, 1.25, 1.5, 1.75, 1.8, 2.5, 3.3]) {
+    const inks = [];
+    for (let phase = 0; phase < 100; phase++) {
+      const row = strokeRow(scale, 20 + phase * 0.01);
+      inks.push(row.reduce((a, v) => a + (255 - v) / 255, 0) / scale);
+    }
+    const mean = inks.reduce((a, b) => a + b, 0) / inks.length;
+    const sd = Math.sqrt(inks.reduce((a, b) => a + (b - mean) ** 2, 0) / inks.length);
+    assert.ok(Math.abs(mean - 1) <= 0.02, `WebGL ${scale}x 1px 획 평균 잉크 ${mean.toFixed(4)} (기대 1.0)`);
+    assert.ok(sd / mean <= 0.01, `WebGL ${scale}x 위상별 획 잉크 변동계수 ${((100 * sd) / mean).toFixed(2)}% > 1%`);
+  }
+  // 정수 배율은 모든 위상에서 획 가운데가 완전한 검정(선명함 유지)
+  for (const scale of [2.0, 4.0]) {
+    for (let phase = 0; phase < 100; phase++) {
+      const darkest = Math.min(...strokeRow(scale, 20 + phase * 0.01));
+      assert.equal(darkest, 0, `WebGL ${scale}x phase=${phase} 정수 배율 획 피크 ${darkest}`);
+    }
   }
 
   // ClearType 서브픽셀 RGB 색차 불변(<= 1 LSB) 및 Standard(표준) 모드 정상 동작
@@ -279,7 +288,7 @@ test('webgl_v3_백위상_1점2배_선명도_및_raw_bgra_직행업로드_검증'
     crispText: false,
   });
   assert.ok(stdOut.length === w * h * 4);
-  assert.ok(computeV3LumaGain(1.8, true) > 0 && computeV3LumaGain(1.8, false) === 0);
+  assert.equal(webglBgMod.DEFAULT_LUMA_RCAS, 0, '기본 Luma RCAS는 획 떨림을 만들어 0으로 둔다');
 
   // raw-bgra 직행 업로드 시 9인자 texImage2D + FLAG_SWIZZLE_BGRA + FLAG_CRISP_TEXT 확인
   const uploaded = [];
@@ -360,7 +369,7 @@ test('webgl_v3_백위상_1점2배_선명도_및_raw_bgra_직행업로드_검증'
   assert.equal(uploaded[0][8], rawImg.data);
   assert.notEqual(setFlags & FLAG_SWIZZLE_BGRA, 0);
   assert.notEqual(setFlags & FLAG_CRISP_TEXT, 0);
-  assert.ok(setCas > 0);
+  assert.equal(setCas, 0, '선명 모드도 Luma RCAS 기본 0(획 잉크량 보존)');
 
   assert.equal(bg.render({ image: rawImg, view: { s: 1.5, tx: 0, ty: 0 }, docSize: { w: 1920, h: 1080 }, dpr: 1, canvasW: 1920, canvasH: 1080, crispText: false }), true);
   assert.notEqual(setFlags & FLAG_FILTER_STANDARD_CUBIC, 0);

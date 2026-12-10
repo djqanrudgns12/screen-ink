@@ -1,5 +1,5 @@
 // 고화질 Alt+1 판서 배경 렌더러(WebGL2 Shader v3: 1× 양끝 격자 패스스루 + 4×4 위상압축·대각선 이방성·Luma RCAS + 축별 면적 축소 + Packed BGRA8).
-// 순수 계산(`computeBgShaderParams`, `computeV3LumaGain`)만 포함하고, 시험용 CPU 참조 렌더러(`cpuReferenceRenderRgba8`)는 `webglBgRef.js`로 분리한다.
+// 순수 계산(`computeBgShaderParams`)만 포함하고, 시험용 CPU 참조 렌더러(`cpuReferenceRenderRgba8`)는 `webglBgRef.js`로 분리한다.
 
 export const PASSTHROUGH_EPS = 1e-3;
 export const AREA_GAMMA_BLEND_HI = 1.25;
@@ -8,15 +8,11 @@ export const FLAG_CRISP_TEXT = 1 << 4;
 export const FLAG_FILTER_STANDARD_CUBIC = 1 << 5;
 
 /**
- * Shader v3 1패스 Luma-Only 대비 복원 강도(`zoom.crispText` 켜짐 시 `0.26 * smoothstep(1.0, 1.5, scale)`).
- * @param {number} scale
- * @param {boolean} crispText
+ * 기본 Luma RCAS 강도. 0이 기본이다: RCAS·전이 폭 축소·smoothstep 전이는 정지 피크를 조금 진하게 하는 대신
+ * 분수 배율에서 1px 획 잉크량을 15~26% 흔들어 확대·이동 중 글자가 "깨져" 보였다(2026-12-09 측정, Rust `zoom_filter` 규격과 같음).
+ * `uCasStrength` 경로는 비교 실험용으로만 남는다.
  */
-export function computeV3LumaGain(scale, crispText = true) {
-  if (!crispText || !Number.isFinite(scale) || scale <= 1) return 0;
-  const t = Math.max(0, Math.min(1, (scale - 1) / 0.5));
-  return 0.26 * (t * t * (3 - 2 * t));
-}
+export const DEFAULT_LUMA_RCAS = 0;
 
 /**
  * 한 축에서 출력 픽셀 격자가 정수 오프셋 `k`의 원본 픽셀 격자와 0-LSB로 일치하는지 검사한다.
@@ -197,12 +193,9 @@ vec3 upscaleV3(ivec2 baseI, vec2 f, vec2 d, ivec2 maxP) {
   float edgeW = smoothstep01((contrast - 0.08) / 0.27);
   float photoW = smoothstep01((contrast - 0.05) / 0.25);
 
-  float wx = max(1e-5, d.x * (1.0 - 0.52 * edgeW));
-  float wy = max(1e-5, d.y * (1.0 - 0.52 * edgeW));
-  float ux0 = clamp((f.x - 0.5) / wx + 0.5, 0.0, 1.0);
-  float uy0 = clamp((f.y - 0.5) / wy + 0.5, 0.0, 1.0);
-  float ux = mix(ux0, smoothstep01(ux0), edgeW);
-  float uy = mix(uy0, smoothstep01(uy0), edgeW);
+  // 전이 폭 = 출력 1px(선형): 획 잉크량 보존 → 확대·이동 중 글자 떨림 0
+  float ux = clamp((f.x - 0.5) / max(d.x, 1e-5) + 0.5, 0.0, 1.0);
+  float uy = clamp((f.y - 0.5) / max(d.y, 1e-5) + 0.5, 0.0, 1.0);
   vec3 bSharp = mix(mix(p5, p6, ux), mix(p9, p10, ux), uy);
   vec3 bAxis = mix(bCubic, bSharp, photoW);
 
@@ -652,9 +645,8 @@ export function createWebglBg(canvas, hooks = {}) {
     const params = computeBgShaderParams(o.view, o.docSize, texSize, { w: effOutW, h: effOutH }, rawDprX * scaleBufX, rawDprY * scaleBufY);
     const crispText = o.crispText !== false;
     const needSwizzle = Boolean(o.swizzleBgra) || isRawBgra;
-    const effScale = Math.max(1, Math.min(1 / Math.max(params.stepX, 1e-4), 1 / Math.max(params.stepY, 1e-4)));
     const shaderFlags = (needSwizzle ? FLAG_SWIZZLE_BGRA : 0) | (crispText ? FLAG_CRISP_TEXT : FLAG_FILTER_STANDARD_CUBIC);
-    const casStrength = computeV3LumaGain(effScale, crispText);
+    const casStrength = DEFAULT_LUMA_RCAS;
     gl.viewport(0, 0, effOutW, effOutH);
     gl.useProgram(prog);
     gl.bindVertexArray(vao);

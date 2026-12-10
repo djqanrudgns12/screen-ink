@@ -13,7 +13,11 @@
 //!     배율이 바뀐 한 프레임이 `(k−s)·원점`만큼 밀린다(최대 77 px). 그래서 원본은 다시 정하지 않고
 //!     이동 성분에서 그 차이를 미리 보정한다(`transform`). 결과: 두 모니터 모두 1 px 이내.
 //!   - 실수 원점을 그대로 쓰므로 정수 원본 반올림 떨림도 없다.
-//! - **프레임 = `InvalidateRect` + `DwmFlush`**: 다시 그리기 요청만으로 원본이 새로 비춰지고, 박자는 합성 주기에 맞춘다
+//! - **보이는 화면은 창별 DWM 썸네일 합성이 기본**(2026-12-10, [`crate::thumb_lens`]): `WC_MAGNIFIER`는 최근접 확대라
+//!   1.2배처럼 살짝 키우면 1px 획이 약 34% 흔들린다. 호스트 창 안에 화면의 창들을 '클라이언트만' 썸네일로 배율대로 겹치면
+//!   DWM이 쌍선형으로 늘려 변동이 3.5%로 준다(실앱 1.5배 0.1%). 호스트는 캡처 제외가 아니라 녹화·공유에도 그대로 찍힌다.
+//!   아래 깔린 확대기는 보일 때 한 번만 그리고, 고정(Freeze) 때 멈춘 그림을 만들며, 합성을 못 쓰면 예전처럼 매 프레임 그린다.
+//! - **프레임 = (합성: 바뀐 겹만 갱신 | 확대기: `InvalidateRect`) + `DwmFlush`**: 박자는 합성 주기에 맞춘다
 //!   (합성 대기가 짧으면 모니터 주기에 맞춰 쉬고 원격 세션에서는 30 Hz 이하로 제한한다). 서비스는 `update`로 최신 뷰포트만 넘긴다(잠금 하나).
 //! - **휠 훅은 따로 도는 스레드**(`WH_MOUSE_LL`, 확대 중에만): 프레임 루프가 막히는 스레드에 훅을 두면 시스템 전체
 //!   마우스가 그만큼 늦어진다. 확대 모니터 안 세로 휠만 먹고, **Shift+휠은 아래 앱으로 넘긴다**(사용자 결정 2026-11-26).
@@ -41,7 +45,7 @@ use std::sync::{mpsc, Arc, Mutex};
 #[cfg(windows)]
 use std::thread::JoinHandle;
 #[cfg(windows)]
-use windows_sys::core::{w, PCWSTR};
+use windows_sys::core::{s, w, PCWSTR};
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_FAILED, WPARAM};
 #[cfg(windows)]
@@ -49,7 +53,7 @@ use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 #[cfg(windows)]
 use windows_sys::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
 #[cfg(windows)]
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 #[cfg(windows)]
 use windows_sys::Win32::System::Threading::{GetCurrentThreadId, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION};
 #[cfg(windows)]
@@ -2429,6 +2433,37 @@ struct Showing {
     frozen: bool,
     stats: FrameStats,
     pacer: FramePacer,
+    /// 창별 썸네일 합성(기본). `None`이면 확대기가 매 프레임 그린다. 숨길 때 함께 떨어져 등록이 풀린다.
+    thumbs: Option<crate::thumb_lens::ThumbCompositor>,
+}
+
+/// 시스템 확대기의 비트맵 부드럽게 그리기(`MagSetLensUseBitmapSmoothing`)를 켠다. 호출이 성공하면 `true`.
+///
+/// `WC_MAGNIFIER`는 최근접 이웃으로 확대해서, 분수 배율에서 1px 획이 위치마다 1↔2 px로 갈린다(획 진하기 변동 약 34%).
+/// 공개 문서에는 없는 `magnification.dll` 내보내기로, Windows 돋보기와 PowerToys ZoomIt 라이브 줌이 같은 방식
+/// (`GetProcAddress`, 기본 켬)으로 부른다. 권한이 필요 없고, 함수가 없으면 아무것도 바꾸지 않으며, 프레임 비용도 없다.
+///
+/// 주의(2026-12-10 실기 측정, Windows 11 26H2 빌드 26300): 호출은 성공하지만 **화면 캡처**(녹화·화상회의 공유에
+/// 찍히는 모습)에는 변화가 없다. 창 확대·전체 화면 확대, 일반·레이어드 창 모두 그대로 최근접이었다.
+/// 모니터 표시나 다른 Windows 판의 효과는 `scripts/win-magnifier-smoothing-check.ps1`로 잰다.
+/// 그래서 이 호출을 화질 개선의 근거로 삼지 않는다. 손해 없이 OS 돋보기와 같은 상태를 맞추는 용도로만 둔다.
+#[cfg(windows)]
+fn enable_lens_smoothing(mag: HWND) -> bool {
+    type SetLensSmoothing = unsafe extern "system" fn(HWND, i32) -> i32;
+    static PROC: OnceLock<Option<SetLensSmoothing>> = OnceLock::new();
+    let set = *PROC.get_or_init(|| {
+        // SAFETY: `MagInitialize`가 이미 올린 시스템 DLL에서 이름으로 주소만 찾는다.
+        let module = unsafe { GetModuleHandleW(w!("magnification.dll")) };
+        if module.is_null() {
+            return None;
+        }
+        // SAFETY: 위 모듈 핸들과 NUL로 끝나는 상수 이름.
+        let proc_addr = unsafe { GetProcAddress(module, s!("MagSetLensUseBitmapSmoothing")) }?;
+        // SAFETY: ZoomIt 선언과 같은 `BOOL (__stdcall *)(HWND, BOOL)` 서명이다.
+        Some(unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, SetLensSmoothing>(proc_addr) })
+    });
+    // SAFETY: 이 스레드가 만든 확대 창 핸들만 넘긴다. 잘못된 핸들이어도 OS가 FALSE를 돌려줄 뿐이다.
+    set.is_some_and(|f| unsafe { f(mag, 1) } != 0)
 }
 
 /// 돋보기 스레드 본체: 숨긴 창을 만들고 → (명령을 기다림 ⇄ 보이는 동안 프레임 루프) → 끝나면 정리.
@@ -2495,12 +2530,17 @@ fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
             let _ = init.send(Err(format!("WC_MAGNIFIER failed ({e})")));
             return;
         }
+        let smoothing = enable_lens_smoothing(mag);
         if shared.cancel.load(Ordering::SeqCst) || init.send(Ok(host as isize)).is_err() {
             shared.hwnd.store(0, Ordering::SeqCst);
             DestroyWindow(host);
             return;
         }
-        log::info!("magnifier prewarmed in {} ms", t0.elapsed().as_millis());
+        log::info!(
+            "magnifier prewarmed in {} ms (lens smoothing {})",
+            t0.elapsed().as_millis(),
+            if smoothing { "on" } else { "unavailable" }
+        );
 
         let pacer_timer = WaitablePacerTimer::new();
         let mut showing: Option<Showing> = None;
@@ -2539,8 +2579,16 @@ fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
                 continue;
             }
             let t = Instant::now();
+            if let Some(c) = s.thumbs.as_mut() {
+                // 합성: 창 목록·위치·뷰포트가 바뀐 겹만 DWM에 넘긴다(정지 화면이면 갱신 0). 확대기는 다시 그리지 않는다.
+                if !c.frame(l.view) {
+                    log::warn!("magnifier compositor lost every layer — falling back to magnifier frames");
+                    s.thumbs = None;
+                    s.view = None;
+                }
+            }
             // 배율·위치는 이 호출 하나로 함께 바뀐다. 원본은 `show`에서 정한 그대로 둔다 — 다시 정하면 섞인 프레임이 낀다.
-            if s.view != Some(l.view) {
+            if s.thumbs.is_none() && s.view != Some(l.view) {
                 let mut m = MAGTRANSFORM { v: transform(l.view, s.monitor, s.source_scale) };
                 if MagSetWindowTransform(mag, &mut m) != 0 {
                     s.view = Some(l.view);
@@ -2557,8 +2605,10 @@ fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
                     }
                 }
             }
-            // 원본을 다시 비춘다(다음 메시지 펌프의 WM_PAINT)
-            InvalidateRect(mag, std::ptr::null(), 0);
+            // 원본을 다시 비춘다(다음 메시지 펌프의 WM_PAINT) — 합성 중에는 확대기가 썸네일 아래라 다시 그리지 않는다
+            if s.thumbs.is_none() {
+                InvalidateRect(mag, std::ptr::null(), 0);
+            }
             s.stats.frame();
             let took = t.elapsed();
             let prev_mode = s.pacer.mode();
@@ -2628,7 +2678,7 @@ unsafe fn handle(shared: &Shared, host: HWND, mag: HWND, msg: &MSG, showing: &mu
                         shared.link.mark_done(seq);
                     }
                     Cmd::Freeze { seq, exclude, reply } => {
-                        let r = shared.link.apply_visual(seq, || unsafe { freeze_host(host, showing, exclude, shared.last_period()) });
+                        let r = shared.link.apply_visual(seq, || unsafe { freeze_host(host, mag, showing, exclude, shared.last_period()) });
                         if reply.send(r).is_err() {
                             unsafe { hide(host, showing) };
                         }
@@ -2666,11 +2716,27 @@ fn confirm_hidden_window(host: HWND, period: Duration) -> bool {
     true
 }
 
-unsafe fn freeze_host(host: HWND, showing: &mut Option<Showing>, exclude: bool, period: Duration) -> Result<bool, String> {
+unsafe fn freeze_host(host: HWND, mag: HWND, showing: &mut Option<Showing>, exclude: bool, period: Duration) -> Result<bool, String> {
     let Some(s) = showing.as_mut() else {
         return Err("magnifier not showing".into());
     };
     s.frozen = true;
+    if let Some(c) = s.thumbs.as_mut() {
+        // 썸네일은 살아 있는 화면이라 멈출 수 없다: 마지막 뷰포트를 아래 확대기로 한 번 그리고 합성이 끝난 뒤 썸네일을 숨긴다.
+        // SAFETY: 이 스레드가 만든 확대 창, 행렬은 지역 변수.
+        unsafe {
+            if let Some(v) = c.last_view() {
+                let mut m = MAGTRANSFORM { v: transform(v, s.monitor, s.source_scale) };
+                if MagSetWindowTransform(mag, &mut m) != 0 {
+                    s.view = Some(v);
+                }
+            }
+            InvalidateRect(mag, std::ptr::null(), 0);
+            UpdateWindow(mag);
+            DwmFlush();
+        }
+        c.hide_all();
+    }
     if !exclude {
         return Ok(true);
     }
@@ -2722,6 +2788,14 @@ unsafe fn show(
         if MagSetWindowSource(mag, rect(m)) == 0 {
             return Err(format!("MagSetWindowSource failed ({})", GetLastError()));
         }
+        // 다시 보일 때 OS 돋보기와 같은 부드럽게 그리기 상태를 맞춘다(호출 1회, 캡처 효과는 위 주석 참고).
+        enable_lens_smoothing(mag);
+        // 창별 썸네일 합성을 보이기 전에 등록·배치해 첫 프레임부터 부드럽게 보인다. 못 쓰면 확대기가 그린다.
+        let thumbs = if crate::thumb_lens::compositor_enabled() {
+            crate::thumb_lens::ThumbCompositor::begin(host, m, exclude, l.view)
+        } else {
+            None
+        };
         if !shared.window.show(host as isize, &shared.cancel, || {
             ShowWindow(host, SW_SHOWNOACTIVATE);
             SetWindowPos(host, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSIZE | SWP_NOMOVE);
@@ -2738,6 +2812,7 @@ unsafe fn show(
             frozen: false,
             stats: FrameStats::new(),
             pacer: FramePacer::new(DEFAULT_REFRESH_PERIOD, is_remote_session()),
+            thumbs,
         };
         *showing = Some(s);
         Ok(ShowMeta { filter_applied })

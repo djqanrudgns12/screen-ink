@@ -2,7 +2,11 @@
 //!
 //! 1×에서는 양 끝 픽셀 격자 오차를 검증해 비트-정확 패스스루를 보장하고,
 //! 확대(`d <= 1.0`)에는 설정(`zoom.crispText`)에 따라:
-//! - `CrispV3`(`선명`): 4×4 위상 압축 + 구조 텐서 대각선 이방성 + 1패스 Luma-Only 대비 복원(링잉 0, 추가 색차 0)
+//! - `CrispV3`(`선명`): 고대비 축은 Sharp-Bilinear(전이 폭 = 출력 1px, 선형), 저대비는 Clamped Catmull-Rom,
+//!   사선은 구조 텐서 대각선 이방성(링잉 0, 추가 색차 0). **획 잉크량 보존**이 원칙이다: 확대·이동 중 위상이 바뀌어도
+//!   1px 획의 잉크 합이 배율에 비례해 일정해야 글자가 "깨지며" 떨리지 않는다. 옛 v3의 전이 폭 52% 축소·smoothstep
+//!   전이·Luma RCAS 기본 강도는 정지 피크를 조금 진하게 하는 대가로 분수 배율에서 획 잉크량을 15~26% 흔들어 뺐다
+//!   (2026-12-09 측정). `cas_strength`(Luma RCAS)는 비교 실험 경로로만 남고 기본값은 0이다.
 //! - `StandardCubic`(`표준`): 4×4 Clamped Catmull-Rom 보간(링잉 0)
 //! - `SharpBilinear`(레거시): 2×2 4-tap Sharp-Bilinear
 //!
@@ -46,15 +50,6 @@ impl FilterMode {
             Self::StandardCubic
         }
     }
-}
-
-/// Shader v3 1패스 Luma-Only 대비 복원 강도 곡선: `crisp_text`가 켜졌을 때 `0.26 * smoothstep(1.0, 1.5, scale)`.
-pub fn compute_v3_luma_gain(scale: f64, crisp_text: bool) -> f32 {
-    if !crisp_text || !scale.is_finite() || scale <= 1.0 {
-        return 0.0;
-    }
-    let t = ((scale - 1.0) / 0.5).clamp(0.0, 1.0);
-    (0.26 * (t * t * (3.0 - 2.0 * t))) as f32
 }
 
 /// GLSL · HLSL · MSL이 1:1로 공유하는 80바이트(16바이트 × 5) Uniform/Constant 버퍼 레이아웃.
@@ -338,12 +333,9 @@ fn upscale_v3_4x4(
     let edge_w = smoothstep01((contrast - 0.08) / 0.27);
     let photo_w = smoothstep01((contrast - 0.05) / 0.25);
 
-    let wx = (dx * (1.0 - 0.52 * edge_w)).max(1e-5);
-    let wy = (dy * (1.0 - 0.52 * edge_w)).max(1e-5);
-    let ux0 = ((fx - 0.5) / wx + 0.5).clamp(0.0, 1.0);
-    let uy0 = ((fy - 0.5) / wy + 0.5).clamp(0.0, 1.0);
-    let ux = ux0 + (smoothstep01(ux0) - ux0) * edge_w;
-    let uy = uy0 + (smoothstep01(uy0) - uy0) * edge_w;
+    // 전이 폭을 출력 1px(선형)로 두어 획 잉크량을 보존한다 — 좁히거나 smoothstep을 걸면 분수 배율에서 획이 떨린다.
+    let ux = ((fx - 0.5) / dx.max(1e-5) + 0.5).clamp(0.0, 1.0);
+    let uy = ((fy - 0.5) / dy.max(1e-5) + 0.5).clamp(0.0, 1.0);
     let b_sharp = mix3(mix3(p[5], p[6], ux), mix3(p[9], p[10], ux), uy);
     let b_axis = mix3(b_cubic, b_sharp, photo_w);
 
@@ -752,7 +744,7 @@ mod tests {
     }
 
     #[test]
-    fn shader_v3_백위상_1px획_피크와_사선연속성_오버슈트0_색차0을_만족한다() {
+    fn shader_v3_백위상_1px획_잉크량_보존과_정수배율_피크_오버슈트0_색차0을_만족한다() {
         // 흰 바탕(255) 위 검은 1px 세로획(0) + 45도 사선
         let (w, h) = (96u32, 96u32);
         let mut src = vec![255u8; (w * h * 4) as usize];
@@ -773,43 +765,55 @@ mod tests {
             }
         }
 
-        // 1) 1.2× / 1.5× / 1.8× / 2.0× / 4.0× 100-위상 검은 세로획 최악 피크 검증
-        for (scale, max_worst_dark) in [(1.2, 55u8), (1.5, 20u8), (1.8, 12u8), (2.0, 0u8), (4.0, 0u8)] {
-            let mut worst_min = 0u8;
-            for phase in 0..100 {
-                let ox = 20.0 + (phase as f64) * 0.01;
-                let u = compute_zoom_shader_uniforms(
-                    ViewportF { ox, oy: 12.0, scale },
-                    (w, h),
-                    (w, h),
-                    (w, h),
-                    (w, h),
-                    FilterMode::CrispV3,
-                    compute_v3_luma_gain(scale, true),
-                    false,
-                    false,
-                );
-                let out = cpu_reference_render_rgba8(&src, w, h, &u);
-                let jy = (((24.5 - 12.0) * scale).floor() as usize).min((h - 1) as usize);
-                let mut row_min = 255u8;
-                for jx in 0..w as usize {
-                    let sx0 = u.origin[0] as f64 + jx as f64 * u.step[0] as f64;
-                    let sx1 = sx0 + u.step[0] as f64;
-                    if sx1 < 0.0 || sx0 > w as f64 {
-                        continue;
-                    }
-                    let i = (jy * w as usize + jx) * 4;
-                    assert_eq!(out[i], out[i + 1]);
-                    assert_eq!(out[i + 1], out[i + 2]);
-                    assert!((0..=255).contains(&out[i]));
-                    row_min = row_min.min(out[i]);
-                }
-                worst_min = worst_min.max(row_min);
-            }
-            assert!(
-                worst_min <= max_worst_dark,
-                "scale={scale} 100-위상 최악 1px 흑획 피크 {worst_min} > 허용 {max_worst_dark}"
+        // 1) 분수 배율 100-위상: 1px 흑획의 잉크 합(÷배율)이 위상과 무관하게 일정해야 한다(확대·이동 중 획 떨림 0).
+        //    옛 v3(전이 폭 52% 축소 + smoothstep + RCAS)는 1.25×·1.5×·2.5×에서 변동계수 15~26%로 이 시험에 걸린다.
+        let crisp_row = |ox: f64, scale: f64| {
+            let u = compute_zoom_shader_uniforms(
+                ViewportF { ox, oy: 12.0, scale },
+                (w, h),
+                (w, h),
+                (w, h),
+                (w, h),
+                FilterMode::CrispV3,
+                0.0,
+                false,
+                false,
             );
+            let out = cpu_reference_render_rgba8(&src, w, h, &u);
+            let jy = (((24.5 - 12.0) * scale).floor() as usize).min((h - 1) as usize);
+            let mut row = Vec::new();
+            for jx in 0..w as usize {
+                let sx0 = u.origin[0] as f64 + jx as f64 * u.step[0] as f64;
+                let sx1 = sx0 + u.step[0] as f64;
+                if sx1 < 0.0 || sx0 > w as f64 {
+                    continue;
+                }
+                let i = (jy * w as usize + jx) * 4;
+                assert_eq!(out[i], out[i + 1]);
+                assert_eq!(out[i + 1], out[i + 2]);
+                row.push(out[i]);
+            }
+            row
+        };
+        for scale in [1.2, 1.25, 1.5, 1.75, 1.8, 2.5, 3.3] {
+            let inks: Vec<f64> = (0..100)
+                .map(|phase| {
+                    let row = crisp_row(20.0 + (phase as f64) * 0.01, scale);
+                    row.iter().map(|&v| (255 - v) as f64 / 255.0).sum::<f64>() / scale
+                })
+                .collect();
+            let mean = inks.iter().sum::<f64>() / inks.len() as f64;
+            let sd = (inks.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / inks.len() as f64).sqrt();
+            assert!((mean - 1.0).abs() <= 0.02, "scale={scale} 1px 획 평균 잉크 {mean:.4} (기대 1.0)");
+            assert!(sd / mean <= 0.01, "scale={scale} 위상별 획 잉크 변동계수 {:.2}% > 1%", 100.0 * sd / mean);
+        }
+        // 정수 배율에서는 모든 위상에서 획 가운데가 완전한 검정(선명함 유지)
+        for scale in [2.0, 4.0] {
+            for phase in 0..100 {
+                let row = crisp_row(20.0 + (phase as f64) * 0.01, scale);
+                let darkest = row.iter().copied().min().unwrap_or(255);
+                assert_eq!(darkest, 0, "scale={scale} phase={phase} 정수 배율 획 피크 {darkest}");
+            }
         }
 
         // 2) StandardCubic(표준) 모드도 오버슈트 0·무채색 유지 및 1× 패스스루 불변
@@ -820,7 +824,7 @@ mod tests {
             (w, h),
             (w, h),
             FilterMode::CrispV3,
-            compute_v3_luma_gain(1.0, true),
+            0.0,
             false,
             false,
         );
@@ -834,7 +838,7 @@ mod tests {
             (w, h),
             (w, h),
             FilterMode::StandardCubic,
-            compute_v3_luma_gain(1.8, false),
+            0.0,
             false,
             false,
         );
@@ -877,7 +881,8 @@ mod tests {
             (64, 64),
             (64, 64),
             FilterMode::CrispV3,
-            compute_v3_luma_gain(2.0, true),
+            // 기본값은 0이지만, 비교 실험용 Luma RCAS 경로도 색차를 늘리지 않는지 계속 지킨다(옛 기본 강도 0.26).
+            0.26,
             false,
             false,
         );

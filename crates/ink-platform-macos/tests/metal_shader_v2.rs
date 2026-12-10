@@ -1,7 +1,7 @@
 #![cfg(target_os = "macos")]
 
 use ink_domain::zoom::ViewportF;
-use ink_domain::zoom_filter::{compute_v3_luma_gain, compute_zoom_shader_uniforms, cpu_reference_render_rgba8, FilterMode};
+use ink_domain::zoom_filter::{compute_zoom_shader_uniforms, cpu_reference_render_rgba8, FilterMode};
 use ink_platform_macos::metal_magnifier::MetalRenderer;
 
 fn chart_bgra(w: u32, h: u32) -> Vec<u8> {
@@ -68,13 +68,14 @@ fn 실제_apple_metal_gpu_셰이더_v2는_1배율_0lsb와_고배율_다운스케
     }
 
     // Shader v3 CrispV3 / StandardCubic GPU vs CPU 참조 최대 오차 <= 1 LSB
-    for (vp, crisp) in [
-        (ViewportF { ox: 12.25, oy: 5.5, scale: 1.2 }, true),
-        (ViewportF { ox: 16.3, oy: 6.7, scale: 4.0 }, true),
-        (ViewportF { ox: 12.25, oy: 5.5, scale: 1.8 }, false),
+    // (기본 RCAS 강도 0 + 비교 실험용 RCAS 0.26 경로까지 GPU·CPU 일치 확인)
+    for (vp, crisp, gain) in [
+        (ViewportF { ox: 12.25, oy: 5.5, scale: 1.2 }, true, 0.0f32),
+        (ViewportF { ox: 16.3, oy: 6.7, scale: 4.0 }, true, 0.0),
+        (ViewportF { ox: 12.25, oy: 5.5, scale: 1.8 }, false, 0.0),
+        (ViewportF { ox: 16.3, oy: 6.7, scale: 4.0 }, true, 0.26),
     ] {
         let mode = FilterMode::from_crisp_setting(crisp);
-        let gain = compute_v3_luma_gain(vp.scale, crisp);
         let gpu = r.render_offscreen_for_test_with_mode(&src, w, h, w, h, vp, mode, gain).unwrap();
         let u = compute_zoom_shader_uniforms(vp, (w, h), (w, h), (w, h), (w, h), mode, gain, true, false);
         let cpu = cpu_reference_render_rgba8(&src, w, h, &u);
