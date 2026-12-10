@@ -1333,6 +1333,7 @@ impl InkService {
             self.flush_deferred_pins();
         }
         self.emit_state();
+        self.maybe_emit_defaults_notice_jit();
     }
 
     /// 어댑터가 60 Hz로 부른다(메인 스레드). 확대 중이 아니면 `false` — 틱을 멈추면 된다.

@@ -88,8 +88,8 @@ test('타이머 화면에서 칩을 눌러 바꾼 키가 단축키 탭과 같은
   });
   await settle();
 
-  expect(await comboOf(client, 'timer')).toBe('Alt+4');
-  expect(chip(container, 'timer').getAttribute('aria-label')).toContain('Alt 4');
+  expect(await comboOf(client, 'timer')).toBe('Ctrl+3');
+  expect(chip(container, 'timer').getAttribute('aria-label')).toContain('Ctrl 3');
 
   await fireEvent.click(chip(container, 'timer'));
   await settle();
@@ -150,7 +150,7 @@ test('Esc는 저장 없이 입력을 끝내고, 바깥을 눌러도 입력이 �
   pressKey({ key: '7', code: 'Digit7', altKey: true });
   await settle();
   expect(calls).toBe(0);
-  expect(await comboOf(client, 'zoom')).toBe('Alt+2');
+  expect(await comboOf(client, 'zoom')).toBe('Ctrl+2');
 });
 
 test('다른 기능과 겹치는 키는 거절 사유와 추천 키를 보여 주고, 추천 키를 누르면 저장한다', async () => {
@@ -160,11 +160,11 @@ test('다른 기능과 겹치는 키는 거절 사유와 추천 키를 보여 �
 
   await fireEvent.click(chip(container, 'pinToggle'));
   await settle();
-  // Alt+5는 '클립보드 붙이기'가 이미 쓰는 키다.
-  pressKey({ key: '5', code: 'Digit5', altKey: true });
+  // Alt+3은 '클립보드 붙이기'가 이미 쓰는 키다.
+  pressKey({ key: '3', code: 'Digit3', altKey: true });
   await settle();
 
-  expect(await comboOf(client, 'pinToggle')).toBe('Alt+6');
+  expect(await comboOf(client, 'pinToggle')).toBe('Alt+4');
   const pop = container.querySelector('.ink-page-sc-pop');
   expect(pop?.getAttribute('role')).toBe('alert');
   expect(pop?.querySelector('.ink-page-sc-error')?.textContent).toBeTruthy();
@@ -176,7 +176,7 @@ test('다른 기능과 겹치는 키는 거절 사유와 추천 키를 보여 �
   await settle();
 
   const saved = await comboOf(client, 'pinToggle');
-  expect(saved).not.toBe('Alt+6');
+  expect(saved).not.toBe('Alt+4');
   expect(saved).not.toBe('');
   expect(container.querySelector('.ink-page-sc-pop')).toBeNull();
 });

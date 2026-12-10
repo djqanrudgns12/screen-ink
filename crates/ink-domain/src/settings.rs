@@ -17,6 +17,48 @@ pub const MAX_EXCLUDED_APPS: usize = 64;
 pub const MAX_RECENT_BOARDS: usize = 4;
 pub const ONBOARDING_STATES: &[&str] = &["pending", "shown", "completed", "dismissed", "legacy"];
 pub const WINDOW_KEY_NOTICE_STATES: &[&str] = &["none", "pending", "asked", "kept", "switched"];
+/// 기본 단축키 2판(그리기·확대·타이머·칠판 = Ctrl+1~4, 창 맨 위·보관함·붙이기·숨기기 = Alt+1~4) 1회 질문 상태.
+pub const DEFAULTS_V2_NOTICE_STATES: &[&str] = WINDOW_KEY_NOTICE_STATES;
+/// 기본 단축키 2판 질문 마커(숨은 값). 이 키가 없는 저장 파일 = 2판 이전 앱이 쓴 파일.
+pub const DEFAULTS_V2_NOTICE_KEY: &str = "keyboard.defaultsV2Notice";
+
+/// 기본 단축키 2판 이전(1판) 기본값 — 기존 사용자에게 물을 칸과 순서(새 키 순서).
+/// 여기 적힌 옛 값을 그대로 쓰는 칸만 질문 대상이고, 사용자가 직접 바꾼 칸은 건드리지 않는다.
+pub const SHORTCUT_DEFAULTS_V1: &[(&str, Platform, &str)] = &[
+    ("draw", Platform::Win, "Alt+1"),
+    ("zoom", Platform::Win, "Alt+2"),
+    ("timer", Platform::Win, "Alt+4"),
+    ("board", Platform::Win, "Alt+3"),
+    ("topmost", Platform::Win, "Alt+Shift+D"),
+    ("clipboardVault", Platform::Win, "Alt+V"),
+    ("pin", Platform::Win, "Alt+5"),
+    ("pinToggle", Platform::Win, "Alt+6"),
+    ("draw", Platform::Mac, "Option+1"),
+    ("zoom", Platform::Mac, "Option+2"),
+    ("timer", Platform::Mac, "Option+4"),
+    ("board", Platform::Mac, "Option+3"),
+    ("clipboardVault", Platform::Mac, "Option+V"),
+    ("pin", Platform::Mac, "Option+5"),
+    ("pinToggle", Platform::Mac, "Option+6"),
+];
+
+/// 1판 기본값(2판에서 바뀐 칸만). 바뀌지 않은 칸은 `None`.
+pub fn legacy_v1_default(id: &str, p: Platform) -> Option<&'static str> {
+    SHORTCUT_DEFAULTS_V1.iter().find(|(slot, plat, _)| *slot == id && *plat == p).map(|(_, _, combo)| *combo)
+}
+
+/// 2판 질문에서 바꿀 칸 — 아직 1판 기본값을 그대로 쓰는 칸만 `(칸, 지금 키, 새 기본 키)`로 돌려준다.
+pub fn defaults_v2_changes(s: &Settings, p: Platform) -> Vec<(&'static str, &'static str, String)> {
+    SHORTCUT_DEFAULTS_V1
+        .iter()
+        .filter(|(_, plat, _)| *plat == p)
+        .filter(|(id, _, old)| s.shortcut(id) == *old)
+        .filter_map(|&(id, _, old)| {
+            let new = catalog().default_combo(id, p);
+            (!new.is_empty() && new != old).then_some((id, old, new))
+        })
+        .collect()
+}
 
 /// 원본(`from_data_for` 기본값 적용 전) 설정 데이터에서 `onboarding.state`의 원시 형태를 판별한다.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,6 +244,8 @@ fn fields() -> &'static [Field] {
             f("keyboard.fkeyVerified", Text(128), json!("")),
             // Windows 빠른 캡처 기본 키(F2 → Ctrl+F1) 1회 안내 상태(숨은 값)
             f("keyboard.windowKeyNotice", Choice(WINDOW_KEY_NOTICE_STATES), json!("none")),
+            // 기본 단축키 2판(Ctrl+1~4 · Alt+1~4) 1회 질문 상태(숨은 값)
+            f(DEFAULTS_V2_NOTICE_KEY, Choice(DEFAULTS_V2_NOTICE_STATES), json!("none")),
             // ── 타이머 4종 고도화 (PRD-타이머-고도화 §7.3, 제목·설명·남은 시간·랩·좌표는 R-LOG-1 비영속) ──
             f("timer.defaultFace", Choice(&["aperture", "flip", "vernier", "swiss"]), json!("aperture")),
             f("timer.defaultDurationSec", IntRange(1, 3600), json!(300)),
@@ -278,16 +322,17 @@ const OLD_DEFAULTS: [(&str, &str); 2] = [
     ("output.template", "Shookshok_{yyyy}{MM}{dd}_{HH}{mm}{ss}"),
 ];
 
-/// 옛 전역 단축키 기본값(2026-12-01 `pin`·`pinToggle`을 Alt/⌥+5·6으로 교체) — 커스텀/비움은 건드리지 않고,
-/// 새 기본값이 다른 슬롯과 Block 충돌하지 않을 때만 안전하게 교체한다.
-const OLD_SHORTCUT_DEFAULTS: &[(&str, Platform, &str)] = &[
-    ("pin", Platform::Win, "Alt+Shift+V"),
-    ("pin", Platform::Mac, "Option+Shift+V"),
-    ("pinToggle", Platform::Win, "Alt+Shift+H"),
-    ("pinToggle", Platform::Mac, "Option+Shift+H"),
+/// 옛 전역 단축키 기본값 → 옮길 키(2026-12-01 `pin`·`pinToggle`을 Alt/⌥+5·6으로 교체) — 커스텀/비움은 건드리지 않고,
+/// 옮길 키가 다른 슬롯과 Block 충돌하지 않을 때만 안전하게 교체한다. 2판 이전 파일에만 적용한다
+/// (`pin`·`pinToggle`은 1판 키로 옮긴 뒤 2판 질문이 새 키를 묻는다).
+const OLD_SHORTCUT_DEFAULTS: &[(&str, Platform, &str, &str)] = &[
+    ("pin", Platform::Win, "Alt+Shift+V", "Alt+5"),
+    ("pin", Platform::Mac, "Option+Shift+V", "Option+5"),
+    ("pinToggle", Platform::Win, "Alt+Shift+H", "Alt+6"),
+    ("pinToggle", Platform::Mac, "Option+Shift+H", "Option+6"),
     // 캡처 중 Ctrl+Shift+S(⇧⌘S)를 다른 이름으로 저장(c-saveAs)에 넘기고 빠른 저장 폴더 저장은 Ctrl+Alt+S(⌥⌘S)로
-    ("c-quick", Platform::Win, "Ctrl+Shift+S"),
-    ("c-quick", Platform::Mac, "Shift+Cmd+S"),
+    ("c-quick", Platform::Win, "Ctrl+Shift+S", "Ctrl+Alt+S"),
+    ("c-quick", Platform::Mac, "Shift+Cmd+S", "Option+Cmd+S"),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -484,6 +529,7 @@ pub const INTERNAL_RUNTIME_KEYS: &[&str] = &[
     "onboarding.resumeOnceStep",
     "zoom.shareCompatDefaultV2",
     "keyboard.windowKeyNotice",
+    DEFAULTS_V2_NOTICE_KEY,
     // 이 기기 경로라 내보내기·가져오기·되돌리기에서 뺀다
     "capture.saveAsFolder",
     "capture.saveAsBase",
@@ -738,7 +784,7 @@ impl Settings {
             if strict_global && is_export_excluded_key(path) {
                 continue;
             }
-            if path == "onboarding.state" || path == "keyboard.windowKeyNotice" {
+            if path == "onboarding.state" || path == "keyboard.windowKeyNotice" || path == DEFAULTS_V2_NOTICE_KEY {
                 // 미래 버전에서 도입한 알 수 없는 내부 상태값은 다운그레이드 시에도 경고 없이 그대로 보존한다.
                 if let Some(raw_state) = v.as_str() {
                     if !raw_state.is_empty() && raw_state.chars().count() <= 32 && !raw_state.chars().any(char::is_control) {
@@ -759,6 +805,15 @@ impl Settings {
             }
         }
         let shortcuts = raw_shortcuts.and_then(Value::as_object);
+        // 2판 질문 마커가 없는 파일 = 2판 이전 앱이 쓴 파일. 빠진 칸은 그 판의 기본값으로 채워야
+        // 업데이트만으로 키가 바뀌지 않는다(바꿀지는 2판 질문에서 사용자가 고른다).
+        let pre_v2 = !flat.contains_key(DEFAULTS_V2_NOTICE_KEY);
+        let file_default = |id: &str| -> String {
+            match legacy_v1_default(id, p) {
+                Some(old) if pre_v2 => old.to_string(),
+                _ => catalog().default_combo(id, p),
+            }
+        };
         if let Some(map) = shortcuts {
             let platform_slots: Vec<_> = catalog().slots_for(p).collect();
             let env = catalog().default_environment();
@@ -807,7 +862,7 @@ impl Settings {
                 if !s.shortcuts.contains_key(&slot.id) {
                     added.push(slot.id.clone());
                 }
-                let def = catalog().default_combo(&slot.id, p);
+                let def = file_default(&slot.id);
                 let fill = if def.is_empty() {
                     String::new()
                 } else if catalog().analyze_for(slot, p, &def, &s.shortcuts, &env, lang).level < crate::shortcuts::Level::Block {
@@ -817,9 +872,9 @@ impl Settings {
                 };
                 s.shortcuts.insert(slot.id.clone(), fill);
             }
-            // 3차: 미사용 구 기본값이 저장된 경우, 새 기본값이 다른 슬롯과 Block 충돌하지 않으면 안전하게 교체한다.
-            for &(slot_id, plat, old_combo) in OLD_SHORTCUT_DEFAULTS {
-                if plat != p {
+            // 3차: 미사용 구 기본값이 저장된 경우(2판 이전 파일), 옮길 키가 다른 슬롯과 Block 충돌하지 않으면 안전하게 교체한다.
+            for &(slot_id, plat, old_combo, new_def) in OLD_SHORTCUT_DEFAULTS {
+                if plat != p || !pre_v2 {
                     continue;
                 }
                 if s.shortcuts.get(slot_id).map(String::as_str) != Some(old_combo) {
@@ -828,12 +883,8 @@ impl Settings {
                 let Some(slot_def) = platform_slots.iter().find(|slot| slot.id == slot_id) else {
                     continue;
                 };
-                let new_def = catalog().default_combo(slot_id, p);
-                if new_def.is_empty() || new_def == old_combo {
-                    continue;
-                }
-                if catalog().analyze_for(slot_def, p, &new_def, &s.shortcuts, &env, lang).level < crate::shortcuts::Level::Block {
-                    s.shortcuts.insert(slot_id.to_string(), new_def);
+                if catalog().analyze_for(slot_def, p, new_def, &s.shortcuts, &env, lang).level < crate::shortcuts::Level::Block {
+                    s.shortcuts.insert(slot_id.to_string(), new_def.to_string());
                 }
             }
             // 4차: 구 기본값이 비켜 준 자리 — 새 칸이 2차에서 겹쳐 비었으면 지금 다시 채운다
@@ -843,7 +894,7 @@ impl Settings {
                     continue;
                 }
                 let Some(slot_def) = platform_slots.iter().find(|slot| &slot.id == id) else { continue };
-                let def = catalog().default_combo(id, p);
+                let def = file_default(id);
                 if !def.is_empty() && catalog().analyze_for(slot_def, p, &def, &s.shortcuts, &env, lang).level < crate::shortcuts::Level::Block {
                     s.shortcuts.insert(id.clone(), def);
                 }
@@ -971,6 +1022,28 @@ pub fn migrate_share_compat_default_v2(raw_data: &Value, s: &mut Settings, platf
     let _ = s.set_for("zoom.shareCompat", &Value::Bool(true), platform, lang);
     let _ = s.set_for("zoom.shareCompatDefaultV2", &Value::Bool(true), platform, lang);
     true
+}
+
+/// 2판 이전 설정 파일(마커 없음)에서 아직 1판 기본값을 그대로 쓰는 칸이 하나라도 있고 저장 가능한
+/// 상태(`!readonly`)일 때만 메모리 상태를 `pending`으로 올린다. 신규 설치·이미 마커가 있는 파일·
+/// 해당 칸을 모두 직접 바꾼 사용자는 건드리지 않는다(값은 절대 여기서 바꾸지 않는다).
+pub fn init_defaults_v2_notice(raw_data: &Value, s: &mut Settings, platform: Platform, readonly: bool, lang: Lang) -> bool {
+    if readonly {
+        return false;
+    }
+    let Some(obj) = raw_data.as_object() else {
+        return false;
+    };
+    let mut flat = Map::new();
+    let values = obj.get("values").unwrap_or(raw_data);
+    flatten("", values, &mut flat);
+    if flat.contains_key(DEFAULTS_V2_NOTICE_KEY) {
+        return false;
+    }
+    if defaults_v2_changes(s, platform).is_empty() {
+        return false;
+    }
+    s.set_for(DEFAULTS_V2_NOTICE_KEY, &Value::String("pending".into()), platform, lang).is_ok()
 }
 
 /// Windows 기존 설치(`window == "F2"`)에 새 기본 키(`Ctrl+F1`) 전환 안내를 최초 1회 띄우기 위해
@@ -1714,6 +1787,136 @@ mod tests {
         assert!(settings_section_malformed(&json!({ "sections": { "settings": { "data": { "values": {}, "shortcuts": "x" } } } })));
         assert!(!settings_section_malformed(&json!({ "sections": { "settings": { "data": { "values": {}, "shortcuts": {} } } } })));
         assert!(!settings_section_malformed(&json!({ "sections": { "history": { "data": {} } } })));
+    }
+
+    /// 1판 앱이 쓴 설정 파일(옛 기본값 그대로, 2판 질문 마커 없음).
+    fn v1_file(p: Platform) -> Value {
+        let mut s = Settings::defaults(p);
+        for &(id, plat, old) in SHORTCUT_DEFAULTS_V1 {
+            if plat == p {
+                s.shortcuts.insert(id.to_string(), old.to_string());
+            }
+        }
+        let mut data = s.to_data();
+        data["values"].as_object_mut().unwrap().remove(DEFAULTS_V2_NOTICE_KEY);
+        data
+    }
+
+    #[test]
+    fn 기본_단축키_2판은_새_설치에만_쓰고_기존_사용자는_값을_지킨_채_한_번만_묻는다() {
+        // 1) 새 설치 = 새 기본값, 물을 것 없음
+        let win = Settings::defaults(Platform::Win);
+        for (id, want) in [
+            ("draw", "Ctrl+1"),
+            ("zoom", "Ctrl+2"),
+            ("timer", "Ctrl+3"),
+            ("board", "Ctrl+4"),
+            ("topmost", "Alt+1"),
+            ("clipboardVault", "Alt+2"),
+            ("pin", "Alt+3"),
+            ("pinToggle", "Alt+4"),
+        ] {
+            assert_eq!(win.shortcut(id), want, "{id}");
+        }
+        let mac = Settings::defaults(Platform::Mac);
+        for (id, want) in [
+            ("draw", "Ctrl+1"),
+            ("zoom", "Ctrl+2"),
+            ("timer", "Ctrl+3"),
+            ("board", "Ctrl+4"),
+            ("clipboardVault", "Option+2"),
+            ("pin", "Option+3"),
+            ("pinToggle", "Option+4"),
+        ] {
+            assert_eq!(mac.shortcut(id), want, "{id}");
+        }
+        assert_eq!(win.str(DEFAULTS_V2_NOTICE_KEY), "none");
+        assert!(defaults_v2_changes(&win, Platform::Win).is_empty());
+        assert!(defaults_v2_changes(&mac, Platform::Mac).is_empty());
+
+        // 2) 1판 파일 → 업데이트만으로는 키가 그대로, 질문 대기. 읽기 전용이면 묻지 않는다
+        for p in [Platform::Win, Platform::Mac] {
+            let raw = v1_file(p);
+            let (mut s, warnings) = Settings::from_data_for(&raw, p, Lang::Ko);
+            assert!(warnings.is_empty(), "{warnings:?}");
+            for &(id, plat, old) in SHORTCUT_DEFAULTS_V1 {
+                if plat == p {
+                    assert_eq!(s.shortcut(id), old, "{p:?} {id}");
+                }
+            }
+            assert!(init_defaults_v2_notice(&raw, &mut s, p, false, Lang::Ko));
+            assert_eq!(s.str(DEFAULTS_V2_NOTICE_KEY), "pending");
+            let expected = SHORTCUT_DEFAULTS_V1.iter().filter(|e| e.1 == p).count();
+            assert_eq!(defaults_v2_changes(&s, p).len(), expected);
+            for (id, old, new) in defaults_v2_changes(&s, p) {
+                assert_eq!(new, catalog().default_combo(id, p), "{id}");
+                assert_ne!(new, old);
+            }
+            let (mut s_ro, _) = Settings::from_data_for(&raw, p, Lang::Ko);
+            assert!(!init_defaults_v2_notice(&raw, &mut s_ro, p, true, Lang::Ko));
+            assert_eq!(s_ro.str(DEFAULTS_V2_NOTICE_KEY), "none");
+        }
+
+        // 3) 직접 바꾼 칸은 질문에서 빠지고, 모두 직접 바꿨으면 묻지 않는다
+        let mut one_custom = v1_file(Platform::Win);
+        one_custom["shortcuts"]["draw"] = json!("Alt+Shift+Q");
+        let (mut s1, _) = Settings::from_data_for(&one_custom, Platform::Win, Lang::Ko);
+        assert!(init_defaults_v2_notice(&one_custom, &mut s1, Platform::Win, false, Lang::Ko));
+        let ids: Vec<&str> = defaults_v2_changes(&s1, Platform::Win).into_iter().map(|c| c.0).collect();
+        assert!(!ids.contains(&"draw"));
+        assert_eq!(ids.len(), 7);
+        assert_eq!(s1.shortcut("draw"), "Alt+Shift+Q");
+
+        let mut all_custom = v1_file(Platform::Win);
+        for (i, &(id, _, _)) in SHORTCUT_DEFAULTS_V1.iter().filter(|e| e.1 == Platform::Win).enumerate() {
+            all_custom["shortcuts"][id] = json!(format!("F{}", 13 + i));
+        }
+        let (mut s_all, _) = Settings::from_data_for(&all_custom, Platform::Win, Lang::Ko);
+        assert!(!init_defaults_v2_notice(&all_custom, &mut s_all, Platform::Win, false, Lang::Ko));
+        assert_eq!(s_all.str(DEFAULTS_V2_NOTICE_KEY), "none");
+
+        // 4) 이미 답했거나 마커가 있는 파일은 다시 묻지 않고 마커를 지킨다
+        for state in ["none", "asked", "kept", "switched"] {
+            let mut marked = v1_file(Platform::Win);
+            marked["values"][DEFAULTS_V2_NOTICE_KEY] = json!(state);
+            let (mut s_m, _) = Settings::from_data_for(&marked, Platform::Win, Lang::Ko);
+            assert!(!init_defaults_v2_notice(&marked, &mut s_m, Platform::Win, false, Lang::Ko));
+            assert_eq!(s_m.str(DEFAULTS_V2_NOTICE_KEY), state);
+            assert_eq!(s_m.shortcut("draw"), "Alt+1", "답한 뒤에도 키는 파일 그대로");
+        }
+
+        // 5) 1판 파일에 칸이 빠졌으면(보관함이 없던 판) 1판 키로 채워 업데이트만으로 바뀌지 않게 한다.
+        //    2판 파일에서 빠진 칸은 새 기본값.
+        let mut no_vault = v1_file(Platform::Win);
+        no_vault["shortcuts"].as_object_mut().unwrap().remove("clipboardVault");
+        let (s_nv, _) = Settings::from_data_for(&no_vault, Platform::Win, Lang::Ko);
+        assert_eq!(s_nv.shortcut("clipboardVault"), "Alt+V");
+        let mut v2_missing = Settings::defaults(Platform::Win).to_data();
+        v2_missing["shortcuts"].as_object_mut().unwrap().remove("clipboardVault");
+        let (s_v2m, _) = Settings::from_data_for(&v2_missing, Platform::Win, Lang::Ko);
+        assert_eq!(s_v2m.shortcut("clipboardVault"), "Alt+2");
+
+        // 6) 아주 옛 붙이기 키(Alt+Shift+V)는 1판 키로 옮긴 뒤 질문 대상. 2판 파일에서 사용자가 고른 같은 키는 그대로
+        let mut old_pin = v1_file(Platform::Win);
+        old_pin["shortcuts"]["pin"] = json!("Alt+Shift+V");
+        let (s_op, _) = Settings::from_data_for(&old_pin, Platform::Win, Lang::Ko);
+        assert_eq!(s_op.shortcut("pin"), "Alt+5");
+        assert!(defaults_v2_changes(&s_op, Platform::Win).iter().any(|c| c.0 == "pin"));
+        let mut v2_pin = Settings::defaults(Platform::Win).to_data();
+        v2_pin["shortcuts"]["pin"] = json!("Alt+Shift+V");
+        let (s_v2p, _) = Settings::from_data_for(&v2_pin, Platform::Win, Lang::Ko);
+        assert_eq!(s_v2p.shortcut("pin"), "Alt+Shift+V");
+
+        // 7) 마커는 내보내기·설정 비교에서 빠지고 내부 키로 보존된다
+        let raw = v1_file(Platform::Win);
+        let (mut s_x, _) = Settings::from_data_for(&raw, Platform::Win, Lang::Ko);
+        init_defaults_v2_notice(&raw, &mut s_x, Platform::Win, false, Lang::Ko);
+        let exported = export_file(&s_x);
+        assert!(!exported["settings"]["values"].as_object().unwrap().contains_key(DEFAULTS_V2_NOTICE_KEY));
+        assert!(s_x.diff_user_settings(&Settings::defaults(Platform::Win)).iter().all(|c| c.path != DEFAULTS_V2_NOTICE_KEY));
+        let mut target = Settings::defaults(Platform::Win);
+        target.preserve_internal_runtime_from(&s_x);
+        assert_eq!(target.str(DEFAULTS_V2_NOTICE_KEY), "pending");
     }
 
     #[test]

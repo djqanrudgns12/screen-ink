@@ -21,18 +21,18 @@
     },
     "draw": {
       "scope": "global",
-      "win": "Alt+1",
-      "mac": "Option+1"
+      "win": "Ctrl+1",
+      "mac": "Ctrl+1"
     },
     "zoom": {
       "scope": "global",
-      "win": "Alt+2",
-      "mac": "Option+2"
+      "win": "Ctrl+2",
+      "mac": "Ctrl+2"
     },
     "board": {
       "scope": "global",
-      "win": "Alt+3",
-      "mac": "Option+3"
+      "win": "Ctrl+4",
+      "mac": "Ctrl+4"
     },
     "last": {
       "scope": "global",
@@ -91,28 +91,28 @@
     },
     "topmost": {
       "scope": "global",
-      "win": "Alt+Shift+D",
+      "win": "Alt+1",
       "mac": null
     },
     "pin": {
       "scope": "global",
-      "win": "Alt+5",
-      "mac": "Option+5"
+      "win": "Alt+3",
+      "mac": "Option+3"
     },
     "pinToggle": {
-      "scope": "global",
-      "win": "Alt+6",
-      "mac": "Option+6"
-    },
-    "timer": {
       "scope": "global",
       "win": "Alt+4",
       "mac": "Option+4"
     },
+    "timer": {
+      "scope": "global",
+      "win": "Ctrl+3",
+      "mac": "Ctrl+3"
+    },
     "clipboardVault": {
       "scope": "global",
-      "win": "Alt+V",
-      "mac": "Option+V"
+      "win": "Alt+2",
+      "mac": "Option+2"
     },
     "c-detect": {
       "scope": "capture",

@@ -56,8 +56,6 @@
   "general.pin.previewTabColor": "색상",
   "general.pin.previewNext": "다음 조합 보기",
   "general.pin.sampleNote": "복사한 메모·색상·캡처를 화면 위에 바로 고정함.",
-  "general.pin.sampleNote~mac": "⌥5로 복사한 메모·색상·캡처를 화면 위에 바로 고정함.",
-  "general.pin.sampleNote~win": "Alt+5로 복사한 메모·색상·캡처를 화면 위에 바로 고정함.",
   "general.pin.modeLabel": "디자인 적용",
   "general.pin.modeSingle": "단일",
   "general.pin.modeMixSeq": "순차 혼합",

@@ -4,6 +4,7 @@ import {
   defaultSlotCombo,
   formatComboReadable,
   formatConflictBanner,
+  formatDefaultsNoticeList,
   getShortcutRowDisplay,
   modifierKeyLabel,
   primaryShortcut,
@@ -30,9 +31,9 @@ test('formats readable combos for Windows and macOS', () => {
 test('resolves OS-specific default slot combos, modifier labels, and primary shortcuts', () => {
   assert.equal(defaultSlotCombo('d-undo', 'windows'), 'Ctrl+Z');
   assert.equal(defaultSlotCombo('d-undo', 'macos'), 'Cmd+Z');
-  assert.equal(defaultSlotCombo('board', 'windows'), 'Alt+3');
-  assert.equal(defaultSlotCombo('board', 'macos'), 'Option+3');
-  assert.equal(defaultSlotCombo('topmost', 'windows'), 'Alt+Shift+D');
+  assert.equal(defaultSlotCombo('board', 'windows'), 'Ctrl+4');
+  assert.equal(defaultSlotCombo('board', 'macos'), 'Ctrl+4');
+  assert.equal(defaultSlotCombo('topmost', 'windows'), 'Alt+1');
   assert.equal(defaultSlotCombo('topmost', 'macos'), '');
   assert.equal(defaultSlotCombo('unknown-slot', 'windows'), '');
 
@@ -177,4 +178,31 @@ test('computes calm row display for warn vs conflict vs recording rows', () => {
       suggestions: ['Ctrl+Alt+1'],
     },
   );
+});
+
+test('formatDefaultsNoticeList: 바뀌는 칸만 "이름 옛 키 → 새 키"로, 맥은 기호 표기', () => {
+  const notice = {
+    changes: [
+      { id: 'draw', currentCombo: 'Alt+1', recommendedCombo: 'Ctrl+1' },
+      { id: 'clipboardVault', currentCombo: 'Alt+V', recommendedCombo: 'Alt+2' },
+    ],
+  };
+  assert.equal(formatDefaultsNoticeList(notice, 'windows', 'ko'), '그리기 Alt+1 → Ctrl+1 · 클립보드 보관함 Alt+V → Alt+2');
+  assert.equal(
+    formatDefaultsNoticeList({ changes: [{ id: 'draw', currentCombo: 'Option+1', recommendedCombo: 'Ctrl+1' }] }, 'macos', 'ko'),
+    '그리기 ⌥1 → ⌃1',
+  );
+  assert.equal(formatDefaultsNoticeList(notice, 'windows', 'en'), 'Draw Alt+1 → Ctrl+1 · Clipboard Vault Alt+V → Alt+2');
+  assert.equal(formatDefaultsNoticeList(null), '');
+  assert.equal(formatDefaultsNoticeList({ changes: [] }), '');
+});
+
+test('defaultSlotCombo는 기본 단축키 2판 값(Ctrl+1~4 · Alt+1~4)을 준다', () => {
+  assert.equal(defaultSlotCombo('draw', 'windows'), 'Ctrl+1');
+  assert.equal(defaultSlotCombo('board', 'windows'), 'Ctrl+4');
+  assert.equal(defaultSlotCombo('topmost', 'windows'), 'Alt+1');
+  assert.equal(defaultSlotCombo('pinToggle', 'windows'), 'Alt+4');
+  assert.equal(defaultSlotCombo('draw', 'macos'), 'Ctrl+1');
+  assert.equal(defaultSlotCombo('clipboardVault', 'macos'), 'Option+2');
+  assert.equal(defaultSlotCombo('topmost', 'macos'), '');
 });

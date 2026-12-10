@@ -1335,7 +1335,7 @@ export class InkEngine {
 
   /** 보관·내보내기용 문서 JSON(보기 포함). */
   exportDocument() {
-    // 구조 복사(Phase 3) + 휠 확대가 움직이는 중이면 목표 배율로 저장(⌥1 휠 확대)
+    // 구조 복사(Phase 3) + 휠 확대가 움직이는 중이면 목표 배율로 저장(그리기 휠 확대)
     return cloneInkDocument(this.doc, this.settledView());
   }
 
@@ -3464,7 +3464,7 @@ export class InkEngine {
     if (e.code && MOD_CODES.has(e.code)) return { handled: e.code.startsWith('Alt'), effects };
     const id = matchDrawKey(e, this.keymap, this.platform);
     if (!id) {
-      // 칠판(Alt+3 / ⌥3)에서만 PgDn/PgUp 쪽 넘기기를 처리한다(화면 위 그리기는 아래 앱 발표 넘기기와 겹치지 않게 그대로 통과).
+      // 칠판(Ctrl+4 / ⌃4)에서만 PgDn/PgUp 쪽 넘기기를 처리한다(화면 위 그리기는 아래 앱 발표 넘기기와 겹치지 않게 그대로 통과).
       if (this.doc.mode === 'board') {
         const pageDir = matchBoardPageKey(e, this.keymap, this.platform);
         if (pageDir) {

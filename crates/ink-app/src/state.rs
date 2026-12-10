@@ -127,6 +127,24 @@ pub struct InkState {
     /// Windows 기존 사용자(`F2` → `Ctrl+F1`) 1회 전환 안내 배너 상태
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_key_notice: Option<WindowKeyNoticeView>,
+    /// 기존 사용자에게 기본 단축키 2판(Ctrl+1~4 · Alt+1~4)으로 바꿀지 1회 묻는 배너 상태
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub defaults_notice: Option<DefaultsNoticeView>,
+}
+
+/// 기본 단축키 2판 질문 배너 정보 — 아직 옛 기본값을 쓰는 칸만 담는다(직접 바꾼 칸은 빠진다).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefaultsNoticeView {
+    pub changes: Vec<DefaultsNoticeChange>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefaultsNoticeChange {
+    pub id: String,
+    pub current_combo: String,
+    pub recommended_combo: String,
 }
 
 /// Windows 빠른 캡처 기본 키(`F2` → `Ctrl+F1`) 전환 안내 배너 정보.

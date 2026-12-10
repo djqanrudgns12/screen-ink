@@ -42,5 +42,9 @@
   "banner.windowKeyNotice.conflictMessage": "기본 키가 {new}로 바뀌었지만 다른 키와 겹쳐 있어요.",
   "banner.windowKeyNotice.switchBtn": "{new}로 바꾸기",
   "banner.windowKeyNotice.keepBtn": "F2 그대로 쓰기",
-  "banner.windowKeyNotice.settingsBtn": "단축키에서 고르기"
+  "banner.windowKeyNotice.settingsBtn": "단축키에서 고르기",
+  "banner.defaultsNotice.lead": "기본 단축키 변경 · ",
+  "banner.defaultsNotice.message": "새 기본 키로 바꿀까요? {list} · 직접 바꾼 키는 그대로 둬요.",
+  "banner.defaultsNotice.switchBtn": "새 키로 바꾸기",
+  "banner.defaultsNotice.keepBtn": "지금 키 그대로 쓰기"
 }

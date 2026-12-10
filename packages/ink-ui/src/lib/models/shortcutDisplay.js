@@ -86,6 +86,23 @@ export function formatComboReadable(combo, platform = 'windows') {
 }
 
 /**
+ * 기본 단축키 2판 질문 배너의 바뀌는 키 목록("그리기 Alt+1 → Ctrl+1 · …").
+ * Windows는 저장 표기(`Ctrl+1`), macOS는 기호 표기(`⌃1`)를 쓴다.
+ * @param {{ changes?: { id: string, currentCombo: string, recommendedCombo: string }[] } | null | undefined} notice
+ * @param {'windows' | 'macos' | string} [platform='windows']
+ * @param {string} [lang='ko']
+ * @returns {string}
+ */
+export function formatDefaultsNoticeList(notice, platform = 'windows', lang = 'ko') {
+  const isMac = normalizeOs(platform) === 'mac';
+  const show = (combo) => (isMac ? formatComboReadable(combo, 'macos') : String(combo ?? ''));
+  return (notice?.changes ?? [])
+    .filter((c) => c && c.id && c.recommendedCombo)
+    .map((c) => `${translate(lang, `shortcuts.slot.${c.id}`)} ${show(c.currentCombo)} → ${show(c.recommendedCombo)}`)
+    .join(' · ');
+}
+
+/**
  * 겹침 배너(S02)의 강조 앱 이름(lead)과 본문(message)을 만든다.
  * @param {{ count: number, app?: string, combos?: string[] } | null | undefined} conflicts
  * @param {'windows' | 'macos'} [platform='windows']
