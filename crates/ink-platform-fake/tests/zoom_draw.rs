@@ -326,7 +326,7 @@ fn s15_s17_s18_resume실패_콜드복구_share_compat변경_무권한폴백_시�
     let mut sm = service_on(&w_mac, Platform::Mac);
     sm.on_hotkey("zoom");
     let z_island = w_mac.last_island().unwrap();
-    assert!(z_island.detail.as_deref().unwrap().contains("⌥1 판서"), "{:?}", z_island.detail);
+    assert!(z_island.detail.as_deref().unwrap().contains("⌃1 판서"), "{:?}", z_island.detail);
     sm.on_hotkey("draw");
     assert!(sm.draw_session().unwrap().defer_right_click_up);
 }

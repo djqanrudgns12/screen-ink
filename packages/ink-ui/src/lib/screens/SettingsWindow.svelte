@@ -20,6 +20,7 @@
   import AdminStatsPage from './AdminStatsPage.svelte';
   import FirstRunSheet from './FirstRunSheet.svelte';
   import { searchSettings } from '../models/settingsSearch.js';
+  import { formatDefaultsNoticeList } from '../models/shortcutDisplay.js';
   import { attachSelfLayoutReporter } from '../models/selfLayoutReporter.js';
   import { createKeyThrottle, trackUi } from '../models/telemetryUi.js';
   import { fireAndLog, logUiError } from '../models/safeCall.js';
@@ -345,6 +346,10 @@
   );
   let windowKeyNotice = $derived(!state?.readonly ? (state?.windowKeyNotice ?? null) : null);
   let windowKeyNoticeLabel = $derived(windowKeyNotice?.recommendedCombo ?? '');
+  let defaultsNotice = $derived(
+    !state?.readonly && (state?.defaultsNotice?.changes?.length ?? 0) > 0 ? state.defaultsNotice : null,
+  );
+  let defaultsNoticeList = $derived(defaultsNotice ? formatDefaultsNoticeList(defaultsNotice, platform, lang) : '');
 
   function switchTab(tabId) {
     const target = normalizeTabId(tabId);
@@ -831,7 +836,7 @@
       </button>
     </div>
 
-    {#if state?.readonly || noticeText || windowKeyNotice}
+    {#if state?.readonly || noticeText || windowKeyNotice || defaultsNotice}
       <div class="ink-top-banners">
         {#if state?.readonly}
           <Banner
@@ -863,6 +868,18 @@
             }}
             secondaryLabel={t('banner.windowKeyNotice.keepBtn')}
             onSecondary={() => fireAndLog(client, 'settings.windowKeyNotice.keep', () => client.run('shortcut.windowNotice.keep'))}
+          />
+        {/if}
+        {#if defaultsNotice}
+          <Banner
+            kind="info"
+            wrap={true}
+            lead={t('banner.defaultsNotice.lead')}
+            message={t('banner.defaultsNotice.message', { list: defaultsNoticeList })}
+            primaryLabel={t('banner.defaultsNotice.switchBtn')}
+            onPrimary={() => fireAndLog(client, 'settings.defaultsNotice.switch', () => client.run('shortcut.defaultsNotice.switch'))}
+            secondaryLabel={t('banner.defaultsNotice.keepBtn')}
+            onSecondary={() => fireAndLog(client, 'settings.defaultsNotice.keep', () => client.run('shortcut.defaultsNotice.keep'))}
           />
         {/if}
       </div>

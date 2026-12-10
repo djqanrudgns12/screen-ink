@@ -302,6 +302,14 @@ pub struct PendingResetShortcutGroup {
     pub(crate) done: Vec<Undo>,
     pub failed: usize,
     pub rev: u64,
+    /// 묶음 기본값 복원인지, 기본 단축키 2판 질문의 [새 키로 바꾸기]인지(끝 섬 문구·질문 마커가 다르다).
+    pub(crate) purpose: ShortcutBatchPurpose,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShortcutBatchPurpose {
+    ResetGroup,
+    DefaultsNotice,
 }
 
 pub enum ResetShortcutGroupStep {
@@ -746,6 +754,8 @@ pub struct InkService {
     pub(crate) startup_autostart_launch: bool,
     pub(crate) startup_policy_disabled: bool,
     pub(crate) window_notice_jit_armed: bool,
+    /// 기본 단축키 2판 질문: 옛 키로 그 기능을 쓴 뒤 평소 상태로 돌아오면 1회 묻는다(시작 섬을 못 띄운 경우).
+    pub(crate) defaults_notice_jit_armed: bool,
 }
 
 /// 권한 단추 동작(M10) — 플러그인이 받아 요청 + 설정 칸 열기를 한다.
@@ -763,6 +773,11 @@ pub const ACTION_FKEY_OPEN_LOGI: &str = "fkey.openLogi";
 pub const ACTION_SETTINGS_OPEN_SHORTCUTS: &str = "settings.openShortcuts";
 pub const ACTION_WINDOW_NOTICE_SWITCH: &str = "shortcut.windowNotice.switch";
 pub const ACTION_WINDOW_NOTICE_KEEP: &str = "shortcut.windowNotice.keep";
+/// 기존 사용자에게 기본 단축키 2판(Ctrl+1~4 · Alt+1~4)으로 바꿀지 1회 묻는 섬·배너 액션.
+pub const ACTION_DEFAULTS_NOTICE_SWITCH: &str = "shortcut.defaultsNotice.switch";
+pub const ACTION_DEFAULTS_NOTICE_KEEP: &str = "shortcut.defaultsNotice.keep";
+/// 기본 단축키 2판 질문 섬 표시 시간(ms) — 바뀌는 키를 읽고 고를 시간을 준다.
+pub const DEFAULTS_NOTICE_ISLAND_MS: u32 = 20_000;
 /// 권한 안내 섬은 설정 앱을 다녀올 동안 남겨 둔다.
 pub const PERMISSION_ISLAND_MS: u32 = 15_000;
 /// Windows 빠른 캡처 단축키 변경 1회 안내 섬 표시 시간(ms).
@@ -953,6 +968,7 @@ impl InkService {
                         settings_persisted = true;
                         migrated_share_compat = settings::migrate_share_compat_default_v2(&data, &mut s, platform, init_lang);
                         let _ = settings::init_window_key_notice(&data, &mut s, platform, readonly, init_lang);
+                        let _ = settings::init_defaults_v2_notice(&data, &mut s, platform, readonly, init_lang);
                         if let Some(sc) = data.get("shortcuts").and_then(Value::as_object) {
                             migrated_pin_shortcut = ["pin", "pinToggle"].into_iter().any(|id| {
                                 sc.get(id)
@@ -1178,6 +1194,7 @@ impl InkService {
             startup_autostart_launch: ctx.autostart_launch,
             startup_policy_disabled: ctx.policy_disabled,
             window_notice_jit_armed: false,
+            defaults_notice_jit_armed: false,
         };
         // 시작 때는 마이크를 묻지 않는다(다른 프로세스를 거치는 호출). 어댑터의 탐지 일꾼이 곧 채운다.
         let startup_env = crate::ports::EnvSnapshot::collect(&*svc.ports.probe, crate::ports::EnvRefresh::Full);
@@ -1668,6 +1685,7 @@ impl InkService {
             microphone: self.microphone,
             keyboard: self.keyboard_state.clone(),
             window_key_notice: self.window_key_notice_view(),
+            defaults_notice: self.defaults_notice_view(),
         }
     }
 
@@ -2130,6 +2148,221 @@ impl InkService {
         res
     }
 
+    // ───────────── 기본 단축키 2판(Ctrl+1~4 · Alt+1~4) 1회 질문 ─────────────
+    //
+    // 업데이트만으로는 키를 바꾸지 않는다. 기존 사용자 중 옛 기본값을 그대로 쓰는 칸이 있으면 한 번 묻고,
+    // [새 키로 바꾸기]는 그 칸만 바꾼다(직접 바꾼 칸은 그대로). 어느 쪽을 고르든 마커가 남아 다시 묻지 않는다.
+
+    /// 아직 옛 기본값을 쓰는 칸 — `(칸, 지금 키, 새 기본 키)`.
+    fn defaults_notice_changes(&self) -> Vec<(&'static str, &'static str, String)> {
+        if self.readonly {
+            return Vec::new();
+        }
+        settings::defaults_v2_changes(&self.settings, self.platform)
+    }
+
+    /// 섬 문구용 키 표기(Windows `Ctrl+1`, 맥 `⌃1`).
+    fn combo_text(&self, combo: &str) -> String {
+        match self.platform {
+            Platform::Win => combo.to_string(),
+            Platform::Mac => spoken_for(combo, Platform::Mac, self.lang()),
+        }
+    }
+
+    /// 아직 묻지 않은(섬을 띄울) 상태인지.
+    pub(crate) fn defaults_notice_pending(&self) -> bool {
+        !self.readonly
+            && self.settings.str(settings::DEFAULTS_V2_NOTICE_KEY) == "pending"
+            && !self.defaults_notice_changes().is_empty()
+    }
+
+    /// 설정 창 상단 배너에 내려줄 질문 상태(답할 때까지 유지, 바꿀 칸이 없으면 `None`).
+    pub(crate) fn defaults_notice_view(&self) -> Option<DefaultsNoticeView> {
+        if self.readonly || !matches!(self.settings.str(settings::DEFAULTS_V2_NOTICE_KEY), "pending" | "asked") {
+            return None;
+        }
+        let changes: Vec<DefaultsNoticeChange> = self
+            .defaults_notice_changes()
+            .into_iter()
+            .map(|(id, old, new)| DefaultsNoticeChange { id: id.into(), current_combo: old.into(), recommended_combo: new })
+            .collect();
+        (!changes.is_empty()).then_some(DefaultsNoticeView { changes })
+    }
+
+    /// 사용자가 해당 칸을 모두 직접 바꿔 물을 것이 없어지면 질문을 `switched`로 끝낸다.
+    pub fn mark_defaults_notice_switched_if_needed(&mut self) {
+        if self.readonly {
+            return;
+        }
+        if matches!(self.settings.str(settings::DEFAULTS_V2_NOTICE_KEY), "pending" | "asked") && self.defaults_notice_changes().is_empty() {
+            self.defaults_notice_jit_armed = false;
+            self.enqueue_update_record_detached(crate::package::UpdateRecord::DefaultsNotice("switched"));
+        }
+    }
+
+    /// 섬을 한 번 띄웠거나 바꾸기에 실패하면 `asked`로 올려 설정 창 배너만 남긴다.
+    fn mark_defaults_notice_asked_if_pending(&mut self) {
+        if !self.readonly && self.settings.str(settings::DEFAULTS_V2_NOTICE_KEY) == "pending" {
+            self.enqueue_update_record_detached(crate::package::UpdateRecord::DefaultsNotice("asked"));
+        }
+    }
+
+    /// 기존 사용자에게 새 기본 단축키로 바꿀지 1회 묻는 섬. 띄우면 상태를 `asked`로 소비한다.
+    pub fn emit_defaults_notice_island(&mut self, presentation_blocked: bool, from_startup: bool) -> bool {
+        if !self.defaults_notice_pending() {
+            return false;
+        }
+        if presentation_blocked || self.wizard_session_active || self.startup_policy_disabled || self.mode != Mode::Idle {
+            return false;
+        }
+        if from_startup
+            && (self.startup_autostart_launch || self.startup_wizard != StartupWizardTrigger::Silent || self.startup_nudge_emitted)
+        {
+            return false;
+        }
+        let summary = self
+            .defaults_notice_changes()
+            .iter()
+            .map(|(id, _, new)| format!("{} {}", self.t(&format!("shortcuts.slot.{id}")), self.combo_text(new)))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let ev = IslandEvent::new(IslandKind::Info, self.t("island.defaultsNotice.title"))
+            .detail(summary)
+            .duration_ms(DEFAULTS_NOTICE_ISLAND_MS)
+            .button(&self.t("island.defaultsNotice.switchBtn"), ACTION_DEFAULTS_NOTICE_SWITCH, None)
+            .secondary(&self.t("island.defaultsNotice.keepBtn"), ACTION_DEFAULTS_NOTICE_KEEP, None);
+        self.defaults_notice_jit_armed = false;
+        self.enqueue_update_record_detached(crate::package::UpdateRecord::DefaultsNotice("asked"));
+        self.island(ev);
+        self.emit_state();
+        true
+    }
+
+    /// 시작 섬을 못 띄운 사용자(자동 시작·발표 중 등)가 옛 키로 그 기능을 쓰고 평소 상태로 돌아오면 1회 묻는다.
+    pub(crate) fn maybe_emit_defaults_notice_jit(&mut self) {
+        if !self.defaults_notice_jit_armed || self.mode != Mode::Idle {
+            return;
+        }
+        self.defaults_notice_jit_armed = false;
+        if !self.defaults_notice_pending() {
+            return;
+        }
+        let blocked = self.presentation_probe.probe() == PresentationState::Blocked;
+        let _ = self.emit_defaults_notice_island(blocked, false);
+    }
+
+    /// 전역 단축키가 눌린 칸이 질문 대상(옛 기본값 그대로)이면 기능이 끝난 뒤 물을 수 있게 표시해 둔다.
+    pub(crate) fn arm_defaults_notice_jit(&mut self, slot: &str) {
+        if self.defaults_notice_pending() && self.defaults_notice_changes().iter().any(|(id, _, _)| *id == slot) {
+            self.defaults_notice_jit_armed = true;
+        }
+    }
+
+    /// [지금 키 그대로] 저장 성공 뒤 마무리.
+    pub fn notify_defaults_notice_kept(&mut self) {
+        self.defaults_notice_jit_armed = false;
+        self.island(
+            IslandEvent::new(IslandKind::Result, self.t("island.defaultsNotice.keptDone")).detail(self.t("island.defaultsNotice.keptDetail")),
+        );
+        self.emit_state();
+    }
+
+    /// [지금 키 그대로] 동기 저장(시험·직접 호출용).
+    pub fn keep_defaults_notice(&mut self) -> Result<(), String> {
+        self.defaults_notice_jit_armed = false;
+        self.save_update_record(crate::package::UpdateRecord::DefaultsNotice("kept"))?;
+        self.notify_defaults_notice_kept();
+        Ok(())
+    }
+
+    /// [새 키로 바꾸기] 1단계(잠금 안): 옛 기본값을 쓰는 칸만 새 기본 키로 한꺼번에 바꾸고 저장을 예약한다.
+    /// 다른 키와 겹치거나 등록에 실패한 칸은 이전 키를 지킨다. 한 칸도 못 바꾸면 질문을 배너로 남긴다.
+    pub fn begin_defaults_notice_switch_with_ack(&mut self, ack: StoreAck) -> ResetShortcutGroupStep {
+        let changes = self.defaults_notice_changes();
+        if changes.is_empty() {
+            self.mark_defaults_notice_switched_if_needed();
+            return ResetShortcutGroupStep::Done(Box::new(self.emit_and_return_state()));
+        }
+        let targets: Vec<(&'static SlotDef, String)> =
+            changes.iter().filter_map(|(id, _, new)| self.slot(id).map(|slot| (slot, new.clone()))).collect();
+        let (done, failed) = self.stage_shortcut_batch(&targets);
+        self.defaults_notice_jit_armed = false;
+        if done.is_empty() {
+            self.mark_defaults_notice_asked_if_pending();
+            self.island(
+                IslandEvent::new(IslandKind::Problem, self.tp("island.defaultsNotice.failed", failed.max(1) as u64))
+                    .detail(self.t("island.defaultsNotice.failedDetail"))
+                    .button(&self.t("island.defaultsNotice.settingsBtn"), ACTION_SETTINGS_OPEN_SHORTCUTS, None),
+            );
+            return ResetShortcutGroupStep::Done(Box::new(self.emit_and_return_state()));
+        }
+        self.settings_revision += 1;
+        let rev = self.settings_revision;
+        let keys = batch_shortcut_keys(&done);
+        self.mark_changed_keys(&keys, rev);
+        self.push_history(rev, Undo::Batch(done.clone()));
+        let pending = PendingResetShortcutGroup { done, failed, rev, purpose: ShortcutBatchPurpose::DefaultsNotice };
+        if self.readonly {
+            return ResetShortcutGroupStep::Done(Box::new(self.finish_reset_shortcut_group(pending, Ok(()))));
+        }
+        self.enqueue_settings_save(Some(ack));
+        ResetShortcutGroupStep::Pending(pending)
+    }
+
+    /// [새 키로 바꾸기] 동기 처리(시험·직접 호출용) — 바로 저장하고 실패하면 되돌린다.
+    pub fn switch_defaults_notice(&mut self) -> InkState {
+        let changes = self.defaults_notice_changes();
+        if changes.is_empty() {
+            self.mark_defaults_notice_switched_if_needed();
+            return self.emit_and_return_state();
+        }
+        let targets: Vec<(&'static SlotDef, String)> =
+            changes.iter().filter_map(|(id, _, new)| self.slot(id).map(|slot| (slot, new.clone()))).collect();
+        let (done, failed) = self.stage_shortcut_batch(&targets);
+        self.defaults_notice_jit_armed = false;
+        if done.is_empty() {
+            self.mark_defaults_notice_asked_if_pending();
+            self.island(
+                IslandEvent::new(IslandKind::Problem, self.tp("island.defaultsNotice.failed", failed.max(1) as u64))
+                    .detail(self.t("island.defaultsNotice.failedDetail"))
+                    .button(&self.t("island.defaultsNotice.settingsBtn"), ACTION_SETTINGS_OPEN_SHORTCUTS, None),
+            );
+            return self.emit_and_return_state();
+        }
+        if self.save().is_err() {
+            self.revert(Undo::Batch(done));
+            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
+            return self.emit_and_return_state();
+        }
+        let rev = self.settings_revision;
+        let keys = batch_shortcut_keys(&done);
+        self.mark_changed_keys(&keys, rev);
+        self.push_history(rev, Undo::Batch(done));
+        self.finish_defaults_notice_switched(failed);
+        self.emit_and_return_state()
+    }
+
+    /// [새 키로 바꾸기] 저장 성공 뒤: 질문을 `switched`로 끝내고(되돌리기 뒤에도 다시 묻지 않음) 결과 섬을 띄운다.
+    fn finish_defaults_notice_switched(&mut self, failed: usize) {
+        if !self.readonly && matches!(self.settings.str(settings::DEFAULTS_V2_NOTICE_KEY), "pending" | "asked") {
+            self.enqueue_update_record_detached(crate::package::UpdateRecord::DefaultsNotice("switched"));
+        }
+        let lang = self.lang();
+        self.refresh_cancel_esc_and_island();
+        self.mark_window_key_notice_switched_if_needed();
+        let ev = if failed == 0 {
+            IslandEvent::new(IslandKind::Result, self.t("island.defaultsNotice.switchedDone"))
+        } else {
+            IslandEvent::new(IslandKind::Result, self.tp("island.defaultsNotice.switchedPartial", failed as u64))
+                .detail(self.t("island.defaultsNotice.failedDetail"))
+        };
+        self.island(ev.undo_button_for(lang));
+        self.track(
+            crate::ports::TelemetryEvent::activity("shortcut_changed", Some("system_ui"))
+                .prop("kind", "defaults_v2"),
+        );
+    }
+
     /// 지금 이 스레드에서 이 PC 사정을 다시 읽어 반영한다(상태는 보내지 않음). OS 권한 서비스를 거치므로
     /// 앱은 [`Self::request_env_refresh`]를 쓰고, 이 함수는 시험·동기 경로만 쓴다.
     pub fn refresh_environment(&mut self) {
@@ -2429,6 +2662,7 @@ impl InkService {
         }
         self.refresh_cancel_esc_and_island();
         self.mark_window_key_notice_switched_if_needed();
+        self.mark_defaults_notice_switched_if_needed();
         let ev = if pending.combo.is_empty() {
             IslandEvent::new(IslandKind::Result, self.t("island.settings.shortcutCleared"))
                 .detail(self.t("shortcut.emptyHint"))
@@ -2497,6 +2731,7 @@ impl InkService {
                 self.push_history(rev, Undo::Shortcut { id: id.to_string(), prev });
                 self.refresh_cancel_esc_and_island();
                 self.mark_window_key_notice_switched_if_needed();
+                self.mark_defaults_notice_switched_if_needed();
                 let ev = if combo.is_empty() {
                     IslandEvent::new(IslandKind::Result, self.t("island.settings.shortcutCleared")).detail(self.t("shortcut.emptyHint")).undo_button_for(lang)
                 } else {
@@ -2541,11 +2776,22 @@ impl InkService {
     }
 
     fn stage_reset_shortcut_group(&mut self, group: &str) -> (Vec<Undo>, usize) {
-        let slots: Vec<&'static SlotDef> = catalog().slots_for(self.platform).filter(|s| s.group == group).collect();
+        let targets: Vec<(&'static SlotDef, String)> = catalog()
+            .slots_for(self.platform)
+            .filter(|s| s.group == group)
+            .map(|s| (s, catalog().default_combo(&s.id, self.platform)))
+            .collect();
+        self.stage_shortcut_batch(&targets)
+    }
+
+    /// 여러 칸을 한꺼번에 새 키로 바꾼다(서로 맞바꾼 키도 함께). 다른 키와 막히거나 운영체제 등록에 실패한 줄은
+    /// 이전 값을 지키고 실패 수에 센다. 한 줄이 옛 키를 되찾으면 그 키에 기대던 줄도 함께 되돌린다.
+    fn stage_shortcut_batch(&mut self, targets: &[(&'static SlotDef, String)]) -> (Vec<Undo>, usize) {
+        let slots: Vec<&'static SlotDef> = targets.iter().map(|(slot, _)| *slot).collect();
         let lang = self.lang();
         let mut candidate = self.settings.shortcuts.clone();
-        for slot in &slots {
-            candidate.insert(slot.id.clone(), catalog().default_combo(&slot.id, self.platform));
+        for (slot, combo) in targets {
+            candidate.insert(slot.id.clone(), combo.clone());
         }
         let mut planned: Vec<(&'static SlotDef, String, String)> = Vec::new();
         let mut failed = 0usize;
@@ -2635,7 +2881,7 @@ impl InkService {
         let keys = batch_shortcut_keys(&done);
         self.mark_changed_keys(&keys, rev);
         self.push_history(rev, Undo::Batch(done.clone()));
-        let pending = PendingResetShortcutGroup { done, failed, rev };
+        let pending = PendingResetShortcutGroup { done, failed, rev, purpose: ShortcutBatchPurpose::ResetGroup };
         if self.readonly {
             return ResetShortcutGroupStep::Done(Box::new(self.finish_reset_shortcut_group(pending, Ok(()))));
         }
@@ -2664,9 +2910,14 @@ impl InkService {
             self.save_error_island();
             return self.emit_and_return_state();
         }
+        if pending.purpose == ShortcutBatchPurpose::DefaultsNotice {
+            self.finish_defaults_notice_switched(pending.failed);
+            return self.emit_and_return_state();
+        }
         let lang = self.lang();
         self.refresh_cancel_esc_and_island();
         self.mark_window_key_notice_switched_if_needed();
+        self.mark_defaults_notice_switched_if_needed();
         let text = if pending.failed == 0 {
             self.t("island.settings.shortcutsRestored")
         } else {
@@ -2696,6 +2947,7 @@ impl InkService {
             self.push_history(rev, Undo::Batch(done));
             self.refresh_cancel_esc_and_island();
             self.mark_window_key_notice_switched_if_needed();
+            self.mark_defaults_notice_switched_if_needed();
             let text = if failed == 0 {
                 self.t("island.settings.shortcutsRestored")
             } else {
@@ -2881,7 +3133,11 @@ impl InkService {
             self.set_hotkeys_enabled(next);
             return HotkeyOutcome::Toggled(next);
         }
-        // 실시간 확대(Alt+2)·확대 안 키·확대 중 다른 모드 키(live_zoom.rs)
+        // 기본 단축키 2판 질문: 옛 기본 키로 그리기·확대·칠판을 쓰면 그 기능이 끝난 뒤 한 번 묻는다
+        if matches!(slot, "draw" | "zoom" | "board") && self.hotkeys_enabled && self.registered.contains_key(slot) {
+            self.arm_defaults_notice_jit(slot);
+        }
+        // 실시간 확대·확대 안 키·확대 중 다른 모드 키(live_zoom.rs)
         if let Some(out) = self.zoom_hotkey(slot, pressed) {
             return out;
         }
@@ -3956,6 +4212,7 @@ impl InkService {
         self.sync_keyboard_from_env(kenv);
         self.reregister_all();
         self.mark_window_key_notice_switched_if_needed();
+        self.mark_defaults_notice_switched_if_needed();
         let bad = self.failures.len();
         let text = if bad == 0 {
             self.t("island.settings.imported")
@@ -3997,6 +4254,7 @@ impl InkService {
         self.sync_keyboard_from_env(kenv);
         self.reregister_all();
         self.mark_window_key_notice_switched_if_needed();
+        self.mark_defaults_notice_switched_if_needed();
         let bad = self.failures.len();
         let text = if bad == 0 {
             self.t("island.settings.imported")
@@ -4078,6 +4336,7 @@ impl InkService {
         self.sync_keyboard_from_env(kenv);
         self.reregister_all();
         self.mark_window_key_notice_switched_if_needed();
+        self.mark_defaults_notice_switched_if_needed();
         self.island(IslandEvent::new(IslandKind::Result, self.t("island.settings.reset")));
         self.track(
             crate::ports::TelemetryEvent::activity("settings_action", Some("system_ui"))
@@ -4118,6 +4377,7 @@ impl InkService {
         self.sync_keyboard_from_env(kenv);
         self.reregister_all();
         self.mark_window_key_notice_switched_if_needed();
+        self.mark_defaults_notice_switched_if_needed();
         self.island(IslandEvent::new(IslandKind::Result, self.t("island.settings.reset")));
         self.track(
             crate::ports::TelemetryEvent::activity("settings_action", Some("system_ui"))
@@ -4387,6 +4647,7 @@ impl InkService {
                     normalize_onboarding_from_disk(&data, &mut next, self.platform, file_lang);
                     settings::migrate_share_compat_default_v2(&data, &mut next, self.platform, file_lang);
                     settings::init_window_key_notice(&data, &mut next, self.platform, self.readonly, file_lang);
+                    settings::init_defaults_v2_notice(&data, &mut next, self.platform, self.readonly, file_lang);
                     // 다시 저장이 실패하면 시작 때 대체 값이 아니라 지금 디스크 값으로 되돌린다.
                     *lock_durable(&self.durable) = DurableSettings::initial(self.settings_revision, next.clone());
                     // 읽기 전용인 동안 사용자가 손댄 설정·단축키는 지킨다(손대지 않은 키는 디스크 값). 읽기 전용 중에는
@@ -4395,6 +4656,11 @@ impl InkService {
                     overlay_session_changes(&mut next, &self.settings, touched.into_iter());
                     if next.shortcut("window") != "F2" && matches!(next.str("keyboard.windowKeyNotice"), "pending" | "asked") {
                         let _ = next.set_for("keyboard.windowKeyNotice", &Value::String("switched".into()), self.platform, file_lang);
+                    }
+                    if matches!(next.str(settings::DEFAULTS_V2_NOTICE_KEY), "pending" | "asked")
+                        && settings::defaults_v2_changes(&next, self.platform).is_empty()
+                    {
+                        let _ = next.set_for(settings::DEFAULTS_V2_NOTICE_KEY, &Value::String("switched".into()), self.platform, file_lang);
                     }
                     self.settings = next;
                     self.settings_persisted = file.pointer("/sections/settings").is_some();

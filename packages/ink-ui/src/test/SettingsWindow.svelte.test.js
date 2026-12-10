@@ -184,3 +184,40 @@ test('SettingsWindow는 이벤트 허브 준비 후 takePendingSettingsTab으로
   expect(container.querySelector('.ink-nav[aria-current="page"]')?.textContent).toContain('클립보드');
   unmount();
 });
+
+test('SettingsWindow는 기본 단축키 2판 배너에 옛 키 → 새 키 목록을 보여 주고 [새 키로 바꾸기]·[그대로 쓰기]를 보낸다', async () => {
+  const notice = {
+    changes: [
+      { id: 'draw', currentCombo: 'Alt+1', recommendedCombo: 'Ctrl+1' },
+      { id: 'topmost', currentCombo: 'Alt+Shift+D', recommendedCombo: 'Alt+1' },
+    ],
+  };
+  const client = createFakeClient({ platform: 'windows', defaultsNotice: notice });
+  const { container } = renderWithClient(SettingsWindow, { client, props: { initialTab: 'capture', tabNonce: 0 } });
+  await flushClientState();
+
+  const banner = container.querySelector('.ink-top-banners .ink-banner[data-kind="info"]');
+  expect(banner?.getAttribute('data-wrap')).toBe('true');
+  expect(banner?.textContent).toContain('기본 단축키 변경');
+  expect(banner?.textContent).toContain('그리기 Alt+1 → Ctrl+1 · 창을 맨 위에 Alt+Shift+D → Alt+1');
+  expect(banner?.textContent).toContain('직접 바꾼 키는 그대로 둬요');
+  const switchBtn = banner?.querySelector('.ink-banner-primary');
+  expect(switchBtn?.textContent?.trim()).toBe('새 키로 바꾸기');
+  await fireEvent.click(/** @type {HTMLButtonElement} */ (switchBtn));
+  await flushClientState();
+  const after = await client.getState();
+  expect(after.shortcuts.find((r) => r.id === 'draw')?.combo).toBe('Ctrl+1');
+  expect(after.shortcuts.find((r) => r.id === 'topmost')?.combo).toBe('Alt+1');
+  expect(container.querySelector('.ink-top-banners .ink-banner')).toBeNull();
+
+  // [지금 키 그대로 쓰기] → 키 유지 + 배너 사라짐
+  const keepClient = createFakeClient({ platform: 'windows', defaultsNotice: notice });
+  const kept = renderWithClient(SettingsWindow, { client: keepClient, props: { initialTab: 'capture', tabNonce: 0 } });
+  await flushClientState();
+  const keepBtn = kept.container.querySelector('.ink-top-banners .ink-banner .ink-banner-secondary');
+  expect(keepBtn?.textContent?.trim()).toBe('지금 키 그대로 쓰기');
+  await fireEvent.click(/** @type {HTMLButtonElement} */ (keepBtn));
+  await flushClientState();
+  expect((await keepClient.getState()).shortcuts.find((r) => r.id === 'draw')?.combo).toBe('Alt+1');
+  expect(kept.container.querySelector('.ink-top-banners .ink-banner')).toBeNull();
+});

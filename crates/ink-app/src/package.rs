@@ -41,6 +41,8 @@ pub enum UpdateRecord {
     Inflight(String),
     CoexistenceNotified,
     WindowKeyNotice(&'static str),
+    /// 기본 단축키 2판 1회 질문 상태(`asked`·`kept`·`switched`).
+    DefaultsNotice(&'static str),
 }
 
 pub struct PendingUpdateRecord {
@@ -120,6 +122,9 @@ impl InkService {
             }
             UpdateRecord::WindowKeyNotice(state) => {
                 set("keyboard.windowKeyNotice", Value::String(state.into()))?;
+            }
+            UpdateRecord::DefaultsNotice(state) => {
+                set(ink_domain::settings::DEFAULTS_V2_NOTICE_KEY, Value::String(state.into()))?;
             }
         }
         if self.settings == next {

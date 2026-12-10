@@ -1221,7 +1221,7 @@ test('도구막대_도형도구_굵기64px_배경전환_영어알림', () => {
 });
 
 test('칠판_PgDn_PgUp_쪽넘기기_독립획_지금쪽만지우기_그리기모드비간섭', () => {
-  // 1) 칠판 모드(Alt+3 / ⌥3): PgDn = 새 빈 쪽·다음 쪽, PgUp = 이전 쪽
+  // 1) 칠판 모드(Ctrl+4 / ⌃4): PgDn = 새 빈 쪽·다음 쪽, PgUp = 이전 쪽
   const board = engine({ docOptions: { mode: 'board' } });
   key(board, 'KeyK'); // 검은 칠판
   drag(board, line(100, 100, 300, 100, 4));

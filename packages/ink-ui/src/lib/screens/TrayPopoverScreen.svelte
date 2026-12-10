@@ -311,7 +311,7 @@
         </div>
       {/if}
 
-      <!-- 1. 듀얼 히어로 (16:10 · 영역 캡처 F1 | 화면 그리기 ⌥1/Alt+1) -->
+      <!-- 1. 듀얼 히어로 (16:10 · 영역 캡처 F1 | 화면 그리기 ⌃1/Ctrl+1) -->
       <div class="ink-tray-heroes" role="group" aria-label={t('tray.menu.aria')} data-self-role="cardGroup">
         <button
           type="button"
@@ -426,7 +426,7 @@
         {/each}
       </div>
 
-      <!-- 3. 클립보드 보관함 웜 인셋 바 (⌥V / Alt+V + 2칩 라이브 프리뷰) -->
+      <!-- 3. 클립보드 보관함 웜 인셋 바 (⌥2 / Alt+2 + 2칩 라이브 프리뷰) -->
       <div class="ink-tray-vault-wrap" data-self-role="rowItem">
         <button
           type="button"
@@ -485,7 +485,7 @@
         </button>
       </div>
 
-      <!-- 4. 하단 3열 정밀 유틸리티 레일 (붙이기 ⌥5 | 녹화 F3 | 더 보기 ›) -->
+      <!-- 4. 하단 3열 정밀 유틸리티 레일 (붙이기 ⌥3 | 녹화 F3 | 더 보기 ›) -->
       <div class="ink-tray-rail3" role="group" aria-label={t('tray.menu.aria')} data-self-role="cardGroup">
         <button
           type="button"

@@ -842,7 +842,7 @@ fn open_new_on_main<R: Runtime>(app: &AppHandle<R>, action: &'static str) {
     }
 }
 
-/// 이미 열린 타이머가 있으면 가장 최근 창을 복원·포커스하고, 없으면 새로 연다(`⌥4`·트레이 공통).
+/// 이미 열린 타이머가 있으면 가장 최근 창을 복원·포커스하고, 없으면 새로 연다(타이머 단축키·트레이 공통).
 pub fn open_or_focus<R: Runtime>(app: &AppHandle<R>) {
     let h = app.clone();
     let _ = app.run_on_main_thread(move || {

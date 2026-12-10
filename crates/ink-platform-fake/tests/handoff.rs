@@ -233,7 +233,7 @@ fn 결과_섬이_아니라_프리뷰_카드에_판서로_정보와_키캡이_실
     let toast = w.last_capture_toast().unwrap();
     assert_eq!(toast.kind, CaptureToastKind::Copy);
     assert!(toast.can_draw);
-    assert_eq!(toast.draw_key.as_deref(), Some("Alt+1"));
+    assert_eq!(toast.draw_key.as_deref(), Some("Ctrl+1"));
     assert!(s.capture_frame_held());
 
     // 판서 키를 비우면 키캡 없이 can_draw만 true

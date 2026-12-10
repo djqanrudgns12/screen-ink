@@ -42,5 +42,9 @@
   "banner.windowKeyNotice.conflictMessage": "New default {new} conflicts with another shortcut.",
   "banner.windowKeyNotice.switchBtn": "Use {new}",
   "banner.windowKeyNotice.keepBtn": "Keep F2",
-  "banner.windowKeyNotice.settingsBtn": "Shortcuts"
+  "banner.windowKeyNotice.settingsBtn": "Shortcuts",
+  "banner.defaultsNotice.lead": "New default shortcuts · ",
+  "banner.defaultsNotice.message": "Switch to the new default keys? {list} · Keys you changed yourself stay as they are.",
+  "banner.defaultsNotice.switchBtn": "Use new keys",
+  "banner.defaultsNotice.keepBtn": "Keep current keys"
 }

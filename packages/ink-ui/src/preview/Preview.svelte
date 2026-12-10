@@ -384,11 +384,11 @@
 
   let kSave = $derived(initialPlatform === 'macos' ? 'Cmd+S' : 'Ctrl+S');
   let kWindow = $derived(defaultSlotCombo('window', initialPlatform));
-  let kDraw = $derived(initialPlatform === 'macos' ? 'Option+1' : 'Alt+1');
+  let kDraw = $derived(defaultSlotCombo('draw', initialPlatform));
   let kDelay = $derived(initialPlatform === 'macos' ? 'Option+F1' : 'Alt+F1');
-  let kZoom = $derived(initialPlatform === 'macos' ? 'Option+2' : 'Alt+2');
-  let kBoard = $derived(initialPlatform === 'macos' ? 'Option+3' : 'Alt+3');
-  let kPin = $derived(initialPlatform === 'macos' ? 'Option+Shift+D' : 'Alt+Shift+D');
+  let kZoom = $derived(defaultSlotCombo('zoom', initialPlatform));
+  let kBoard = $derived(defaultSlotCombo('board', initialPlatform));
+  let kPin = $derived(defaultSlotCombo('topmost', initialPlatform) || 'Option+Shift+D');
   let kPause = $derived(initialPlatform === 'macos' ? 'Option+`' : 'Alt+`');
 </script>
 

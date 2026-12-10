@@ -564,6 +564,56 @@ pub async fn run<R: Runtime>(
                 }
             }
         }
+        ink_app::ACTION_DEFAULTS_NOTICE_SWITCH => {
+            let (tx, rx) = tauri::async_runtime::channel(1);
+            let step = on_main_thread(&app, move |h| {
+                h.state::<Ink>().lock().begin_defaults_notice_switch_with_ack(Box::new(move |res| {
+                    let _ = tx.try_send(res);
+                }))
+            })
+            .await?;
+            if let ink_app::ResetShortcutGroupStep::Pending(pending) = step {
+                let write_res = crate::commands::settings::wait_store_ack(rx).await;
+                on_main_thread(&app, move |h| {
+                    let _ = h.state::<Ink>().lock().finish_reset_shortcut_group(pending, write_res);
+                })
+                .await?;
+            }
+        }
+        ink_app::ACTION_DEFAULTS_NOTICE_KEEP => {
+            let (tx, rx) = tauri::async_runtime::channel(1);
+            let step = on_main_thread(&app, move |h| {
+                h.state::<Ink>().lock().begin_update_record_with_ack(
+                    ink_app::UpdateRecord::DefaultsNotice("kept"),
+                    Box::new(move |res| {
+                        let _ = tx.try_send(res);
+                    }),
+                )
+            })
+            .await??;
+            match step {
+                ink_app::UpdateRecordStep::Done => {
+                    on_main_thread(&app, |h| {
+                        h.state::<Ink>().lock().notify_defaults_notice_kept();
+                    })
+                    .await?;
+                }
+                ink_app::UpdateRecordStep::Pending(pending) => {
+                    let write_res = crate::commands::settings::wait_store_ack(rx).await;
+                    on_main_thread(&app, move |h| {
+                        let ink = h.state::<Ink>();
+                        let mut s = ink.lock();
+                        if s.finish_update_record(pending, write_res).is_ok() {
+                            s.notify_defaults_notice_kept();
+                        } else {
+                            s.save_error_island();
+                            s.emit_state();
+                        }
+                    })
+                    .await?;
+                }
+            }
+        }
         "wizard.open" | "firstRun.open" => {
             let step = id.unwrap_or(0).min(5) as u8;
             open_wizard_window(&app, step, WizardOrigin::User);
