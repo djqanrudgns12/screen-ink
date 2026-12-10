@@ -1,6 +1,6 @@
 # 슉쇽 ShookShok
 
-> 단축키 하나로 화면 위 판서(Alt+1), 스마트 화면 캡처(F1), 실시간 화면 확대 1~8배(Alt+2), 화면 녹화 MP4(F3), 칠판 10종·교실 타이머를 쓰는 무료 오픈소스(MIT) 데스크톱 프로그램이다. Windows 10/11과 Apple Silicon Mac을 지원하고, 계정·광고가 없으며 캡처·판서 내용은 컴퓨터 밖으로 나가지 않는다. 초등교사 찰떡쌤과 스파크쌤이 함께 만들었고, 수업하는 선생님뿐 아니라 발표·회의하는 직장인, 강의 영상을 만드는 강사도 쓴다.
+> 단축키 하나로 화면 위 판서(Ctrl+1), 스마트 화면 캡처(F1), 실시간 화면 확대 1~8배(Ctrl+2), 화면 녹화 MP4(F3), 칠판 10종·교실 타이머를 쓰는 무료 오픈소스(MIT) 데스크톱 프로그램이다. Windows 10/11과 Apple Silicon Mac을 지원하고, 계정·광고가 없으며 캡처·판서 내용은 컴퓨터 밖으로 나가지 않는다. 초등교사 찰떡쌤과 스파크쌤이 함께 만들었고, 수업하는 선생님뿐 아니라 발표·회의하는 직장인, 강의 영상을 만드는 강사도 쓴다.
 
 ShookShok is a free, open-source (MIT) desktop tool for Windows and macOS: draw on any screen, zoom live up to 8×, capture smart screenshots, and record MP4 — each with one shortcut. Made by two elementary school teachers for classrooms, presentations and video meetings.
 
