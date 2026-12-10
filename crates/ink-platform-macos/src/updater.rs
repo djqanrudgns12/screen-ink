@@ -31,6 +31,16 @@ const ALLOWED_HTTPS_HOSTS: &[&str] = &[
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct FeedNoteItem {
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
 pub enum FeedNotes {
     Structured {
@@ -69,6 +79,12 @@ pub struct Feed {
     /// 바뀐 점(객체 `{ highlights, changes }` 또는 문자열 배열)
     #[serde(default)]
     pub notes: FeedNotes,
+    #[serde(default)]
+    pub note_items: Vec<FeedNoteItem>,
+    #[serde(default)]
+    pub note_items_en: Vec<FeedNoteItem>,
+    #[serde(default)]
+    pub total_changes: Option<u32>,
     #[serde(default, alias = "releaseDate")]
     pub release_date: Option<String>,
     #[serde(default, alias = "sizeBytes")]
@@ -1533,6 +1549,9 @@ mod tests {
         let feed_mismatch = Feed {
             version: "1.0.1".into(),
             notes: FeedNotes::Empty,
+            note_items: Vec::new(),
+            note_items_en: Vec::new(),
+            total_changes: None,
             release_date: None,
             size_bytes: None,
             release_url: None,
@@ -1554,6 +1573,9 @@ mod tests {
         let feed_bad_bid = Feed {
             version: "1.0.1".into(),
             notes: FeedNotes::Empty,
+            note_items: Vec::new(),
+            note_items_en: Vec::new(),
+            total_changes: None,
             release_date: None,
             size_bytes: None,
             release_url: None,
@@ -1597,6 +1619,9 @@ mod tests {
         let feed = Feed {
             version: "1.0.1".into(),
             notes: FeedNotes::Empty,
+            note_items: Vec::new(),
+            note_items_en: Vec::new(),
+            total_changes: None,
             release_date: None,
             size_bytes: None,
             release_url: None,

@@ -5,6 +5,7 @@ import {
   checkContrast,
   compositeOver,
   contrastRatio,
+  parseBackgroundColors,
   parseColor,
   relativeLuminance,
 } from '../../../../../scripts/check-contrast.mjs';
@@ -20,6 +21,11 @@ test('WCAG 상대 휘도와 대비비 계산이 정확하다', () => {
 
   const blended = compositeOver([0, 0, 0, 0.5], [255, 255, 255, 1]);
   assert.deepEqual(blended.slice(0, 3).map((v) => Math.round(v)), [128, 128, 128]);
+
+  const grad = parseBackgroundColors('linear-gradient(180deg, #178441 0%, #137237 100%)');
+  assert.equal(grad?.length, 2);
+  assert.deepEqual(grad?.[0], [0x17, 0x84, 0x41, 1]);
+  assert.deepEqual(grad?.[1], [0x13, 0x72, 0x37, 1]);
 });
 
 test('디자인 토큰 라이트·다크의 모든 글자(4.5:1)와 아이콘·UI(3:1) 쌍이 대비 기준을 통과한다', () => {

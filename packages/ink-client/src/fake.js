@@ -955,14 +955,42 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v2.0.5',
     notes: {
       highlights: [
-        '첫 실행 마법사와 설정 창이 응답 없음으로 멈추던 문제를 고쳤어요',
-        '설정 파일이 깨져도 정상 백업에서 되살려 설정을 지켜요',
+        '클립보드 보관함: 최근 복사한 글과 그림을 한곳에서 바로 다시 써요',
+        '요소 라이브러리: 캡처·판서에 도형과 아이콘을 검색해 넣어요',
       ],
       changes: [
-        '큰 화면에서 영역을 확정한 직후의 반응이 빨라졌어요',
-        '판서 중 도구·쪽을 바꿔도 긋던 획과 실행 취소가 정확해요',
-        '핀 크기 조절이 마우스를 더 부드럽게 따라와요',
+        '테두리 없는 타이머: 크기를 자유롭게 바꾸고 화면에 띄워 둬요',
+        '텍스트 핀 바로 수정: 붙여 넣은 글자를 바로 눌러 즉시 고쳐요',
+        'Windows 빠른 캡처 키: 기본 키를 F2에서 Ctrl+F1로 바꿨어요',
       ],
+      items: [
+        {
+          category: 'feature',
+          title: '클립보드 보관함',
+          summary: '최근 복사한 글과 그림을 한곳에서 바로 다시 써요',
+        },
+        {
+          category: 'feature',
+          title: '요소 라이브러리',
+          summary: '캡처·판서에 도형과 아이콘을 검색해 넣어요',
+        },
+        {
+          category: 'polish',
+          title: '테두리 없는 타이머',
+          summary: '크기를 자유롭게 바꾸고 화면에 띄워 둬요',
+        },
+        {
+          category: 'polish',
+          title: '텍스트 핀 바로 수정',
+          summary: '붙여 넣은 글자를 바로 눌러 즉시 고쳐요',
+        },
+        {
+          category: 'fix',
+          title: 'Windows 빠른 캡처 키',
+          summary: '기본 키를 F2에서 Ctrl+F1로 바꿨어요',
+        },
+      ],
+      totalCount: 5,
     },
     progress: {
       percent: 0,
@@ -979,6 +1007,46 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     },
     error: null,
   };
+  // 개발 미리보기: ?updatePreview=<채널>:<상태>[:busy][:unknown]
+  // 예) win-store:available, win-store:applying, win-exe:downloading, mac-app:error:busy
+  // busy는 핀 하나를 연 상태(Store 판 설치 막힘), unknown은 새 판 번호를 모르는 Store 제안.
+  const updatePreview = String(new URLSearchParams(globalThis.location?.search).get('updatePreview') ?? '');
+  if (updatePreview) {
+    const [pvChannel, pvStatus = 'available', ...pvFlags] = updatePreview.split(':');
+    const isStorePreview = pvChannel === 'win-store';
+    const total = Number(updateState.sizeBytes) || defaultTotalBytes;
+    const pct = { available: 0, downloading: 48, verifying: 100, ready: 100, applying: isStorePreview ? 47 : 100, error: 38 }[pvStatus] ?? 0;
+    const steps = {
+      available: { feed: 'done', download: 'wait', verify: 'wait', apply: 'wait' },
+      downloading: { feed: 'done', download: 'active', verify: 'wait', apply: 'wait' },
+      verifying: { feed: 'done', download: 'done', verify: 'active', apply: 'wait' },
+      ready: { feed: 'done', download: 'done', verify: 'done', apply: 'wait' },
+      applying: { feed: 'done', download: 'done', verify: 'done', apply: 'active' },
+      error: { feed: 'done', download: 'error', verify: 'wait', apply: 'wait' },
+    }[pvStatus];
+    updateState = {
+      ...updateState,
+      channel: pvChannel || updateState.channel,
+      offerId: isStorePreview ? (pvFlags.includes('unavailable') ? 'store:unavailable' : 'store:2.0.6') : updateState.offerId,
+      status: pvStatus,
+      nextVersion: isStorePreview && pvFlags.includes('unknown') ? '—' : '2.0.6',
+      sizeBytes: isStorePreview ? null : total,
+      releaseUrl: isStorePreview ? null : updateState.releaseUrl,
+      notes: isStorePreview ? { highlights: [], changes: [] } : updateState.notes,
+      progress: {
+        percent: pct,
+        downloadedBytes: isStorePreview ? 0 : Math.round((total * pct) / 100),
+        totalBytes: isStorePreview ? 0 : total,
+        speedBytesPerSec: pvStatus === 'downloading' ? 3565158 : 0,
+        etaSeconds: pvStatus === 'downloading' ? 2 : null,
+      },
+      steps: steps ?? updateState.steps,
+      error: pvStatus === 'error' ? { step: isStorePreview ? 'store' : 'download', message: '' } : null,
+    };
+    if (pvFlags.includes('busy')) {
+      pins.set(9999, { kind: 'image', w: 320, h: 200, visible: true });
+    }
+  }
   const checkResults = new Map();
   /** @type {ReturnType<typeof setTimeout>[]} */
   const updateTimers = [];
@@ -2513,6 +2581,18 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       }
       if (action === 'update.install' || action === 'update.retry') {
         if (opts?.offerId && updateState.offerId && opts.offerId !== updateState.offerId) return;
+        if (updateState.channel === 'win-store') {
+          clearUpdateTimers();
+          const stage = (/** @type {number} */ percent, /** @type {string} */ status) => {
+            updateState = { ...updateState, status, error: null, progress: { ...updateState.progress, percent } };
+            emitUpdate();
+          };
+          stage(0, 'applying');
+          for (const [delay, percent] of [[400, 32], [900, 71], [1400, 100]]) {
+            updateTimers.push(setTimeout(() => stage(percent, percent === 100 ? 'ready' : 'applying'), delay));
+          }
+          return;
+        }
         startFakeUpdateSequence();
         return;
       }

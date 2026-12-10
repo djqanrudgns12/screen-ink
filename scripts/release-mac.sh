@@ -32,24 +32,35 @@ SIZE=$(/usr/bin/stat -f %z "$ZIP")
 RELEASE_DATE=$(/bin/date -u +%Y-%m-%d)
 cp "$DMG" "$OUT/"
 
-# 바뀐 점(인자 최대 5개; 미전달 시 notes-<v>.md §1에서 자동 추출) → JSON 배열 (v0.4.0 Vec<String> 하위 호환)
+# 바뀐 점(인자 최대 5개; 미전달 시 notes-<v>.md §1에서 자동 추출) → JSON 배열 (v0.4.0 Vec<String> 하위 호환, `!` 미포함)
 NOTES_FILE="docs/release/notes-${VERSION}.md"
+NOTE_ITEMS="[]"
+NOTE_ITEMS_EN="[]"
+TOTAL_CHANGES_LINE=""
 if [ "$#" -gt 0 ]; then
-  NOTES=$(node -e 'console.log(JSON.stringify(process.argv.slice(1, 6)))' "$@")
+  NOTES=$(node -e 'console.log(JSON.stringify(process.argv.slice(1, 6).map((s) => String(s).replace(/^\[!\]\s*|^!\s*/, ""))))' "$@")
   NOTES_BODY=$(printf '%s\n' "$@")
 elif [ -f "$NOTES_FILE" ]; then
-  NOTES=$(node --input-type=module -e '
+  FEED_META=$(node --input-type=module -e '
     import fs from "node:fs";
     import { extractNotesFromMarkdown } from "./scripts/sign-release-feeds.mjs";
-    const { notes } = extractNotesFromMarkdown(fs.readFileSync(process.argv[1], "utf8"));
-    console.log(JSON.stringify(notes.slice(0, 5)));
+    const parsed = extractNotesFromMarkdown(fs.readFileSync(process.argv[1], "utf8"));
+    console.log(JSON.stringify({
+      notes: parsed.macNotes.slice(0, 5),
+      noteItems: parsed.noteItems.slice(0, 5),
+      noteItemsEn: parsed.noteItemsEn.slice(0, 5),
+      totalChanges: parsed.totalChanges,
+      body: parsed.macNotes.slice(0, 5).join("\n"),
+    }));
   ' "$NOTES_FILE")
-  NOTES_BODY=$(node --input-type=module -e '
-    import fs from "node:fs";
-    import { extractNotesFromMarkdown } from "./scripts/sign-release-feeds.mjs";
-    const { notes } = extractNotesFromMarkdown(fs.readFileSync(process.argv[1], "utf8"));
-    console.log(notes.slice(0, 5).join("\n"));
-  ' "$NOTES_FILE")
+  NOTES=$(printf '%s' "$FEED_META" | node -e 'const d = JSON.parse(require("fs").readFileSync(0, "utf8")); console.log(JSON.stringify(d.notes));')
+  NOTE_ITEMS=$(printf '%s' "$FEED_META" | node -e 'const d = JSON.parse(require("fs").readFileSync(0, "utf8")); console.log(JSON.stringify(d.noteItems));')
+  NOTE_ITEMS_EN=$(printf '%s' "$FEED_META" | node -e 'const d = JSON.parse(require("fs").readFileSync(0, "utf8")); console.log(JSON.stringify(d.noteItemsEn));')
+  TOTAL_CHANGES=$(printf '%s' "$FEED_META" | node -e 'const d = JSON.parse(require("fs").readFileSync(0, "utf8")); console.log(d.totalChanges || 0);')
+  NOTES_BODY=$(printf '%s' "$FEED_META" | node -e 'const d = JSON.parse(require("fs").readFileSync(0, "utf8")); console.log(d.body);')
+  if [ "$TOTAL_CHANGES" -gt 0 ]; then
+    TOTAL_CHANGES_LINE="  \"total_changes\": $TOTAL_CHANGES,"
+  fi
 else
   NOTES="[]"
   NOTES_BODY=""
@@ -61,6 +72,9 @@ cat > "$OUT/latest-mac.json" <<EOF
   "sizeBytes": $SIZE,
   "releaseUrl": "https://github.com/$REPO/releases/tag/$TAG",
   "notes": $NOTES,
+  "note_items": $NOTE_ITEMS,
+  "note_items_en": $NOTE_ITEMS_EN,
+${TOTAL_CHANGES_LINE}
   "url": "https://github.com/$REPO/releases/download/$TAG/$(basename "$ZIP")",
   "sha256": "$SHA"
 }

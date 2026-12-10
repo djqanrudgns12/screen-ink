@@ -37,6 +37,30 @@ export function parseColor(raw) {
 }
 
 /**
+ * 단색 또는 linear-gradient(...)에서 모든 정지점 색을 추출한다.
+ * 그라디언트 배경은 모든 정지점이 대비 기준을 통과해야 하므로 각 정지점 배열을 돌려준다.
+ * @param {string} raw
+ * @returns {Array<[number, number, number, number]> | null}
+ */
+export function parseBackgroundColors(raw) {
+  if (!raw) return null;
+  const s = raw.trim();
+  const single = parseColor(s);
+  if (single) return [single];
+  if (!/^linear-gradient\s*\(/i.test(s)) return null;
+  const colorMatches = s.match(/#(?:[0-9a-f]{6}|[0-9a-f]{3})\b|rgba?\([^)]*\)/gi);
+  if (!colorMatches || colorMatches.length < 2) return null;
+  /** @type {Array<[number, number, number, number]>} */
+  const stops = [];
+  for (const token of colorMatches) {
+    const parsed = parseColor(token);
+    if (!parsed) return null;
+    stops.push(parsed);
+  }
+  return stops;
+}
+
+/**
  * 반투명 전경색을 불투명 배경색 위에 알파 합성한다.
  * @param {[number, number, number, number]} fg
  * @param {[number, number, number, number]} bg
@@ -210,8 +234,12 @@ export const CONTRAST_PAIRS = Object.freeze([
   ),
   { fg: '--ink-upd-amber-hero', bg: '--ink-upd-bg-solid', min: 3.0, kind: 'ui' },
   { fg: '--ink-upd-btn-primary-fg', bg: '--ink-upd-btn-primary-bg', min: 4.5, kind: 'text' },
-  { fg: '--ink-upd-btn-on-status', bg: '--ink-upd-ok-btn', min: 4.5, kind: 'text' },
-  { fg: '--ink-upd-btn-on-status', bg: '--ink-upd-err-btn', min: 4.5, kind: 'text' },
+  { fg: '--ink-upd-ok-fg', bg: '--ink-upd-ok-btn', min: 4.5, kind: 'text' },
+  { fg: '--ink-upd-err-btn-fg', bg: '--ink-upd-err-btn', min: 4.5, kind: 'text' },
+  { fg: '--ink-upd-verify-fg', bg: '--ink-upd-verify-bg', under: '--ink-upd-bg-solid', min: 4.5, kind: 'text' },
+  { fg: '--ink-upd-err-fg', bg: '--ink-upd-err-bg', under: '--ink-upd-bg-solid', min: 4.5, kind: 'text' },
+  { fg: '--ink-upd-warn-fg', bg: '--ink-upd-warn-bg', under: '--ink-upd-bg-solid', min: 4.5, kind: 'text' },
+  { fg: '--ink-upd-okcard-fg', bg: '--ink-upd-okcard-bg', under: '--ink-upd-bg-solid', min: 4.5, kind: 'text' },
 
   // 클립보드 보관함(Studio Craft · 글자 4.5:1 · UI 3.0:1)
   { fg: '--ink-text', bg: '--ink-vault-glass-solid', min: 4.5, kind: 'text' },
@@ -243,9 +271,9 @@ export function checkContrast(cssPath = DEFAULT_TOKENS_PATH) {
       const bgRaw = resolveTokenValue(vars, pair.bg);
       const underRaw = pair.under ? resolveTokenValue(vars, pair.under) : null;
       const fgColor = fgRaw ? parseColor(fgRaw) : null;
-      let bgColor = bgRaw ? parseColor(bgRaw) : null;
+      const bgStops = bgRaw ? parseBackgroundColors(bgRaw) : null;
 
-      if (!fgColor || !bgColor) {
+      if (!fgColor || !bgStops) {
         results.push({
           theme: themeName,
           fg: pair.fg,
@@ -261,12 +289,17 @@ export function checkContrast(cssPath = DEFAULT_TOKENS_PATH) {
         continue;
       }
 
-      if (bgColor[3] < 1) {
-        const underColor = underRaw ? parseColor(underRaw) : parseColor(resolveTokenValue(vars, '--ink-surface') ?? '');
-        if (underColor) bgColor = compositeOver(bgColor, underColor);
+      const underColor = underRaw ? parseColor(underRaw) : parseColor(resolveTokenValue(vars, '--ink-surface') ?? '');
+      let worstRatio = Infinity;
+      for (const stop of bgStops) {
+        let bgColor = stop;
+        if (bgColor[3] < 1 && underColor) {
+          bgColor = compositeOver(bgColor, underColor);
+        }
+        const effectiveFg = fgColor[3] < 1 ? compositeOver(fgColor, bgColor) : fgColor;
+        worstRatio = Math.min(worstRatio, contrastRatio(effectiveFg, bgColor));
       }
-      const effectiveFg = fgColor[3] < 1 ? compositeOver(fgColor, bgColor) : fgColor;
-      const ratio = contrastRatio(effectiveFg, bgColor);
+      const ratio = worstRatio;
       results.push({
         theme: themeName,
         fg: pair.fg,

@@ -73,7 +73,7 @@ impl PlatformOffer {
             #[cfg(all(windows, feature = "exe-updater"))]
             Self::Windows(o) => super::windows::make_snapshot(revision, current_ver, _lang, o, status, progress, error),
             #[cfg(target_os = "macos")]
-            Self::Mac(f) => make_mac_snapshot(revision, current_ver, f, status, progress, error),
+            Self::Mac(f) => make_mac_snapshot(revision, current_ver, _lang, f, status, progress, error),
         }
     }
 }
@@ -1890,12 +1890,36 @@ fn run_apply_worker<R: Runtime>(
 fn make_mac_snapshot(
     revision: u64,
     current_version: &str,
+    lang: Lang,
     feed: &ink_platform_macos::updater::Feed,
     status: &str,
     progress: UpdateProgress,
     error: Option<UpdateError>,
 ) -> UpdateSnapshot {
     let (highlights, changes) = feed.notes.split();
+    let raw_items = if lang == Lang::En && !feed.note_items_en.is_empty() {
+        &feed.note_items_en
+    } else {
+        &feed.note_items
+    };
+    let items: Vec<UpdateNoteItem> = raw_items
+        .iter()
+        .filter(|it| !it.title.trim().is_empty() || !it.summary.trim().is_empty())
+        .take(5)
+        .map(|it| {
+            let cat = it.category.trim().to_ascii_lowercase();
+            let norm_cat = match cat.as_str() {
+                "feature" | "polish" | "speed" | "fix" => cat,
+                _ => "polish".to_string(),
+            };
+            UpdateNoteItem {
+                category: norm_cat,
+                title: it.title.trim().to_string(),
+                summary: it.summary.trim().to_string(),
+            }
+        })
+        .collect();
+    let total_count = feed.total_changes;
     let signature_state = match status {
         "error" => "failed",
         "ready" | "applying" => "verified",
@@ -1920,7 +1944,12 @@ fn make_mac_snapshot(
         size_bytes: feed.size_bytes,
         signature_state: signature_state.into(),
         release_url: Some(release_url),
-        notes: UpdateNotes { highlights, changes },
+        notes: UpdateNotes {
+            highlights,
+            changes,
+            items,
+            total_count,
+        },
         progress,
         steps: UpdateSteps::for_status(status, pct),
         error,

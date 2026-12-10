@@ -14,9 +14,9 @@ const POPOVER_BG_LIGHT: Color = Color(247, 246, 243, 255); // #F7F6F3
 #[cfg(windows)]
 const POPOVER_BG_DARK: Color = Color(22, 23, 27, 255); // #16171B
 #[cfg(windows)]
-const UPDATE_BG_LIGHT: Color = Color(252, 252, 251, 255); // #FCFCFB
+const UPDATE_BG_LIGHT: Color = Color(255, 255, 255, 255); // #FFFFFF
 #[cfg(windows)]
-const UPDATE_BG_DARK: Color = Color(24, 25, 30, 255); // #18191E
+const UPDATE_BG_DARK: Color = Color(33, 36, 44, 255); // #21242C
 #[cfg(windows)]
 const WIZARD_BG_LIGHT: Color = Color(243, 242, 237, 255); // #F3F2ED
 #[cfg(windows)]
@@ -134,22 +134,26 @@ fn update_bg(dark: bool) -> Color {
     }
 }
 
-/// 이동형 업데이트 창(`ink-update`)에 테마별 OS 라운드·그림자·배경을 적용한다.
+/// 이동형 업데이트 창(`ink-update`)에 테마별 OS 라운드·1px 림·그림자·불투명 배경을 적용한다.
 pub fn apply_update_chrome<R: Runtime>(w: &WebviewWindow<R>, dark: bool) {
     #[cfg(windows)]
     {
         if let Ok(h) = w.hwnd() {
-            ink_platform_windows::chrome::apply_native_chrome(h.0 as isize, dark, false);
+            ink_platform_windows::chrome::apply_update_chrome(h.0 as isize, dark);
         }
         let _ = w.set_background_color(Some(update_bg(dark)));
     }
     #[cfg(target_os = "macos")]
     {
+        let rim = if dark {
+            [1.0, 1.0, 1.0, 0.14]
+        } else {
+            [0.06, 0.07, 0.10, 0.11]
+        };
         if let Ok(ns) = w.ns_window() {
-            ink_platform_macos::window::configure_native_chrome(ns, 20.0);
+            ink_platform_macos::window::configure_native_chrome_with_border(ns, 20.0, Some(rim));
         }
         let _ = w.set_background_color(Some(TRANSPARENT_BG));
-        let _ = dark;
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {

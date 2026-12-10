@@ -37,9 +37,9 @@ pub const ACTION_OPEN_STORE: &str = "update.openStore";
 pub const EVT_UPDATE_CHECK_FINISHED: &str = "screen-ink://update-check-finished";
 
 #[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build")), test))]
-const UPDATE_WINDOW_W: f64 = 344.0;
+const UPDATE_WINDOW_W: f64 = 548.0;
 #[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build")), test))]
-const UPDATE_WINDOW_H: f64 = 516.0;
+const UPDATE_WINDOW_H: f64 = 304.0;
 
 #[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build")), test))]
 pub(crate) fn compute_update_window_size(work: ink_domain::geometry::PhysRect, scale: f64) -> (f64, f64) {
@@ -321,9 +321,21 @@ mod inflight {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UpdateNoteItem {
+    pub category: String,
+    pub title: String,
+    pub summary: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateNotes {
     pub highlights: Vec<String>,
     pub changes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<UpdateNoteItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_count: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -1118,6 +1130,7 @@ mod tests {
             UpdateNotes {
                 highlights: vec!["새 기능".into()],
                 changes: vec!["오류 수정".into()],
+                ..Default::default()
             },
             previous,
         )
@@ -1174,6 +1187,7 @@ mod tests {
             UpdateNotes {
                 highlights: vec!["a".repeat(1500), "b".repeat(1500)],
                 changes: vec!["c".repeat(1500)],
+                ..Default::default()
             },
             None,
         );
@@ -1182,7 +1196,7 @@ mod tests {
         let parsed: inflight::InflightJournal = serde_json::from_str(&compact).unwrap();
         assert_eq!(parsed.to_version(), "1.1.0");
 
-        let oversized_path = inflight::InflightJournal::begin("1.0.0".into(), "1.1.0", "X".repeat(2100), UpdateNotes { highlights: vec![], changes: vec![] }, None);
+        let oversized_path = inflight::InflightJournal::begin("1.0.0".into(), "1.1.0", "X".repeat(2100), UpdateNotes::default(), None);
         assert!(oversized_path.to_compact_json_capped(2000).is_err());
     }
 
@@ -1213,6 +1227,12 @@ mod tests {
             notes: UpdateNotes {
                 highlights: vec!["기능 1".into()],
                 changes: vec!["수정 1".into()],
+                items: vec![UpdateNoteItem {
+                    category: "feature".into(),
+                    title: "새 기능".into(),
+                    summary: "한 줄 설명".into(),
+                }],
+                total_count: Some(5),
             },
             progress: UpdateProgress {
                 percent: 66,
@@ -1236,6 +1256,8 @@ mod tests {
         assert_eq!(v["progress"]["downloadedBytes"], 5121245);
         assert_eq!(v["steps"]["download"], "active");
         assert_eq!(v["steps"]["verify"], "wait");
+        assert_eq!(v["notes"]["items"][0]["category"], "feature");
+        assert_eq!(v["notes"]["totalCount"], 5);
     }
 
     #[test]
@@ -1244,11 +1266,11 @@ mod tests {
 
         assert_eq!(
             compute_update_window_size(PhysRect::new(0, 0, 1920, 1040), 1.0),
-            (344.0, 516.0)
+            (548.0, 304.0)
         );
         assert_eq!(
             compute_update_window_size(PhysRect::new(0, 0, 1366, 718), 1.25),
-            (344.0, 516.0)
+            (548.0, 304.0)
         );
 
         for (work, scale) in [
@@ -1271,7 +1293,7 @@ mod tests {
         // 비정상 배율은 1.0으로 안전하게 폴백한다.
         for bad_scale in [0.0, f64::NAN] {
             let (w, h) = compute_update_window_size(PhysRect::new(0, 0, 1280, 660), bad_scale);
-            assert!((1.0..=344.0).contains(&w) && (1.0..=516.0).contains(&h));
+            assert!((1.0..=548.0).contains(&w) && (1.0..=304.0).contains(&h));
         }
 
         // 중심은 작업 영역 안이지만 하단·우측이 잘리면 false여야 한다.

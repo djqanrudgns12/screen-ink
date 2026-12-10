@@ -3,6 +3,8 @@
 const MAX_HIGHLIGHTS = 2;
 const MAX_CHANGES = 3;
 const MAX_TOTAL_NOTES = 5;
+const MAX_MODAL_ITEMS = 3;
+const VALID_NOTE_CATEGORIES = new Set(['feature', 'polish', 'speed', 'fix']);
 
 const VALID_STATUSES = new Set(['available', 'downloading', 'verifying', 'ready', 'applying', 'error']);
 const VALID_STEP_STATES = new Set(['done', 'active', 'wait', 'error']);
@@ -63,17 +65,72 @@ function padTwo(n) {
 }
 
 /**
- * 문자열 배열 또는 `{ highlights, changes }` 구조체 릴리스 노트를 번호가 붙은 1줄 요약 최대 5건으로 정리한다.
- * - `{ highlights, changes }`: `highlights` 최대 2개, `changes` 최대 3개(한쪽이 비면 남는 슬롯 최대 5개까지 충당 가능).
- * - `string[]`: `"!"` 또는 `"[!]"` 접두사가 붙은 항목은 `highlights`로, 나머지는 순서대로(접두사 항목이 전혀 없으면 처음 최대 2개 또는 5개 중 앞 2개 규칙) 정리한다.
+ * 레거시 1줄 릴리스 문구(`제목: 설명` 또는 `[cat] 제목 — 설명`)를 카테고리·제목·설명 항목으로 분리한다.
+ * @param {string} text
+ * @param {number} idx
+ * @returns {{ category: 'feature'|'polish'|'speed'|'fix', title: string, summary: string }}
+ */
+export function parseNoteLineToItem(text, idx = 0) {
+  let raw = String(text ?? '').trim().replace(/^\[!\]\s*|^!\s*/, '');
+  /** @type {'feature'|'polish'|'speed'|'fix' | null} */
+  let explicitCat = null;
+  const tagMatch = raw.match(/^\[(feature|polish|speed|fix)\]\s*(.+)$/i);
+  if (tagMatch) {
+    explicitCat = /** @type {'feature'|'polish'|'speed'|'fix'} */ (tagMatch[1].toLowerCase());
+    raw = tagMatch[2].trim();
+  }
+
+  let title = '';
+  let summary = '';
+  const dashIdx = raw.indexOf(' — ');
+  const colonIdx = raw.indexOf(':');
+  if (dashIdx > 0 && dashIdx < 24) {
+    title = raw.slice(0, dashIdx).trim();
+    summary = raw.slice(dashIdx + 3).trim();
+  } else if (colonIdx > 0 && colonIdx < 24) {
+    title = raw.slice(0, colonIdx).trim();
+    summary = raw.slice(colonIdx + 1).trim();
+  } else {
+    title = raw;
+    summary = '';
+  }
+
+  let category = explicitCat;
+  if (!category) {
+    category = idx < 2 ? 'feature' : 'polish';
+    if (/고쳤|해결|복구|멈춤|오류|수정|바꿨|안정|fix|crash|freeze|prevent|replaces/i.test(raw)) {
+      category = 'fix';
+    } else if (/빨라|속도|지연|단축|가속|fast|speed|quicker|latency/i.test(raw)) {
+      category = 'speed';
+    } else if (/다듬|바뀌|개선|글자|크기|ui|design|edit|resize|polish/i.test(raw)) {
+      category = 'polish';
+    }
+  }
+  return { category, title, summary };
+}
+
+/**
+ * 문자열 배열 또는 `{ highlights, changes, items?, totalCount? }` 구조체 릴리스 노트를 정리한다.
+ * - `highlights`/`changes`: 최대 5건(기존 하위 호환 계약 유지).
+ * - `items` / `displayItems`: 구조화 3~5건과 모달 노출용 상위 3건.
  * @param {unknown} raw
- * @returns {{ highlights: Array<{ num: string, text: string }>, changes: Array<{ num: string, text: string }>, total: number }}
+ * @returns {{
+ *   highlights: Array<{ num: string, text: string }>,
+ *   changes: Array<{ num: string, text: string }>,
+ *   total: number,
+ *   items: Array<{ category: 'feature'|'polish'|'speed'|'fix', title: string, summary: string }>,
+ *   displayItems: Array<{ category: 'feature'|'polish'|'speed'|'fix', title: string, summary: string }>,
+ *   totalCount: number,
+ * }}
  */
 export function normalizeReleaseNotes(raw) {
   /** @type {string[]} */
   let hi = [];
   /** @type {string[]} */
   let ch = [];
+  /** @type {Array<{ category: 'feature'|'polish'|'speed'|'fix', title: string, summary: string }>} */
+  let structuredItems = [];
+  let explicitTotal = 0;
 
   if (Array.isArray(raw)) {
     const clean = raw.map((item) => String(item ?? '').trim()).filter(Boolean);
@@ -93,13 +150,33 @@ export function normalizeReleaseNotes(raw) {
       ch = clean.slice(MAX_HIGHLIGHTS);
     }
   } else if (raw && typeof raw === 'object') {
-    const obj = /** @type {{ highlights?: unknown, changes?: unknown }} */ (raw);
+    const obj = /** @type {{ highlights?: unknown, changes?: unknown, items?: unknown, totalCount?: unknown }} */ (raw);
     hi = Array.isArray(obj.highlights)
       ? obj.highlights.map((item) => String(item ?? '').trim()).filter(Boolean)
       : [];
     ch = Array.isArray(obj.changes)
       ? obj.changes.map((item) => String(item ?? '').trim()).filter(Boolean)
       : [];
+    if (Array.isArray(obj.items)) {
+      structuredItems = obj.items
+        .map((it) => {
+          if (!it || typeof it !== 'object') return null;
+          const rawCat = String(it.category ?? '').trim().toLowerCase();
+          const category = VALID_NOTE_CATEGORIES.has(rawCat)
+            ? /** @type {'feature'|'polish'|'speed'|'fix'} */ (rawCat)
+            : 'polish';
+          const title = String(it.title ?? '').trim();
+          const summary = String(it.summary ?? '').trim();
+          if (!title && !summary) return null;
+          return { category, title, summary };
+        })
+        .filter(Boolean)
+        .slice(0, MAX_TOTAL_NOTES);
+    }
+    const rawCount = Number(obj.totalCount ?? 0);
+    if (Number.isFinite(rawCount) && rawCount > 0) {
+      explicitTotal = Math.floor(rawCount);
+    }
   }
 
   const hiCapped = hi.slice(0, MAX_HIGHLIGHTS);
@@ -109,7 +186,16 @@ export function normalizeReleaseNotes(raw) {
   let seq = 1;
   const highlights = hiCapped.map((text) => ({ num: padTwo(seq++), text }));
   const changes = chCapped.map((text) => ({ num: padTwo(seq++), text }));
-  return { highlights, changes, total: highlights.length + changes.length };
+  const total = highlights.length + changes.length;
+
+  const items =
+    structuredItems.length > 0
+      ? structuredItems
+      : [...hiCapped, ...chCapped].map((line, i) => parseNoteLineToItem(line, i));
+  const displayItems = items.slice(0, MAX_MODAL_ITEMS);
+  const totalCount = Math.max(items.length, total, explicitTotal);
+
+  return { highlights, changes, total, items, displayItems, totalCount };
 }
 
 /**
