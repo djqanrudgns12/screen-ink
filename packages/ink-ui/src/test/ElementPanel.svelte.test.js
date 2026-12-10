@@ -2,7 +2,7 @@
 // - 강의도구 범주 제거 + 빠른 찍기 줄(번호·체크·말풍선·메모지) 유지 검증
 // - 패널 확대(520×min(680, vh-96)) · 좁은 화면 축소 · 6열 격자 · 결과 수("결과 1,234개") · 이름 말줄임/title 검증
 // - 96개 단위 요청 · IntersectionObserver 자동 불러오기 · 중복/경합 방지 · 실패 시 대체 단추 검증
-// - 150ms 디바운스 · Esc 지우기/블러 · CC-BY 필터 · 즐겨찾기 · 최근 항목 · 끌어 놓기 검증
+// - 150ms 디바운스 · Esc 지우기/블러 · 필터 토글 제거(전체 표시) · 즐겨찾기 · 최근 항목 · 끌어 놓기 검증
 import { fireEvent } from '@testing-library/svelte';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { createFakeClient } from '@screen-ink/client/fake';
@@ -196,14 +196,21 @@ describe('ElementPanel.svelte', () => {
     expect(onPlace).toHaveBeenCalledTimes(2);
     expect(onPlace.mock.calls[1][0].params?.tpl).toBe('sticky-note');
 
-    // '출처 표기 불필요만' 토글 시 CC-BY 항목 제외
-    const noAttrCheckbox = /** @type {HTMLInputElement} */ (
-      container.querySelector('.ink-el-filters input[type="checkbox"]')
-    );
-    await fireEvent.click(noAttrCheckbox);
+    // '출처 표기 불필요만'·'교실 안전' 체크박스 토글이 없고, 초기 조회에서도 두 필터를 켜지 않는다
+    expect(container.querySelectorAll('input[type="checkbox"]').length).toBe(0);
+    expect(container.textContent).not.toContain('출처 표기 불필요만');
+    expect(container.textContent).not.toContain('교실 안전');
+    const firstQuery = searchSpy.mock.calls[0][0];
+    expect(Boolean(firstQuery.onlyNoAttribution)).toBe(false);
+    expect(Boolean(firstQuery.classroomSafe)).toBe(false);
+
+    // 카테고리 선택 드롭다운은 메타 줄에 남아 동작한다
+    const catSelect = /** @type {HTMLSelectElement} */ (container.querySelector('.ink-el-cat-select'));
+    expect(catSelect).not.toBeNull();
+    await fireEvent.change(catSelect, { target: { value: 'emoji' } });
     await flushClientState();
     await flushClientState();
-    expect(container.querySelectorAll('.ink-el-cc').length).toBe(0);
+    expect(searchSpy.mock.calls.at(-1)?.[0].category).toBe('emoji');
 
     // 즐겨찾기 토글 + 타일 클릭(최근 항목 기록) + 타일 끌어 놓기
     const firstFav = /** @type {HTMLButtonElement} */ (container.querySelector('.ink-el-fav'));
@@ -340,19 +347,35 @@ describe('ElementPanel.svelte', () => {
     expect(hits(island)).toBe(false);
   });
 
-  test('교실 안전 필터로 숨은 결과 수를 알리고, 누르면 필터를 끄고 다시 찾는다', async () => {
+  test('출처 표기·교실 안전 토글 없이 CC-BY와 일반·비안전 항목을 모두 그대로 표시한다', async () => {
     ioMock = installMockIntersectionObserver();
     const base = createFakeClient();
-    const searchSpy = vi.fn(async (q) => ({
-      total: q.classroomSafe ? 0 : 2,
-      offset: 0,
-      limit: 96,
-      hasMore: false,
-      degradedReason: null,
-      correctedQuery: null,
-      hiddenUnsafe: q.classroomSafe ? 2 : 0,
-      items: q.classroomSafe ? [] : [makeItem(1), makeItem(2)],
-    }));
+    const searchSpy = vi.fn(async (q) => {
+      const blocked = Boolean(q.onlyNoAttribution || q.classroomSafe);
+      return {
+        total: blocked ? 0 : 2,
+        offset: 0,
+        limit: 96,
+        hasMore: false,
+        degradedReason: null,
+        correctedQuery: null,
+        hiddenUnsafe: 3,
+        items: blocked
+          ? []
+          : [
+              makeItem(1, {
+                attribution: {
+                  spdx: 'CC-BY-4.0',
+                  author: 'Creator',
+                  sourceUrl: 'https://example.invalid',
+                  requiresUserAttribution: true,
+                  modifiedNote: '',
+                },
+              }),
+              makeItem(2, { classroomSafe: false }),
+            ],
+      };
+    });
     const { container } = renderWithClient(ElementPanel, {
       client: { ...base, elementsSearch: searchSpy },
       props: { open: true, viewport: { w: 1280, h: 800 } },
@@ -360,17 +383,13 @@ describe('ElementPanel.svelte', () => {
     await flushClientState();
     await flushClientState();
 
-    const hint = /** @type {HTMLButtonElement} */ (
-      [...container.querySelectorAll('.ink-el-meta button')].find((b) => b.textContent?.includes('교실 안전 필터로 2개 숨김'))
-    );
-    expect(hint).toBeTruthy();
-    await fireEvent.click(hint);
-    await flushClientState();
-    await flushClientState();
-
-    expect(searchSpy.mock.calls.at(-1)?.[0].classroomSafe).toBe(false);
+    const lastQuery = searchSpy.mock.calls.at(-1)?.[0];
+    expect(Boolean(lastQuery?.onlyNoAttribution)).toBe(false);
+    expect(Boolean(lastQuery?.classroomSafe)).toBe(false);
+    expect(container.querySelectorAll('.ink-el-tile').length).toBe(2);
+    expect(container.querySelectorAll('.ink-el-cc').length).toBe(1);
     expect(container.querySelector('.ink-el-meta .ink-el-count')?.textContent?.trim()).toBe('결과 2개');
-    expect([...container.querySelectorAll('.ink-el-meta button')].some((b) => b.textContent?.includes('숨김'))).toBe(false);
+    expect(container.textContent).not.toContain('교실 안전 필터로');
   });
 
   test('96개 단위 요청·IntersectionObserver 자동 불러오기·중복 방지·실패 시 대체 단추를 검증한다', async () => {
