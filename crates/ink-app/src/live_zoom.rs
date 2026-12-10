@@ -863,7 +863,7 @@ impl InkService {
             Ok(z)
         } else {
             self.zoom.hide_pending = true;
-            if !self.confirm_zoom_hidden() {
+            if !self.confirm_zoom_hidden_for_handoff() {
                 self.end_zoom_internal(false);
                 self.notify_zoom_hide_pending();
                 return HotkeyOutcome::Ignored;
@@ -965,7 +965,7 @@ impl InkService {
 
         if orig.is_none() || !warm_paused || (backdrop_was_visible && layout.monitors.len() > 1) {
             self.zoom.hide_pending = true;
-            if !self.confirm_zoom_hidden() {
+            if !self.confirm_zoom_hidden_for_handoff() {
                 self.end_zoom_internal(false);
                 self.notify_zoom_hide_pending();
                 return HotkeyOutcome::Ignored;
@@ -1086,12 +1086,18 @@ impl InkService {
     /// 돋보기를 멈추고 화면에서 사라진 것을 확인하면 `true` — 호출자는 `StoppedFallback`처럼 깨끗한 화면을 새로 찍어 이어 간다.
     /// 사라짐을 확인하지 못하면 `false`(확대 화면이 섞인 캡처를 막는다).
     fn recover_failed_zoom_pause(&mut self, what: &str, error: &str) -> bool {
-        /// 시간이 초과된 고정 명령이 돋보기 스레드에서 끝난 뒤에야 숨김이 처리되므로, 첫 확인이 늦을 수 있다.
-        const HIDE_WAIT: std::time::Duration = std::time::Duration::from_millis(600);
         log::warn!("zoom {what} pause failed: {error} — stopping the magnifier for a clean capture");
         self.track_error("zoom", "pause_failed");
         self.stop_zoom_device();
-        let deadline = Instant::now() + HIDE_WAIT;
+        self.confirm_zoom_hidden_for_handoff()
+    }
+
+    /// 확대에서 판서·F1·F2로 넘어가며 화면을 새로 찍기 전의 숨김 확인. 돋보기 스레드가 앞선 고정·숨김 명령을
+    /// 아직 처리하는 중이면(큰 화면·바쁜 GPU) 첫 응답이 프레임 예산을 넘길 수 있어, 바로 실패로 끝내지 않고 잠깐 더 기다린다.
+    /// 끝내 확인하지 못하면 `false`(확대 화면이 섞인 캡처를 막는다)와 오류 통계를 남긴다.
+    pub(crate) fn confirm_zoom_hidden_for_handoff(&mut self) -> bool {
+        const WAIT: std::time::Duration = std::time::Duration::from_millis(600);
+        let deadline = Instant::now() + WAIT;
         while self.zoom.hide_pending && Instant::now() < deadline {
             // 첫 호출이 숨김을 보내고, 다음 호출들은 늦게 온 응답만 확인한다.
             if self.zoom.magnifier.wait_hidden().is_ok() {
@@ -1100,7 +1106,11 @@ impl InkService {
             }
             std::thread::sleep(std::time::Duration::from_millis(16));
         }
-        self.confirm_zoom_hidden()
+        if self.confirm_zoom_hidden() {
+            return true;
+        }
+        self.track_error("zoom", "hide_unconfirmed");
+        false
     }
 
     fn clear_zoom_hide_pending(&mut self) {

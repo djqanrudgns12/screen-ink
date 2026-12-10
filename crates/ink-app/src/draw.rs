@@ -1324,7 +1324,7 @@ impl InkService {
                     self.zoom.magnifier.hide_paused();
                 }
                 self.zoom.hide_pending = true;
-                if !self.confirm_zoom_hidden() {
+                if !self.confirm_zoom_hidden_for_handoff() {
                     self.end_suspended_zoom(false);
                     self.mode = self.rest_mode();
                     self.island(IslandEvent::new(IslandKind::End, ""));

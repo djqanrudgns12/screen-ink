@@ -587,7 +587,9 @@ fn 확대중_클릭_고정_실패_뒤_숨김_응답이_늦어도_기다렸다가
 fn 확대중_클릭_고정_실패_뒤_숨김을_확인하지_못하면_화면을_찍지_않고_안내한다() {
     let w = FakeWorld::new();
     w.magnifier.0.lock().unwrap().original_frame = Some(fhd_frame(0, 1920, 1080));
+    let telemetry = TelemetryLog::default();
     let mut s = service(&w);
+    s.set_telemetry(Arc::new(telemetry.clone()));
     s.on_hotkey("zoom");
     {
         let mut m = w.magnifier.0.lock().unwrap();
@@ -604,6 +606,7 @@ fn 확대중_클릭_고정_실패_뒤_숨김을_확인하지_못하면_화면을
     let island = w.last_island().unwrap();
     assert_eq!((island.kind, island.text.as_str()), (IslandKind::Problem, "화면을 가져오지 못했어요"));
     assert!(island.detail.unwrap().contains("다시 시도"));
+    assert!(has_app_error(&telemetry, "zoom", "hide_unconfirmed"), "끝내 숨김을 확인하지 못한 것도 통계로 남는다");
 }
 
 #[test]
@@ -631,4 +634,28 @@ fn 확대중_f1_f2_고정이_실패해도_돋보기를_내리고_새로_찍어_�
             assert!(matches!(s.mode(), Mode::Capture { kind: CaptureKind::Region, .. }), "{slot}: {:?}", s.mode());
         }
     }
+}
+
+/// 고정은 됐지만 사본 원본이 없어(Windows 기본 확대) 새로 찍어야 할 때, 숨김 응답이 프레임 예산보다 늦게 와도
+/// 바로 "화면을 가져오지 못했어요"로 끝내지 않고 잠깐 기다렸다가 판서를 연다.
+#[test]
+fn 확대중_클릭_숨김_응답이_늦어도_기다렸다가_새로_찍어_판서를_연다() {
+    let w = FakeWorld::new();
+    let telemetry = TelemetryLog::default();
+    let mut s = service(&w);
+    s.set_telemetry(Arc::new(telemetry.clone()));
+    s.on_hotkey("zoom");
+    w.magnifier.0.lock().unwrap().hide_late_waits = 2;
+    w.timeline.clear();
+
+    s.zoom_input(ZoomInput::Lock { session: None, cursor: None });
+
+    assert!(matches!(s.mode(), Mode::Draw { zoom_linked: true, .. }), "{:?}", s.mode());
+    let events = w.timeline.events();
+    let last_wait = events.iter().rposition(|e| *e == "magnifier.wait_hidden").expect("숨김 확인");
+    let capture = events.iter().position(|e| *e == "screen.capture").expect("새로 찍어야 한다");
+    assert!(last_wait < capture, "{events:?}");
+    assert_ne!(w.last_island().unwrap().kind, IslandKind::Problem);
+    assert!(!has_app_error(&telemetry, "zoom", "hide_unconfirmed"));
+    assert!(!has_app_error(&telemetry, "zoom", "pause_failed"));
 }
