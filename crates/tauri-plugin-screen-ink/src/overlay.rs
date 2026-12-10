@@ -1017,6 +1017,8 @@ pub struct TauriOverlayHost<R: Runtime> {
     afterimage_active: Arc<AtomicBool>,
     /// 판서 진입 네이티브 덮개 세대 — `draw_ready`·숨김·새 세션이 오면 이전 1.5s 워치독/지연 표시를 무효화
     draw_cover_gen: Arc<AtomicU64>,
+    /// 지금 캡처 세션에서 키를 받는 모니터(커서 모니터) — 멈춘 화면을 다시 띄운 뒤 키 창을 되돌릴 때
+    focus_monitor: Option<u32>,
 }
 
 /// 썸네일 주소(`frame_url`과 같은 규칙).
@@ -1043,6 +1045,7 @@ impl<R: Runtime> TauriOverlayHost<R> {
             afterimage_gen: Arc::new(AtomicU64::new(0)),
             afterimage_active: Arc::new(AtomicBool::new(false)),
             draw_cover_gen: Arc::new(AtomicU64::new(0)),
+            focus_monitor: None,
         }
     }
 
@@ -1301,8 +1304,22 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
         for (_, w) in &windows {
             show_raw(w.as_ref().expect("checked above"), true).map_err(|e| e.to_string())?;
         }
+        // 맥: 올렸는데 지금 Space에 끼지 못한 창(전체 화면 앱 Space로 막 넘어간 직후 등)은 그 자리에서 다시 붙인다.
+        // 안 붙은 창은 화면에 없고 웹뷰가 그리기를 멈춰 "고르기 화면은 떴는데 캡처가 안 되는" 상태가 된다.
+        // 정상이면 상태 읽기 몇 번뿐이라 진입 시간에 보탬이 없다.
+        #[cfg(target_os = "macos")]
+        for (m, w) in &windows {
+            let Some(ns) = w.as_ref().and_then(|w| w.ns_window().ok()) else { continue };
+            let Some(state) = ink_platform_macos::space_join::panel_state(ns) else { continue };
+            if state.needs_rejoin() {
+                let joined = ink_platform_macos::space_join::rejoin(ns);
+                let _ = ink_platform_macos::window::place(ns, &ink_platform_macos::space(), m.bounds);
+                log::info!("overlay show: monitor {} not on active space ({state}); rejoined {joined}", m.id);
+            }
+        }
         // 키(Esc·Enter)는 커서가 있는 모니터 창이 받는다
         let focus = session.monitors.iter().find(|m| m.bounds.contains(cursor)).or(session.monitors.first());
+        self.focus_monitor = focus.map(|m| m.id);
         if let Some(m) = focus {
             if let Some(w) = self.app.get_webview_window(&label(m.id)) {
                 focus_raw(&w);
@@ -1427,6 +1444,30 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
     fn hide(&mut self, session: u64) {
         self.hide_windows();
         self.frames.drop_session(session);
+    }
+
+    fn recover_stalled(&mut self, session: u64) -> Option<String> {
+        let _ = session;
+        let layout = self.layout.clone()?;
+        let mut notes = Vec::new();
+        for m in &layout.monitors {
+            let Some(w) = self.app.get_webview_window(&label(m.id)) else { continue };
+            // 맥: 지금 Space로 다시 붙인다(내렸다 올리기 — 웹뷰가 다시 보이는 페이지가 되어 그리기를 재개한다)
+            #[cfg(target_os = "macos")]
+            if let Ok(ns) = w.ns_window() {
+                let before = ink_platform_macos::space_join::panel_state(ns).map_or_else(|| "unknown".to_string(), |s| s.to_string());
+                let joined = ink_platform_macos::space_join::rejoin(ns);
+                let _ = ink_platform_macos::window::place(ns, &ink_platform_macos::space(), m.bounds);
+                notes.push(format!("monitor {}: {before}; rejoined {joined}", m.id));
+                continue;
+            }
+            let _ = show_raw(&w, true);
+            notes.push(format!("monitor {}: re-shown", m.id));
+        }
+        if let Some(w) = self.focus_monitor.and_then(|id| self.app.get_webview_window(&label(id))) {
+            focus_raw(&w);
+        }
+        Some(notes.join("; "))
     }
 
     fn hide_keep_frames(&mut self, _session: u64) {

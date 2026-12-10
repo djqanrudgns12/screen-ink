@@ -603,6 +603,11 @@ pub trait OverlayHost: Send {
     }
     /// 실시간 확대↔판서 왕복 중 오버레이 숨김 시 WebView2 메모리 강등(LOW)을 유예할지.
     fn set_keep_warm(&mut self, _warm: bool) {}
+    /// 띄운 오버레이가 첫 장면을 알리지 않는다(창이 지금 Space에 없거나 웹뷰가 보이지 않는 상태로 남음) —
+    /// 지금 세션 창을 한 번 다시 띄우고 키 창을 되돌린다. 로그에 남길 창 상태 요약을 돌려준다.
+    fn recover_stalled(&mut self, _session: u64) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

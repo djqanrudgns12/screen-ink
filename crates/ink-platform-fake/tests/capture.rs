@@ -2160,3 +2160,74 @@ fn 판서_시작시_화면캡처보다_먼저_surfaces를_동기화한다() {
         "첫 screen.capture 전에 surfaces() 호출이 완료되어 있어야 한다"
     );
 }
+
+// ── 첫 장면 감시: 고르기 화면은 떴는데 오버레이가 그리지 못한 채 멈추는 경우(맥 전체 화면 앱 Space) ──
+
+/// 지금 세션 번호와 (커서 모니터, 다른 모니터) id.
+fn stalled_entry(w: &FakeWorld, s: &mut InkService) -> (u64, u32, u32, u64) {
+    assert_eq!(s.on_hotkey("region"), HotkeyOutcome::Captured);
+    let shown = w.overlay.0.lock().unwrap().shown.last().cloned().expect("오버레이 세션");
+    let cursor_mon = shown.monitors.iter().find(|m| m.bounds.contains(shown.cursor)).expect("커서 모니터").id;
+    let other = shown.monitors.iter().find(|m| m.id != cursor_mon).expect("두 번째 모니터").id;
+    (shown.session, cursor_mon, other, shown.epoch)
+}
+
+#[test]
+fn 첫_장면이_오지_않으면_한_번_다시_띄우고_그래도_멈추면_닫고_알린다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    let (session, _, _, _) = stalled_entry(&w, &mut s);
+    let t0 = s.clock_ms();
+    s.tick_at(t0 + 500);
+    assert!(w.overlay.0.lock().unwrap().stall_recoveries.is_empty(), "정상 진입 시간 안에는 건드리지 않는다");
+    s.tick_at(t0 + 900);
+    assert_eq!(w.overlay.0.lock().unwrap().stall_recoveries, vec![session], "800 ms가 지나면 창을 한 번 다시 띄운다");
+    s.tick_at(t0 + 2000);
+    assert_eq!(w.overlay.0.lock().unwrap().stall_recoveries.len(), 1, "다시 띄우기는 한 번만");
+    assert!(matches!(s.mode(), Mode::Capture { .. }), "다시 띄운 뒤 기다리는 동안은 캡처 중");
+    s.tick_at(t0 + 3100);
+    assert_eq!(s.mode(), Mode::Idle, "그리지 못하는 고르기 화면에 갇히지 않는다");
+    assert!(w.overlay.0.lock().unwrap().showing.is_none(), "정지 화면을 걷는다");
+    let island = w.last_island().expect("알림 섬");
+    assert_eq!(island.kind, IslandKind::Problem, "조용히 닫지 않고 알린다");
+    assert_eq!(island.text, "캡처 화면이 응답하지 않아 닫았어요 · 다시 눌러 주세요");
+}
+
+#[test]
+fn 커서_모니터가_그리면_감시는_아무것도_하지_않는다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    let (session, cursor_mon, _, epoch) = stalled_entry(&w, &mut s);
+    let t0 = s.clock_ms();
+    s.overlay_ready_monitor(session, Some(cursor_mon), Some(epoch), None, None);
+    s.tick_at(t0 + 900);
+    s.tick_at(t0 + 5000);
+    assert!(w.overlay.0.lock().unwrap().stall_recoveries.is_empty());
+    assert!(matches!(s.mode(), Mode::Capture { session: x, .. } if x == session), "정상 세션은 오래 고민해도 그대로");
+}
+
+#[test]
+fn 다른_모니터만_그려도_커서_모니터가_멈췄으면_복구한다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    let (session, _, other, epoch) = stalled_entry(&w, &mut s);
+    let t0 = s.clock_ms();
+    s.overlay_ready_monitor(session, Some(other), Some(epoch), None, None);
+    s.tick_at(t0 + 900);
+    assert_eq!(w.overlay.0.lock().unwrap().stall_recoveries, vec![session], "키와 선택을 받는 커서 모니터가 기준");
+    s.tick_at(t0 + 3100);
+    assert_eq!(s.mode(), Mode::Idle);
+}
+
+#[test]
+fn 첫_장면이_늦어도_사용자_조작이_오면_닫지_않는다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    let (session, _, _, _) = stalled_entry(&w, &mut s);
+    let t0 = s.clock_ms();
+    s.capture_input(ink_app::CaptureInput::Move { x: 420, y: 310 });
+    s.tick_at(t0 + 900);
+    s.tick_at(t0 + 5000);
+    assert!(matches!(s.mode(), Mode::Capture { session: x, .. } if x == session), "창이 입력을 넘기고 있으니 살아 있다");
+    assert!(w.overlay.0.lock().unwrap().stall_recoveries.len() <= 1);
+}
