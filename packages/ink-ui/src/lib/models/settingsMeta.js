@@ -66,7 +66,6 @@ export const SETTING_LABEL_KEYS = {
   'pin.imageFrame': 'meta.setting.pin.imageFrame',
   'clipboard.enabled': 'meta.setting.clipboard.enabled',
   'clipboard.maxItems': 'meta.setting.clipboard.maxItems',
-  'clipboard.maxBytes': 'meta.setting.clipboard.maxBytes',
   'clipboard.retention': 'meta.setting.clipboard.retention',
   'clipboard.autoPaste': 'meta.setting.clipboard.autoPaste',
   'clipboard.ignoreConcealed': 'meta.setting.clipboard.ignoreConcealed',
@@ -320,7 +319,6 @@ export function formatSettingValue(path, value, lang = 'ko') {
     return translate(lang, 'meta.value.countItems', { n: Array.isArray(value) ? value.length : 0 });
   }
   if (path === 'clipboard.maxItems') return translate(lang, 'meta.value.countItems', { n: value });
-  if (path === 'clipboard.maxBytes') return `${Math.round(Number(value) / (1024 * 1024))} MB`;
   if (path === 'board.recentTemplates' || path === 'pin.mixPool') {
     return translate(lang, 'meta.value.countItems', { n: Array.isArray(value) ? value.length : 0 });
   }

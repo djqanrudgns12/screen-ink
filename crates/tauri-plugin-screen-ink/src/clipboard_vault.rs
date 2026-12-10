@@ -8,7 +8,8 @@ use ink_domain::vault::{
 };
 use ink_store::VaultStore;
 use serde::Serialize;
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -45,9 +46,29 @@ fn asset_base_url() -> &'static str {
     }
 }
 
-fn format_mb_limit(bytes: u64) -> String {
-    let mb = (bytes as f64) / (1024.0 * 1024.0);
-    format!("{mb:.0}MB")
+const MIN_FREE_DISK_BYTES_FOR_IMAGE: u64 = 1_073_741_824;
+
+pub(crate) fn has_enough_disk_space_for_image(free_bytes: Option<u64>) -> bool {
+    match free_bytes {
+        Some(b) => b >= MIN_FREE_DISK_BYTES_FOR_IMAGE,
+        None => true,
+    }
+}
+
+fn free_disk_bytes_for_vault(dir: &std::path::Path) -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        ink_platform_macos::recorder::free_bytes(dir)
+    }
+    #[cfg(windows)]
+    {
+        ink_platform_windows::recorder::free_bytes(dir)
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = dir;
+        None
+    }
 }
 
 /// 프런트엔드(`ClipboardPage` · `ClipboardVaultWindow`)로 전달하는 스냅샷 DTO.
@@ -90,11 +111,11 @@ pub struct VaultSnapshot {
     pub pause_indefinite: bool,
     pub access_denied: bool,
     pub total_bytes: u64,
-    pub max_bytes: u64,
     pub max_items: usize,
     pub pinned_count: usize,
     pub auto_paste: bool,
     pub retention: VaultRetention,
+    pub storage_degraded: bool,
     pub entries: Vec<VaultEntryDto>,
 }
 
@@ -167,6 +188,9 @@ struct VaultRuntime {
     pending_update_restored: usize,
     exit_handoff: Option<HandoffReason>,
     watcher: WatcherHandle,
+    dirty_index: bool,
+    pending_file_deletes: Vec<String>,
+    session_ephemeral_images: HashSet<String>,
 }
 
 enum VaultJob {
@@ -195,6 +219,9 @@ impl VaultManager {
                 pending_update_restored: 0,
                 exit_handoff: None,
                 watcher: WatcherHandle::None,
+                dirty_index: false,
+                pending_file_deletes: Vec::new(),
+                session_ephemeral_images: HashSet::new(),
             }),
             worker_tx: Mutex::new(None),
         }
@@ -238,11 +265,11 @@ impl VaultManager {
             pause_indefinite: rt.index.pause_indefinite,
             access_denied: rt.access_denied,
             total_bytes,
-            max_bytes: rt.policy.max_bytes,
             max_items: rt.policy.max_items,
             pinned_count,
             auto_paste: rt.policy.auto_paste,
             retention: rt.policy.retention,
+            storage_degraded: rt.store.is_preserve_mode(),
             entries,
         }
     }
@@ -253,12 +280,11 @@ impl VaultManager {
         let rt = &mut *rt_guard;
         let expired_pause = rt.index.refresh_pause(now_ms);
         let pruned = rt.index.prune_expired(rt.policy.retention, now_ms);
-        for id in &pruned {
-            rt.store.remove_entry_files(id);
-        }
-        if expired_pause || !pruned.is_empty() {
-            rt.index.sort_entries();
-            let _ = rt.store.save_index(&rt.index);
+        if expired_pause || !pruned.is_empty() || rt.dirty_index || !rt.pending_file_deletes.is_empty() {
+            if expired_pause || !pruned.is_empty() {
+                rt.index.sort_entries();
+            }
+            commit_index_and_gc(rt, pruned);
         }
         Self::snapshot_locked(rt, now_ms)
     }
@@ -291,39 +317,117 @@ fn lang_for_app<R: Runtime>(app: &AppHandle<R>) -> ink_domain::i18n::Lang {
         .unwrap_or_default()
 }
 
-/// 앱 기동 시 인덱스 로드·정산·고아 정리·저장을 수행한다.
+struct StartupReconcileOutcome {
+    index: VaultIndex,
+    updated_restored_count: usize,
+    dirty_index: bool,
+    pending_file_deletes: Vec<String>,
+}
+
+fn push_pending_deletes(queue: &mut Vec<String>, ids: Vec<String>) {
+    for id in ids {
+        if !queue.iter().any(|existing| existing == &id) {
+            queue.push(id);
+        }
+    }
+}
+
+fn touch_used_locked(rt: &mut VaultRuntime, id: &str, now_ms: u64) -> bool {
+    if rt.index.touch_used(id, now_ms) {
+        rt.dirty_index = true;
+        true
+    } else {
+        false
+    }
+}
+
+/// 인덱스를 먼저 디스크에 저장하고, 성공한 뒤에만 연결된 블롭·썸네일 파일을 삭제한다.
+/// - 보존 모드에서는 기존 디스크 파일(`index.json`·기존 `blobs/`·`thumbs/`)을 건드리지 않고
+///   이번 세션에 만든 임시 이미지만 정리한다.
+/// - 일반 모드에서 인덱스 저장이 실패하면 메모리는 유지하고 `dirty_index`와 대기 큐에 남겨 재시도한다.
+fn commit_index_and_gc(rt: &mut VaultRuntime, removed_ids: Vec<String>) -> bool {
+    push_pending_deletes(&mut rt.pending_file_deletes, removed_ids);
+
+    if rt.store.is_preserve_mode() {
+        let pending = std::mem::take(&mut rt.pending_file_deletes);
+        for id in pending {
+            if rt.session_ephemeral_images.remove(&id) {
+                rt.store.remove_entry_files(&id);
+            }
+        }
+        rt.dirty_index = false;
+        return true;
+    }
+
+    match rt.store.save_index(&rt.index) {
+        Ok(()) => {
+            let pending = std::mem::take(&mut rt.pending_file_deletes);
+            for id in pending {
+                rt.store.remove_entry_files(&id);
+            }
+            rt.dirty_index = false;
+            true
+        }
+        Err(e) => {
+            log::warn!("clipboard vault save_index failed (deferred gc): {e}");
+            rt.dirty_index = true;
+            false
+        }
+    }
+}
+
+/// 앱 기동 시 인덱스 로드·정산·저장을 수행하고 저장 성공 뒤에만 만료·고아 파일을 정리한다.
 /// 읽기 오류·손상·상위 스키마로 원본 보호 모드가 켜지면 `handoff.json`·`index.json`·`blobs/`·`thumbs/`를 건드리지 않는다.
 fn reconcile_store_on_startup(
     store: &VaultStore,
     policy: &VaultPolicy,
     current_ver: &str,
     now_ms: u64,
-) -> (VaultIndex, usize) {
+) -> StartupReconcileOutcome {
     let loaded = store.load_index_checked();
     if let Some(warn) = loaded.warning() {
         log::warn!("clipboard vault index preserved after load failure: {warn}");
     }
     if loaded.is_preserved() {
-        return (VaultIndex::default(), 0);
+        return StartupReconcileOutcome {
+            index: VaultIndex::default(),
+            updated_restored_count: 0,
+            dirty_index: false,
+            pending_file_deletes: Vec::new(),
+        };
     }
     let mut index = loaded.index;
     let handoff = store.take_handoff();
     let reconcile = index.reconcile_startup(current_ver, policy.retention, handoff.as_ref(), now_ms);
-    for id in &reconcile.removed_ids {
-        store.remove_entry_files(id);
+    let mut removed = reconcile.removed_ids;
+    removed.extend(index.apply_policy(policy, now_ms));
+
+    match store.save_index(&index) {
+        Ok(()) => {
+            for id in &removed {
+                store.remove_entry_files(id);
+            }
+            let gc_count = store.gc_orphans(&index);
+            if gc_count > 0 {
+                log::info!("clipboard vault startup gc removed {gc_count} orphan files");
+            }
+            StartupReconcileOutcome {
+                index,
+                updated_restored_count: reconcile.updated_restored_count,
+                dirty_index: false,
+                pending_file_deletes: Vec::new(),
+            }
+        }
+        Err(e) => {
+            log::warn!("clipboard vault startup save_index failed (deferred gc): {e}");
+            StartupReconcileOutcome {
+                index,
+                updated_restored_count: reconcile.updated_restored_count,
+                dirty_index: true,
+                pending_file_deletes: removed,
+            }
+        }
     }
-    let policy_removed = index.apply_policy(policy, now_ms);
-    for id in &policy_removed {
-        store.remove_entry_files(id);
-    }
-    let gc_count = store.gc_orphans(&index);
-    if gc_count > 0 {
-        log::info!("clipboard vault startup gc removed {gc_count} orphan files");
-    }
-    if let Err(e) = store.save_index(&index) {
-        log::warn!("clipboard vault startup save_index failed: {e}");
-    }
-    (index, reconcile.updated_restored_count)
 }
 
 /// 앱 설정/인덱스 로드, 업데이트 보존 판정, 고아 정리, OS 감시자 기동.
@@ -341,13 +445,14 @@ pub(crate) fn init_on_setup<R: Runtime>(app: &AppHandle<R>, data_dir: &PathBuf) 
     let now_ms = now_epoch_ms();
     let (restored_after_update, should_watch) = {
         let mut rt = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
-        let (index, updated_restored_count) =
-            reconcile_store_on_startup(&rt.store, &policy, &current_ver, now_ms);
-        let watch = policy.enabled && !index.is_paused_at(now_ms);
+        let outcome = reconcile_store_on_startup(&rt.store, &policy, &current_ver, now_ms);
+        let watch = policy.enabled && !outcome.index.is_paused_at(now_ms);
         rt.policy = policy;
-        rt.pending_update_restored = updated_restored_count;
-        rt.index = index;
-        (updated_restored_count, watch)
+        rt.pending_update_restored = outcome.updated_restored_count;
+        rt.dirty_index = outcome.dirty_index;
+        rt.pending_file_deletes = outcome.pending_file_deletes;
+        rt.index = outcome.index;
+        (outcome.updated_restored_count, watch)
     };
 
     let (tx, rx) = mpsc::channel::<VaultJob>();
@@ -455,17 +560,20 @@ fn handle_expire_check<R: Runtime>(app: &AppHandle<R>, mgr: &VaultManager) {
         let rt = &mut *rt_guard;
         let pause_changed = rt.index.refresh_pause(now_ms);
         let removed = rt.index.prune_expired(rt.policy.retention, now_ms);
-        for id in &removed {
-            rt.store.remove_entry_files(id);
-        }
         if pause_changed {
             refresh_watcher_active(rt, now_ms);
         }
-        if !pause_changed && removed.is_empty() {
+        let list_changed = pause_changed || !removed.is_empty();
+        if !list_changed && !rt.dirty_index && rt.pending_file_deletes.is_empty() {
             return;
         }
-        rt.index.sort_entries();
-        let _ = rt.store.save_index(&rt.index);
+        if list_changed {
+            rt.index.sort_entries();
+        }
+        commit_index_and_gc(rt, removed);
+        if !list_changed {
+            return;
+        }
         VaultManager::snapshot_locked(rt, now_ms)
     };
     emit_vault_snapshot(app, &snap);
@@ -536,9 +644,11 @@ fn handle_os_clipboard_change<R: Runtime>(app: &AppHandle<R>, mgr: &VaultManager
                 | ink_platform_windows::clipboard::VaultClipboardRead::Concealed => ReadPayload::Skip,
                 ink_platform_windows::clipboard::VaultClipboardRead::TooLarge => {
                     let lang = lang_for_app(app);
-                    let msg = tr_for(lang, "island.vault.capacitySkipped")
-                        .replace("{limit}", &format_mb_limit(policy.max_bytes));
-                    emit_island_msg(app, IslandKind::Problem, msg);
+                    emit_island_msg(
+                        app,
+                        IslandKind::Problem,
+                        tr_for(lang, "island.vault.imageTooLargeBytes"),
+                    );
                     ReadPayload::Skip
                 }
                 ink_platform_windows::clipboard::VaultClipboardRead::Error(e) => {
@@ -575,9 +685,11 @@ fn handle_os_clipboard_change<R: Runtime>(app: &AppHandle<R>, mgr: &VaultManager
                 | ink_platform_macos::clipboard::VaultClipboardRead::Concealed => ReadPayload::Skip,
                 ink_platform_macos::clipboard::VaultClipboardRead::TooLarge => {
                     let lang = lang_for_app(app);
-                    let msg = tr_for(lang, "island.vault.capacitySkipped")
-                        .replace("{limit}", &format_mb_limit(policy.max_bytes));
-                    emit_island_msg(app, IslandKind::Problem, msg);
+                    emit_island_msg(
+                        app,
+                        IslandKind::Problem,
+                        tr_for(lang, "island.vault.imageTooLargeBytes"),
+                    );
                     ReadPayload::Skip
                 }
                 ink_platform_macos::clipboard::VaultClipboardRead::Error(e) => {
@@ -623,28 +735,17 @@ fn handle_os_clipboard_change<R: Runtime>(app: &AppHandle<R>, mgr: &VaultManager
             let current_policy = rt.policy.clone();
             match rt.index.ingest(entry, &current_policy, now_ms) {
                 IngestOutcome::Inserted { evicted_ids, .. } => {
-                    for evicted in evicted_ids {
-                        rt.store.remove_entry_files(&evicted);
-                    }
-                    let _ = rt.store.save_index(&rt.index);
+                    commit_index_and_gc(&mut rt, evicted_ids);
                     let snap = VaultManager::snapshot_locked(&rt, now_ms);
                     drop(rt);
                     emit_vault_snapshot(app, &snap);
                 }
                 IngestOutcome::Promoted { .. } => {
-                    let _ = rt.store.save_index(&rt.index);
+                    commit_index_and_gc(&mut rt, Vec::new());
                     let snap = VaultManager::snapshot_locked(&rt, now_ms);
                     drop(rt);
                     emit_vault_snapshot(app, &snap);
                 }
-                IngestOutcome::SkippedCapacity { max_bytes, .. } => {
-                    drop(rt);
-                    let lang = lang_for_app(app);
-                    let msg = tr_for(lang, "island.vault.capacitySkipped")
-                        .replace("{limit}", &format_mb_limit(max_bytes));
-                    emit_island_msg(app, IslandKind::Problem, msg);
-                }
-                IngestOutcome::SkippedSlotLimit { .. } => {}
             }
         }
         ReadPayload::Image {
@@ -659,26 +760,39 @@ fn handle_os_clipboard_change<R: Runtime>(app: &AppHandle<R>, mgr: &VaultManager
             }
             if !ink_domain::vault::image_within_limits(w, h) {
                 let lang = lang_for_app(app);
-                let msg = tr_for(lang, "island.vault.capacitySkipped")
-                    .replace("{limit}", &format_mb_limit(policy.max_bytes));
-                emit_island_msg(app, IslandKind::Problem, msg);
+                emit_island_msg(
+                    app,
+                    IslandKind::Problem,
+                    tr_for(lang, "island.vault.imageTooLargeDim"),
+                );
                 return;
             }
 
             let sha256 = sha256_image_rgba(w, h, &bgra);
-            {
+            let vault_root = {
                 let mut rt = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
                 rt.access_denied = false;
                 if rt.self_copy.matches_sha(&sha256) {
                     return;
                 }
                 if rt.index.promote_if_duplicate(&sha256, now_ms).is_some() {
-                    let _ = rt.store.save_index(&rt.index);
+                    commit_index_and_gc(&mut rt, Vec::new());
                     let snap = VaultManager::snapshot_locked(&rt, now_ms);
                     drop(rt);
                     emit_vault_snapshot(app, &snap);
                     return;
                 }
+                rt.store.root().to_path_buf()
+            };
+
+            let free_bytes = free_disk_bytes_for_vault(&vault_root);
+            if !has_enough_disk_space_for_image(free_bytes) {
+                log::warn!(
+                    "clipboard vault skipped image ingest due to low free disk space: {:?} bytes at {:?}",
+                    free_bytes,
+                    vault_root
+                );
+                return;
             }
 
             let real_alpha = has_alpha && ink_domain::image::has_any_transparency(&bgra);
@@ -696,9 +810,11 @@ fn handle_os_clipboard_change<R: Runtime>(app: &AppHandle<R>, mgr: &VaultManager
             };
             if blob_bytes.len() > MAX_IMAGE_BLOB_BYTES {
                 let lang = lang_for_app(app);
-                let msg = tr_for(lang, "island.vault.capacitySkipped")
-                    .replace("{limit}", &format_mb_limit(policy.max_bytes));
-                emit_island_msg(app, IslandKind::Problem, msg);
+                emit_island_msg(
+                    app,
+                    IslandKind::Problem,
+                    tr_for(lang, "island.vault.imageTooLargeBytes"),
+                );
                 return;
             }
 
@@ -744,35 +860,24 @@ fn handle_os_clipboard_change<R: Runtime>(app: &AppHandle<R>, mgr: &VaultManager
             );
 
             let mut rt = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
+            if rt.store.is_preserve_mode() {
+                rt.session_ephemeral_images.insert(id.clone());
+            }
             let current_policy = rt.policy.clone();
             match rt.index.ingest(entry, &current_policy, now_ms) {
                 IngestOutcome::Inserted { evicted_ids, .. } => {
-                    for evicted in evicted_ids {
-                        rt.store.remove_entry_files(&evicted);
-                    }
-                    let _ = rt.store.save_index(&rt.index);
+                    commit_index_and_gc(&mut rt, evicted_ids);
                     let snap = VaultManager::snapshot_locked(&rt, now_ms);
                     drop(rt);
                     emit_vault_snapshot(app, &snap);
                 }
                 IngestOutcome::Promoted { .. } => {
+                    rt.session_ephemeral_images.remove(&id);
                     store.remove_entry_files(&id);
-                    let _ = rt.store.save_index(&rt.index);
+                    commit_index_and_gc(&mut rt, Vec::new());
                     let snap = VaultManager::snapshot_locked(&rt, now_ms);
                     drop(rt);
                     emit_vault_snapshot(app, &snap);
-                }
-                IngestOutcome::SkippedCapacity { max_bytes, .. } => {
-                    drop(rt);
-                    store.remove_entry_files(&id);
-                    let lang = lang_for_app(app);
-                    let msg = tr_for(lang, "island.vault.capacitySkipped")
-                        .replace("{limit}", &format_mb_limit(max_bytes));
-                    emit_island_msg(app, IslandKind::Problem, msg);
-                }
-                IngestOutcome::SkippedSlotLimit { .. } => {
-                    drop(rt);
-                    store.remove_entry_files(&id);
                 }
             }
         }
@@ -790,15 +895,12 @@ pub(crate) fn sync_policy<R: Runtime>(app: &AppHandle<R>, policy: VaultPolicy) {
             return;
         }
         let removed = rt.index.apply_policy(&policy, now_ms);
-        for id in &removed {
-            rt.store.remove_entry_files(id);
-        }
         rt.policy = policy;
         refresh_watcher_active(&mut rt, now_ms);
         if rt.policy.enabled && !rt.index.is_paused_at(now_ms) {
             rt.access_denied = false;
         }
-        let _ = rt.store.save_index(&rt.index);
+        commit_index_and_gc(&mut rt, removed);
         VaultManager::snapshot_locked(&rt, now_ms)
     };
     emit_vault_snapshot(app, &snap);
@@ -819,6 +921,9 @@ fn mark_handoff<R: Runtime>(app: &AppHandle<R>, reason: HandoffReason) {
     };
     let mut rt = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
     rt.exit_handoff = Some(reason);
+    if rt.store.is_preserve_mode() {
+        return;
+    }
     let handoff = VaultHandoff {
         reason,
         from_version: app.package_info().version.to_string(),
@@ -827,8 +932,8 @@ fn mark_handoff<R: Runtime>(app: &AppHandle<R>, reason: HandoffReason) {
     if let Err(e) = rt.store.write_handoff(&handoff) {
         log::warn!("clipboard vault {reason:?} handoff write failed: {e}");
     }
-    if let Err(e) = rt.store.save_index(&rt.index) {
-        log::warn!("clipboard vault {reason:?} index save failed: {e}");
+    if !commit_index_and_gc(&mut rt, Vec::new()) {
+        log::warn!("clipboard vault {reason:?} index save failed");
     }
 }
 
@@ -841,18 +946,21 @@ pub(crate) fn on_exit<R: Runtime>(app: &AppHandle<R>) {
         let rt = &mut *rt_guard;
         rt.watcher.set_active(false);
         if let Some(reason) = rt.exit_handoff {
-            if let Err(e) = rt.store.save_index(&rt.index) {
-                log::warn!("clipboard vault {reason:?} exit index save failed: {e}");
+            if !commit_index_and_gc(rt, Vec::new()) {
+                log::warn!("clipboard vault {reason:?} exit index save failed");
             }
             return;
         }
-        let removed = rt.index.on_explicit_quit(rt.policy.retention);
-        for id in &removed {
-            rt.store.remove_entry_files(id);
+        let purged = rt.index.on_explicit_quit(rt.policy.retention);
+        let had_purged = !purged.is_empty();
+        let mut to_gc = purged;
+        if rt.store.is_preserve_mode() {
+            let ephem: Vec<String> = rt.session_ephemeral_images.iter().cloned().collect();
+            push_pending_deletes(&mut to_gc, ephem);
         }
-        let _ = rt.store.save_index(&rt.index);
+        commit_index_and_gc(rt, to_gc);
         (
-            !removed.is_empty(),
+            had_purged,
             rt.policy.retention == VaultRetention::Session && rt.policy.clear_os_on_purge,
         )
     };
@@ -1178,11 +1286,11 @@ pub(crate) fn empty_snapshot() -> VaultSnapshot {
         pause_indefinite: false,
         access_denied: false,
         total_bytes: 0,
-        max_bytes: ink_domain::vault::DEFAULT_MAX_BYTES,
         max_items: ink_domain::vault::DEFAULT_MAX_ITEMS,
         pinned_count: 0,
         auto_paste: false,
         retention: VaultRetention::Session,
+        storage_degraded: false,
         entries: Vec::new(),
     }
 }
@@ -1343,11 +1451,11 @@ pub(crate) fn copy_entry<R: Runtime>(app: &AppHandle<R>, id: &str, from_widget: 
             0
         }
     };
-    mgr.rt
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .self_copy
-        .mark_after_write(current_seq);
+    {
+        let mut rt = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
+        rt.self_copy.mark_after_write(current_seq);
+        touch_used_locked(&mut rt, id, now_epoch_ms());
+    }
 
     if !from_widget {
         return Ok(VaultCopyResult {
@@ -1400,7 +1508,7 @@ pub(crate) fn toggle_pin<R: Runtime>(app: &AppHandle<R>, id: &str) -> VaultSnaps
         let outcome = rt.index.toggle_pin(id, now_ms);
         let limit_hit = matches!(outcome, TogglePinOutcome::PinLimitReached { .. });
         if !limit_hit {
-            let _ = rt.store.save_index(&rt.index);
+            commit_index_and_gc(&mut rt, Vec::new());
         }
         (VaultManager::snapshot_locked(&rt, now_ms), limit_hit)
     };
@@ -1421,8 +1529,7 @@ pub(crate) fn delete_entry<R: Runtime>(app: &AppHandle<R>, id: &str) -> VaultSna
     let snap = {
         let mut rt = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
         if rt.index.remove_entry(id) {
-            rt.store.remove_entry_files(id);
-            let _ = rt.store.save_index(&rt.index);
+            commit_index_and_gc(&mut rt, vec![id.to_string()]);
         }
         VaultManager::snapshot_locked(&rt, now_ms)
     };
@@ -1438,10 +1545,9 @@ pub(crate) fn clear_entries<R: Runtime>(app: &AppHandle<R>, include_pinned: bool
     let (snap, clear_os) = {
         let mut rt = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
         let removed = rt.index.clear_entries(include_pinned);
-        for id in &removed {
-            rt.store.remove_entry_files(id);
+        if !removed.is_empty() || rt.dirty_index || !rt.pending_file_deletes.is_empty() {
+            commit_index_and_gc(&mut rt, removed);
         }
-        let _ = rt.store.save_index(&rt.index);
         (VaultManager::snapshot_locked(&rt, now_ms), rt.policy.clear_os_on_purge)
     };
     if clear_os {
@@ -1474,17 +1580,84 @@ pub(crate) fn set_pause<R: Runtime>(app: &AppHandle<R>, mode: &str) -> VaultSnap
             }
         }
         refresh_watcher_active(&mut rt, now_ms);
-        let _ = rt.store.save_index(&rt.index);
+        commit_index_and_gc(&mut rt, Vec::new());
         VaultManager::snapshot_locked(&rt, now_ms)
     };
     emit_vault_snapshot(app, &snap);
     snap
 }
 
+pub(crate) fn copy_text_for_vault<R: Runtime>(
+    app: &AppHandle<R>,
+    mgr: &VaultManager,
+    raw_text: &str,
+) -> Result<(), String> {
+    arm_self_copy_for_text(mgr, raw_text)?;
+    #[cfg(windows)]
+    {
+        let owner = adapters::clipboard_owner(app);
+        ink_platform_windows::clipboard::set_text(owner, raw_text)?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        ink_platform_macos::clipboard::set_text(raw_text)?;
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = app;
+    }
+    let current_seq: i64 = {
+        #[cfg(windows)]
+        {
+            ink_platform_windows::clipboard::clipboard_seq() as i64
+        }
+        #[cfg(target_os = "macos")]
+        {
+            ink_platform_macos::clipboard::change_count() as i64
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            0
+        }
+    };
+    mgr.rt
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .self_copy
+        .mark_after_write(current_seq);
+    Ok(())
+}
+
+fn arm_self_copy_for_text(mgr: &VaultManager, raw_text: &str) -> Result<(), String> {
+    if raw_text.is_empty() {
+        return Err("empty text".into());
+    }
+    let sha = ink_domain::vault::sha256_hex(raw_text.as_bytes());
+    mgr.rt
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .self_copy
+        .arm_before_write(sha);
+    Ok(())
+}
+
 pub(crate) fn run_action<R: Runtime>(app: &AppHandle<R>, id: &str, action: &str) -> Result<(), String> {
     let Some(mgr) = app.try_state::<Arc<VaultManager>>() else {
         return Err("vault manager not initialized".into());
     };
+    if let Some(raw_text) = action.strip_prefix("copyText:") {
+        return copy_text_for_vault(app, &mgr, raw_text);
+    }
+    if action == "openDir" {
+        let root = {
+            let rt = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
+            rt.store.root().to_path_buf()
+        };
+        let target = resolve_openable_storage_dir(&root);
+        crate::export::open_folder(&target);
+        return Ok(());
+    }
     let (entry, store) = {
         let rt = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
         let entry = rt
@@ -1556,6 +1729,10 @@ pub(crate) fn run_action<R: Runtime>(app: &AppHandle<R>, id: &str, action: &str)
                     ink.lock().pin_from_vault(pin_read);
                 }
             });
+            {
+                let mut rt = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
+                touch_used_locked(&mut rt, id, now_epoch_ms());
+            }
             Ok(())
         }
         "openDraw" => {
@@ -1569,6 +1746,10 @@ pub(crate) fn run_action<R: Runtime>(app: &AppHandle<R>, id: &str, action: &str)
                     ink.lock().start_draw_with_image(w, h, bgra);
                 }
             });
+            {
+                let mut rt = mgr.rt.lock().unwrap_or_else(|e| e.into_inner());
+                touch_used_locked(&mut rt, id, now_epoch_ms());
+            }
             Ok(())
         }
         "saveFile" => {
@@ -1639,6 +1820,72 @@ pub(crate) fn run_action<R: Runtime>(app: &AppHandle<R>, id: &str, action: &str)
 pub(crate) fn open_settings<R: Runtime>(app: &AppHandle<R>) {
     hide_window(app);
     crate::settings_window::open_settings_tab(app, "clipboard");
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn resolve_openable_storage_dir_for_os(
+    root: &Path,
+    is_packaged: bool,
+    package_family_name: Option<&str>,
+    roaming_app_data: Option<&Path>,
+    local_app_data: Option<&Path>,
+) -> PathBuf {
+    if !is_packaged {
+        return root.to_path_buf();
+    }
+    let (Some(pfn), Some(local)) = (package_family_name.filter(|s| !s.is_empty()), local_app_data)
+    else {
+        return root.to_path_buf();
+    };
+    let rel = roaming_app_data
+        .and_then(|roaming| root.strip_prefix(roaming).ok())
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            let comps: Vec<_> = root.components().collect();
+            let pos = comps.iter().position(|c| {
+                c.as_os_str()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case("Roaming")
+            })?;
+            let tail: PathBuf = comps[pos + 1..].iter().collect();
+            (!tail.as_os_str().is_empty()).then_some(tail)
+        });
+    let Some(rel) = rel else {
+        return root.to_path_buf();
+    };
+    let vfs_dir = local
+        .join("Packages")
+        .join(pfn)
+        .join("LocalCache")
+        .join("Roaming")
+        .join(rel);
+    if vfs_dir.exists() {
+        vfs_dir
+    } else {
+        root.to_path_buf()
+    }
+}
+
+pub(crate) fn resolve_openable_storage_dir(root: &Path) -> PathBuf {
+    let _ = std::fs::create_dir_all(root);
+    #[cfg(windows)]
+    {
+        let packaged = ink_platform_windows::package::is_packaged();
+        let pfn = ink_platform_windows::package::current_package_family_name();
+        let roaming = std::env::var_os("APPDATA").map(PathBuf::from);
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        resolve_openable_storage_dir_for_os(
+            root,
+            packaged,
+            pfn.as_deref(),
+            roaming.as_deref(),
+            local.as_deref(),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        root.to_path_buf()
+    }
 }
 
 #[cfg(test)]
@@ -1730,9 +1977,9 @@ mod tests {
         assert!(!store.has_handoff());
         on_exit(app.handle());
         on_exit(app.handle());
-        let (idx, restored) = reconcile_store_on_startup(&store, &policy, "next-version", 2);
-        assert_eq!(restored, 1);
-        assert_eq!(idx.entries[0].id, id);
+        let outcome = reconcile_store_on_startup(&store, &policy, "next-version", 2);
+        assert_eq!(outcome.updated_restored_count, 1);
+        assert_eq!(outcome.index.entries[0].id, id);
         assert_eq!(store.read_blob(id, fmt).as_deref(), Some(b"blob".as_slice()));
         assert_eq!(store.read_thumb(id).as_deref(), Some(b"thumb".as_slice()));
         std::fs::remove_dir_all(dir).unwrap();
@@ -1760,9 +2007,9 @@ mod tests {
             .unwrap();
         std::fs::write(store.index_path(), b"{corrupt").unwrap();
 
-        let (idx, restored) = reconcile_store_on_startup(&store, &VaultPolicy::default(), "1.10.0", 2000);
-        assert!(idx.entries.is_empty());
-        assert_eq!(restored, 0);
+        let outcome = reconcile_store_on_startup(&store, &VaultPolicy::default(), "1.10.0", 2000);
+        assert!(outcome.index.entries.is_empty());
+        assert_eq!(outcome.updated_restored_count, 0);
         assert!(store.is_preserve_mode());
         assert_eq!(store.read_blob("keep-1", VaultImageFormat::Png).as_deref(), Some(b"png-bytes".as_slice()));
         assert_eq!(store.read_thumb("keep-1").as_deref(), Some(b"thumb-bytes".as_slice()));
@@ -1848,5 +2095,263 @@ mod tests {
         // 5) 논리 좌표 배치(macOS)도 작은 작업 영역에서 클램프된다.
         let l_small = widget_rect_in_logical_work(LogicalRect { x: 100.0, y: 50.0, w: 360.0, h: 280.0 });
         assert_eq!(l_small, LogicalRect { x: 100.0, y: 50.0, w: 360.0, h: 280.0 });
+    }
+
+    #[test]
+    fn 보존_모드에서는_세션_수집을_유지하고_기존_손상파일과_블롭을_건드리지_않는다() {
+        let app = tauri::test::mock_app();
+        let dir = std::env::temp_dir().join(format!(
+            "shookshok-vault-preserve-session-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mgr = Arc::new(VaultManager::new(&dir));
+        let store = {
+            let mut rt = mgr.rt.lock().unwrap();
+            rt.store.write_blob("legacy-1", VaultImageFormat::Png, b"legacy-blob").unwrap();
+            rt.store.write_thumb("legacy-1", b"legacy-thumb").unwrap();
+            std::fs::write(rt.store.index_path(), b"{corrupt-preserve-session").unwrap();
+            let outcome = reconcile_store_on_startup(&rt.store, &VaultPolicy::default(), "2.0.5", 1000);
+            assert!(rt.store.is_preserve_mode());
+            assert!(outcome.index.entries.is_empty());
+            rt.index = outcome.index;
+            rt.store.clone()
+        };
+        app.manage(mgr.clone());
+
+        let snap0 = mgr.snapshot();
+        assert!(snap0.storage_degraded, "보존 모드에서는 storage_degraded가 true여야 한다");
+
+        // 세션 중 텍스트 수집 및 임시 이미지 수집 후 delete_entry / on_exit 경로를 거쳐도 기존 파일은 보존되고 임시 파일만 정리된다.
+        let text_entry = prepare_text_entry("sess-text-1".into(), "session note", 2000).unwrap();
+        let img_entry = prepare_image_entry(
+            "sess-img-1".into(),
+            ink_domain::vault::sha256_hex(b"sess-img"),
+            64,
+            64,
+            VaultImageFormat::Webp,
+            false,
+            128,
+            32,
+            2100,
+        );
+        {
+            let mut rt = mgr.rt.lock().unwrap();
+            rt.store.write_blob("sess-img-1", VaultImageFormat::Webp, b"sess-blob").unwrap();
+            rt.store.write_thumb("sess-img-1", b"sess-thumb").unwrap();
+            rt.session_ephemeral_images.insert("sess-img-1".into());
+            let policy = VaultPolicy {
+                max_items: 5,
+                ..VaultPolicy::default()
+            };
+            let _ = rt.index.ingest(text_entry, &policy, 2000);
+            let _ = rt.index.ingest(img_entry, &policy, 2100);
+            commit_index_and_gc(&mut rt, Vec::new());
+        }
+
+        let after_snap = delete_entry(app.handle(), "sess-img-1");
+        assert!(after_snap.storage_degraded);
+        assert_eq!(after_snap.entries.len(), 1);
+        assert_eq!(after_snap.entries[0].id, "sess-text-1");
+        assert!(store.read_blob("sess-img-1", VaultImageFormat::Webp).is_none());
+        assert!(store.read_thumb("sess-img-1").is_none());
+        assert_eq!(store.read_blob("legacy-1", VaultImageFormat::Png).as_deref(), Some(b"legacy-blob".as_slice()));
+        assert_eq!(store.read_thumb("legacy-1").as_deref(), Some(b"legacy-thumb".as_slice()));
+        assert_eq!(std::fs::read(store.index_path()).unwrap(), b"{corrupt-preserve-session");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 일반_모드에서_인덱스_저장_실패_시_파일을_먼저_삭제하지_않고_성공_후_지연_정리한다() {
+        let app = tauri::test::mock_app();
+        let dir = std::env::temp_dir().join(format!(
+            "shookshok-vault-deferred-gc-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mgr = Arc::new(VaultManager::new(&dir));
+        let img = prepare_image_entry(
+            "img-1".into(),
+            ink_domain::vault::sha256_hex(b"img-1"),
+            100,
+            80,
+            VaultImageFormat::Png,
+            false,
+            64,
+            16,
+            1000,
+        );
+        let store = {
+            let mut rt = mgr.rt.lock().unwrap();
+            rt.store.write_blob("img-1", VaultImageFormat::Png, b"blob-1").unwrap();
+            rt.store.write_thumb("img-1", b"thumb-1").unwrap();
+            rt.index.entries.push(img);
+            rt.store.save_index(&rt.index).unwrap();
+
+            // 원자 교체 실패를 재현하기 위해 index.json 경로를 디렉터리로 막는다.
+            std::fs::remove_file(rt.store.index_path()).unwrap();
+            std::fs::create_dir(rt.store.index_path()).unwrap();
+            rt.store.clone()
+        };
+        app.manage(mgr.clone());
+
+        let snap = delete_entry(app.handle(), "img-1");
+        assert!(snap.entries.is_empty(), "메모리 삭제는 유지되어야 한다");
+        {
+            let rt = mgr.rt.lock().unwrap();
+            assert!(rt.dirty_index);
+            assert_eq!(rt.pending_file_deletes, vec!["img-1".to_string()]);
+        }
+        assert_eq!(store.read_blob("img-1", VaultImageFormat::Png).as_deref(), Some(b"blob-1".as_slice()));
+        assert_eq!(store.read_thumb("img-1").as_deref(), Some(b"thumb-1".as_slice()));
+
+        // 저장 장애 해소 후 ExpireCheck가 지연 저장과 파일 삭제를 일괄 완료한다.
+        std::fs::remove_dir_all(store.index_path()).unwrap();
+        handle_expire_check(app.handle(), &mgr);
+        {
+            let rt = mgr.rt.lock().unwrap();
+            assert!(!rt.dirty_index);
+            assert!(rt.pending_file_deletes.is_empty());
+        }
+        assert!(store.read_blob("img-1", VaultImageFormat::Png).is_none());
+        assert!(store.read_thumb("img-1").is_none());
+        assert!(store.load_index().entries.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 디스크_여유_공간_1gib_미만이면_이미지는_건너뛰고_텍스트는_수집한다() {
+        assert!(!has_enough_disk_space_for_image(Some(MIN_FREE_DISK_BYTES_FOR_IMAGE - 1)));
+        assert!(has_enough_disk_space_for_image(Some(MIN_FREE_DISK_BYTES_FOR_IMAGE)));
+        assert!(has_enough_disk_space_for_image(None));
+
+        let mut idx = VaultIndex::default();
+        let policy = VaultPolicy::default();
+        let simulated_free = Some(MIN_FREE_DISK_BYTES_FOR_IMAGE / 2);
+        if has_enough_disk_space_for_image(simulated_free) {
+            let img = prepare_image_entry(
+                "skip-img".into(),
+                ink_domain::vault::sha256_hex(b"skip-img"),
+                100,
+                100,
+                VaultImageFormat::Webp,
+                false,
+                2048,
+                64,
+                100,
+            );
+            let _ = idx.ingest(img, &policy, 100);
+        }
+        let txt = prepare_text_entry("keep-txt".into(), "small note", 200).unwrap();
+        let outcome = idx.ingest(txt, &policy, 200);
+        assert!(matches!(outcome, IngestOutcome::Inserted { .. }));
+        assert_eq!(idx.entries.len(), 1);
+        assert_eq!(idx.entries[0].id, "keep-txt");
+    }
+
+    #[test]
+    fn 사용_기록_touch_used는_즉시_저장하지_않고_주기_정산에서_지연_플러시된다() {
+        let app = tauri::test::mock_app();
+        let dir = std::env::temp_dir().join(format!(
+            "shookshok-vault-touch-used-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mgr = Arc::new(VaultManager::new(&dir));
+        let txt = prepare_text_entry("txt-1".into(), "hello", 1000).unwrap();
+        let store = {
+            let mut rt = mgr.rt.lock().unwrap();
+            rt.index.entries.push(txt);
+            rt.store.save_index(&rt.index).unwrap();
+            rt.store.clone()
+        };
+        app.manage(mgr.clone());
+
+        {
+            let mut rt = mgr.rt.lock().unwrap();
+            assert!(touch_used_locked(&mut rt, "txt-1", 5000));
+            assert!(!touch_used_locked(&mut rt, "deleted-id", 6000));
+            assert!(rt.dirty_index);
+            assert_eq!(rt.index.entries[0].last_used_at, 5000);
+        }
+        // 즉시 디스크 저장(sync_all)이 일어나지 않았으므로 디스크상 last_used_at은 아직 0이다.
+        assert_eq!(store.load_index().entries[0].last_used_at, 0);
+
+        // ExpireCheck가 지연 플래그(dirty_index)를 보고 디스크에 일괄 플러시한다.
+        handle_expire_check(app.handle(), &mgr);
+        {
+            let rt = mgr.rt.lock().unwrap();
+            assert!(!rt.dirty_index);
+        }
+        assert_eq!(store.load_index().entries[0].last_used_at, 5000);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_text_동작은_빈_문자열을_거부하고_자기복사_가드를_무장한다() {
+        let dir = std::env::temp_dir().join(format!(
+            "shookshok-vault-copytext-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mgr = VaultManager::new(&dir);
+
+        assert_eq!(arm_self_copy_for_text(&mgr, "").unwrap_err(), "empty text");
+        assert!(arm_self_copy_for_text(&mgr, "rgb(255, 107, 43)").is_ok());
+
+        let expected_sha = ink_domain::vault::sha256_hex(b"rgb(255, 107, 43)");
+        let rt = mgr.rt.lock().unwrap();
+        assert!(rt.self_copy.matches_sha(&expected_sha));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn msix_가상화_시_localcache_실경로가_존재하면_우선_반환한다() {
+        let base = std::env::temp_dir().join(format!(
+            "shookshok-vault-msix-vfs-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let roaming = base.join("Roaming");
+        let root = roaming.join("Shookshok").join("clipboard-vault");
+        let local = base.join("Local");
+        let pfn = "Shookshok.App_abc123";
+        let expected_vfs = local
+            .join("Packages")
+            .join(pfn)
+            .join("LocalCache")
+            .join("Roaming")
+            .join("Shookshok")
+            .join("clipboard-vault");
+
+        // 1) LocalCache 실경로 부재 시 기본 경로 유지
+        assert_eq!(
+            resolve_openable_storage_dir_for_os(&root, true, Some(pfn), Some(&roaming), Some(&local)),
+            root
+        );
+
+        // 2) LocalCache 실경로 존재 시 MSIX 가상화 경로 우선 반환
+        std::fs::create_dir_all(&expected_vfs).unwrap();
+        assert_eq!(
+            resolve_openable_storage_dir_for_os(&root, true, Some(pfn), Some(&roaming), Some(&local)),
+            expected_vfs
+        );
+
+        // 3) 비패키징 실행 시 항상 기본 경로 반환
+        assert_eq!(
+            resolve_openable_storage_dir_for_os(&root, false, Some(pfn), Some(&roaming), Some(&local)),
+            root
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

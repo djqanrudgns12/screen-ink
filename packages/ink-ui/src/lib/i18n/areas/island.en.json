@@ -264,8 +264,9 @@
   "island.windowKeyNotice.suggestDetail": "Suggested: {combo}",
   "island.vault.accessDenied": "Clipboard access denied",
   "island.vault.autoPasteNeedAx": "Auto-paste needs Accessibility permission (copied to clipboard)",
-  "island.vault.capacitySkipped": "Skipped saving: vault limit ({limit}) exceeded",
   "island.vault.copied": "Copied",
+  "island.vault.imageTooLargeBytes": "Skipped saving: image exceeds the 25 MB compressed item limit",
+  "island.vault.imageTooLargeDim": "Skipped saving: image dimensions exceed the vault limit (16,384px / 36 MP)",
   "island.vault.pinLimitReached": "Up to {max} items can be pinned",
   "island.vault.preservedAfterUpdate": "Preserved {n} vault items after update",
   "island.vault.savedFile": "Saved clipboard image"

@@ -232,3 +232,13 @@ test('ClipboardVaultWindow는 .vw-cell 포커스 상태에서 Enter 시 복사�
 
   expect(calls.vaultCopy.length).toBe(1);
 });
+
+test('ClipboardVaultWindow는 storageDegraded 상태에서 상단 경고 띠를 표시한다', async () => {
+  const { client } = createSpiedWidgetClient();
+  client.setVaultState?.({ storageDegraded: true });
+  const { container } = renderWithClient(ClipboardVaultWindow, { client });
+  await flushClientState();
+
+  const notice = container.querySelector('.vw-notice.is-warn');
+  expect(notice?.textContent).toContain('보관함 파일 손상이 감지되어');
+});

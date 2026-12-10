@@ -1,5 +1,6 @@
 <script>
   import { onDestroy, onMount, tick } from 'svelte';
+  import VaultContextMenu from '../components/VaultContextMenu.svelte';
   import Icon from '../icons/Icon.svelte';
   import { t } from '../i18n/index.svelte.js';
   import { fireAndLog, logUiError } from '../models/safeCall.js';
@@ -122,11 +123,9 @@
     if (!entry) return;
     e.preventDefault();
     e.stopPropagation();
-    const vw = typeof window !== 'undefined' ? window.innerWidth : 472;
-    const vh = typeof window !== 'undefined' ? window.innerHeight : 396;
     ctxMenu = {
-      x: Math.min(e.clientX, Math.max(8, vw - 188)),
-      y: Math.min(e.clientY, Math.max(8, vh - 210)),
+      x: e.clientX,
+      y: e.clientY,
       entry,
     };
     fireAndLog(client, 'vaultWidget.blurGuardOn', () => client?.vaultSetBlurGuard?.(true));
@@ -338,6 +337,12 @@
       </button>
     </div>
   </header>
+
+  {#if vault?.storageDegraded}
+    <div class="vw-notice is-warn">
+      <span>{t('clipboard.storageDegraded')}</span>
+    </div>
+  {/if}
 
   {#if vault?.accessDenied}
     <div class="vw-notice is-problem">
@@ -582,47 +587,13 @@
 </div>
 
 {#if ctxMenu}
-  <div
-    class="vw-ctx-menu"
-    role="menu"
-    tabindex="-1"
-    style:left="{ctxMenu.x}px"
-    style:top="{ctxMenu.y}px"
-    onpointerdown={(e) => e.stopPropagation()}
-  >
-    <button type="button" role="menuitem" class="vw-ctx-item ink-focus" onclick={() => runMenuAction('copy')}>
-      <Icon name="copy" size={13} />
-      <span>{t('clipboard.ctx.copy')}</span>
-    </button>
-    <button type="button" role="menuitem" class="vw-ctx-item ink-focus" onclick={() => runMenuAction('pinToScreen')}>
-      <Icon name="pin" size={13} />
-      <span>{t('clipboard.ctx.pinScreen')}</span>
-    </button>
-    {#if ctxMenu.entry.kind === 'image'}
-      <button type="button" role="menuitem" class="vw-ctx-item ink-focus" onclick={() => runMenuAction('openDraw')}>
-        <Icon name="draw" size={13} />
-        <span>{t('clipboard.ctx.drawEdit')}</span>
-      </button>
-      <button type="button" role="menuitem" class="vw-ctx-item ink-focus" onclick={() => runMenuAction('saveFile')}>
-        <Icon name="save" size={13} />
-        <span>{t('clipboard.ctx.saveFile')}</span>
-      </button>
-    {:else if ctxMenu.entry.kind === 'url'}
-      <button type="button" role="menuitem" class="vw-ctx-item ink-focus" onclick={() => runMenuAction('openUrl')}>
-        <Icon name="external-link" size={13} />
-        <span>{t('clipboard.ctx.openUrl')}</span>
-      </button>
-    {/if}
-    <div class="vw-ctx-sep" aria-hidden="true"></div>
-    <button type="button" role="menuitem" class="vw-ctx-item ink-focus" onclick={() => runMenuAction('pinToggle')}>
-      <Icon name="lock" size={13} />
-      <span>{t(ctxMenu.entry.pinned ? 'clipboard.ctx.unlock' : 'clipboard.ctx.lock')}</span>
-    </button>
-    <button type="button" role="menuitem" class="vw-ctx-item is-danger ink-focus" onclick={() => runMenuAction('delete')}>
-      <Icon name="trash" size={13} />
-      <span>{t('clipboard.ctx.delete')}</span>
-    </button>
-  </div>
+  <VaultContextMenu
+    entry={ctxMenu.entry}
+    anchor={{ x: ctxMenu.x, y: ctxMenu.y }}
+    mode="widget"
+    onAction={runMenuAction}
+    onClose={closeCtxMenu}
+  />
 {/if}
 
 <style>
@@ -1148,49 +1119,5 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-
-  .vw-ctx-menu {
-    position: fixed;
-    z-index: 60;
-    min-width: 176px;
-    padding: 4px;
-    border-radius: 9px;
-    background: var(--ink-card);
-    border: 1px solid var(--ink-card-border);
-    box-shadow: var(--ink-card-shadow);
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .vw-ctx-item {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    width: 100%;
-    padding: 5px 8px;
-    border: none;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--ink-text);
-    font-size: 12px;
-    text-align: left;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-
-  .vw-ctx-item:hover {
-    background: var(--ink-vault-cell-hover);
-  }
-
-  .vw-ctx-item.is-danger {
-    color: var(--ink-danger);
-  }
-
-  .vw-ctx-sep {
-    height: 1px;
-    margin: 2px 4px;
-    background: var(--ink-hair);
   }
 </style>

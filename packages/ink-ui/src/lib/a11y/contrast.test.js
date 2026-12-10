@@ -44,4 +44,7 @@ test('[data-theme=dark]와 @media (prefers-color-scheme: dark)의 색 토큰이 
   for (const [key, val] of Object.entries(darkRaw)) {
     assert.equal(mediaDarkRaw[key], val, `prefers-color-scheme: dark 의 ${key} 값이 다릅니다`);
   }
+  for (const [key, val] of Object.entries(mediaDarkRaw)) {
+    assert.equal(darkRaw[key], val, `[data-theme=dark] 의 ${key} 값이 다릅니다`);
+  }
 });

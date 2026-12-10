@@ -84,7 +84,7 @@
   }
 
   .ink-page-head.is-scrolled {
-    border-bottom-color: var(--ink-header-scroll-line);
+    border-bottom-color: var(--ink-header-hair);
     box-shadow: var(--ink-header-scroll-shadow);
   }
 

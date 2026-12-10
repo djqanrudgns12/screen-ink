@@ -69,7 +69,6 @@ function defaultSettingsFor(platform, lang = 'ko') {
     'timer.excludeFromCapture': false,
     'clipboard.enabled': true,
     'clipboard.maxItems': 20,
-    'clipboard.maxBytes': 262_144_000,
     'clipboard.retention': 'session',
     'clipboard.autoPaste': false,
     'clipboard.ignoreConcealed': true,
@@ -347,6 +346,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   let vaultPausedUntil = /** @type {number | null} */ (null);
   let vaultPauseIndefinite = false;
   let vaultAccessDenied = false;
+  let vaultStorageDegraded = false;
   /** @type {Array<{ id: string, action: string }>} */
   const vaultActionsLog = [];
 
@@ -364,7 +364,6 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       vaultPausedUntil = null;
     }
     const maxItems = Number(settings['clipboard.maxItems'] ?? 20);
-    const maxBytes = Number(settings['clipboard.maxBytes'] ?? 262_144_000);
     const totalBytes = vaultEntries.reduce((acc, e) => acc + Number(e.bytes || 0), 0);
     const pinnedCount = vaultEntries.filter((e) => e.pinned).length;
     return {
@@ -374,11 +373,11 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       pauseIndefinite: vaultPauseIndefinite,
       accessDenied: vaultAccessDenied,
       totalBytes,
-      maxBytes,
       maxItems,
       pinnedCount,
       autoPaste: Boolean(settings['clipboard.autoPaste']),
       retention: /** @type {'session'|'24h'|'7d'|'manual'} */ (settings['clipboard.retention'] ?? 'session'),
+      storageDegraded: vaultStorageDegraded,
       entries: structuredClone(vaultEntries),
     };
   }
@@ -389,7 +388,6 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
 
   function syncVaultFromSettings() {
     const maxItems = Math.max(5, Number(settings['clipboard.maxItems'] ?? 20));
-    const maxBytes = Math.max(104_857_600, Number(settings['clipboard.maxBytes'] ?? 262_144_000));
     const dropUnpinnedOldest = () => {
       const idx = [...vaultEntries]
         .map((e, i) => ({ e, i }))
@@ -399,8 +397,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       vaultEntries.splice(idx, 1);
       return true;
     };
-    while (vaultEntries.length > maxItems && dropUnpinnedOldest()) {}
-    while (vaultEntries.reduce((acc, e) => acc + Number(e.bytes || 0), 0) > maxBytes && dropUnpinnedOldest()) {}
+    while (vaultEntries.filter((e) => !e.pinned).length > maxItems && dropUnpinnedOldest()) {}
     sortVaultEntries();
     emitVault();
   }
@@ -3204,10 +3201,14 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     },
     /** 클립보드 보관함: 우클릭 슉쇽 연동 */
     async vaultAction(id, action) {
-      vaultActionsLog.push({ id: String(id), action: String(action) });
-      if (action === 'saveFile') {
+      const act = String(action);
+      vaultActionsLog.push({ id: String(id), action: act });
+      if (act === 'saveFile') {
         island({ kind: 'result', text: '클립보드 이미지를 저장했어요' });
+      } else if (act === 'openDir' || act.startsWith('copyText:')) {
+        return { ok: true };
       }
+      return { ok: true };
     },
     /** 클립보드 보관함: 설정창 보관함 탭 열기 */
     async vaultOpenSettings() {
@@ -3235,6 +3236,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       if ('accessDenied' in (patch ?? {})) vaultAccessDenied = Boolean(patch.accessDenied);
       if ('pausedUntil' in (patch ?? {})) vaultPausedUntil = patch.pausedUntil;
       if ('pauseIndefinite' in (patch ?? {})) vaultPauseIndefinite = Boolean(patch.pauseIndefinite);
+      if ('storageDegraded' in (patch ?? {})) vaultStorageDegraded = Boolean(patch.storageDegraded);
       emitVault();
       return vaultSnapshot();
     },

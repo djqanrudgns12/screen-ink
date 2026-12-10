@@ -145,7 +145,6 @@
   "meta.setting.clipboard.enabled": "백그라운드 자동 보관",
   "meta.setting.clipboard.excludedApps": "클립보드 제외 앱 목록",
   "meta.setting.clipboard.ignoreConcealed": "민감·비밀 클립보드 저장 안 함",
-  "meta.setting.clipboard.maxBytes": "보관함 총 용량 상한",
   "meta.setting.clipboard.maxItems": "최대 보관 개수",
   "meta.setting.clipboard.retention": "보관 수명",
   "meta.setting.draw.color": "처음 색",

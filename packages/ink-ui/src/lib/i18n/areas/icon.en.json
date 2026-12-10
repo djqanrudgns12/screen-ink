@@ -79,5 +79,6 @@
   "icon.fileText": "Legal & Licenses",
   "icon.clipboard": "Clipboard Vault",
   "icon.select": "Select",
-  "icon.element": "Elements"
+  "icon.element": "Elements",
+  "icon.eye": "Preview"
 }
