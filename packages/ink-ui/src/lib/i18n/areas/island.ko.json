@@ -281,5 +281,7 @@
   "island.vault.imageTooLargeDim": "이미지 해상도(최대 16,384px·3,600만 화소)가 커서 보관함에 저장하지 못했어요",
   "island.vault.pinLimitReached": "고정 항목은 최대 {max}개까지 설정돼요",
   "island.vault.preservedAfterUpdate": "업데이트 후 보관함 {n}건을 유지했어요",
-  "island.vault.savedFile": "클립보드 이미지를 저장했어요"
+  "island.vault.savedFile": "클립보드 이미지를 저장했어요",
+  "island.launch.running": "슉쇽이 켜져 있어요",
+  "island.launch.running~win": "슉쇽이 켜져 있어요 · 작업 표시줄 ^ 안의 아이콘에서 열 수 있어요"
 }

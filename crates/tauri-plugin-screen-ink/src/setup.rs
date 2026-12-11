@@ -812,7 +812,7 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     tauri::async_runtime::spawn(async move {
         let h = handle.clone();
         if let Err(e) = handle.run_on_main_thread(move || {
-            if let Err(e) = finish_setup(&h, initial, wizard_decision, started) {
+            if let Err(e) = finish_setup(&h, initial, wizard_decision, started, autostart_launch) {
                 log::error!("ShookShok setup failed: {e}");
             }
         }) {
@@ -845,6 +845,16 @@ fn resolve_elements_dir<R: Runtime>(app: &AppHandle<R>) -> std::path::PathBuf {
         }
     }
     candidates.into_iter().next().unwrap_or_else(|| std::path::PathBuf::from("elements"))
+}
+
+/// 사용자가 직접 켰는데 보이는 것이 하나도 없는 시작인가(마법사를 이미 마침·로그인 자동 시작 아님·업데이트 뒤 재시작 아님).
+/// Windows 11은 새 트레이 아이콘을 작업 표시줄 ^ 안에 숨겨서, 이때 아무것도 띄우지 않으면 Store '열기'가 "안 켜짐"으로 보인다.
+fn announce_running_on_manual_launch(
+    trigger: StartupWizardTrigger,
+    autostart_launch: bool,
+    restarted_after_update: bool,
+) -> bool {
+    trigger == StartupWizardTrigger::Silent && !autostart_launch && !restarted_after_update
 }
 
 fn is_autostart_launch() -> bool {
@@ -994,8 +1004,15 @@ fn finish_setup<R: Runtime>(
     initial: InkState,
     wizard_decision: StartupWizardDecision,
     started: Instant,
+    autostart_launch: bool,
 ) -> tauri::Result<()> {
     let wizard_trigger = wizard_decision.trigger;
+    let announce_running = cfg!(windows)
+        && announce_running_on_manual_launch(
+            wizard_trigger,
+            autostart_launch,
+            std::env::args_os().any(|a| a == "--restarted-after-update"),
+        );
     // B-20: 시작 마법사 예정 시 온보딩 플래그를 스케줄러·보조 창보다 먼저 세워 초기 팝업 경합을 막는다.
     if wizard_trigger != StartupWizardTrigger::Silent {
         update::set_onboarding_open(app, true);
@@ -1045,8 +1062,14 @@ fn finish_setup<R: Runtime>(
             ink.startup_permission_check();
             if !ink.emit_startup_onboarding_nudge(blocked) && !crate::desktop_shortcut::is_startup_announce_active() {
                 // 기존 사용자 1회 질문은 한 번에 하나만 — 빠른 캡처 키 안내가 먼저, 기본 단축키 2판은 그다음 기회에.
-                if !ink.emit_window_key_notice_island(blocked, true) {
-                    let _ = ink.emit_defaults_notice_island(blocked, true);
+                if !ink.emit_window_key_notice_island(blocked, true)
+                    && !ink.emit_defaults_notice_island(blocked, true)
+                    && announce_running
+                {
+                    // 서비스 잠금을 쥔 채라 `crate::tr`(다시 잠금)이 아니라 쥔 서비스의 언어로 글을 만든다.
+                    let msg = crate::tr_for(ink.lang(), "island.launch.running");
+                    // 기본 안내 1.2초로는 긴 문구를 읽을 수 없어 6초 둔다(마우스를 올리면 멈춘다).
+                    ink.island(ink_app::IslandEvent::new(ink_app::IslandKind::Info, msg).duration_ms(6_000));
                 }
             }
         });
@@ -1356,6 +1379,16 @@ mod ticker_tests {
                 assert_eq!(svc.startup_wizard_trigger(), StartupWizardTrigger::Silent);
             }
         }
+    }
+
+    #[test]
+    fn 직접_켠_조용한_시작만_켜져_있다고_알린다() {
+        use StartupWizardTrigger::{FreshInstall, ResumeOnce, Silent};
+        assert!(announce_running_on_manual_launch(Silent, false, false));
+        assert!(!announce_running_on_manual_launch(Silent, true, false), "로그인 자동 시작은 조용히");
+        assert!(!announce_running_on_manual_launch(Silent, false, true), "업데이트 뒤 재시작은 업데이트 안내가 맡는다");
+        assert!(!announce_running_on_manual_launch(FreshInstall, false, false), "마법사가 뜨면 따로 알리지 않는다");
+        assert!(!announce_running_on_manual_launch(ResumeOnce(2), false, false));
     }
 
     #[test]

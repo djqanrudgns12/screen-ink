@@ -2060,6 +2060,8 @@
   "island.hotkeys.onSome": "Shortcuts are on · {n} are used by other apps",
   "island.hotkeys.onSomeCount.one": "Shortcuts on · 1 conflict",
   "island.hotkeys.onSomeCount.other": "Shortcuts on · {n} conflicts",
+  "island.launch.running": "ShookShok is running",
+  "island.launch.running~win": "ShookShok is running · Open it from the icon under ^ on the taskbar",
   "island.onboarding.autostartDeferred": "Started silently at login",
   "island.onboarding.autostartDeferredDetail": "Open the first-run guide anytime",
   "island.onboarding.exhausted": "Couldn't open the setup guide automatically",
