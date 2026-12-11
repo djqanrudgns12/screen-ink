@@ -2060,6 +2060,7 @@
   "island.hotkeys.onSome": "단축키를 켰어요 · {n}개는 다른 앱이 쓰고 있어요",
   "island.hotkeys.onSomeCount.one": "단축키 켜짐 · 1개 겹침",
   "island.hotkeys.onSomeCount.other": "단축키 켜짐 · {n}개 겹침",
+  "island.launch.running": "슉쇽이 켜져 있어요 · 작업 표시줄 ^ 안의 아이콘에서 열 수 있어요",
   "island.onboarding.autostartDeferred": "자동 실행으로 조용히 시작했어요",
   "island.onboarding.autostartDeferredDetail": "처음 안내를 보려면 눌러 주세요",
   "island.onboarding.exhausted": "시작 안내를 자동으로 열지 못했어요",

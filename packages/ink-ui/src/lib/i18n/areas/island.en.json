@@ -281,5 +281,6 @@
   "island.vault.imageTooLargeDim": "Skipped saving: image dimensions exceed the vault limit (16,384px / 36 MP)",
   "island.vault.pinLimitReached": "Up to {max} items can be pinned",
   "island.vault.preservedAfterUpdate": "Preserved {n} vault items after update",
-  "island.vault.savedFile": "Saved clipboard image"
+  "island.vault.savedFile": "Saved clipboard image",
+  "island.launch.running": "ShookShok is running · Open it from the icon under ^ on the taskbar"
 }
