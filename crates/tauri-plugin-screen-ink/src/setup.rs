@@ -1068,7 +1068,8 @@ fn finish_setup<R: Runtime>(
                 {
                     // 서비스 잠금을 쥔 채라 `crate::tr`(다시 잠금)이 아니라 쥔 서비스의 언어로 글을 만든다.
                     let msg = crate::tr_for(ink.lang(), "island.launch.running");
-                    ink.island(ink_app::IslandEvent::new(ink_app::IslandKind::Info, msg));
+                    // 기본 안내 1.2초로는 긴 문구를 읽을 수 없어 6초 둔다(마우스를 올리면 멈춘다).
+                    ink.island(ink_app::IslandEvent::new(ink_app::IslandKind::Info, msg).duration_ms(6_000));
                 }
             }
         });
