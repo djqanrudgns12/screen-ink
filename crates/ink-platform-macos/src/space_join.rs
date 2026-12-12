@@ -191,7 +191,12 @@ fn is_our_panel(w: &objc2_app_kit::NSWindow) -> bool {
     if name.contains("StatusBar") || name.contains("Menu") || name.contains("ToolTip") || name.contains("Tooltip") {
         return false;
     }
-    name.starts_with("Tao") || w.isKindOfClass(objc2_app_kit::NSPanel::class())
+    if name.starts_with("Tao") {
+        return true;
+    }
+    // SAFETY: NSObject 공개 메서드(메인 스레드 — 부른 쪽이 확인).
+    let is_panel: Bool = unsafe { msg_send![w, isKindOfClass: objc2::class!(NSPanel)] };
+    is_panel.as_bool()
 }
 
 /// 메인 큐 밖으로 보내지 않는 창 참조(지연 점검 동안 창을 붙잡아 둔다).
