@@ -233,6 +233,8 @@ pub fn show(monitor: u32, space: &Space, bounds: PhysRect, w: u32, h: u32, bgra:
             CATransaction::flush();
             let flushed = ms(t);
             p.window.orderFrontRegardless();
+            // 모든 Space 소속에서 빠진 창이면 지금 Space에 다시 끼운다(안 끼우면 정지 화면이 안 보인다)
+            let _ = crate::space_join::repair_after_front(objc2::rc::Retained::as_ptr(&p.window) as *mut std::ffi::c_void);
             log::debug!("freeze monitor {monitor}: frame {framed:.1}, layers {layered:.1}, flush {flushed:.1}, front {:.1} ms", ms(t));
         });
     })

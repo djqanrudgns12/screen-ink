@@ -1310,19 +1310,9 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
         for (_, w) in &windows {
             show_raw(w.as_ref().expect("checked above"), true).map_err(|e| e.to_string())?;
         }
-        // 맥: 올렸는데 지금 Space에 끼지 못한 창(전체 화면 앱 Space로 막 넘어간 직후 등)은 그 자리에서 다시 붙인다.
-        // 안 붙은 창은 화면에 없고 웹뷰가 그리기를 멈춰 "고르기 화면은 떴는데 캡처가 안 되는" 상태가 된다.
-        // 정상이면 상태 읽기 몇 번뿐이라 진입 시간에 보탬이 없다.
-        #[cfg(target_os = "macos")]
-        for (m, w) in &windows {
-            let Some(ns) = w.as_ref().and_then(|w| w.ns_window().ok()) else { continue };
-            let Some(state) = ink_platform_macos::space_join::panel_state(ns) else { continue };
-            if state.needs_rejoin() {
-                let joined = ink_platform_macos::space_join::rejoin(ns);
-                let _ = ink_platform_macos::window::place(ns, &ink_platform_macos::space(), m.bounds);
-                log::info!("overlay show: monitor {} not on active space ({state}); rejoined {joined}", m.id);
-            }
-        }
+        // 맥: 올렸는데 지금 Space 소속에서 빠진 창은 `show_raw`(→ `window::order_front`)가 그 자리에서 다시 끼운다
+        // (`space_join::repair_after_front`, 기록 `space_join: window #… was off the active space`). 안 끼우면 창이 화면에
+        // 없고 웹뷰가 그리기를 멈춰 3초 뒤 "응답하지 않아 닫았어요"가 된다(2026-12-12 맥북). 정상이면 상태 읽기뿐이다.
         // 키(Esc·Enter)는 커서가 있는 모니터 창이 받는다
         let focus = session.monitors.iter().find(|m| m.bounds.contains(cursor)).or(session.monitors.first());
         self.focus_monitor = focus.map(|m| m.id);
@@ -1458,13 +1448,13 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
         let mut notes = Vec::new();
         for m in &layout.monitors {
             let Some(w) = self.app.get_webview_window(&label(m.id)) else { continue };
-            // 맥: 지금 Space로 다시 붙인다(내렸다 올리기 — 웹뷰가 다시 보이는 페이지가 되어 그리기를 재개한다)
+            // 맥: 지금 Space에 다시 끼운다(정책 비웠다 되돌리기 — 웹뷰가 다시 보이는 페이지가 되어 그리기를 재개한다)
             #[cfg(target_os = "macos")]
             if let Ok(ns) = w.ns_window() {
                 let before = ink_platform_macos::space_join::panel_state(ns).map_or_else(|| "unknown".to_string(), |s| s.to_string());
-                let joined = ink_platform_macos::space_join::rejoin(ns);
+                let restuck = ink_platform_macos::space_join::rejoin(ns);
                 let _ = ink_platform_macos::window::place(ns, &ink_platform_macos::space(), m.bounds);
-                notes.push(format!("monitor {}: {before}; rejoined {joined}", m.id));
+                notes.push(format!("monitor {}: {before}; restuck {restuck}", m.id));
                 continue;
             }
             let _ = show_raw(&w, true);
