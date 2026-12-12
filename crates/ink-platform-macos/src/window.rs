@@ -463,18 +463,24 @@ pub fn place_below(ns_window: *mut c_void, space: &Space, icon: RectF, pad: f64,
 }
 
 /// 활성화하지 않고 **지금 Space** 맨 앞으로 바로(비동기 아님). 전체 화면 앱 위에서도 그 자리에 뜬다.
+/// 모든 Space 창이 지금 Space의 소속에서 빠져 있으면 그 자리에서 다시 끼운다(`space_join::repair_after_front`).
 pub fn order_front(ns_window: *mut c_void) {
     if MainThreadMarker::new().is_none() {
         log::warn!("order_front called off main thread");
         return;
     }
     let Some(w) = window(ns_window) else { return };
-    crate::guard::objc_guard("window::order_front", || {
+    #[cfg(debug_assertions)]
+    crate::space_join::qa_drop_from_active_space(ns_window);
+    let shown = crate::guard::objc_guard("window::order_front", || {
         // SAFETY: NSWindow 공개 메서드(메인 스레드).
         unsafe {
             let _: () = msg_send![w, orderFrontRegardless];
         }
     });
+    if shown.is_some() {
+        let _ = crate::space_join::repair_after_front(ns_window);
+    }
 }
 
 /// 시작 마법사 같은 활성화 일반 창을 macOS 14+ `NSApplication.activate` fallback 포함해 전면 활성화한다(메인 스레드).
@@ -541,7 +547,8 @@ pub fn show_non_activating(ns_window: *mut c_void) -> bool {
     .is_some()
 }
 
-/// 표시한 패널이 다른 Space에 남았을 때 한 번만 현재 Space로 옮긴다.
+/// 표시한 패널이 다른 Space에 남았을 때 한 번만 지금 Space에 다시 끼운다(`space_join::restick` — 정책을 빈 값으로 한 번
+/// 보낸 뒤 되돌리기). 예전 `MoveToActive`를 거쳐 내렸다 올리는 방식은 소속이 빠진 창을 되살리지 못했다(2026-12-12 실험).
 pub fn rejoin_active_space(ns_window: *mut c_void) -> bool {
     let (Some(w), Some(_mtm)) = (window(ns_window), MainThreadMarker::new()) else {
         return false;
@@ -549,23 +556,17 @@ pub fn rejoin_active_space(ns_window: *mut c_void) -> bool {
     if on_active_space(ns_window) {
         return true;
     }
-    let joined = crate::guard::objc_guard("window::rejoin_active_space", || {
+    let restuck = crate::space_join::restick(ns_window);
+    crate::guard::objc_guard("window::rejoin_active_space", || {
         // SAFETY: 메인 스레드의 살아 있는 NSWindow에 공개 메서드를 호출한다.
         unsafe {
-            let _: () =
-                msg_send![w, setCollectionBehavior: SpacePolicy::MoveToActive.behavior_bits()];
-            let _: () = msg_send![w, orderOut: Option::<&AnyObject>::None];
             let _: () = msg_send![w, orderFrontRegardless];
             let _: () = msg_send![w, makeKeyWindow];
         }
-        on_active_space(ns_window)
     });
-    // 재합류 중 예외가 나도 다음 Space 전환을 위한 원래 정책을 되돌린다.
-    crate::guard::objc_guard("window::restore_popover_spaces", || unsafe {
-        let _: () = msg_send![w, setCollectionBehavior: SpacePolicy::AllSpaces.behavior_bits()];
-    });
-    log::info!("tray popover: rejoined active space {joined:?}");
-    joined == Some(true)
+    // 다시 끼우기는 비동기로 반영된다 — 결과는 진단 기록에만 남기고 성공으로 친다.
+    log::info!("tray popover: restuck to active space {restuck}");
+    restuck
 }
 
 /// 마법사가 화면에 떠 있는 동안에는 Dock 정책을 유지한다.

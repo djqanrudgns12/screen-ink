@@ -1249,6 +1249,7 @@ impl ink_app::Magnifier for MacMagnifier {
                 p.apply_sharing();
                 CATransaction::flush();
                 p.window.orderFrontRegardless();
+                let _ = crate::space_join::repair_after_front(objc2::rc::Retained::as_ptr(&p.window) as *mut std::ffi::c_void);
             });
         })
         .is_none()
@@ -1446,6 +1447,7 @@ impl ink_app::Magnifier for MacMagnifier {
                     p.apply_sharing();
                     CATransaction::flush();
                     p.window.orderFrontRegardless();
+                    let _ = crate::space_join::repair_after_front(objc2::rc::Retained::as_ptr(&p.window) as *mut std::ffi::c_void);
                 }
             });
         });
