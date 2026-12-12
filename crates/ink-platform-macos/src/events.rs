@@ -79,6 +79,22 @@ pub fn listen(cb: impl Fn(SystemEvent) + Send + Sync + 'static) -> bool {
         observe(&ws, NSWorkspaceSessionDidResignActiveNotification, SystemEvent::Lock);
         observe(&ws, NSWorkspaceSessionDidBecomeActiveNotification, SystemEvent::Unlock);
     }
+    // Space를 넘기면 켜 둔 모든 Space 창(핀·판서·확대 등)이 새 Space에 실제로 있는지 보고 빠졌으면 다시 끼운다.
+    let space_block = RcBlock::new(move |_n: NonNull<NSNotification>| {
+        ffi_guard!("macos_space_change", (), {
+            crate::space_join::sweep_after_space_change();
+        });
+    });
+    // SAFETY: AppKit 알림 이름 상수. 블록은 'static이고 센터가 복사해 둔다(앱이 끝날 때까지 둔다).
+    let space_token = unsafe {
+        ws.addObserverForName_object_queue_usingBlock(
+            Some(objc2_app_kit::NSWorkspaceActiveSpaceDidChangeNotification),
+            None,
+            Some(&NSOperationQueue::mainQueue()),
+            &space_block,
+        )
+    };
+    std::mem::forget(space_token);
     // 잠금·해제·테마는 분산 알림(문서화된 이름은 없지만 오래 쓰여 온 시스템 알림)
     let dist = NSDistributedNotificationCenter::defaultCenter();
     observe(&dist, &NSString::from_str("com.apple.screenIsLocked"), SystemEvent::Lock);

@@ -161,6 +161,39 @@ fn repair_now(ns_window: *mut c_void, when: &str) -> Option<PanelState> {
     Some(state)
 }
 
+/// Space가 바뀐 직후(`events::listen`이 부른다): 지금 떠 있는 우리 모든 Space 창 가운데 지금 Space에 없는 창을 다시 끼운다.
+/// 핀·판서·확대·녹화 테두리처럼 켜 둔 채 Space를 넘기는 창은 다시 올리지 않으므로 여기서만 되살아난다.
+/// 숨은 창·모든 Space 창이 아닌 창·시스템 창(메뉴 막대·메뉴)은 건드리지 않는다. 정상이면 창마다 상태 읽기뿐이다.
+/// 알림 직후와 [`LATE_CHECK_NS`] 뒤에 한 번씩 본다(전환 애니메이션 중에는 소속 판정이 늦게 바뀔 수 있다).
+pub fn sweep_after_space_change() {
+    sweep(" after space change");
+    let when = dispatch2::DispatchTime::NOW.time(LATE_CHECK_NS);
+    let _ = dispatch2::DispatchQueue::main().after(when, || sweep(" after space change +150 ms"));
+}
+
+fn sweep(when: &str) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let windows = objc2_app_kit::NSApplication::sharedApplication(mtm).windows();
+    for w in windows.iter() {
+        if !is_our_panel(&w) {
+            continue;
+        }
+        let ptr = objc2::rc::Retained::as_ptr(&w).cast_mut().cast::<c_void>();
+        if is_sticky_window(ptr) {
+            let _ = repair_now(ptr, when);
+        }
+    }
+}
+
+/// 우리가 만든 창만: Tauri 창(`Tao…`)과 정지 화면·확대 패널(`NSPanel`). 메뉴 막대·메뉴·도움말 풍선 같은 시스템 창은 뺀다.
+fn is_our_panel(w: &objc2_app_kit::NSWindow) -> bool {
+    let name = w.class().name().to_string_lossy();
+    if name.contains("StatusBar") || name.contains("Menu") || name.contains("ToolTip") || name.contains("Tooltip") {
+        return false;
+    }
+    name.starts_with("Tao") || w.isKindOfClass(objc2_app_kit::NSPanel::class())
+}
+
 /// 메인 큐 밖으로 보내지 않는 창 참조(지연 점검 동안 창을 붙잡아 둔다).
 struct MainQueueWindow(objc2::rc::Retained<AnyObject>);
 // SAFETY: 메인 큐에서 만들고 메인 큐의 지연 블록 안에서만 꺼내 쓴다.
@@ -208,32 +241,50 @@ fn window_number(ns_window: *mut c_void) -> isize {
 #[cfg(debug_assertions)]
 pub fn qa_drop_from_active_space(ns_window: *mut c_void) {
     use objc2_foundation::{NSArray, NSNumber};
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("SCREEN_INK_QA_DROP_SPACE").is_some_and(|v| v == "1")) {
+    // "1" = 지금 Space에서 뺀다(올리는 순간 고장) · "other" = 지금 Space만 남기고 나머지에서 뺀다(Space를 넘긴 뒤 고장)
+    static MODE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let Some(mode) = MODE
+        .get_or_init(|| std::env::var("SCREEN_INK_QA_DROP_SPACE").ok().filter(|v| v == "1" || v == "other"))
+        .as_deref()
+    else {
         return;
-    }
+    };
     type MainConnection = unsafe extern "C" fn() -> i32;
     type ActiveSpace = unsafe extern "C" fn(i32) -> u64;
     type RemoveFromSpaces = unsafe extern "C" fn(i32, *const c_void, *const c_void);
+    type SpacesForWindows = unsafe extern "C" fn(i32, i32, *const c_void) -> *mut c_void;
     let Some(w) = window(ns_window) else { return };
     // SAFETY: 이름으로 찾은 CoreGraphics(SkyLight) 함수를 알려진 서명으로 부른다. 못 찾으면 아무것도 하지 않는다.
     unsafe {
         let conn = libc::dlsym(libc::RTLD_DEFAULT, c"CGSMainConnectionID".as_ptr());
         let active = libc::dlsym(libc::RTLD_DEFAULT, c"CGSGetActiveSpace".as_ptr());
         let remove = libc::dlsym(libc::RTLD_DEFAULT, c"CGSRemoveWindowsFromSpaces".as_ptr());
-        if conn.is_null() || active.is_null() || remove.is_null() {
+        let spaces_of = libc::dlsym(libc::RTLD_DEFAULT, c"CGSCopySpacesForWindows".as_ptr());
+        if conn.is_null() || active.is_null() || remove.is_null() || spaces_of.is_null() {
             return;
         }
         let conn = std::mem::transmute::<*mut c_void, MainConnection>(conn);
         let active = std::mem::transmute::<*mut c_void, ActiveSpace>(active);
         let remove = std::mem::transmute::<*mut c_void, RemoveFromSpaces>(remove);
+        let spaces_of = std::mem::transmute::<*mut c_void, SpacesForWindows>(spaces_of);
         let cid = conn();
         let space = active(cid);
         let num: isize = msg_send![w, windowNumber];
         let wins = NSArray::from_retained_slice(&[NSNumber::new_isize(num)]);
-        let spaces = NSArray::from_retained_slice(&[NSNumber::new_u64(space)]);
+        let targets: Vec<u64> = if mode == "other" {
+            // 7 = 이 창이 든 모든 Space(현재·다른·숨은)
+            let raw = spaces_of(cid, 7, objc2::rc::Retained::as_ptr(&wins).cast());
+            let Some(list) = objc2::rc::Retained::<NSArray<NSNumber>>::from_raw(raw.cast()) else { return };
+            list.iter().map(|n| n.unsignedLongLongValue()).filter(|&id| id != space).collect()
+        } else {
+            vec![space]
+        };
+        if targets.is_empty() {
+            return;
+        }
+        let spaces = NSArray::from_retained_slice(&targets.iter().map(|&id| NSNumber::new_u64(id)).collect::<Vec<_>>());
         remove(cid, objc2::rc::Retained::as_ptr(&wins).cast(), objc2::rc::Retained::as_ptr(&spaces).cast());
-        log::warn!("QA: window #{num} dropped from active space {space} (SCREEN_INK_QA_DROP_SPACE=1)");
+        log::warn!("QA: window #{num} dropped from spaces {targets:?} (active {space}, SCREEN_INK_QA_DROP_SPACE={mode})");
     }
 }
 
