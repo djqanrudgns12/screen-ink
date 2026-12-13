@@ -13,7 +13,7 @@
 <main>
   <header class="top"><img class="logo" src="../icon.png" width="24" height="24" alt=""><a href="../">슉쇽</a></header>
   <h1>개인정보 처리방침</h1>
-  <p class="muted">시행일 2026-12-10</p>
+  <p class="muted">시행일 2026-12-13</p>
   <div class="lang"><a href="#ko">한국어</a><a href="#en">English</a></div>
 
   <section id="ko">
@@ -44,7 +44,7 @@
       <li><strong>관리자 전용 통계 조회</strong>: 개발·운영자가 자기 PC의 설정 폴더에 관리자 키 파일(<code>admin-stats.json</code>)을 직접 넣어 둔 경우에만 그 PC에서 <strong>설정 › 사용 통계</strong> 화면이 나타나고, 익명 집계 숫자를 PostHog 조회 API(<code>https://us.posthog.com</code>)에서 읽어 옵니다. 일반 사용자 PC에는 이 파일이 없으므로 이 통신은 0건이며, 사용자 데이터를 보내지 않고 집계 숫자만 받습니다.</li>
       <li>화면 표시에 쓰는 Microsoft Edge WebView2 구성 요소는 Microsoft의 정책에 따라 스스로 업데이트할 수 있습니다.</li>
       <li>Windows의 클립보드 기록·동기화를 켜 두었다면, 클립보드에 복사한 캡처는 Windows 설정에 따라 처리됩니다.</li>
-      <li><strong>안내 사이트(shookshok.link) 방문 통계</strong>는 앱과 별개로, 이 사이트의 페이지 조회와 내려받기 단추 누름만 같은 프록시(<code>https://telemetry.ssamuniverse.com/v1/batch</code>)로 보냅니다. 보내는 값은 페이지 경로, 들어온 곳의 호스트 이름(예: <code>search.naver.com</code>), 주소의 <code>utm_source</code>·<code>utm_medium</code>·<code>utm_campaign</code>, 기기 종류(데스크톱·모바일·태블릿), 누른 내려받기 단추의 종류와 위치뿐입니다. 쿠키·localStorage를 쓰지 않고 탭을 닫으면 사라지는 무작위 방문 ID(sessionStorage)만 쓰며, 프록시가 앱 통계와 같은 방식으로 IP·위치 추정·프로필을 지웁니다. 브라우저의 추적 거부(Do Not Track)나 GPC(Global Privacy Control)를 켜면 아무것도 보내지 않습니다.</li>
+      <li><strong>안내 사이트(shookshok.link) 방문 통계 및 언어 설정</strong>: 앱과 별개로, 이 사이트의 페이지 조회와 내려받기 단추 누름만 같은 프록시(<code>https://telemetry.ssamuniverse.com/v1/batch</code>)로 보냅니다. 보내는 값은 페이지 경로, 들어온 곳의 호스트 이름(예: <code>search.naver.com</code>), 주소의 <code>utm_source</code>·<code>utm_medium</code>·<code>utm_campaign</code>, 기기 종류(데스크톱·모바일·태블릿), 누른 내려받기 단추의 종류와 위치뿐입니다. 방문 통계에는 쿠키·localStorage를 쓰지 않고 탭을 닫으면 사라지는 무작위 방문 ID(sessionStorage)만 쓰며, 프록시가 앱 통계와 같은 방식으로 IP·위치 추정·프로필을 지웁니다. 브라우저의 추적 거부(Do Not Track)나 GPC(Global Privacy Control)를 켜면 아무것도 보내지 않습니다. 또한 상단 언어 선택기(KO/EN)로 언어를 수동 선택한 경우에만 선택한 언어(<code>ko</code> 또는 <code>en</code>)를 기억하기 위한 1st-party 기능성 쿠키(<code>shookshok_lang</code>, 개인 식별 정보 없음)를 저장하며, 첫 방문 언어 안내는 브라우저 <code>Accept-Language</code>와 접속 국가 신호만 일회성으로 참조할 뿐 저장하거나 기록하지 않습니다.</li>
     </ul>
 
     <h2>5. 아동</h2>
@@ -54,14 +54,14 @@
     <p>이 방침이 바뀌면 이 페이지와 시행일을 고칩니다. 지난 내용은 <a href="https://github.com/djqanrudgns12/screen-ink/commits/main/site/privacy/index.html">변경 이력</a>에서 볼 수 있습니다.</p>
 
     <h2>7. 문의</h2>
-    <p><a href="../support/">지원·문의</a> 페이지(GitHub Issues)로 연락해 주세요.</p>
+    <p>이메일(<a href="mailto:dhrcjswh29@gmail.com">dhrcjswh29@gmail.com</a>), 공식 카카오톡 오픈채팅(<a href="https://open.kakao.com/o/glkl2vZi" target="_blank" rel="noopener noreferrer">스파크쌤's HUB</a>), 또는 <a href="../support/">지원·문의</a> 페이지(GitHub Issues)로 연락해 주세요.</p>
   </section>
 
   <hr>
 
   <section id="en" lang="en">
     <h1>Privacy Policy</h1>
-    <p class="muted">Effective 2026-12-10</p>
+    <p class="muted">Effective 2026-12-13</p>
     <div class="card"><strong>Summary:</strong> ShookShok collects no personally identifiable data. Captures and settings stay on your computer, and optional anonymous feature usage statistics (daily KST rotating ID + IP-stripping proxy) can be viewed or disabled anytime in Settings &gt; About &gt; Privacy &amp; network.</div>
 
     <h2>1. Information we collect</h2>
@@ -88,7 +88,7 @@
       <li><strong>Admin-only stats lookup</strong>: Only on a computer where the developers have placed an admin key file (<code>admin-stats.json</code>) in the app's settings folder does a <strong>Settings &gt; Usage stats</strong> screen appear and read aggregated anonymous counts from the PostHog query API (<code>https://us.posthog.com</code>). Ordinary installations have no such file, so this traffic is zero; it sends no user data and only receives aggregate numbers.</li>
       <li>The Microsoft Edge WebView2 component used to draw the interface may update itself under Microsoft's policies.</li>
       <li>If Windows clipboard history or sync is turned on, captures copied to the clipboard are handled according to your Windows settings.</li>
-      <li><strong>Website visit statistics (shookshok.link)</strong>: Separately from the app, this website sends only page views and download-button clicks to the same proxy (<code>https://telemetry.ssamuniverse.com/v1/batch</code>). The values are the page path, the referring host name (for example <code>search.naver.com</code>), the <code>utm_source</code>, <code>utm_medium</code> and <code>utm_campaign</code> URL parameters, the device type (desktop, mobile or tablet), and the kind and position of a clicked download button. No cookies or localStorage are used; a random visit ID kept in sessionStorage disappears when the tab closes, and the proxy removes IP, location lookup and profiles exactly as for app statistics. Nothing is sent when your browser has Do Not Track or Global Privacy Control (GPC) turned on.</li>
+      <li><strong>Website visit statistics &amp; language preference (shookshok.link)</strong>: Separately from the app, this website sends only page views and download-button clicks to the same proxy (<code>https://telemetry.ssamuniverse.com/v1/batch</code>). The values are the page path, the referring host name (for example <code>search.naver.com</code>), the <code>utm_source</code>, <code>utm_medium</code> and <code>utm_campaign</code> URL parameters, the device type (desktop, mobile or tablet), and the kind and position of a clicked download button. Visit analytics use no cookies or localStorage—only a random visit ID kept in sessionStorage that disappears when the tab closes—and the proxy removes IP, location lookup and profiles exactly as for app statistics. Nothing is sent when your browser has Do Not Track or Global Privacy Control (GPC) turned on. A single first-party functional cookie (<code>shookshok_lang</code>, holding only <code>ko</code> or <code>en</code> with no personal identifiers) is stored only when you manually choose a language via the switcher; initial language routing checks <code>Accept-Language</code> and region headers transiently without logging or storing them.</li>
     </ul>
 
     <h2>5. Children</h2>
@@ -98,7 +98,7 @@
     <p>If this policy changes, this page and its effective date will be updated. Previous versions are in the <a href="https://github.com/djqanrudgns12/screen-ink/commits/main/site/privacy/index.html">change history</a>.</p>
 
     <h2>7. Contact</h2>
-    <p>Please use the <a href="../support/#en">Support</a> page (GitHub Issues).</p>
+    <p>Please contact us via email (<a href="mailto:dhrcjswh29@gmail.com">dhrcjswh29@gmail.com</a>), the official KakaoTalk open chat (<a href="https://open.kakao.com/o/glkl2vZi" target="_blank" rel="noopener noreferrer">SparkT's Hub · 스파크쌤's HUB</a>), or the <a href="../support/#en">Support</a> page (GitHub Issues).</p>
   </section>
 
   <footer>슉쇽 ShookShok · © 2026 찰떡쌤 · 스파크쌤 · MIT License</footer>
