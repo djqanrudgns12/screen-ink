@@ -157,3 +157,43 @@ test('설치 도움말은 접힌 인라인 안내를 열고 설치하기에서�
   assert.equal(exeLinks.length, 2, '안내 설치 단추와 기존 하단 EXE 링크');
   assert.ok(exeLinks.every((href) => href && href === exeLinks[0]), '같은 최신 채널과 기본 주소를 쓴다');
 });
+
+test('영문 랜딩도 동일한 키노트 계약(handheld·인라인 설치 안내·EXE 링크 2개)을 지킨다', () => {
+  const html = fs.readFileSync(new URL('../site/en/index.html', import.meta.url), 'utf8');
+  assert.match(html, /classList\.add\('handheld'\)/, '영문 페이지에도 handheld 판별 스크립트가 있다');
+  const help = html.match(/<details\b([^>]*class="install-help"[^>]*)>([\s\S]*?)<\/details>/);
+  assert.ok(help, '영문 히어로에 접힌 설치 안내가 있다');
+  assert.doesNotMatch(help[1], /\bopen(?:\s|=|$)/);
+  const summary = help[2].match(/<summary\b[^>]*>([\s\S]*?)<\/summary>/);
+  assert.equal(summary[1].replace(/<[^>]+>/g, '').trim(), 'Having trouble installing?');
+  const installer = help[2].match(/<a\b([^>]*data-dl="exe"[^>]*)>([\s\S]*?)<\/a>/);
+  assert.ok(installer);
+  assert.equal(installer[2].replace(/<[^>]+>/g, '').trim(), 'Install .exe');
+  const exeLinks = [...html.matchAll(/<a\b([^>]*\bdata-dl="exe"[^>]*)>/g)]
+    .map((m) => (m[1].match(/\bhref="([^"]*)"/) || [])[1]);
+  assert.equal(exeLinks.length, 2);
+  assert.ok(exeLinks.every((href) => href && href === exeLinks[0]));
+});
+
+test('한/영 랜딩 모두 브랜드 락업·언어 스위처·소통 창구·JSON-LD FAQ 일치를 갖는다', () => {
+  for (const rel of ['../site/index.html', '../site/en/index.html']) {
+    const html = fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
+    assert.match(html, /class="lang-seg"[\s\S]*href="\/\?lang=ko"[\s\S]*href="\/en\/\?lang=en"/, `${rel}: 상단 KO/EN 스위처`);
+    assert.match(html, /mailto:dhrcjswh29@gmail\.com/, `${rel}: 문의 이메일 링크`);
+    assert.match(html, /data-copy-email="dhrcjswh29@gmail\.com"/, `${rel}: 이메일 복사 버튼`);
+    assert.match(html, /https:\/\/www\.youtube\.com\/channel\/UCjv6N0MMoHqUd_5Ze8AE_9w/, `${rel}: 찰떡쌤 YouTube`);
+    assert.match(html, /https:\/\/www\.instagram\.com\/chaltteokteacher\//, `${rel}: 찰떡쌤 Instagram`);
+    assert.match(html, /https:\/\/open\.kakao\.com\/o\/glkl2vZi/, `${rel}: 스파크쌤 공식 오픈채팅`);
+
+    const ldRaw = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+    assert.ok(ldRaw, `${rel}: JSON-LD 존재`);
+    const ld = JSON.parse(ldRaw[1]);
+    const faqNode = ld['@graph'].find((n) => n['@type'] === 'FAQPage');
+    assert.ok(faqNode && faqNode.mainEntity.length === 8, `${rel}: FAQPage 8문항`);
+    const faqBlock = html.match(/<div class="faq__list">[\s\S]*?<\/div>\s*<\/div>\s*<\/section>/);
+    assert.ok(faqBlock, `${rel}: FAQ 목록 영역`);
+    const domSummaries = [...faqBlock[0].matchAll(/<summary>([\s\S]*?)<\/summary>/g)]
+      .map((m) => m[1].replace(/&amp;/g, '&').trim());
+    assert.deepEqual(domSummaries, faqNode.mainEntity.map((q) => q.name), `${rel}: DOM FAQ 질문과 JSON-LD 100% 일치`);
+  }
+});

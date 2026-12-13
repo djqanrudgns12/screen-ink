@@ -62,7 +62,7 @@ jobs:
         if: steps.creds.outputs.ok == 'true'
         run: |
           sleep 10
-          for p in / /privacy/ /support/ /guides/ /sitemap.xml /feed.xml /assets/release-links.js /assets/site-stats.js; do
+          for p in / /en/ /privacy/ /support/ /guides/ /sitemap.xml /feed.xml /assets/release-links.js /assets/site-stats.js /assets/og-en.jpg; do
             code=$(curl -s -o /dev/null -w '%{http_code}' "https://shookshok.link$p")
             echo "$p $code"
             [ "$code" = "200" ] || exit 1
