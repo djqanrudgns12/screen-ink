@@ -113,7 +113,7 @@
   $$('[data-copy-email]').forEach((btn) => {
     let resetTimer = 0;
     btn.addEventListener('click', async () => {
-      const email = btn.dataset.copyEmail || 'dhrcjswh29@gmail.com';
+      const email = btn.dataset.copyEmail || 'sccoding12@gmail.com';
       let ok = false;
       try {
         if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -523,7 +523,7 @@
     });
   }, { rootMargin: '-45% 0px -50% 0px' });
   spyLinks.forEach((a) => { const s = document.getElementById(a.dataset.spy); if (s) spyIO.observe(s); });
-  ['faq', 'download', 'community'].forEach((id) => { const s = document.getElementById(id); if (s) spyIO.observe(s); });
+  ['film', 'faq', 'download', 'community'].forEach((id) => { const s = document.getElementById(id); if (s) spyIO.observe(s); });
   whenVisible(hero, (v) => { if (v) spyLinks.forEach((a) => a.classList.remove('is-active')); }, '-50% 0px -50% 0px');
 
   /* 휠을 체험판이 먹는 건 잠깐 머문 뒤에만(페이지 스크롤을 빼앗지 않게) */
@@ -533,6 +533,44 @@
     el.addEventListener('pointerleave', () => { since = 0; });
     return () => since > 0 && performance.now() - since > 650;
   }
+
+  /* ── 소개 영상: 누를 때만 받아 소리와 함께 재생하고, 화면에서 벗어나면 멈춘다 ── */
+  (() => {
+    const wrap = $('[data-film]');
+    if (!wrap) return;
+    const video = $('[data-film-video]', wrap);
+    const play = $('[data-film-play]', wrap);
+    let want = false; // 첫 화면 링크를 눌러 내려오는 중: 칸이 충분히 보이면 바로 재생
+    video.controls = false; // 스크립트가 없으면 기본 재생 막대가 그대로 남는다
+    const start = () => {
+      want = false;
+      wrap.classList.add('is-playing');
+      wrap.classList.remove('is-ended');
+      video.controls = true;
+      const p = video.play();
+      // 브라우저가 소리 있는 재생을 막으면 큰 재생 버튼을 다시 보여 준다
+      if (p && p.catch) p.catch(() => { wrap.classList.remove('is-playing'); video.controls = false; });
+    };
+    play.addEventListener('click', start);
+    video.addEventListener('ended', () => {
+      wrap.classList.remove('is-playing');
+      wrap.classList.add('is-ended');
+      video.controls = false;
+      const text = $('[data-film-text]', play);
+      if (text && play.dataset.again) text.textContent = play.dataset.again;
+      if (play.dataset.againLabel) play.setAttribute('aria-label', play.dataset.againLabel);
+    });
+    new IntersectionObserver(([e]) => {
+      if (!e.isIntersecting) { if (!video.paused) video.pause(); return; }
+      if (want && e.intersectionRatio >= 0.6) start();
+    }, { threshold: [0, 0.6] }).observe(wrap);
+    $$('[data-film-link]').forEach((a) => a.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      want = true;
+      setTimeout(() => { want = false; }, 4000); // 내려가다 다른 데로 가면 나중에 저절로 틀지 않는다
+      wrap.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }));
+  })();
 
   /* ── 01 스마트 캡처 체험판 ─────────────────── */
   (() => {

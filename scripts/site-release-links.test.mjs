@@ -179,11 +179,12 @@ test('한/영 랜딩 모두 브랜드 락업·언어 스위처·소통 창구·J
   for (const rel of ['../site/index.html', '../site/en/index.html']) {
     const html = fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
     assert.match(html, /class="lang-seg"[\s\S]*href="\/\?lang=ko"[\s\S]*href="\/en\/\?lang=en"/, `${rel}: 상단 KO/EN 스위처`);
-    assert.match(html, /mailto:dhrcjswh29@gmail\.com/, `${rel}: 문의 이메일 링크`);
-    assert.match(html, /data-copy-email="dhrcjswh29@gmail\.com"/, `${rel}: 이메일 복사 버튼`);
+    assert.match(html, /mailto:sccoding12@gmail\.com/, `${rel}: 공동 문의 이메일 링크`);
+    assert.match(html, /data-copy-email="sccoding12@gmail\.com"/, `${rel}: 공동 이메일 복사 버튼`);
     assert.match(html, /https:\/\/www\.youtube\.com\/channel\/UCjv6N0MMoHqUd_5Ze8AE_9w/, `${rel}: 찰떡쌤 YouTube`);
     assert.match(html, /https:\/\/www\.instagram\.com\/chaltteokteacher\//, `${rel}: 찰떡쌤 Instagram`);
     assert.match(html, /https:\/\/open\.kakao\.com\/o\/glkl2vZi/, `${rel}: 스파크쌤 공식 오픈채팅`);
+    assert.match(html, /https:\/\/www\.youtube\.com\/@%EC%8A%A4%ED%8C%8C%ED%81%AC%EC%8C%A4-i6r/, `${rel}: 스파크쌤 YouTube`);
 
     const ldRaw = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
     assert.ok(ldRaw, `${rel}: JSON-LD 존재`);
