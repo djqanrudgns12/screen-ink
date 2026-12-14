@@ -85,6 +85,69 @@ export function judgeGenerated({ title, passed, fix, crlfCount }) {
   return { level: 'error', title: `${title}이 원본과 달라요`, fix };
 }
 
+export const LINUX_APT_INSTALL_ONE_LINER =
+  'sudo apt install -y pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev';
+
+export const LINUX_DNF_INSTALL_ONE_LINER =
+  'sudo dnf install -y pkgconf-pkg-config webkit2gtk4.1-devel gtk3-devel libappindicator-gtk3-devel librsvg2-devel libxdo-devel';
+
+/** Linux에서 Tauri 2 빌드에 필요한 시스템 개발 패키지를 pkg-config 기준으로 점검한다. */
+export function judgeLinuxPackages({ hasPkgConfig, hasPkg }) {
+  if (!hasPkgConfig) {
+    return [
+      {
+        level: 'error',
+        title: 'pkg-config를 찾지 못했어요(Tauri 2 Linux 시스템 패키지 점검 불가)',
+        fix: `${LINUX_APT_INSTALL_ONE_LINER} (Fedora: ${LINUX_DNF_INSTALL_ONE_LINER})`,
+      },
+    ];
+  }
+  const checks = [
+    { label: 'webkit2gtk-4.1', anyOf: ['webkit2gtk-4.1'] },
+    { label: 'gtk+-3.0', anyOf: ['gtk+-3.0'] },
+    { label: 'ayatana-appindicator3-0.1(또는 appindicator3-0.1)', anyOf: ['ayatana-appindicator3-0.1', 'appindicator3-0.1'] },
+    { label: 'librsvg-2.0', anyOf: ['librsvg-2.0'] },
+    { label: 'xdo', anyOf: ['xdo'] },
+  ];
+  const missing = checks.filter((c) => !c.anyOf.some((pkg) => Boolean(hasPkg(pkg)))).map((c) => c.label);
+  if (missing.length > 0) {
+    return [
+      {
+        level: 'error',
+        title: `Tauri 2 Linux 개발 패키지 누락: ${missing.join(', ')}`,
+        fix: `${LINUX_APT_INSTALL_ONE_LINER} (Fedora: ${LINUX_DNF_INSTALL_ONE_LINER})`,
+      },
+    ];
+  }
+  return [
+    {
+      level: 'ok',
+      title: 'Tauri 2 Linux 시스템 패키지(webkit2gtk-4.1·gtk+-3.0·appindicator·librsvg-2.0·xdo)',
+    },
+  ];
+}
+
+/** WSL 환경 감지 시 /mnt/* 마운트 I/O 지연과 Windows .exe 혼용 stdin 주의사항을 참고(info)로 안내한다. */
+export function detectWslAdvisory({ platform, env = {}, procVersion = '', repoRoot = '' }) {
+  if (platform !== 'linux') return [];
+  const distro = String(env?.WSL_DISTRO_NAME ?? '').trim();
+  const isWsl = Boolean(distro) || /microsoft/i.test(String(procVersion ?? ''));
+  if (!isWsl) return [];
+  const label = distro ? `WSL(${distro})` : 'WSL';
+  const normalizedRoot = String(repoRoot ?? '').replace(/\\/g, '/');
+  const onWindowsMount = /^\/mnt\/[a-zA-Z](\/|$)/.test(normalizedRoot);
+  return [
+    {
+      level: 'info',
+      title: onWindowsMount
+        ? `${label} 환경 — Windows 드라이브 마운트(${normalizedRoot}) 위 작업은 target/·git 스캔 등 파일 I/O 지연이 클 수 있어요(네이티브 ext4 경로 또는 Windows 도구 권장)`
+        : `${label} 환경 — Linux 파일시스템 경로에서 작업 중 (/mnt/c 등 Windows 드라이브 마운트 위 작업 시에는 I/O 지연에 유의)`,
+      detail:
+        "WSL 셸에서 Windows .exe 도구(cargo.exe·git.exe·cmd.exe 등)를 호출할 때는 표준 입력 대기 멈춤을 막기 위해 명령 끝에 '< /dev/null'을 붙이세요.",
+    },
+  ];
+}
+
 /** 결과 목록을 화면 줄과 집계로 바꾼다. */
 export function summarize(results) {
   const mark = { ok: '✓', warn: '!', error: '✗', info: '·' };
@@ -140,6 +203,23 @@ function readNpmVersion() {
 async function collect({ release }) {
   const results = [];
   const platform = process.platform;
+
+  if (platform === 'linux') {
+    let procVersion = '';
+    try {
+      procVersion = fs.readFileSync('/proc/version', 'utf8');
+    } catch {
+      /* /proc 없음 */
+    }
+    results.push(
+      ...detectWslAdvisory({
+        platform,
+        env: process.env,
+        procVersion,
+        repoRoot: REPO_ROOT,
+      }),
+    );
+  }
 
   // 1) Node·npm
   let wantMajor = Number.NaN;
@@ -197,10 +277,10 @@ async function collect({ release }) {
     'status',
     '--porcelain',
     '--untracked-files=all',
-    '--',
+    '-- ',
     'crates/tauri-plugin-screen-ink/permissions',
     'crates/tauri-plugin-screen-ink/schemas',
-  ]);
+  ].map((s) => s.trim()));
   if (ok(gen) && gen !== '') {
     results.push({
       level: 'warn',
@@ -228,7 +308,17 @@ async function collect({ release }) {
     results.push(judgeGenerated({ title, passed: ok(r), fix, crlfCount }));
   }
 
-  // 5) Rust 도구와 교차 OS 사전 검사 도구
+  // 5) Rust 도구와 교차 OS 사전 검사 도구 (+ Linux 시스템 패키지)
+  if (platform === 'linux') {
+    const hasPkgConfig = ok(run('pkg-config', ['--version']));
+    results.push(
+      ...judgeLinuxPackages({
+        hasPkgConfig,
+        hasPkg: (name) => ok(run('pkg-config', ['--exists', name])),
+      }),
+    );
+  }
+
   const rustc = run('rustc', ['--version']);
   if (!ok(rustc)) {
     results.push({ level: 'error', title: 'rustc를 찾지 못했어요', fix: 'rustup 설치(https://rustup.rs)' });
@@ -246,6 +336,18 @@ async function collect({ release }) {
           title: '맥에서 Windows 대상 검사가 플러그인·앱 크레이트를 건너뛰어요',
           detail: 'OS 분기 코드가 가장 많은 tauri-plugin-screen-ink가 빠지면, Windows에서만 나는 오류를 push 전에 못 잡아요.',
           fix: `${hasWinTarget ? '' : 'rustup target add x86_64-pc-windows-msvc && '}cargo install --locked cargo-xwin (첫 실행 때 Microsoft CRT·SDK를 내려받아요)`,
+        });
+      }
+    } else if (platform === 'linux') {
+      const targets = run('rustup', ['target', 'list', '--installed']);
+      const hasWinTarget = ok(targets) && targets.split('\n').includes('x86_64-pc-windows-msvc');
+      const hasXwin = ok(run('cargo', ['xwin', '--version']));
+      if (hasWinTarget && hasXwin) {
+        results.push({ level: 'ok', title: 'Windows 대상 교차 검사 가능(bash scripts/check-windows.sh)' });
+      } else {
+        results.push({
+          level: 'info',
+          title: 'Linux에서 Windows 교차 검사를 돌리려면 rustup target add x86_64-pc-windows-msvc 및 cargo-xwin·llvm(clang-cl, llvm-rc)을 설치하세요',
         });
       }
     } else if (platform === 'win32') {

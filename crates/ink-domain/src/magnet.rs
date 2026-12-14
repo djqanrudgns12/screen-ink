@@ -147,7 +147,7 @@ fn snap_axis_spatial(
         }
         for cand in rect_edges(r) {
             let d = (cand - v).abs();
-            if d <= grab && (d < best_dist || (d == best_dist && best.map_or(true, |b| cand < b))) {
+            if d <= grab && (d < best_dist || (d == best_dist && best.is_none_or(|b| cand < b))) {
                 best = Some(cand);
                 best_dist = d;
             }

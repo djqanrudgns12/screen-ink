@@ -749,7 +749,7 @@ fn record(opts: &RecStartOpts, src: &Source, stop: &AtomicBool, shared: &Shared,
         let changed = timeline.paused_at.is_some() != paused;
         timeline.update(now, paused);
         shared.elapsed_ticks.store(timeline.elapsed(now) as u64, Ordering::Relaxed);
-        if last_size_poll.map_or(true, |t| t.elapsed() >= SIZE_POLL_EVERY) {
+        if last_size_poll.is_none_or(|t| t.elapsed() >= SIZE_POLL_EVERY) {
             let cur_bytes = std::fs::metadata(&opts.temp_path).map(|m| m.len()).unwrap_or(0);
             shared.bytes.store(cur_bytes, Ordering::Relaxed);
             last_size_poll = Some(Instant::now());
@@ -962,7 +962,7 @@ impl Fitter {
         fit: ink_domain::geometry::PhysRect,
     ) {
         let (sx, sy, sw, sh) = src_rect;
-        let need_new = self.staging.as_ref().map_or(true, |(_, w, h, fmt)| *w != sw || *h != sh || *fmt != sd.Format);
+        let need_new = self.staging.as_ref().is_none_or(|(_, w, h, fmt)| *w != sw || *h != sh || *fmt != sd.Format);
         if need_new {
             let desc = D3D11_TEXTURE2D_DESC {
                 Width: sw,

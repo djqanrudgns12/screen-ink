@@ -1482,7 +1482,7 @@ impl ink_app::Magnifier for MacMagnifier {
     fn supports_click_draw(&self) -> bool {
         self.live
             .as_ref()
-            .map_or(true, |l| l.wheel.as_ref().is_some_and(|w| w.is_enabled()))
+            .is_none_or(|l| l.wheel.as_ref().is_some_and(|w| w.is_enabled()))
     }
 
     fn stop(&mut self) {

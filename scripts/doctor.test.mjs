@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   crlfFixCommand,
   crlfPathsFromEol,
+  detectWslAdvisory,
   expectedTauriCliPackage,
   judgeGenerated,
+  judgeLinuxPackages,
   judgeNode,
   npmVersionFromUserAgent,
   parseMajor,
@@ -95,4 +97,71 @@ test('judgeGenerated는 작업 트리가 CRLF면 생성물 비교 실패를 오�
   const real = judgeGenerated({ title: 'A', passed: false, fix: 'npm run a', crlfCount: 0 });
   assert.equal(real.level, 'error');
   assert.equal(real.fix, 'npm run a');
+});
+
+test('judgeLinuxPackages는 Tauri 2 필수 패키지와 appindicator 대체 패키지를 점검하고 한 줄 설치 명령을 안내한다', () => {
+  const noPkgCfg = judgeLinuxPackages({ hasPkgConfig: false, hasPkg: () => false });
+  assert.equal(noPkgCfg[0].level, 'error');
+  assert.match(noPkgCfg[0].fix, /sudo apt install -y pkg-config libwebkit2gtk-4\.1-dev/);
+
+  const ayatanaSet = new Set(['webkit2gtk-4.1', 'gtk+-3.0', 'ayatana-appindicator3-0.1', 'librsvg-2.0', 'xdo']);
+  const okAyatana = judgeLinuxPackages({ hasPkgConfig: true, hasPkg: (name) => ayatanaSet.has(name) });
+  assert.equal(okAyatana[0].level, 'ok');
+
+  const legacyIndicatorSet = new Set(['webkit2gtk-4.1', 'gtk+-3.0', 'appindicator3-0.1', 'librsvg-2.0', 'xdo']);
+  const okLegacy = judgeLinuxPackages({ hasPkgConfig: true, hasPkg: (name) => legacyIndicatorSet.has(name) });
+  assert.equal(okLegacy[0].level, 'ok');
+
+  const missingSome = judgeLinuxPackages({
+    hasPkgConfig: true,
+    hasPkg: (name) => name === 'gtk+-3.0' || name === 'librsvg-2.0',
+  });
+  assert.equal(missingSome[0].level, 'error');
+  assert.match(missingSome[0].title, /webkit2gtk-4\.1/);
+  assert.match(missingSome[0].title, /xdo/);
+  assert.match(missingSome[0].fix, /libwebkit2gtk-4\.1-dev/);
+});
+
+test('detectWslAdvisory는 Linux WSL 환경에서만 info 수준 참고를 내고 Windows 네이티브 결과에는 영향을 주지 않는다', () => {
+  assert.deepEqual(
+    detectWslAdvisory({
+      platform: 'win32',
+      env: { WSL_DISTRO_NAME: 'Ubuntu' },
+      procVersion: 'Linux version 5.15.0-microsoft-standard-WSL2',
+      repoRoot: 'C:\\repo',
+    }),
+    [],
+  );
+  assert.deepEqual(
+    detectWslAdvisory({
+      platform: 'linux',
+      env: {},
+      procVersion: 'Linux version 6.8.0-generic (buildd@lcy02)',
+      repoRoot: '/home/dev/repo',
+    }),
+    [],
+  );
+
+  const mnt = detectWslAdvisory({
+    platform: 'linux',
+    env: { WSL_DISTRO_NAME: 'Ubuntu-24.04' },
+    procVersion: '',
+    repoRoot: '/mnt/c/work/project',
+  });
+  assert.equal(mnt.length, 1);
+  assert.equal(mnt[0].level, 'info');
+  assert.match(mnt[0].title, /Windows 드라이브 마운트/);
+  assert.match(mnt[0].detail, /< \/dev\/null/);
+  assert.equal(summarize(mnt).errors, 0);
+  assert.equal(summarize(mnt).warnings, 0);
+
+  const procOnly = detectWslAdvisory({
+    platform: 'linux',
+    env: {},
+    procVersion: 'Linux version 5.15.167.4-microsoft-standard-WSL2',
+    repoRoot: '/home/dev/project',
+  });
+  assert.equal(procOnly.length, 1);
+  assert.equal(procOnly[0].level, 'info');
+  assert.match(procOnly[0].detail, /< \/dev\/null/);
 });

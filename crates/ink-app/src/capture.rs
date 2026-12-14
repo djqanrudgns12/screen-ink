@@ -176,7 +176,7 @@ impl CaptureInbox {
     fn pop_ready(&mut self) -> Option<OrderedInput> {
         let index = self.pending.iter().position(|item| {
             let order = item.order;
-            self.owner.map_or(true, |owner| owner.monitor_id == order.monitor_id)
+            self.owner.is_none_or(|owner| owner.monitor_id == order.monitor_id)
                 && Some(order.serial) == self.applied.get(&order.monitor_id).copied().unwrap_or(0).checked_add(1)
         })?;
         let item = self.pending.remove(index)?;
@@ -3626,7 +3626,7 @@ impl InkService {
         };
         if let Some(tid) = toast_id {
             if self.is_toast_dismissed(tid)
-                || self.cap.last_toast.as_ref().map_or(true, |t| t.id != tid)
+                || self.cap.last_toast.as_ref().is_none_or(|t| t.id != tid)
                 || self.cap.last_toast_capture_id != Some(last.id)
             {
                 return;
@@ -3813,7 +3813,7 @@ impl InkService {
                 if ticket.is_toast_trigger {
                     let toast_matches = self.cap.last_toast.as_ref().is_some_and(|t| {
                         !self.is_toast_dismissed(t.id)
-                            && ticket.expected_toast_id.map_or(true, |exp| exp == t.id)
+                            && ticket.expected_toast_id.is_none_or(|exp| exp == t.id)
                     });
                     if !toast_matches {
                         if ticket.kind == SaveTicketKind::SaveAs {
@@ -3912,7 +3912,7 @@ impl InkService {
         let last = self.cap.last.clone()?;
         if let Some(tid) = toast_id {
             if self.is_toast_dismissed(tid)
-                || self.cap.last_toast.as_ref().map_or(true, |t| t.id != tid)
+                || self.cap.last_toast.as_ref().is_none_or(|t| t.id != tid)
                 || self.cap.last_toast_capture_id != Some(last.id)
             {
                 return None;

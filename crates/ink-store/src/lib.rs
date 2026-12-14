@@ -503,7 +503,7 @@ impl SettingsStore for JsonFileStore {
         next["sections"][name] = json!({ "revision": revision, "data": data });
         self.write_atomic(&next)?;
         self.file = next;
-        if self.last_backup.map_or(true, |t| t.elapsed() >= BACKUP_EVERY) {
+        if self.last_backup.is_none_or(|t| t.elapsed() >= BACKUP_EVERY) {
             self.rotate_backup();
         }
         Ok(())

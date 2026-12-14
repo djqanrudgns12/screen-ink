@@ -26,9 +26,36 @@ test('P-04: client 호출 결과를 버리면 위반, await·catch·return이면
   assert.equal(count({ [UI]: `await client.run('a');\nclient.run('a').catch(() => {});\nreturn client.run('a');\nconst s = client.getState();\nconst off = client.subscribe(f);` }, 'P-04'), 0);
 });
 
-test('P-04: 오류 처리 래퍼(fireAndLog·safeCall) 안의 호출은 통과, 래퍼 없는 화살표는 위반', () => {
-  assert.equal(count({ [UI]: `onClose={() => fireAndLog(client, 'x', () => client.run('a'))}\nsafeCall(() => client.updateSetting('k', 1));` }, 'P-04'), 0);
-  assert.equal(count({ [UI]: `onClose={() => client.run('a')}` }, 'P-04'), 1);
+test('P-04: 오류 처리 래퍼(fireAndLog·safeCall) 안의 호출과 여러 줄 .catch 체인은 통과하고, 미처리 여러 줄 void client.*()는 잡아낸다', () => {
+  assert.equal(
+    count(
+      {
+        [UI]: [
+          `onClose={() => fireAndLog(client, 'x', () => client.run('a'))}`,
+          `safeCall(() => client.updateSetting('k', 1));`,
+          `fireAndLog(\n  client,\n  'multi',\n  () =>\n    client.run(\n      'a',\n      { ok: true },\n    ),\n);`,
+          `safeCall(() =>\n  client.updateSetting(\n    'k',\n    1,\n  ),\n);`,
+          `client\n  .updateSetting(\n    'theme',\n    'dark',\n  )\n  .catch(() => {});`,
+          `await client.run(\n  'multi.await',\n);`,
+        ].join('\n'),
+      },
+      'P-04',
+    ),
+    0,
+  );
+  assert.equal(
+    count(
+      {
+        [UI]: [
+          `onClose={() => client.run('a')}`,
+          `void client.updateSetting(\n  'unhandled',\n  1,\n);`,
+          `onclick={() =>\n  client.run(\n    'multi.unhandled',\n  )\n}`,
+        ].join('\n'),
+      },
+      'P-04',
+    ),
+    3,
+  );
 });
 
 test('P-04: 시험 파일과 미리보기는 대상이 아니다', () => {
@@ -50,20 +77,52 @@ test('P-07: OnceLock에 Result·bool을 영구 저장하면 위반', () => {
   assert.equal(count({ 'crates/a/src/x.rs': `static A: OnceLock<String> = OnceLock::new();` }, 'P-07'), 0);
 });
 
-test('P-08: sleep만 하는 스레드는 위반, 일하는 스레드는 통과', () => {
+test('P-08: sleep만 하는 스레드는 위반, 일하는 스레드와 #[cfg(test)] 내부는 통과', () => {
   assert.equal(count({ 'crates/a/src/x.rs': `std::thread::spawn(move || {\n    std::thread::sleep(d);\n    go();\n});` }, 'P-08'), 1);
   assert.equal(count({ 'crates/a/src/x.rs': `std::thread::spawn(move || {\n    go();\n    std::thread::sleep(d);\n});` }, 'P-08'), 0);
+  assert.equal(
+    count(
+      {
+        'crates/a/src/x.rs': `fn prod() {}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        std::thread::spawn(move || {\n            std::thread::sleep(d);\n        });\n    }\n}`,
+      },
+      'P-08',
+    ),
+    0,
+  );
 });
 
-test('P-11: 전 창 방송 app.emit과 창 핸들 emit은 위반, emit_to는 통과', () => {
+test('P-09: spawn_blocking 블록 안의 thread::sleep은 위반, #[cfg(test)] 내부는 제외', () => {
+  assert.equal(
+    count(
+      {
+        'crates/a/src/x.rs': `tauri::async_runtime::spawn_blocking(move || {\n    do_work();\n    std::thread::sleep(d);\n});`,
+      },
+      'P-09',
+    ),
+    1,
+  );
+  assert.equal(
+    count(
+      {
+        'crates/a/src/x.rs': `tauri::async_runtime::spawn(async move {\n    tokio::time::sleep(d).await;\n});\n#[cfg(test)]\nmod tests {\n    fn t() {\n        spawn_blocking(|| { thread::sleep(d); });\n    }\n}`,
+      },
+      'P-09',
+    ),
+    0,
+  );
+});
+
+test('P-11: 전 창 방송 app.emit과 창 핸들 emit은 위반, emit_to·emit_filter는 통과', () => {
   assert.equal(count({ [PLUGIN]: `let _ = app.emit(EVT, 1);\nself.app.emit(EVT, 2);\nw.emit(EVT, 3);` }, 'P-11'), 3);
-  assert.equal(count({ [PLUGIN]: `app.emit_to("main", EVT, 1);` }, 'P-11'), 0);
+  assert.equal(count({ [PLUGIN]: `app.emit_to("main", EVT, 1);\napp.emit_filter(EVT, 1, |_| true);` }, 'P-11'), 0);
 });
 
-test('공통 계층 cfg(windows|target_os) 분기를 센다', () => {
-  const f = { 'crates/ink-app/src/a.rs': `#[cfg(windows)]\nfn a() {}\n#[cfg(not(windows))]\nfn b() {}\n#[cfg(target_os = "macos")]\nfn c() {}\n#[cfg(test)]\nfn d() {}` };
-  assert.equal(count(f, 'LAYER-CFG'), 3);
-  assert.equal(count({ 'crates/ink-platform-windows/src/a.rs': `#[cfg(windows)]` }, 'LAYER-CFG'), 0);
+test('공통 계층 cfg(windows|target_os) 속성과 cfg! 매크로 분기를 모두 센다', () => {
+  const f = {
+    'crates/ink-app/src/a.rs': `#[cfg(windows)]\nfn a() {}\n#[cfg(not(windows))]\nfn b() {}\n#[cfg(target_os = "macos")]\nfn c() {}\nfn e() -> bool { cfg!(any(windows, target_os = "macos")) }\nfn g() -> bool { cfg!(all(not(unix), target_os = "windows")) }\n#[cfg(test)]\nfn d() {}`,
+  };
+  assert.equal(count(f, 'LAYER-CFG'), 5);
+  assert.equal(count({ 'crates/ink-platform-windows/src/a.rs': `#[cfg(windows)]\nfn x() { let _ = cfg!(windows); }` }, 'LAYER-CFG'), 0);
 });
 
 test('계층 의존: ink-domain·ink-app이 tauri·ink-platform-*에 의존하면 위반', () => {

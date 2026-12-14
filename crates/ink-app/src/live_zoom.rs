@@ -1322,7 +1322,7 @@ impl InkService {
             self.end_zoom_internal(true);
             return;
         }
-        let already_unit = self.zoom.view.map_or(true, |v| v.scale <= zoom::LIVE_ZOOM_MIN + zoom::EXIT_SCALE_SNAP);
+        let already_unit = self.zoom.view.is_none_or(|v| v.scale <= zoom::LIVE_ZOOM_MIN + zoom::EXIT_SCALE_SNAP);
         if already_unit {
             self.end_zoom_internal(true);
             return;

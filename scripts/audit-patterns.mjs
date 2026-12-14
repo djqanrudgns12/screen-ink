@@ -28,8 +28,144 @@ function matches(text, re) {
 const isTestPath = (rel) => /(^|\/)(tests?|__tests__)\//.test(rel) || /\.(test|spec)\.[cm]?js$/.test(rel) || /\.svelte\.test\.js$/.test(rel);
 
 /**
+ * 주석·문자열 리터럴의 줄바꿈은 유지한 채 내부 문자를 공백으로 지워 괄호·토큰 분석 오탐을 막는다.
+ */
+function stripCommentsPreserveLines(text) {
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (ch === '/' && next === '/') {
+      while (i < text.length && text[i] !== '\n') {
+        out += ' ';
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      out += '  ';
+      i += 2;
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) {
+        out += text[i] === '\n' ? '\n' : ' ';
+        i += 1;
+      }
+      if (i < text.length) {
+        out += '  ';
+        i += 2;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const quote = ch;
+      out += quote;
+      i += 1;
+      while (i < text.length && text[i] !== quote) {
+        if (text[i] === '\\' && i + 1 < text.length) {
+          out += text[i] === '\n' ? '\n' : ' ';
+          i += 1;
+          out += text[i] === '\n' ? '\n' : ' ';
+          i += 1;
+          continue;
+        }
+        out += text[i] === '\n' ? '\n' : ' ';
+        i += 1;
+      }
+      if (i < text.length) {
+        out += quote;
+        i += 1;
+      }
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+/** 여는 괄호 위치 openIdx('(' 또는 '{')에 대응하는 닫는 위치 다음 인덱스를 돌려준다. 없으면 -1. */
+function findMatchingClose(clean, openIdx, openCh, closeCh) {
+  let depth = 0;
+  for (let i = openIdx; i < clean.length; i += 1) {
+    if (clean[i] === openCh) depth += 1;
+    else if (clean[i] === closeCh) {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Rust 파일에서 `#[cfg(test)]`가 붙은 모듈·항목 본문을 줄바꿈만 남기고 공백으로 지운다.
+ * 뒤에 오는 일반 코드의 줄 번호는 그대로 유지된다.
+ */
+export function blankCfgTestBlocks(text) {
+  const clean = stripCommentsPreserveLines(text);
+  const chars = text.split('');
+  const attrRe = /#\[\s*cfg\s*\(\s*test\s*\)\s*\]/g;
+  for (let m; (m = attrRe.exec(clean)); ) {
+    const start = m.index;
+    let cursor = start + m[0].length;
+    while (cursor < clean.length) {
+      const ws = /^\s+/.exec(clean.slice(cursor));
+      if (ws) {
+        cursor += ws[0].length;
+        continue;
+      }
+      const nextAttr = /^#\[[^\]]*\]/.exec(clean.slice(cursor));
+      if (nextAttr) {
+        cursor += nextAttr[0].length;
+        continue;
+      }
+      break;
+    }
+    let end = cursor;
+    while (end < clean.length && clean[end] !== '{' && clean[end] !== ';') {
+      end += 1;
+    }
+    if (end < clean.length && clean[end] === '{') {
+      const closed = findMatchingClose(clean, end, '{', '}');
+      end = closed > 0 ? closed : clean.length;
+    } else if (end < clean.length && clean[end] === ';') {
+      end += 1;
+    }
+    for (let k = start; k < end; k += 1) {
+      if (chars[k] !== '\n') chars[k] = ' ';
+    }
+    attrRe.lastIndex = end;
+  }
+  return chars.join('');
+}
+
+/** 호출 위치를 직접 감싸는 가장 가까운 외부 함수 호출 이름을 찾는다 (`{` 블록 경계를 넘지 않음). */
+function enclosingCallName(clean, pos) {
+  let parenDepth = 0;
+  for (let i = pos - 1; i >= 0; i -= 1) {
+    const ch = clean[i];
+    if (ch === ')' || ch === ']') parenDepth += 1;
+    else if (ch === '}') return '';
+    else if (ch === '{') {
+      if (parenDepth === 0) return '';
+    } else if (ch === '[') {
+      if (parenDepth > 0) parenDepth -= 1;
+    } else if (ch === '(') {
+      if (parenDepth > 0) {
+        parenDepth -= 1;
+      } else {
+        const before = clean.slice(0, i).trimEnd();
+        const fnMatch = /([A-Za-z_$][\w$]*)$/.exec(before);
+        if (fnMatch && !['if', 'for', 'while', 'switch', 'catch'].includes(fnMatch[1])) {
+          return fnMatch[1];
+        }
+      }
+    }
+  }
+  return '';
+}
+
+/**
  * 규칙 정의. files: 대상 파일 판정, scan: (text, rel) => [{line, text}]
- * 오탐이 적은 것부터 넣었고, 나머지(P-01·P-02·P-03·P-09·P-10·P-12)는 블록 해석이 필요해 뒤로 미뤘다.
  */
 export const RULES = [
   {
@@ -38,14 +174,67 @@ export const RULES = [
     files: (rel) => /\.(svelte|js)$/.test(rel) && /^(apps|packages)\//.test(rel) && !isTestPath(rel) && !rel.includes('/preview/'),
     scan(text) {
       const found = [];
-      text.split('\n').forEach((raw, i) => {
-        const ln = raw.replace(/\/\/.*$/, '');
-        if (!/(?:^\s*|=>\s*|[;{]\s*)(?:void\s+)?client\.(?!subscribe\w*\(|getState\b|platform\b)\w+\(/.test(ln)) return;
-        if (/\bawait\b|\.catch\??\.?\(|\.then\(|\breturn\b|=\s*client\./.test(ln)) return;
-        // 오류 처리 래퍼(models/safeCall.js)가 약속을 받아 처리하는 호출은 버린 것이 아니다.
-        if (/\b(?:fireAndLog|safeCall)\s*\(/.test(ln)) return;
-        found.push({ line: i + 1, text: raw.trim() });
-      });
+      const rawLines = text.split('\n');
+      const clean = stripCommentsPreserveLines(text);
+      const callRe = /\bclient\s*\.\s*(?!subscribe\w*\s*\(|getState\b|platform\b)\w+\s*\(/g;
+      for (let m; (m = callRe.exec(clean)); ) {
+        const callStart = m.index;
+        const openParen = callStart + m[0].length - 1;
+        const callEnd = findMatchingClose(clean, openParen, '(', ')');
+        if (callEnd < 0) continue;
+
+        // 1) 여러 줄 호출 뒤에 이어지는 .catch(...) / .then(...) 체인 검사 (`?.catch?.(` 포함)
+        let tail = clean.slice(callEnd);
+        let hasCatchOrThen = false;
+        while (true) {
+          const chain = /^\s*(?:\?\.|\.)\s*(\w+)\s*(?:\?\.)?\s*\(/.exec(tail);
+          if (!chain) break;
+          const method = chain[1];
+          if (method === 'catch' || method === 'then') {
+            hasCatchOrThen = true;
+            break;
+          }
+          const chainParen = tail.indexOf('(', chain[0].length - 1);
+          const nextEnd = findMatchingClose(tail, chainParen, '(', ')');
+          if (nextEnd < 0) break;
+          tail = tail.slice(nextEnd);
+        }
+        if (hasCatchOrThen) continue;
+
+        // 2) 앞쪽 컨텍스트(`void`, `await`, `return`, 대입 `=`, 화살표 `=>`, 래퍼/프로미스 체인 인자) 확인
+        let before = clean.slice(0, callStart).trimEnd();
+        const hasVoid = /\bvoid$/.test(before);
+        if (hasVoid) {
+          before = before.replace(/\bvoid$/, '').trimEnd();
+        }
+        if (!hasVoid) {
+          if (/\b(?:await|return)$/.test(before)) continue;
+          if (/(?<![=!<>])=(?![=>])$/.test(before)) continue;
+        }
+
+        const isArrowBody = !hasVoid && /=>$/.test(before);
+        if (isArrowBody) {
+          const wrapper = enclosingCallName(clean, before.length - 2);
+          if (['fireAndLog', 'safeCall', 'then', 'catch'].includes(wrapper)) continue;
+        } else if (!hasVoid) {
+          const wrapper = enclosingCallName(clean, callStart);
+          if (['fireAndLog', 'safeCall', 'resolve', 'all', 'allSettled', 'race', 'any'].includes(wrapper)) continue;
+          // 함수 인자·배열 원소(`Promise.all([client.x()])` 등) 위치는 버린 호출이 아니다.
+          const prevCh = before.at(-1) ?? '';
+          const prevWord = /([A-Za-z_$][\w$]*)$/.exec(before)?.[1] ?? '';
+          const isStmtStart =
+            before.length === 0 ||
+            prevCh === ';' ||
+            prevCh === '{' ||
+            prevCh === '}' ||
+            prevWord === 'else' ||
+            /\n\s*$/.test(clean.slice(0, callStart)) && !['(', '[', ',', ':', '?', '&&', '||', '??'].some((tok) => before.endsWith(tok));
+          if (!isStmtStart) continue;
+        }
+
+        const line = lineOf(clean, callStart);
+        found.push({ line, text: (rawLines[line - 1] ?? '').trim() });
+      }
       return found;
     },
   },
@@ -72,21 +261,66 @@ export const RULES = [
   },
   {
     id: 'P-08',
-    desc: 'sleep만 하는 일회성 스레드 (thread::spawn 첫 문장이 sleep)',
+    desc: 'sleep만 하는 일회성 스레드 (thread::spawn 첫 문장이 sleep, #[cfg(test)] 제외)',
     files: (rel) => rel.endsWith('.rs') && !isTestPath(rel),
-    scan: (text) => matches(text, /thread::spawn\(\s*(?:move\s*)?\|\|\s*\{\s*(?:std::)?thread::sleep\(/),
+    scan: (text) =>
+      matches(
+        blankCfgTestBlocks(text),
+        /thread::spawn\(\s*(?:move\s*)?\|\|\s*\{\s*(?:std::)?thread::sleep\(/,
+      ),
+  },
+  {
+    id: 'P-09',
+    desc: 'spawn_blocking 블록 안에서 블로킹 풀을 점유하는 thread::sleep (#[cfg(test)] 제외)',
+    files: (rel) => rel.endsWith('.rs') && !isTestPath(rel),
+    scan(text) {
+      const found = [];
+      const rawLines = text.split('\n');
+      const noTests = blankCfgTestBlocks(text);
+      const clean = stripCommentsPreserveLines(noTests);
+      const re = /\bspawn_blocking\s*\(/g;
+      for (let m; (m = re.exec(clean)); ) {
+        const openParen = m.index + m[0].length - 1;
+        const closeIdx = findMatchingClose(clean, openParen, '(', ')');
+        if (closeIdx < 0) continue;
+        const body = clean.slice(openParen, closeIdx);
+        const sleepMatch = /\b(?:std::)?thread::sleep\s*\(/.exec(body);
+        if (sleepMatch) {
+          const line = lineOf(clean, openParen + sleepMatch.index);
+          found.push({ line, text: (rawLines[line - 1] ?? '').trim() });
+        }
+      }
+      return found;
+    },
   },
   {
     id: 'P-11',
-    desc: '전 창 방송 app.emit( · 특정 창 핸들 .emit( (emit_to 전환 대상 목록)',
+    desc: '전 창 방송 app.emit( · 특정 창 핸들 .emit( (emit_to/emit_filter 전환 대상 목록)',
     files: (rel) => /^crates\/tauri-plugin-screen-ink\/src\/.*\.rs$/.test(rel) && !isTestPath(rel),
     scan: (text) => matches(text, /\b(?:self\.)?(?:app|app_handle|handle|win|window|w)\.emit\(/),
   },
   {
     id: 'LAYER-CFG',
-    desc: '공통 계층(ink-domain·ink-app)의 cfg(windows|target_os) 분기',
+    desc: '공통 계층(ink-domain·ink-app)의 cfg(windows|target_os) 및 cfg!(windows|target_os) 분기',
     files: (rel) => /^crates\/(ink-domain|ink-app)\/src\/.*\.rs$/.test(rel),
-    scan: (text) => matches(text, /#!?\[cfg(?:_attr)?\([^\]]*\b(?:windows|target_os)\b/),
+    scan(text) {
+      const attrHits = matches(text, /#!?\[cfg(?:_attr)?\([^\]]*\b(?:windows|target_os)\b/);
+      const clean = stripCommentsPreserveLines(text);
+      const rawLines = text.split('\n');
+      const macroHits = [];
+      const macroRe = /\bcfg!\s*\(/g;
+      for (let m; (m = macroRe.exec(clean)); ) {
+        const openParen = m.index + m[0].length - 1;
+        const closeIdx = findMatchingClose(clean, openParen, '(', ')');
+        if (closeIdx < 0) continue;
+        const inner = clean.slice(openParen, closeIdx);
+        if (/\b(?:windows|target_os)\b/.test(inner)) {
+          const line = lineOf(clean, m.index);
+          macroHits.push({ line, text: (rawLines[line - 1] ?? '').trim() });
+        }
+      }
+      return [...attrHits, ...macroHits].sort((a, b) => a.line - b.line);
+    },
   },
   {
     id: 'LAYER-DEP',

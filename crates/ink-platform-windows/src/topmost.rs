@@ -120,7 +120,7 @@ struct Sweep {
 unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> i32 {
     let sweep = &mut *(data as *mut Sweep);
     let mark = owner(hwnd);
-    if mark != 0 && sweep.mark.map_or(true, |m| m == mark) && release(hwnd, mark).is_ok() {
+    if mark != 0 && sweep.mark.is_none_or(|m| m == mark) && release(hwnd, mark).is_ok() {
         sweep.released += 1;
     }
     1

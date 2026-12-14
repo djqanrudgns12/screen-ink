@@ -1212,7 +1212,7 @@ impl GpuPresenter {
         let need_new = self
             .staging
             .as_ref()
-            .map_or(true, |s| s.w != w || s.h != h || s.format != format);
+            .is_none_or(|s| s.w != w || s.h != h || s.format != format);
         if need_new {
             let desc = D3D11_TEXTURE2D_DESC {
                 Width: w,
@@ -1637,7 +1637,7 @@ fn pump_thread_messages() -> u32 {
 }
 
 fn vp_differs(rendered_vp: Option<ViewportF>, vp: ViewportF) -> bool {
-    rendered_vp.map_or(true, |prev| {
+    rendered_vp.is_none_or(|prev| {
         (prev.ox - vp.ox).abs() > 1e-4 || (prev.oy - vp.oy).abs() > 1e-4 || (prev.scale - vp.scale).abs() > 1e-5
     })
 }
