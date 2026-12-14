@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { collect, judge, RULES, readBaseline } from './audit-patterns.mjs';
+import { blankCfgTestBlocks, collect, judge, RULES, readBaseline, stripCommentsPreserveLines } from './audit-patterns.mjs';
 
 function withRepo(files, fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-patterns-test-'));
@@ -123,6 +123,79 @@ test('공통 계층 cfg(windows|target_os) 속성과 cfg! 매크로 분기를 �
   };
   assert.equal(count(f, 'LAYER-CFG'), 5);
   assert.equal(count({ 'crates/ink-platform-windows/src/a.rs': `#[cfg(windows)]\nfn x() { let _ = cfg!(windows); }` }, 'LAYER-CFG'), 0);
+});
+
+test('Rust 수명 표기(홀수 개의 \'static·\'_·\'a) 뒤에 오는 cfg! 분기와 spawn_blocking 속 sleep도 잡는다', () => {
+  // 닫는 따옴표가 없는 수명을 문자열 시작으로 읽으면 뒤 코드가 지워져 위반이 숨는다
+  assert.equal(
+    count({ 'crates/ink-app/src/a.rs': `pub fn name(&self) -> &'static str { "x" }\nfn os() -> bool {\n    if cfg!(target_os = "windows") { return true; }\n    false\n}` }, 'LAYER-CFG'),
+    1,
+  );
+  assert.equal(
+    count(
+      {
+        'crates/a/src/x.rs': `fn cmd(ink: State<'_, Ink>) {\n    tauri::async_runtime::spawn_blocking(move || {\n        std::thread::sleep(d);\n    });\n}`,
+      },
+      'P-09',
+    ),
+    1,
+  );
+  assert.equal(
+    count({ 'crates/a/src/x.rs': `fn first<'a>(v: &'a [u8]) -> &'a u8 { &v[0] }\nfn f() {\n    'outer: loop { break 'outer; }\n    std::thread::spawn(move || {\n        std::thread::sleep(d);\n    });\n}` }, 'P-08'),
+    1,
+  );
+});
+
+test('Rust 수명이 홀수 개여도 #[cfg(test)] 블록은 지워져 시험 코드를 위반으로 세지 않는다', () => {
+  const src = `pub const NAME: &'static str = "ink";\nfn prod() {}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        std::thread::spawn(move || {\n            std::thread::sleep(d);\n        });\n        spawn_blocking(|| { std::thread::sleep(d); });\n    }\n}\nfn after() -> bool { cfg!(windows) }`;
+  assert.equal(count({ 'crates/a/src/x.rs': src }, 'P-08'), 0);
+  assert.equal(count({ 'crates/a/src/x.rs': src }, 'P-09'), 0);
+  // 시험 블록만 지우고 뒤의 운영 코드와 줄 번호는 그대로 둔다
+  const blanked = blankCfgTestBlocks(src);
+  assert.equal(blanked.split('\n').length, src.split('\n').length);
+  assert.ok(!blanked.includes('thread::sleep'));
+  assert.ok(blanked.includes('fn after() -> bool { cfg!(windows) }'));
+  assert.equal(count({ 'crates/ink-app/src/a.rs': src }, 'LAYER-CFG'), 1);
+});
+
+test('Rust 원시 문자열·문자 리터럴 안의 따옴표·주석 기호는 지우고 뒤 코드는 그대로 읽는다', () => {
+  const src = [
+    `const A: &str = r#"he said "hi" // not a comment /* nor this"#;`,
+    `const B: &[u8] = br"C:\\path\\";`,
+    `const C: char = '"';`,
+    `const D: u8 = b'\\'';`,
+    `const E: char = '\\u{1F600}';`,
+    `/* outer /* nested */ still comment cfg!(windows) */`,
+    `fn x() -> bool { cfg!(windows) }`,
+  ].join('\n');
+  const clean = stripCommentsPreserveLines(src, { rust: true });
+  assert.equal(clean.split('\n').length, src.split('\n').length, '줄 수 유지');
+  assert.equal(clean.length, src.length, '위치 유지');
+  assert.ok(!clean.includes('not a comment'), '원시 문자열 내용은 지운다');
+  assert.ok(!clean.includes('path'), '바이트 원시 문자열의 역슬래시는 이스케이프가 아니다');
+  assert.ok(!clean.includes('nested') && !clean.includes('still comment'), '중첩 블록 주석 전체를 지운다');
+  assert.ok(clean.includes('fn x() -> bool { cfg!(windows) }'), '리터럴 뒤 코드는 남는다');
+  assert.equal(count({ 'crates/ink-app/src/a.rs': src }, 'LAYER-CFG'), 1, '원시 문자열·주석 안의 cfg!는 세지 않는다');
+  // JS 모드는 예전처럼 작은따옴표를 문자열로 읽는다
+  assert.equal(stripCommentsPreserveLines(`const s = 'a // b';`), `const s = '      ';`);
+});
+
+test('P-04: 표준 명령 래퍼 runAction(로컬 별칭 runCommandAction 포함)의 축약 화살표는 통과한다', () => {
+  assert.equal(
+    count(
+      {
+        [UI]: [
+          `onclick={() => runAction(client, 'pin.close', () => client.run('pin.close'))}`,
+          `void runCommandAction(client, 'wizard.finish', () => client.finishWizard());`,
+          `runAction(\n  client,\n  'multi',\n  () =>\n    client.updateSetting(\n      'k',\n      1,\n    ),\n);`,
+        ].join('\n'),
+      },
+      'P-04',
+    ),
+    0,
+  );
+  // 래퍼 밖에서 버린 호출은 여전히 잡는다
+  assert.equal(count({ [UI]: `onclick={() => helper(client, 'x', () => client.run('x'))}` }, 'P-04'), 1);
 });
 
 test('계층 의존: ink-domain·ink-app이 tauri·ink-platform-*에 의존하면 위반', () => {

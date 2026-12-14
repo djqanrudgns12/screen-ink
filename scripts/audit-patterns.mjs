@@ -27,10 +27,21 @@ function matches(text, re) {
 
 const isTestPath = (rel) => /(^|\/)(tests?|__tests__)\//.test(rel) || /\.(test|spec)\.[cm]?js$/.test(rel) || /\.svelte\.test\.js$/.test(rel);
 
+const RUST_IDENT = /[A-Za-z0-9_]/;
+/** Rust 문자·바이트 문자 리터럴(`'a'`, `'\n'`, `'\u{1F600}'`, `b'x'`). 닫는 따옴표가 없으면 수명·루프 레이블이다. */
+const RUST_CHAR_LITERAL = /^'(?:\\(?:u\{[0-9A-Fa-f_]{1,6}\}|x[0-9A-Fa-f]{2}|[^\r\n])|[^'\\\r\n])'/u;
+
+/** 줄바꿈은 남기고 나머지는 공백으로 */
+const blankKeepLines = (s) => s.replace(/[^\n]/g, ' ');
+
 /**
  * 주석·문자열 리터럴의 줄바꿈은 유지한 채 내부 문자를 공백으로 지워 괄호·토큰 분석 오탐을 막는다.
+ * `rust: true`면 Rust 문법으로 읽는다: 원시 문자열(`r"…"`, `br#"…"#`, `cr"…"`), 문자 리터럴(`'x'`)만 문자열로 지우고
+ * 닫는 따옴표가 없는 수명(`'a`, `'static`, `'_`)·루프 레이블(`'outer:`)은 그대로 두며, 블록 주석의 중첩을 따른다.
+ * @param {string} text
+ * @param {{ rust?: boolean }} [opts]
  */
-function stripCommentsPreserveLines(text) {
+export function stripCommentsPreserveLines(text, { rust = false } = {}) {
   let out = '';
   let i = 0;
   while (i < text.length) {
@@ -46,7 +57,21 @@ function stripCommentsPreserveLines(text) {
     if (ch === '/' && next === '*') {
       out += '  ';
       i += 2;
-      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) {
+      let depth = 1;
+      while (i < text.length) {
+        if (text[i] === '*' && text[i + 1] === '/') {
+          depth -= 1;
+          if (depth === 0 || !rust) break;
+          out += '  ';
+          i += 2;
+          continue;
+        }
+        if (rust && text[i] === '/' && text[i + 1] === '*') {
+          depth += 1;
+          out += '  ';
+          i += 2;
+          continue;
+        }
         out += text[i] === '\n' ? '\n' : ' ';
         i += 1;
       }
@@ -56,7 +81,38 @@ function stripCommentsPreserveLines(text) {
       }
       continue;
     }
-    if (ch === '"' || ch === "'" || ch === '`') {
+    if (rust) {
+      const prev = i > 0 ? text[i - 1] : '';
+      if ((ch === 'r' || ((ch === 'b' || ch === 'c') && next === 'r')) && !RUST_IDENT.test(prev)) {
+        const raw = /^[bc]?r(#*)"/.exec(text.slice(i, i + 260));
+        if (raw) {
+          const closing = `"${raw[1]}`;
+          const bodyStart = i + raw[0].length;
+          const close = text.indexOf(closing, bodyStart);
+          const bodyEnd = close < 0 ? text.length : close;
+          out += raw[0] + blankKeepLines(text.slice(bodyStart, bodyEnd));
+          i = bodyEnd;
+          if (close >= 0) {
+            out += closing;
+            i += closing.length;
+          }
+          continue;
+        }
+      }
+      if (ch === "'") {
+        const lit = RUST_CHAR_LITERAL.exec(text.slice(i, i + 16));
+        if (lit) {
+          out += `'${blankKeepLines(lit[0].slice(1, -1))}'`;
+          i += lit[0].length;
+          continue;
+        }
+        // 수명·루프 레이블: 따옴표 하나만 넘기고 뒤 코드는 그대로 읽는다
+        out += ch;
+        i += 1;
+        continue;
+      }
+    }
+    if (ch === '"' || (!rust && (ch === "'" || ch === '`'))) {
       const quote = ch;
       out += quote;
       i += 1;
@@ -101,7 +157,7 @@ function findMatchingClose(clean, openIdx, openCh, closeCh) {
  * 뒤에 오는 일반 코드의 줄 번호는 그대로 유지된다.
  */
 export function blankCfgTestBlocks(text) {
-  const clean = stripCommentsPreserveLines(text);
+  const clean = stripCommentsPreserveLines(text, { rust: true });
   const chars = text.split('');
   const attrRe = /#\[\s*cfg\s*\(\s*test\s*\)\s*\]/g;
   for (let m; (m = attrRe.exec(clean)); ) {
@@ -215,10 +271,10 @@ export const RULES = [
         const isArrowBody = !hasVoid && /=>$/.test(before);
         if (isArrowBody) {
           const wrapper = enclosingCallName(clean, before.length - 2);
-          if (['fireAndLog', 'safeCall', 'then', 'catch'].includes(wrapper)) continue;
+          if (['fireAndLog', 'safeCall', 'runAction', 'runCommandAction', 'then', 'catch'].includes(wrapper)) continue;
         } else if (!hasVoid) {
           const wrapper = enclosingCallName(clean, callStart);
-          if (['fireAndLog', 'safeCall', 'resolve', 'all', 'allSettled', 'race', 'any'].includes(wrapper)) continue;
+          if (['fireAndLog', 'safeCall', 'runAction', 'runCommandAction', 'resolve', 'all', 'allSettled', 'race', 'any'].includes(wrapper)) continue;
           // 함수 인자·배열 원소(`Promise.all([client.x()])` 등) 위치는 버린 호출이 아니다.
           const prevCh = before.at(-1) ?? '';
           const prevWord = /([A-Za-z_$][\w$]*)$/.exec(before)?.[1] ?? '';
@@ -277,7 +333,7 @@ export const RULES = [
       const found = [];
       const rawLines = text.split('\n');
       const noTests = blankCfgTestBlocks(text);
-      const clean = stripCommentsPreserveLines(noTests);
+      const clean = stripCommentsPreserveLines(noTests, { rust: true });
       const re = /\bspawn_blocking\s*\(/g;
       for (let m; (m = re.exec(clean)); ) {
         const openParen = m.index + m[0].length - 1;
@@ -305,7 +361,7 @@ export const RULES = [
     files: (rel) => /^crates\/(ink-domain|ink-app)\/src\/.*\.rs$/.test(rel),
     scan(text) {
       const attrHits = matches(text, /#!?\[cfg(?:_attr)?\([^\]]*\b(?:windows|target_os)\b/);
-      const clean = stripCommentsPreserveLines(text);
+      const clean = stripCommentsPreserveLines(text, { rust: true });
       const rawLines = text.split('\n');
       const macroHits = [];
       const macroRe = /\bcfg!\s*\(/g;

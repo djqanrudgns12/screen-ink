@@ -183,6 +183,55 @@ function run(cmd, args, opts = {}) {
 
 const ok = (v) => typeof v === 'string';
 
+/**
+ * 맥·Linux에서 Windows 대상 교차 검사(bash scripts/check-windows.sh)를 끝까지 돌릴 수 있는지 판정한다.
+ * 스크립트가 플러그인·앱까지 검사하는 조건(대상 · cargo-xwin · llvm-rc · C 컴파일러)을 모두 갖췄을 때만 ✓다.
+ * 하나라도 없으면 맥은 주의(Windows 전용 오류를 push 전에 못 잡음), Linux는 선택 안내로 둔다.
+ * @param {{ platform: string, hasWinTarget: boolean, hasXwin: boolean, hasLlvmRc: boolean, hasClangCl: boolean, cc?: string }} p
+ */
+export function judgeWindowsCrossCheck({ platform, hasWinTarget, hasXwin, hasLlvmRc, hasClangCl, cc = 'clang-cl' }) {
+  const mac = platform === 'darwin';
+  if (hasWinTarget && hasXwin && hasLlvmRc && hasClangCl) {
+    return {
+      level: 'ok',
+      title: mac
+        ? 'Windows 대상 사전 검사 가능(bash scripts/check-windows.sh가 플러그인까지 검사)'
+        : 'Windows 대상 교차 검사 가능(bash scripts/check-windows.sh)',
+    };
+  }
+  const missingLlvm = [!hasLlvmRc && 'llvm-rc', !hasClangCl && cc].filter(Boolean);
+  const steps = [];
+  if (!hasWinTarget) steps.push('rustup target add x86_64-pc-windows-msvc');
+  if (missingLlvm.length) steps.push(mac ? 'brew install llvm' : 'sudo apt install -y clang llvm lld');
+  if (!hasXwin) steps.push('cargo install --locked cargo-xwin');
+  const fix = steps.join(' && ') + (hasXwin ? '' : ' (cargo-xwin은 첫 실행 때 Microsoft CRT·SDK를 내려받아요)');
+  if (!mac) {
+    const needs = [!hasWinTarget && 'x86_64-pc-windows-msvc 대상', !hasXwin && 'cargo-xwin', ...missingLlvm].filter(Boolean);
+    return { level: 'info', title: `Linux에서 Windows 교차 검사를 돌리려면 ${needs.join('·')}이(가) 필요해요(선택)`, fix };
+  }
+  return {
+    level: 'warn',
+    title: missingLlvm.length
+      ? `맥에서 Windows 대상 검사에 필요한 ${missingLlvm.join('·')}이(가) 없어 bash scripts/check-windows.sh가 바로 멈춰요`
+      : '맥에서 Windows 대상 검사가 플러그인·앱 크레이트를 건너뛰어요',
+    detail: 'OS 분기 코드가 가장 많은 tauri-plugin-screen-ink가 빠지면, Windows에서만 나는 오류를 push 전에 못 잡아요.',
+    fix,
+  };
+}
+
+/** PATH(와 추가 폴더)에 실행 파일이 있는지 — 실행하지 않고 파일만 본다(check-windows.sh의 command -v와 같은 판정). */
+function hasExecutable(name, extraDirs = []) {
+  const dirs = [...extraDirs, ...String(process.env.PATH ?? '').split(path.delimiter)].filter(Boolean);
+  return dirs.some((dir) => {
+    try {
+      fs.accessSync(path.join(dir, name), fs.constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
 /** `npm run doctor`로 실행하면 npm이 넘겨 주는 user agent에서, 아니면 직접 물어 npm 버전을 얻는다. */
 export function npmVersionFromUserAgent(ua) {
   const m = /\bnpm\/(\d+\.\d+\.\d+)/.exec(String(ua ?? ''));
@@ -324,32 +373,28 @@ async function collect({ release }) {
     results.push({ level: 'error', title: 'rustc를 찾지 못했어요', fix: 'rustup 설치(https://rustup.rs)' });
   } else {
     results.push({ level: 'ok', title: rustc });
-    if (platform === 'darwin') {
+    if (platform === 'darwin' || platform === 'linux') {
       const targets = run('rustup', ['target', 'list', '--installed']);
       const hasWinTarget = ok(targets) && targets.split('\n').includes('x86_64-pc-windows-msvc');
       const hasXwin = ok(run('cargo', ['xwin', '--version']));
-      if (hasWinTarget && hasXwin) {
-        results.push({ level: 'ok', title: 'Windows 대상 사전 검사 가능(bash scripts/check-windows.sh가 플러그인까지 검사)' });
-      } else {
-        results.push({
-          level: 'warn',
-          title: '맥에서 Windows 대상 검사가 플러그인·앱 크레이트를 건너뛰어요',
-          detail: 'OS 분기 코드가 가장 많은 tauri-plugin-screen-ink가 빠지면, Windows에서만 나는 오류를 push 전에 못 잡아요.',
-          fix: `${hasWinTarget ? '' : 'rustup target add x86_64-pc-windows-msvc && '}cargo install --locked cargo-xwin (첫 실행 때 Microsoft CRT·SDK를 내려받아요)`,
-        });
-      }
-    } else if (platform === 'linux') {
-      const targets = run('rustup', ['target', 'list', '--installed']);
-      const hasWinTarget = ok(targets) && targets.split('\n').includes('x86_64-pc-windows-msvc');
-      const hasXwin = ok(run('cargo', ['xwin', '--version']));
-      if (hasWinTarget && hasXwin) {
-        results.push({ level: 'ok', title: 'Windows 대상 교차 검사 가능(bash scripts/check-windows.sh)' });
-      } else {
-        results.push({
-          level: 'info',
-          title: 'Linux에서 Windows 교차 검사를 돌리려면 rustup target add x86_64-pc-windows-msvc 및 cargo-xwin·llvm(clang-cl, llvm-rc)을 설치하세요',
-        });
-      }
+      // check-windows.sh와 같은 PATH: Homebrew llvm·rustup, ~/.cargo/bin, ~/.local/bin
+      const brewPrefix = run('brew', ['--prefix']);
+      const home = process.env.HOME ?? '';
+      const extraDirs = [
+        ...(ok(brewPrefix) && brewPrefix ? [path.join(brewPrefix, 'opt', 'llvm', 'bin')] : []),
+        ...(home ? [path.join(home, '.cargo', 'bin'), path.join(home, '.local', 'bin')] : []),
+      ];
+      const cc = process.env.CC_x86_64_pc_windows_msvc || 'clang-cl';
+      results.push(
+        judgeWindowsCrossCheck({
+          platform,
+          hasWinTarget,
+          hasXwin,
+          hasLlvmRc: hasExecutable('llvm-rc', extraDirs),
+          hasClangCl: hasExecutable(cc, extraDirs),
+          cc,
+        }),
+      );
     } else if (platform === 'win32') {
       results.push({
         level: 'info',

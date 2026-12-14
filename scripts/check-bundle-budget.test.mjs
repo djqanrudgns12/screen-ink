@@ -33,6 +33,31 @@ test('extractStaticImports는 정적 import·re-export만 추출하고 동적 im
   ]);
 });
 
+test('extractStaticImports는 주석 안의 가짜 import를 무시하고 import와 중괄호 사이에 낀 주석이 있어도 추출한다', () => {
+  const code = [
+    `// import "./fake-line.js";`,
+    `/* import { a } from "./fake-block.js"; */`,
+    `/**`,
+    ` * export * from "./fake-doc.js";`,
+    ` */`,
+    `import /* (pure) */ { x } from "./real.js";`,
+    `import/*#__PURE__*/"./side-real.js";`,
+  ].join('\n');
+  assert.deepEqual(extractStaticImports(code), ['./real.js', './side-real.js']);
+});
+
+test('extractStaticImports는 문자열·템플릿·정규식 리터럴 속 import 글자와 // 기호를 주석·import로 오인하지 않는다', () => {
+  const code = [
+    `const s = 'import "./in-string.js"';`,
+    `const t = \`export * from "./in-template.js"\`;`,
+    // 축소 번들처럼 한 줄에 정규식 속 // 와 URL 문자열 뒤로 실제 import가 이어진다
+    String.raw`const r=/\/\//g,u="http://x//y";import{a}from"./after-regex.js";`,
+    `const n=\`a\${q?\`b\${y}\`:{k:1}.k}c\`;import"./after-template.js";`,
+    `const d=w/2/h;export{e}from"./after-division.js";`,
+  ].join('\n');
+  assert.deepEqual(extractStaticImports(code), ['./after-regex.js', './after-template.js', './after-division.js']);
+});
+
 test('analyzeBundleBudget는 IslandHost가 경량 UI만 정적 import하고 판서 엔진이 별도 청크에 격리돼 있으면 통과한다', () => {
   withTempDist(
     {

@@ -8,6 +8,7 @@ import {
   judgeGenerated,
   judgeLinuxPackages,
   judgeNode,
+  judgeWindowsCrossCheck,
   npmVersionFromUserAgent,
   parseMajor,
   summarize,
@@ -164,4 +165,39 @@ test('detectWslAdvisory는 Linux WSL 환경에서만 info 수준 참고를 내�
   assert.equal(procOnly.length, 1);
   assert.equal(procOnly[0].level, 'info');
   assert.match(procOnly[0].detail, /< \/dev\/null/);
+});
+
+test('judgeWindowsCrossCheck는 대상·cargo-xwin·llvm-rc·clang-cl을 모두 갖춰야 교차 검사 가능(✓)으로 본다', () => {
+  const all = { hasWinTarget: true, hasXwin: true, hasLlvmRc: true, hasClangCl: true };
+  for (const platform of ['darwin', 'linux']) {
+    assert.equal(judgeWindowsCrossCheck({ platform, ...all }).level, 'ok');
+  }
+
+  // 대상·cargo-xwin만 있고 LLVM 도구가 없으면 check-windows.sh가 바로 멈추므로 ✓가 아니다
+  const noLlvmMac = judgeWindowsCrossCheck({ platform: 'darwin', ...all, hasLlvmRc: false, hasClangCl: false });
+  assert.equal(noLlvmMac.level, 'warn');
+  assert.match(noLlvmMac.title, /llvm-rc·clang-cl/);
+  assert.match(noLlvmMac.fix, /brew install llvm/);
+  assert.doesNotMatch(noLlvmMac.fix, /cargo-xwin/);
+
+  const noClangLinux = judgeWindowsCrossCheck({ platform: 'linux', ...all, hasClangCl: false });
+  assert.equal(noClangLinux.level, 'info', 'Linux는 선택 안내로 두어 주의 수를 늘리지 않는다');
+  assert.match(noClangLinux.title, /clang-cl/);
+  assert.doesNotMatch(noClangLinux.title, /llvm-rc/);
+  assert.match(noClangLinux.fix, /sudo apt install -y clang llvm lld/);
+
+  // C 컴파일러를 바꿔 쓰면 그 이름으로 안내한다(check-windows.sh의 CC_x86_64_pc_windows_msvc와 같음)
+  const customCc = judgeWindowsCrossCheck({ platform: 'linux', ...all, hasClangCl: false, cc: 'clang-cl-18' });
+  assert.match(customCc.title, /clang-cl-18/);
+
+  // cargo-xwin·대상이 없으면 설치 순서를 한 줄로
+  const bare = judgeWindowsCrossCheck({ platform: 'darwin', hasWinTarget: false, hasXwin: false, hasLlvmRc: true, hasClangCl: true });
+  assert.equal(bare.level, 'warn');
+  assert.match(bare.title, /건너뛰어요/);
+  assert.match(bare.fix, /^rustup target add x86_64-pc-windows-msvc && cargo install --locked cargo-xwin/);
+
+  // 주의·오류 집계: Linux 미설치는 고칠 것·주의 0을 유지한다
+  const { errors, warnings } = summarize([noClangLinux]);
+  assert.equal(errors, 0);
+  assert.equal(warnings, 0);
 });

@@ -12,28 +12,35 @@ fi
 export PATH="$PATH:$HOME/.cargo/bin:$HOME/.local/bin"
 target=x86_64-pc-windows-msvc
 
-# Tauri 빌드 스크립트는 cargo check에서도 앱 아이콘과 버전 리소스를 컴파일한다.
-if ! command -v llvm-rc >/dev/null; then
-  case "$(uname -s)" in
-    Darwin*)
-      echo 'llvm-rc가 필요합니다. brew install llvm으로 설치하세요.' >&2
-      ;;
-    Linux*)
-      echo 'llvm-rc(및 clang-cl)가 필요합니다. sudo apt install -y clang llvm lld (또는 sudo dnf install -y clang llvm lld)로 설치하세요.' >&2
-      ;;
-    *)
-      echo 'llvm-rc가 필요합니다. LLVM(llvm-rc, clang-cl)을 설치해 PATH에 추가하세요.' >&2
-      ;;
-  esac
-  exit 1
-fi
-export CC_x86_64_pc_windows_msvc="${CC_x86_64_pc_windows_msvc:-clang-cl}"
-rustup target add "$target"
-
 is_windows_host=0
 case "$(uname -s)" in
   MINGW*|CYGWIN*|MSYS*|Windows_NT*) is_windows_host=1 ;;
 esac
+
+# Windows 호스트는 MSVC(cl.exe·rc.exe)로 그대로 검사한다 — LLVM 도구를 요구하거나 C 컴파일러를 바꾸지 않는다.
+# 교차 검사(맥·Linux): Tauri 빌드 스크립트는 cargo check에서도 앱 아이콘·버전 리소스를 llvm-rc로 컴파일하고,
+# C 의존(libwebp-sys 등)은 clang-cl로 컴파일한다. 둘 다 미리 확인한다(scripts/doctor.mjs의 판정과 같은 조건).
+if [[ "$is_windows_host" -eq 0 ]]; then
+  export CC_x86_64_pc_windows_msvc="${CC_x86_64_pc_windows_msvc:-clang-cl}"
+  missing=()
+  command -v llvm-rc >/dev/null || missing+=(llvm-rc)
+  command -v "$CC_x86_64_pc_windows_msvc" >/dev/null || missing+=("$CC_x86_64_pc_windows_msvc")
+  if [[ ${#missing[@]} -gt 0 ]]; then
+    case "$(uname -s)" in
+      Darwin*)
+        echo "${missing[*]}이(가) 필요합니다. brew install llvm으로 설치하세요." >&2
+        ;;
+      Linux*)
+        echo "${missing[*]}이(가) 필요합니다. sudo apt install -y clang llvm lld (또는 sudo dnf install -y clang llvm lld)로 설치하세요." >&2
+        ;;
+      *)
+        echo "${missing[*]}이(가) 필요합니다. LLVM(llvm-rc, clang-cl)을 설치해 PATH에 추가하세요." >&2
+        ;;
+    esac
+    exit 1
+  fi
+fi
+rustup target add "$target"
 
 if [[ "$is_windows_host" -eq 1 ]] || command -v cargo-xwin >/dev/null; then
   runner=(cargo)
