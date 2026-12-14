@@ -316,7 +316,11 @@ pub(crate) fn qa_capturable() -> bool {
     std::env::var("SCREEN_INK_QA_CAPTURABLE").is_ok_and(|v| v == "1")
 }
 
-const CAPTURE_EXCLUDED_AUX_WINDOWS: &[&str] = &[ISLAND, CAPTURE_TOAST, pin_toolbar::PIN_TOOLBAR, crate::clipboard_vault::CLIPBOARD];
+/// 시작할 때 함께 만들어 두는 보조 창 중 캡처·녹화에 안 찍혀야 하는 창. 창을 다 만든 뒤 한 번 적용한다.
+/// 생성 함수가 창을 만든 직후 스스로 제외하는 창(보관함 `clipboard_vault::build_window`, 핀 서식 막대 `pin_toolbar::build`,
+/// 녹화 테두리 `rec_frame::build_rec_window`, 확대 표시 `zoom_hud::build`)은 두지 않는다 —
+/// 처음 쓸 때 만드는 창은 시작 시점에 없어 여기서는 아무 일도 하지 않는다.
+const STARTUP_CAPTURE_EXCLUDED_WINDOWS: &[&str] = &[ISLAND, CAPTURE_TOAST];
 
 /// 섬·캡처 토스트·핀 툴바 같은 보조 창은 캡처·녹화에 안 찍힌다.
 pub(crate) fn exclude_from_capture<R: Runtime>(app: &AppHandle<R>, label: &str) {
@@ -1244,7 +1248,7 @@ fn finish_setup<R: Runtime>(
             }
         }
     }
-    for label in CAPTURE_EXCLUDED_AUX_WINDOWS {
+    for label in STARTUP_CAPTURE_EXCLUDED_WINDOWS {
         exclude_from_capture(app, label);
     }
     listen_system_events(app);
@@ -1484,11 +1488,49 @@ mod ticker_tests {
     use super::*;
     use std::sync::Arc;
 
+    /// `src`에서 `signature`로 시작하는 함수 본문(첫 `{`부터 짝이 맞는 `}`까지).
+    fn fn_body<'a>(src: &'a str, signature: &str) -> &'a str {
+        let start = src.find(signature).unwrap_or_else(|| panic!("{signature} 없음"));
+        let open = start + src[start..].find('{').expect("본문 시작");
+        let mut depth = 0usize;
+        for (i, ch) in src[open..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &src[open..=open + i];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("{signature} 본문 끝 없음")
+    }
+
     #[test]
-    fn 보관함_위젯은_시작할_때_네이티브_캡처_제외를_적용한다() {
-        assert!(CAPTURE_EXCLUDED_AUX_WINDOWS.contains(&crate::clipboard_vault::CLIPBOARD));
-        assert!(!CAPTURE_EXCLUDED_AUX_WINDOWS.contains(&crate::SETTINGS));
-        assert!(!CAPTURE_EXCLUDED_AUX_WINDOWS.contains(&crate::POPOVER));
+    fn 캡처_제외는_창을_만드는_자리에서_적용한다() {
+        // 시작 목록에는 시작할 때 이미 있는 창만 둔다(처음 쓸 때 만드는 창은 그 시점에 없어 헛돈다)
+        assert_eq!(STARTUP_CAPTURE_EXCLUDED_WINDOWS, &[ISLAND, CAPTURE_TOAST]);
+        for lazy in [pin_toolbar::PIN_TOOLBAR, crate::clipboard_vault::CLIPBOARD, crate::rec_frame::REC_FRAME, crate::zoom_hud::LABEL] {
+            assert!(!STARTUP_CAPTURE_EXCLUDED_WINDOWS.contains(&lazy), "{lazy}는 생성 함수에서 제외한다");
+        }
+        // 설정창·팝오버는 캡처에 찍힌다(팝오버는 녹화 중에만 따로 뺀다)
+        assert!(!STARTUP_CAPTURE_EXCLUDED_WINDOWS.contains(&crate::SETTINGS));
+        assert!(!STARTUP_CAPTURE_EXCLUDED_WINDOWS.contains(&crate::POPOVER));
+
+        // 나머지는 생성 함수가 창을 만든 직후 스스로 제외한다(처음 쓸 때 만드는 창도 빠짐없이)
+        for (src, signature, call) in [
+            (include_str!("clipboard_vault.rs"), "fn build_window<", "exclude_from_capture(app, CLIPBOARD)"),
+            (include_str!("pin_toolbar.rs"), "pub fn build<", "exclude_from_capture(app, PIN_TOOLBAR)"),
+            (include_str!("rec_frame.rs"), "fn build_rec_window<", "exclude_from_capture(app, label)"),
+            (include_str!("zoom_hud.rs"), "pub fn build<", "exclude_from_capture(app, LABEL)"),
+        ] {
+            let body = fn_body(src, signature);
+            let built = body.find(".build()").unwrap_or_else(|| panic!("{signature}에 창 생성 없음"));
+            let excluded = body.find(call).unwrap_or_else(|| panic!("{signature}가 {call}을 부르지 않는다"));
+            assert!(excluded > built, "{signature}: 창을 만든 뒤에 제외해야 한다");
+        }
     }
 
     #[test]

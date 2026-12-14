@@ -536,6 +536,50 @@ test('칠판·판서 오버레이 종료 후 60초 유휴 경과 시 releaseDeco
   }
 });
 
+test('유휴 해제 타이머가 발화한 직후 칠판 모듈을 불러오는 사이 판서가 다시 열리면 쓰고 있는 자산을 풀지 않는다', async () => {
+  releaseBoardSpy.mockClear();
+  vi.useFakeTimers();
+  const base = createFakeClient();
+  /** @type {Array<(e: any) => void>} */
+  const subs = [];
+  /** @type {any} */
+  let lastDraw = null;
+  const client = {
+    ...base,
+    /** @param {(e: any) => void} fn */
+    subscribe(fn) {
+      subs.push(fn);
+      return base.subscribe((e) => {
+        if (e.type === 'draw' && e.draw) lastDraw = e.draw;
+        fn(e);
+      });
+    },
+  };
+  const { unmount } = render(App, {
+    props: { client: /** @type {any} */ (client), view: 'overlay', monitorId: 0, primary: false },
+  });
+  try {
+    await flushClientState();
+    await client.run('board');
+    await flushClientState();
+    expect(lastDraw).toBeTruthy();
+    await client.drawFinish({ session: lastDraw.session, keep: false });
+    await flushClientState();
+
+    // 60초가 지나 타이머 콜백이 돌고 모듈 import()가 아직 끝나지 않은 그 사이에 새 판서 세션이 열린다
+    vi.advanceTimersByTime(60_000);
+    const reopened = { ...lastDraw, session: lastDraw.session + 100 };
+    for (const fn of subs) fn({ type: 'draw', draw: reopened });
+
+    await vi.advanceTimersByTimeAsync(0);
+    await flushClientState();
+    expect(releaseBoardSpy).toHaveBeenCalledTimes(0);
+  } finally {
+    unmount();
+    vi.useRealTimers();
+  }
+});
+
 test('오버레이 렌더 예외 발생 시 svelte:boundary가 포착해 drawFinish로 세션을 정리하고 먹통 창을 막는다', async () => {
   /** @type {Array<(e: any) => void>} */
   const subs = [];

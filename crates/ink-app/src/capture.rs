@@ -3351,6 +3351,8 @@ impl InkService {
             });
         }
         self.end_capture();
+        // 확대 중 F1에서 고정하면 확대로 돌아온다 — 클립보드 핀처럼 확대를 끝낼 때(flush_deferred_pins) 보인다
+        let defer_show = matches!(self.mode, Mode::LiveZoom { .. });
 
         if self.cap.pins.len() >= pin_math::MAX_PINS {
             self.emit_pin_limit_island(self.tf("island.pin.limitReached", &[("max", &pin_math::MAX_PINS)]));
@@ -3381,7 +3383,7 @@ impl InkService {
             rect,
             base_logical,
             zoom: 100,
-            show_immediately: true,
+            show_immediately: !defer_show,
             target_monitor_id,
             target_scale: origin_scale,
             anchor_cursor: center,
@@ -3417,7 +3419,7 @@ impl InkService {
                     PinRecord {
                         content: PinContent::Image { capture: Box::new(capture), has_alpha },
                         visible: true,
-                        deferred_show: false,
+                        deferred_show: defer_show,
                         natural_logical: base_logical,
                         base_logical,
                         anchor_cursor: center,
@@ -4632,7 +4634,14 @@ impl InkService {
                 .prop("had_annot", had_annot),
         );
         let rect = self.cap.selector.as_ref().and_then(|s| s.rect());
-        if !had_annot || self.snapshot.is_none() || self.cap.frames.is_empty() || rect.is_none() {
+        // 확대·판서 도중 잠시 연 캡처는 주석이 있어도 붙들지 않고 원래 확대·판서로 바로 돌아간다
+        // (붙들면 쉬게 둔 확대·판서가 유휴 모드에 고아로 남는다).
+        if self.cap.return_target.is_some()
+            || !had_annot
+            || self.snapshot.is_none()
+            || self.cap.frames.is_empty()
+            || rect.is_none()
+        {
             self.end_capture();
             return;
         }
@@ -4645,6 +4654,7 @@ impl InkService {
         let annot_snapshots = self.cap.annot.snapshots.clone();
         self.ports.overlay.hide_keep_frames(session);
         self.transition_to_rest(crate::mode_coordinator::ModeTransitionOpts::mode_only());
+        self.cap.synthetic_monitors.clear();
         self.cap.delay_capture = false;
         self.end_selection();
         self.after_capture_end();
@@ -4673,6 +4683,8 @@ impl InkService {
             .button(&self.t("island.capture.annotRestoreBtn"), ACTION_CAPTURE_RESTORE, None)
             .duration_ms(CAPTURE_UNDO_TTL.as_millis() as u32);
         self.island(ev);
+        // 캡처 중 표시를 미뤄 둔 핀은 버린 캡처와 상관없이 지금 보인다(end_capture와 같은 규칙)
+        self.flush_deferred_pins();
         self.emit_state();
     }
 

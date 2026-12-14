@@ -298,10 +298,23 @@ impl VaultManager {
     }
 }
 
+/// 보관함 스냅숏을 받을 창. 트레이 팝오버는 열려 있을 때만(숨은 동안은 깨우지 않고, 열 때 한 번 받는다).
+fn is_vault_event_target(label: &str, popover_open: bool) -> bool {
+    matches!(label, CLIPBOARD | crate::SETTINGS) || (popover_open && label == crate::POPOVER)
+}
+
 fn emit_vault_snapshot<R: Runtime>(app: &AppHandle<R>, snap: &VaultSnapshot) {
-    let _ = crate::emit_to_labels(app, EVT_VAULT, snap, |label| {
-        matches!(label, CLIPBOARD | crate::SETTINGS)
-    });
+    let popover_open = crate::windows::is_popover_open();
+    let _ = crate::emit_to_labels(app, EVT_VAULT, snap, |label| is_vault_event_target(label, popover_open));
+}
+
+/// 트레이 팝오버를 열기 직전 지금 보관함 상태를 한 번 보낸다(숨은 동안 건너뛴 변경을 따라잡는다).
+/// `Ink::lock()`을 쥔 채 부르지 않는다.
+pub(crate) fn emit_snapshot_to_popover<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(mgr) = app.try_state::<Arc<VaultManager>>() {
+        let snap = mgr.snapshot();
+        let _ = app.emit_to(crate::POPOVER, EVT_VAULT, &snap);
+    }
 }
 
 fn emit_island_msg<R: Runtime>(app: &AppHandle<R>, kind: IslandKind, text: String) {
@@ -1972,6 +1985,47 @@ mod tests {
             0,
             "타임아웃 취소 후 지연 실행된 클로저는 클립보드를 덮어쓰지 않아야 한다"
         );
+    }
+
+    #[test]
+    fn 보관함_스냅숏은_보관함_설정창과_열린_트레이_팝오버에만_보낸다() {
+        assert!(is_vault_event_target(CLIPBOARD, false));
+        assert!(is_vault_event_target(crate::SETTINGS, false));
+        assert!(!is_vault_event_target(crate::POPOVER, false), "숨은 팝오버는 클립보드 변경마다 깨우지 않는다");
+        assert!(is_vault_event_target(crate::POPOVER, true), "열린 팝오버는 미리보기·잠금 배지를 바로 갱신한다");
+        assert!(!is_vault_event_target(crate::ISLAND, true));
+        assert!(!is_vault_event_target("ink-overlay-0", true));
+    }
+
+    #[test]
+    fn 트레이_팝오버를_열기_직전_지금_보관함_상태를_보낸다() {
+        use tauri::Listener;
+
+        let app = tauri::test::mock_app();
+        let dir = std::env::temp_dir().join(format!("shookshok-vault-popover-{}-{}", std::process::id(), now_epoch_ms()));
+        let _ = std::fs::remove_dir_all(&dir);
+        app.manage(Arc::new(VaultManager::new(&dir)));
+        let popover = tauri::WebviewWindowBuilder::new(&app, crate::POPOVER, tauri::WebviewUrl::default())
+            .build()
+            .expect("popover test window");
+        let other = tauri::WebviewWindowBuilder::new(&app, crate::ISLAND, tauri::WebviewUrl::default())
+            .build()
+            .expect("island test window");
+        let (tx, rx) = std::sync::mpsc::channel();
+        popover.listen(EVT_VAULT, move |event| {
+            tx.send(event.payload().to_owned()).unwrap();
+        });
+        let (other_tx, other_rx) = std::sync::mpsc::channel();
+        other.listen(EVT_VAULT, move |event| {
+            other_tx.send(event.payload().to_owned()).unwrap();
+        });
+
+        emit_snapshot_to_popover(app.handle());
+
+        let payload = rx.try_recv().expect("팝오버가 보관함 스냅숏을 받아야 한다");
+        assert!(payload.contains("\"entries\""), "보관함 스냅숏 형식이어야 한다: {payload}");
+        assert!(other_rx.try_recv().is_err(), "다른 창에는 보내지 않는다");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

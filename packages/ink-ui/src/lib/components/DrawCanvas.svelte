@@ -1236,6 +1236,8 @@
         },
       ]);
     } else {
+      // 복원 칩은 누르는 순간 사라져 pointerleave가 오지 않는다 — 칩 호버로 켠 상태를 거둔다(커서 링·유휴 감광 복구)
+      overToolbar = false;
       barTick += 1;
       resetToolbarIdle();
     }

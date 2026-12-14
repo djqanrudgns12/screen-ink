@@ -213,15 +213,20 @@
       return;
     }
     if (!hadDrawOverlaySession) return;
+    let cancelled = false;
     const timer = setTimeout(() => {
       hadDrawOverlaySession = false;
       void import('@screen-ink/ui/ink/boardSurface.js')
         .then((boardMod) => {
-          boardMod.releaseDecodedBoardAssets();
+          // 모듈을 불러오는 사이 판서·칠판이 다시 열렸으면 쓰고 있는 자산을 풀지 않는다
+          if (!cancelled && !drawHere) boardMod.releaseDecodedBoardAssets();
         })
         .catch((err) => logUiError(client, 'app.releaseBoardAssets', err));
     }, BOARD_ASSET_IDLE_RELEASE_MS);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   });
 
   $effect(() => {

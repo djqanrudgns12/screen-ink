@@ -1,4 +1,5 @@
 <script>
+  import { untrack } from 'svelte';
   import { t } from '../i18n/index.svelte.js';
   import { docToView } from '../ink/coords.js';
   import { resolveInkColor } from '../ink/canvasRender.js';
@@ -67,6 +68,14 @@
     return () => {
       onTextFocusChange(false);
     };
+  });
+  // 막대가 사라질 때(✕ 삭제·Del·선택 해제·언마운트)는 커서가 위에 있어도 pointerleave가 오지 않는다 — 호버를 직접 거둔다.
+  $effect(() => {
+    if (!visible) {
+      untrack(() => onHover(false));
+      return;
+    }
+    return () => untrack(() => onHover(false));
   });
 
   /** @param {Event} e */

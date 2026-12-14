@@ -13,11 +13,9 @@ use tauri::{PhysicalPosition, PhysicalSize};
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl};
 
 pub const REC_FRAME: &str = "ink-rec-frame";
-#[cfg(any(windows, target_os = "macos"))]
 const REC_FRAME_PREFIX: &str = "ink-rec-frame-";
 const EVT_REC_FRAME: &str = "screen-ink://recframe";
 
-#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn is_rec_frame_label(label: &str) -> bool {
     label == REC_FRAME || label.starts_with(REC_FRAME_PREFIX)
 }

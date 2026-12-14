@@ -12,6 +12,7 @@ const SRC_DIR = import.meta.dirname;
 const PLUGIN_SRC_DIR = resolve(SRC_DIR, '../../../crates/tauri-plugin-screen-ink/src');
 const LIB_RS_PATH = resolve(PLUGIN_SRC_DIR, 'lib.rs');
 const TAURI_JS_PATH = resolve(SRC_DIR, 'tauri.js');
+const SCREENS_DIR = resolve(SRC_DIR, '../../ink-ui/src/lib/screens');
 
 /** @param {string} rootDir @returns {string[]} */
 function collectRustFiles(rootDir) {
@@ -81,6 +82,32 @@ function parseViewEventsUnion(tauriJs) {
   }
   return events;
 }
+
+/** VIEW_EVENTS에서 한 화면(view)이 구독하는 이벤트 목록 @param {string} tauriJs @param {string} view */
+function parseViewEvents(tauriJs, view) {
+  const match = tauriJs.match(/const VIEW_EVENTS = Object\.freeze\(\{([\s\S]*?)\}\);/);
+  assert.ok(match, 'tauri.js must define VIEW_EVENTS');
+  const key = /^[a-z]+$/.test(view) ? view : `'${view}'`;
+  const entry = match[1].match(new RegExp(`(?:^|\\n)\\s*${key}:\\s*\\[([\\s\\S]*?)\\]`));
+  assert.ok(entry, `VIEW_EVENTS.${view} must exist`);
+  return new Set([...entry[1].matchAll(/['"](screen-ink:\/\/[a-z0-9-]+)['"]/g)].map((m) => m[1]));
+}
+
+test('트레이 팝오버 화면이 처리하는 모든 이벤트 종류가 VIEW_EVENTS.popover 구독 목록에 있다', () => {
+  const tauriJs = readFileSync(TAURI_JS_PATH, 'utf8');
+  const screen = readFileSync(resolve(SCREENS_DIR, 'TrayPopoverScreen.svelte'), 'utf8');
+  /** @type {Map<string, string>} hub 이벤트 종류 → screen-ink:// 이름 */
+  const eventByType = new Map(EVENT_MAP.map(([name, to]) => [to({}).type, name]));
+  const handledTypes = new Set([...screen.matchAll(/\be\.type\s*===\s*'([A-Za-z]+)'/g)].map((m) => m[1]));
+  assert.ok(handledTypes.has('vault'), '팝오버는 보관함 미리보기·잠금 배지를 vault 이벤트로 갱신한다');
+
+  const popover = parseViewEvents(tauriJs, 'popover');
+  const missing = [...handledTypes]
+    .map((type) => eventByType.get(type))
+    .filter((name) => name && !popover.has(name))
+    .sort();
+  assert.deepEqual(missing, [], `팝오버가 처리하지만 구독하지 않는 이벤트: ${missing.join(', ')}`);
+});
 
 test('lib.rs generate_handler 명령 목록과 tauri.js IPC 명령 호출 목록이 1:1로 일치한다', () => {
   const libRs = readFileSync(LIB_RS_PATH, 'utf8');

@@ -1064,6 +1064,11 @@ pub struct TauriOverlayHost<R: Runtime> {
     focus_monitor: Option<u32>,
 }
 
+/// 판서 덮개 안전 시한이 아직 자기 세대인지. 새 캡처·판서 세션, 숨김, `draw_ready`가 세대를 올리면 거짓이다.
+fn draw_cover_current(gen: &AtomicU64, cover_gen: u64) -> bool {
+    gen.load(Ordering::SeqCst) == cover_gen
+}
+
 /// 썸네일 주소(`frame_url`과 같은 규칙).
 fn thumbnail_url(kind: &str, id: u64) -> String {
     if cfg!(windows) || cfg!(target_os = "android") {
@@ -1313,6 +1318,8 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
     fn show(&mut self, session: &OverlaySession, frames: Vec<Frame>) -> Result<Option<std::time::Instant>, String> {
         // 진행 중인 0.4초 잔상 타이머를 즉시 취소하고 클릭 통과를 푼다
         self.bump_afterimage_gen();
+        // 판서에서 바로 캡처로 넘어오면 같은 네이티브 정지 창을 캡처 배경으로 다시 쓴다 — 판서 덮개 3초 시한이 이 배경을 숨기지 않게 무효화
+        self.bump_draw_cover_gen();
         let windows: Vec<_> = session.monitors.iter().map(|m| (m, self.app.get_webview_window(&label(m.id)))).collect();
         if windows.iter().any(|(_, w)| w.is_none()) {
             // 아직 창을 만드는 중(시작 직후·모니터를 막 꽂음) — 다음 진입부터 된다
@@ -1419,7 +1426,7 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
                 let h_px = cf.height;
                 let bgra = cf.bgra.clone();
                 on_main(&self.app, move || {
-                    if gen_ref.load(Ordering::SeqCst) == cover_gen {
+                    if draw_cover_current(&gen_ref, cover_gen) {
                         let space = ink_platform_macos::space();
                         let _ = ink_platform_macos::freeze::show_bright(
                             monitor_id,
@@ -1457,16 +1464,21 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
             let gen_ref = self.draw_cover_gen.clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(3000)).await;
-                if gen_ref.load(Ordering::SeqCst) != cover_gen {
+                if !draw_cover_current(&gen_ref, cover_gen) {
                     return;
                 }
+                // 메인 스레드 대기열에 있는 동안 새 덮개·캡처 배경이 그려졌을 수 있다 — 숨기기 직전에 한 번 더 본다
                 #[cfg(target_os = "macos")]
-                on_main(&app, || {
-                    ink_platform_macos::freeze::hide_all();
+                on_main(&app, move || {
+                    if draw_cover_current(&gen_ref, cover_gen) {
+                        ink_platform_macos::freeze::hide_all();
+                    }
                 });
                 #[cfg(windows)]
-                let _ = app.run_on_main_thread(|| {
-                    ink_platform_windows::freeze::hide_all_active();
+                let _ = app.run_on_main_thread(move || {
+                    if draw_cover_current(&gen_ref, cover_gen) {
+                        ink_platform_windows::freeze::hide_all_active();
+                    }
                 });
                 #[cfg(all(not(windows), not(target_os = "macos")))]
                 let _ = &app;
@@ -1675,6 +1687,37 @@ mod tests {
         assert!(matches!(pointer_inside(I::Wheel { dy: 1 }, mon, || panic!("점 없음")), I::Wheel { dy: 1 }));
         assert_eq!(monitor_of(&label(1)), Some(1));
         assert_eq!(monitor_of("ink-island"), None);
+    }
+
+    #[test]
+    fn 캡처_화면을_띄우면_앞_판서의_덮개_시한은_더_이상_배경을_숨기지_않는다() {
+        let app = tauri::test::mock_app();
+        let mut host = TauriOverlayHost::new(app.handle().clone(), FrameStore::default(), crate::adapters::ThumbStore::default());
+        // 판서가 네이티브 덮개를 띄우며 받은 세대 — 3초 시한은 이 세대일 때만 정지 창을 숨긴다
+        let cover_gen = host.bump_draw_cover_gen();
+        assert!(draw_cover_current(&host.draw_cover_gen, cover_gen));
+
+        // draw_ready 전에 F1로 넘어가 같은 정지 창을 캡처 배경으로 띄운다
+        let session = OverlaySession {
+            session: 7,
+            kind: ink_domain::snapshot::CaptureKind::Region,
+            monitors: Vec::new(),
+            cursor: PhysPoint { x: 0, y: 0 },
+            native_frame: false,
+            single_surface: false,
+            magnet_enabled: false,
+            epoch: 0,
+            highlight: None,
+            fixed_size: None,
+            restored_annotations: None,
+        };
+        let _ = host.show(&session, Vec::new());
+        assert!(!draw_cover_current(&host.draw_cover_gen, cover_gen), "캡처 배경이 뜬 뒤 앞 판서의 시한은 무효여야 한다");
+
+        // 다음 판서 덮개는 새 세대로 다시 유효하다
+        let next = host.bump_draw_cover_gen();
+        assert!(draw_cover_current(&host.draw_cover_gen, next));
+        assert!(!draw_cover_current(&host.draw_cover_gen, cover_gen));
     }
 
     #[test]

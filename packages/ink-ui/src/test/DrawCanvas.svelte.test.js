@@ -532,3 +532,32 @@ test('그리기·지우개 도중 lostpointercapture 발생 시 획과 지우기
   expect(engine.items.length).toBe(1);
 });
 
+
+test('숨긴 도구 막대의 복원 칩 위에서 칩을 눌러 되살리면 칩 호버가 풀려 커서 링이 돌아온다', async () => {
+  const engine = createInkEngine({ viewport: { w: 1280, h: 720 } });
+  const { container, getByRole } = render(DrawCanvas, {
+    props: { engine, toolbar: true },
+  });
+  await tick();
+
+  const root = getByRole('application');
+  const penCursor = root.style.cursor;
+  expect(penCursor).toContain('data:image/svg+xml');
+
+  // V(d-toolbar)로 도구 막대를 숨기면 복원 칩이 뜬다
+  window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyV', key: 'v', bubbles: true, cancelable: true }));
+  await tick();
+  const chip = /** @type {HTMLElement} */ (container.querySelector('.ink-draw-restore-chip'));
+  expect(chip).toBeTruthy();
+
+  // 칩 위에서는 그리기 커서 링 대신 기본 커서
+  chip.dispatchEvent(createPointerEvent('pointerenter', { bubbles: false, buttons: 0 }));
+  await tick();
+  expect(root.style.cursor).not.toContain('data:image/svg+xml');
+
+  // 칩을 누르면 칩이 사라져 pointerleave가 오지 않는다 — 그래도 링이 돌아와야 한다
+  chip.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+  await tick();
+  expect(container.querySelector('.ink-draw-restore-chip')).toBeNull();
+  expect(root.style.cursor).toBe(penCursor);
+});

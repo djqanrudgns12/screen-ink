@@ -1,6 +1,6 @@
 use crate::tray_art::{self, TrayMode};
 use crate::{
-    overlay, pin_toolbar, pins, rec_frame, state_lang, timer, tr_for, trf_for, zoom_hud,
+    clipboard_vault, overlay, pin_toolbar, pins, rec_frame, state_lang, timer, tr_for, trf_for, zoom_hud,
     CAPTURE_TOAST, ISLAND, POPOVER, SETTINGS, TRAY_ID, UPDATE, WIZARD,
 };
 use ink_app::InkState;
@@ -231,29 +231,32 @@ pub(crate) fn set_tray_icon<R: Runtime>(app: &AppHandle<R>, mode: TrayMode, ligh
     }
 }
 
+/// 창 이름별 제목 번역 키. 지연 생성 창(보관함 등)과 모니터·번호별 창(오버레이·핀·타이머·보조 녹화 테두리)도 포함한다.
+fn window_title_key(label: &str) -> Option<&'static str> {
+    let key = match label {
+        POPOVER => "plugin.window.popover",
+        ISLAND => "plugin.window.island",
+        CAPTURE_TOAST => "plugin.window.captureToast",
+        pin_toolbar::PIN_TOOLBAR => "plugin.window.pinToolbar",
+        SETTINGS => "plugin.window.settings",
+        WIZARD => "plugin.window.wizard",
+        UPDATE => "plugin.window.update",
+        clipboard_vault::CLIPBOARD => "plugin.window.clipboard",
+        zoom_hud::LABEL => "plugin.window.zoomHud",
+        l if rec_frame::is_rec_frame_label(l) => "plugin.window.recFrame",
+        l if overlay::is_overlay_label(l) => "plugin.window.overlay",
+        l if l.starts_with(pins::PREFIX) => "plugin.window.pin",
+        l if l.starts_with(timer::PREFIX) => "plugin.window.timer",
+        _ => return None,
+    };
+    Some(key)
+}
+
+/// 언어가 바뀌면 지금 있는 창의 제목을 다시 쓴다(아직 만들지 않은 창은 만들 때 새 언어로 받는다).
 pub(crate) fn refresh_window_titles<R: Runtime>(app: &AppHandle<R>, lang: Lang) {
-    for (label, key) in [
-        (POPOVER, "plugin.window.popover"),
-        (ISLAND, "plugin.window.island"),
-        (CAPTURE_TOAST, "plugin.window.captureToast"),
-        (pin_toolbar::PIN_TOOLBAR, "plugin.window.pinToolbar"),
-        (SETTINGS, "plugin.window.settings"),
-        (WIZARD, "plugin.window.wizard"),
-        (UPDATE, "plugin.window.update"),
-        (rec_frame::REC_FRAME, "plugin.window.recFrame"),
-        (zoom_hud::LABEL, "plugin.window.zoomHud"),
-    ] {
-        if let Some(w) = app.get_webview_window(label) {
-            let _ = w.set_title(&tr_for(lang, key));
-        }
-    }
     for (label, w) in app.webview_windows() {
-        if overlay::is_overlay_label(&label) {
-            let _ = w.set_title(&tr_for(lang, "plugin.window.overlay"));
-        } else if label.starts_with(pins::PREFIX) {
-            let _ = w.set_title(&tr_for(lang, "plugin.window.pin"));
-        } else if label.starts_with(timer::PREFIX) {
-            let _ = w.set_title(&tr_for(lang, "plugin.window.timer"));
+        if let Some(key) = window_title_key(&label) {
+            let _ = w.set_title(&tr_for(lang, key));
         }
     }
 }
@@ -261,6 +264,24 @@ pub(crate) fn refresh_window_titles<R: Runtime>(app: &AppHandle<R>, lang: Lang) 
 #[cfg(test)]
 mod tooltip_tests {
     use super::*;
+
+    #[test]
+    fn 언어를_바꾸면_지연_생성한_보관함과_보조_녹화_테두리_제목도_다시_쓴다() {
+        assert_eq!(window_title_key(clipboard_vault::CLIPBOARD), Some("plugin.window.clipboard"));
+        assert_eq!(window_title_key(rec_frame::REC_FRAME), Some("plugin.window.recFrame"));
+        assert_eq!(window_title_key("ink-rec-frame-2"), Some("plugin.window.recFrame"), "모니터별 보조 녹화 테두리");
+        assert_eq!(window_title_key(pin_toolbar::PIN_TOOLBAR), Some("plugin.window.pinToolbar"), "핀 접두사와 헷갈리지 않는다");
+        assert_eq!(window_title_key("ink-pin-3"), Some("plugin.window.pin"));
+        assert_eq!(window_title_key("ink-overlay-1"), Some("plugin.window.overlay"));
+        assert_eq!(window_title_key("ink-timer-2"), Some("plugin.window.timer"));
+        assert_eq!(window_title_key("main"), None);
+        for label in [POPOVER, ISLAND, CAPTURE_TOAST, SETTINGS, WIZARD, UPDATE, zoom_hud::LABEL, clipboard_vault::CLIPBOARD, rec_frame::REC_FRAME] {
+            let key = window_title_key(label).unwrap_or_else(|| panic!("{label} 제목 키 없음"));
+            for lang in [Lang::Ko, Lang::En] {
+                assert_ne!(tr_for(lang, key), key, "{key} 번역이 있어야 한다");
+            }
+        }
+    }
 
     #[test]
     fn 새_버전이_있으면_툴팁_첫_줄에_보인다() {

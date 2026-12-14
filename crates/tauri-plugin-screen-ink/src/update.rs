@@ -663,6 +663,7 @@ fn show_offer_window<R: Runtime>(h: &AppHandle<R>, focus: bool, valid: impl Fn()
     let monitors = crate::current_monitors();
     if let Some(w) = h.get_webview_window(UPDATE) {
         crate::chrome::apply_update_chrome(&w, dark);
+        resync_reopened_update_window(h);
         let _ = h.emit_to(UPDATE, EVT_UPDATE, current_state_envelope());
         let target_mon = match (w.outer_position(), w.outer_size()) {
             (Ok(pos), Ok(sz)) => monitors
@@ -750,6 +751,17 @@ fn show_offer_window<R: Runtime>(h: &AppHandle<R>, focus: bool, valid: impl Fn()
             false
         }
     }
+}
+
+/// 숨겨 둔 업데이트 창을 다시 보이기 직전. 숨은 동안에는 핀·녹화 변화가 이 창으로 가지 않으므로
+/// 먼저 열림으로 표시해 이제부터의 변화를 받게 한 뒤 지금 상태를 한 번 보낸다(설치 차단 판정이 옛 상태에 머물지 않게).
+/// 표시에 실패하면 `show_update_window`가 닫힘으로 되돌린다. 서비스 잠금은 상태를 읽는 동안만 쥔다.
+#[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build"))))]
+fn resync_reopened_update_window<R: Runtime>(h: &AppHandle<R>) {
+    UPDATE_WINDOW_OPEN.store(true, Ordering::Release);
+    let Some(ink) = h.try_state::<Ink>() else { return };
+    let st = ink.lock().state();
+    let _ = h.emit_to(UPDATE, crate::EVT_STATE, &st);
 }
 
 #[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build"))))]
@@ -1019,6 +1031,34 @@ fn allow_auto_popup(snooze: &str, today: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build"))))]
+    #[test]
+    fn 숨겨_둔_업데이트_창을_다시_열면_열림으로_표시한_뒤_지금_상태를_보낸다() {
+        use tauri::Listener;
+
+        let world = ink_platform_fake::FakeWorld::new();
+        let mut svc = ink_app::InkService::new(world.ports(), ink_domain::shortcuts::Platform::Win, "test");
+        svc.start();
+        let app = tauri::test::mock_app();
+        app.manage(Ink(Mutex::new(svc)));
+        let update_win = tauri::WebviewWindowBuilder::new(&app, UPDATE, tauri::WebviewUrl::default())
+            .build()
+            .expect("update test window");
+        let (tx, rx) = std::sync::mpsc::channel();
+        update_win.listen(crate::EVT_STATE, move |event| {
+            tx.send(event.payload().to_owned()).unwrap();
+        });
+
+        // 창을 닫아 숨긴 동안에는 상태 변화가 걸러진다
+        UPDATE_WINDOW_OPEN.store(false, Ordering::Release);
+        resync_reopened_update_window(app.handle());
+
+        assert!(is_window_open(), "다시 여는 순간부터 상태 변화를 받아야 한다");
+        let payload = rx.try_recv().expect("다시 열 때 지금 상태를 한 번 받아야 한다");
+        assert!(payload.contains("\"pins\""), "앱 상태 형식이어야 한다: {payload}");
+        UPDATE_WINDOW_OPEN.store(false, Ordering::Release);
+    }
 
     #[test]
     fn 트레이_아이콘을_누르면_사용자_복귀로_보고_지나가기는_무시한다() {
