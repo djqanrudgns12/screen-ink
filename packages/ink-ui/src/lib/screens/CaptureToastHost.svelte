@@ -8,6 +8,7 @@
     computeResumeMs,
     resolveToastDurationMs,
   } from '../models/captureToast.js';
+  import { createSyncSignal, runAction } from '../models/command.js';
   import { createIslandBoundsReporter } from '../models/islandBounds.js';
 
   /**
@@ -93,8 +94,27 @@
     }, 10000);
   }
 
+  const pauseSync = createSyncSignal({
+    getClient: () => client,
+    label: 'captureToast.pause',
+    send: (/** @type {{ action: 'captureToast.pause' | 'captureToast.resume', id: number | string | undefined }} */ p) => {
+      return client.run(p.action, p.id);
+    },
+  });
+
+  const hiddenSync = createSyncSignal({
+    getClient: () => client,
+    label: 'captureToast.hidden',
+    send: (/** @type {number | string | undefined} */ id) => {
+      return client.run('captureToast.hidden', id);
+    },
+  });
+
   function syncPauseToHost(isPaused, id = current?.id) {
-    void client.run(isPaused ? 'captureToast.pause' : 'captureToast.resume', id ?? undefined);
+    void pauseSync.send(String(id ?? 'current'), {
+      action: isPaused ? 'captureToast.pause' : 'captureToast.resume',
+      id: id ?? undefined,
+    });
   }
 
   function syncFocusableToHost(focusable) {
@@ -188,7 +208,7 @@
       totalMs = null;
       remainingMs = null;
       progress = 1;
-      void client.run('captureToast.hidden', closingId ?? undefined);
+      void hiddenSync.send(String(closingId ?? 'current'), closingId ?? undefined);
     };
 
     if (immediate || reducedMotion) {
@@ -225,7 +245,7 @@
       syncPauseToHost(false);
       reportBounds(null);
       if (next?.duration === 'off' && next.id != null) {
-        void client.run('captureToast.hidden', next.id);
+        void hiddenSync.send(String(next.id), next.id);
       }
       return;
     }
@@ -357,17 +377,55 @@
   function handleAction(action) {
     const tid = current?.id ?? undefined;
     if (action === 'capture.toDraw' || action === 'capture.openLastSaved') {
-      void client.run(action, tid);
-      dismiss(false);
+      void runAction(
+        client,
+        `captureToast.${action}`,
+        () => {
+          return client.run(action, tid);
+        },
+        {
+          onSuccess: () => {
+            dismiss(false);
+          },
+          onResync: (s) => {
+            syncLang(s);
+          },
+        },
+      );
       return;
     }
     if (action === 'capture.saveLast' || action === 'capture.saveLastAs') {
       if (saving) return;
       armSavingState();
-      void client.run(action, tid)?.catch?.(() => clearSavingState());
+      void runAction(
+        client,
+        `captureToast.${action}`,
+        () => {
+          return client.run(action, tid);
+        },
+        {
+          onRollback: () => {
+            clearSavingState();
+          },
+          onResync: (s) => {
+            syncLang(s);
+          },
+        },
+      );
       return;
     }
-    void client.run(action, tid);
+    void runAction(
+      client,
+      `captureToast.${action}`,
+      () => {
+        return client.run(action, tid);
+      },
+      {
+        onResync: (s) => {
+          syncLang(s);
+        },
+      },
+    );
   }
 
   /** @param {import('@screen-ink/client').SaveImageOverride} opts */
@@ -455,6 +513,8 @@
 
   onDestroy(() => {
     toastDisposed = true;
+    pauseSync.dispose();
+    hiddenSync.dispose();
     stopFrameLoop();
     clearExitTimer();
     clearSavingState();

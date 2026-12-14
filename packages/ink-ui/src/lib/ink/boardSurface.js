@@ -171,6 +171,17 @@ function isAssetFailedRecently(key) {
 /** @type {WeakMap<object, number>} */
 const scopedLoadSeq = new WeakMap();
 let bgLoadSeq = 0;
+let releaseGen = 0;
+/** @type {((key: string) => Promise<{ default: string }>) | null} */
+let assetLoaderOverride = null;
+
+/**
+ * 단위 시험용 에셋 로더 주입(운영 런타임에서는 null).
+ * @param {((key: string) => Promise<{ default: string }>) | null} fn
+ */
+export function setBoardAssetLoaderForTest(fn) {
+  assetLoaderOverride = fn;
+}
 
 /** @param {CanvasImageSource | null | undefined} asset */
 function closeAssetIfBitmap(asset) {
@@ -211,15 +222,18 @@ function loadSingleAsset(key) {
   if (isAssetFailedRecently(key)) return Promise.resolve(null);
   const existing = assetPromises.get(key);
   if (existing) return existing;
-  const loader = /** @type {Record<string, () => Promise<{ default: string }>>} */ (ASSET_LOADERS)[key];
+  const loader = assetLoaderOverride
+    ? () => assetLoaderOverride(key)
+    : /** @type {Record<string, () => Promise<{ default: string }>>} */ (ASSET_LOADERS)[key];
   if (!loader || typeof Image === 'undefined') return Promise.resolve(null);
 
+  const gen = releaseGen;
   const p = (async () => {
     try {
       const mod = await loader();
       const url = mod?.default;
       if (!url) {
-        failedAssets.set(key, Date.now());
+        if (gen === releaseGen) failedAssets.set(key, Date.now());
         return null;
       }
       const img = new Image();
@@ -235,13 +249,17 @@ function loadSingleAsset(key) {
           out = img;
         }
       }
+      if (gen !== releaseGen) {
+        closeAssetIfBitmap(out);
+        return null;
+      }
       rememberDecodedAsset(key, out);
       return out;
     } catch {
-      failedAssets.set(key, Date.now());
+      if (gen === releaseGen) failedAssets.set(key, Date.now());
       return null;
     } finally {
-      assetPromises.delete(key);
+      if (assetPromises.get(key) === p) assetPromises.delete(key);
     }
   })();
   assetPromises.set(key, p);
@@ -314,17 +332,12 @@ export function seedDecodedBoardAsset(key, asset) {
   rememberDecodedAsset(key, asset);
 }
 
-/** 테스트·정리용: 디코딩된 ImageBitmap을 모두 해제한다. */
+/** 유휴·정리 시 디코딩된 대형 비트맵을 모두 닫고 캐시를 비운다. */
 export function releaseDecodedBoardAssets() {
   bgLoadSeq++;
+  releaseGen++;
   for (const src of decodedAssets.values()) {
-    if (typeof ImageBitmap !== 'undefined' && src instanceof ImageBitmap) {
-      try {
-        src.close();
-      } catch {
-        // ignore
-      }
-    }
+    closeAssetIfBitmap(src);
   }
   decodedAssets.clear();
   failedAssets.clear();

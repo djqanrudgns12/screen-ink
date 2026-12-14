@@ -910,8 +910,20 @@
             <Group>
               <Row label={t('meta.preview.boardSwitch')}>
                 <div class="pv-inline">
-                  <Switch bind:checked={boardSwitchOn} label={t('meta.preview.boardSwitchOn')} />
-                  <Switch bind:checked={boardSwitchOff} label={t('meta.preview.boardSwitchOff')} />
+                  <Switch
+                    checked={boardSwitchOn}
+                    onCheckedChange={(v) => {
+                      boardSwitchOn = v;
+                    }}
+                    label={t('meta.preview.boardSwitchOn')}
+                  />
+                  <Switch
+                    checked={boardSwitchOff}
+                    onCheckedChange={(v) => {
+                      boardSwitchOff = v;
+                    }}
+                    label={t('meta.preview.boardSwitchOff')}
+                  />
                 </div>
               </Row>
               <Row label={t('meta.preview.boardSegmented')}>

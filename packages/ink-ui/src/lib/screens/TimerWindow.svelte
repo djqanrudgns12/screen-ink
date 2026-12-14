@@ -86,7 +86,8 @@
   let flipSlots = $state.raw(flipQueue.snapshot());
 
   let modeTracker = createWindowModeTracker();
-  let tauriWindow = null;
+  /** @type {import('@screen-ink/client').ObservedWindowHandle | null} */
+  let windowHandle = null;
   let programmaticMoveLock = false;
   let draggingActive = false;
   let resizeSeq = 0;
@@ -133,7 +134,9 @@
 
   const syncCtrl = createDisplaySyncController({
     t,
-    updateSetting: (path, val) => client.updateSetting(path, val),
+    updateSetting: (path, val) => {
+      return client.updateSetting(path, val);
+    },
     onChange: (stateSnap) => {
       prefs = stateSnap.prefs;
       readonlyNotice = stateSnap.readonly ? (stateSnap.saveError ?? 'readonly') : stateSnap.saveError;
@@ -196,29 +199,19 @@
   }
 
   async function refreshCurrentBounds(isSnugNow = false) {
-    if (!tauriWindow) return;
+    if (!windowHandle) return;
     try {
-      const [rawScale, pos, size] = await Promise.all([
-        tauriWindow.scaleFactor(),
-        tauriWindow.outerPosition(),
-        tauriWindow.outerSize(),
-      ]);
-      const scale = Math.max(0.5, rawScale);
-      modeTracker.recordBounds({
-        x: pos.x / scale,
-        y: pos.y / scale,
-        width: size.width / scale,
-        height: size.height / scale,
-        physX: pos.x,
-        physY: pos.y,
-      }, isSnugNow);
+      const bounds = await windowHandle.readBounds();
+      if (bounds) {
+        modeTracker.recordBounds(bounds, isSnugNow);
+      }
     } catch {
       // ignore in fake/non-tauri
     }
   }
 
   function scheduleRefreshBounds(isSnugNow = false) {
-    if (!tauriWindow) return;
+    if (!windowHandle) return;
     if (boundsRefreshTimer) clearTimeout(boundsRefreshTimer);
     boundsRefreshTimer = setTimeout(() => {
       boundsRefreshTimer = null;
@@ -248,7 +241,7 @@
     if (typeof payload.alwaysOnTop === 'boolean') {
       alwaysOnTop = payload.alwaysOnTop;
     }
-    if (!tauriWindow && Number.isFinite(payload.width) && Number.isFinite(payload.height)) {
+    if (!windowHandle && Number.isFinite(payload.width) && Number.isFinite(payload.height)) {
       winW = payload.width;
       winH = payload.height;
     }
@@ -606,12 +599,12 @@
   }
 
   async function handleMinimize() {
-    if (tauriWindow) await tauriWindow.minimize().catch(() => {});
+    if (windowHandle) await windowHandle.minimize().catch(() => {});
   }
 
   async function closeSelfCleanly() {
     audio.dispose();
-    if (tauriWindow) await tauriWindow.close().catch(() => {});
+    if (windowHandle) await windowHandle.close().catch(() => {});
   }
 
   function handleConfirmCloseAll(yes) {
@@ -736,34 +729,29 @@
     };
     window.addEventListener('beforeunload', onBeforeUnload);
 
-    let unsubResize = null;
-    let unsubMove = null;
-    if (typeof window !== 'undefined' && window.__TAURI_INTERNALS__) {
+    const windowObserverAbort = new AbortController();
+    if (typeof client.observeWindowBounds === 'function') {
       void (async () => {
         try {
-          const { getCurrentWindow } = await import('@tauri-apps/api/window');
-          if (!alive) return;
-          tauriWindow = getCurrentWindow();
-          windowLabel = tauriWindow.label;
-          const offResize = await tauriWindow.onResized(() => {
-            if (!alive) return;
-            if (!programmaticMoveLock) scheduleRefreshBounds(surface.snugWidget || widgetMode);
+          const observed = await client.observeWindowBounds({
+            signal: windowObserverAbort.signal,
+            onResized: () => {
+              if (!alive) return;
+              if (!programmaticMoveLock) scheduleRefreshBounds(surface.snugWidget || widgetMode);
+            },
+            onMoved: () => {
+              if (alive && !programmaticMoveLock && !draggingActive && resizingDir === null) {
+                scheduleRefreshBounds(surface.snugWidget || widgetMode);
+              }
+            },
           });
           if (!alive) {
-            offResize();
+            observed?.dispose();
             return;
           }
-          unsubResize = offResize;
-          const offMove = await tauriWindow.onMoved(() => {
-            if (alive && !programmaticMoveLock && !draggingActive && resizingDir === null) {
-              scheduleRefreshBounds(surface.snugWidget || widgetMode);
-            }
-          });
-          if (!alive) {
-            offMove();
-            return;
-          }
-          unsubMove = offMove;
+          if (!observed) return;
+          windowHandle = observed;
+          windowLabel = observed.label || windowLabel;
           if (client.whenEventsReady && !(await client.whenEventsReady())) return;
           if (!alive) return;
           const ready = await client.timerReady?.();
@@ -966,8 +954,9 @@
       window.removeEventListener('keydown', onKeyGlobal);
       window.removeEventListener('beforeunload', onBeforeUnload);
       unsubClient?.();
-      unsubResize?.();
-      unsubMove?.();
+      windowObserverAbort.abort();
+      windowHandle?.dispose();
+      windowHandle = null;
       if (typeof window !== 'undefined' && window.__INK_REDACT_STRINGS__ instanceof Map) {
         window.__INK_REDACT_STRINGS__.delete(windowLabel);
       }
@@ -1026,7 +1015,9 @@
     onUpdatePref={handleUpdatePref}
     onPreviewSound={handlePreviewSound}
     onKnobFeedback={handleKnobFeedback}
-    onNewWindow={() => client.run('timer.new')}
+    onNewWindow={() => {
+      void Promise.resolve(client.run('timer.new')).catch(() => {});
+    }}
     onTogglePinTop={handleTogglePinTop}
     onToggleWidget={handleToggleWidget}
     onToggleMaximize={handleToggleMaximize}

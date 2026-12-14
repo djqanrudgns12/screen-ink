@@ -450,3 +450,85 @@ test('DrawCanvas 도구 막대 저장 단추 클릭 시 SaveMenu가 밀착 열�
   expect(effects).toContainEqual({ type: 'saveAs' });
   expect(container.querySelector('[role="menu"]')).toBeNull();
 });
+
+test('확대 중 가장자리 30px 띠에서 도구 막대나 패널 UI 위로 포인터가 이동하면 tick 10회 후에도 화면이 자동 흐르지 않는다', async () => {
+  const engine = createInkEngine({
+    viewport: { w: 1280, h: 720 },
+    view: { s: 2, tx: -320, ty: -180 },
+  });
+  engine.edgePushCooldownMs = 0;
+  const { container, getByRole } = render(DrawCanvas, {
+    props: { engine, toolbar: true },
+  });
+  await tick();
+
+  const root = getByRole('application');
+  vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1280, 720));
+
+  // 하단 가장자리 30px 띠 안(y=710)으로 먼저 이동 -> 가장자리 밀기 영역 진입 확인
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 1, button: -1, buttons: 0, clientX: 640, clientY: 710 }));
+  expect(engine.edgePushActive()).toBe(true);
+
+  // 이어서 하단 도구 막대 UI 요소 위로 포인터 이동
+  const toolbarEl = /** @type {HTMLElement} */ (container.querySelector('.ink-draw-ui'));
+  expect(toolbarEl).toBeTruthy();
+  toolbarEl.dispatchEvent(createPointerEvent('pointermove', { pointerId: 1, button: -1, buttons: 0, clientX: 640, clientY: 705 }));
+  await tick();
+
+  const before = { ...engine.view };
+  let t = 1000;
+  for (let i = 0; i < 10; i++) {
+    engine.tick((t += 16));
+  }
+  expect(engine.view.tx).toBe(before.tx);
+  expect(engine.view.ty).toBe(before.ty);
+});
+
+test('그리기·지우개 도중 lostpointercapture 발생 시 획과 지우기를 확정하고 선택 이동은 취소하며 정상 pointerup 뒤 중복 처리하지 않는다', async () => {
+  const engine = createInkEngine({ viewport: { w: 1280, h: 720 } });
+  const { getByRole } = render(DrawCanvas, {
+    props: { engine, toolbar: false },
+  });
+  await tick();
+  const root = getByRole('application');
+
+  // 1) 그리기 도중 lostpointercapture -> 획이 버려지지 않고 1개 확정
+  root.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 1, button: 0, buttons: 1, clientX: 80, clientY: 80 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 1, button: -1, buttons: 1, clientX: 200, clientY: 80 }));
+  expect(engine.gesture?.kind).toBe('draw');
+  dispatchLostPointerCapture(root, { pointerId: 1 });
+  await tick();
+  expect(engine.gesture).toBeNull();
+  expect(engine.items.length).toBe(1);
+
+  // 2) 선택 이동 도중 lostpointercapture -> 이동 취소(원래 좌표 유지)
+  const beforeX = engine.items[0].bbox.x;
+  engine.setTool('select');
+  root.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 2, button: 0, buttons: 1, clientX: 80, clientY: 80 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 2, button: -1, buttons: 1, clientX: 300, clientY: 220 }));
+  expect(engine.gesture?.kind).toBe('move');
+  dispatchLostPointerCapture(root, { pointerId: 2 });
+  await tick();
+  expect(engine.gesture).toBeNull();
+  expect(engine.items[0].bbox.x).toBe(beforeX);
+
+  // 3) 지우개 도중 lostpointercapture -> 지우던 대상 확정 삭제
+  engine.setTool('eraser');
+  root.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 3, button: 0, buttons: 1, clientX: 70, clientY: 80 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 3, button: -1, buttons: 1, clientX: 210, clientY: 80 }));
+  expect(engine.gesture?.kind).toBe('erase');
+  dispatchLostPointerCapture(root, { pointerId: 3 });
+  await tick();
+  expect(engine.gesture).toBeNull();
+  expect(engine.items.length).toBe(0);
+
+  // 4) 정상 pointerup 직후 브라우저가 연이어 보내는 lostpointercapture는 중복 처리하지 않는다
+  engine.setTool('pen');
+  root.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 4, button: 0, buttons: 1, clientX: 90, clientY: 120 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 4, button: -1, buttons: 1, clientX: 220, clientY: 120 }));
+  root.dispatchEvent(createPointerEvent('pointerup', { pointerId: 4, button: 0, buttons: 0, clientX: 220, clientY: 120 }));
+  dispatchLostPointerCapture(root, { pointerId: 4 });
+  await tick();
+  expect(engine.items.length).toBe(1);
+});
+

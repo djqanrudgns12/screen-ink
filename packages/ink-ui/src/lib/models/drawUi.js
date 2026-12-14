@@ -393,12 +393,28 @@ export function buildAllBoardPreviewSamples({ penColor = 'R', penWidth = 4, lang
 }
 
 /**
- * 일반 1× 화면 판서(칠판·확대연동·복원·부분확대 제외)는 네이티브 정지 덮개가 이미 1:1 화면을 표시하므로
+ * 프레임 주소가 네이티브 커스텀 프로토콜(`http://ink.localhost/…`, `ink://localhost/…`)인지 판정한다.
+ * @param {string | null | undefined} frameUrl
+ */
+export function isNativeDrawFrameUrl(frameUrl) {
+  if (typeof frameUrl !== 'string' || !frameUrl) return false;
+  return /^https?:\/\/ink\.localhost(?:\/|$)|^ink:\/\//.test(frameUrl);
+}
+
+/**
+ * 일반 1× 화면 판서 및 네이티브 확대 연동(`zoomLinked`) 판서에서 정지 배경 덮개가 이미 화면을 덮고 있어
  * 배경 이미지가 웹뷰에 도착하기 전에도 투명 오버레이 위에서 즉시 판서를 시작할 수 있는지 판정한다.
- * @param {{ board?: boolean, zoomLinked?: boolean, restoreOnOpen?: boolean, initialView?: { s?: number, tx?: number, ty?: number } | null } | null | undefined} session
+ * @param {{ board?: boolean, zoomLinked?: boolean, restoreOnOpen?: boolean, resumeOnOpen?: boolean, monitor?: { frameUrl?: string } | null, initialView?: { s?: number, tx?: number, ty?: number } | null } | null | undefined} session
  */
 export function hasNativeDrawCover(session) {
-  if (!session || session.board || session.zoomLinked || session.restoreOnOpen) return false;
+  if (!session || session.board || session.restoreOnOpen || session.resumeOnOpen) return false;
+  const rawUrl = session.monitor?.frameUrl;
+  if (typeof rawUrl === 'string' && rawUrl.length > 0) {
+    const hasTauriRuntime =
+      typeof globalThis !== 'undefined' && Boolean(/** @type {any} */ (globalThis).window?.__TAURI_INTERNALS__);
+    if (!isNativeDrawFrameUrl(rawUrl) && !hasTauriRuntime) return false;
+  }
+  if (session.zoomLinked) return true;
   const v = session.initialView;
   if (!v) return true;
   const s = Number.isFinite(v.s) ? /** @type {number} */ (v.s) : 1;

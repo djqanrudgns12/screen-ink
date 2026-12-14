@@ -530,3 +530,66 @@ test('TimeDirectInputPopover 숫자 입력 onfocus 시 ink-text-focus 이벤트�
     window.removeEventListener('ink-text-focus', onFocusEv);
   }
 });
+
+test('TimerWindow는 @tauri-apps 직접 import 없이 client.observeWindowBounds만으로 창 제어와 좌표를 구독한다', async () => {
+  const source = readFileSync(resolve(import.meta.dirname, '../lib/screens/TimerWindow.svelte'), 'utf8');
+  expect(source).not.toContain('@tauri-apps/');
+
+  const base = createFakeClient();
+  let movedHandler = null;
+  let minimized = 0;
+  let closed = 0;
+  let disposed = 0;
+  let currentX = 180;
+  const observeWindowBounds = vi.fn(async (handlers) => {
+    movedHandler = handlers?.onMoved ?? null;
+    return {
+      label: 'ink-timer-1',
+      async readBounds() {
+        return { x: currentX, y: 90, width: 560, height: 380, physX: currentX, physY: 90 };
+      },
+      async minimize() {
+        minimized += 1;
+      },
+      async close() {
+        closed += 1;
+      },
+      dispose() {
+        disposed += 1;
+      },
+    };
+  });
+  const client = {
+    ...base,
+    observeWindowBounds,
+    async timerSetActive() {},
+  };
+
+  const mounted = renderWithClient(TimerWindow, { client, props: { timerId: 18 } });
+  await flushClientState();
+  expect(observeWindowBounds).toHaveBeenCalledTimes(1);
+
+  currentX = 260;
+  movedHandler?.();
+  await flushClientState();
+
+  const minBtn = /** @type {HTMLButtonElement | null} */ (
+    mounted.container.querySelector('.ts-win-tools button[aria-label*="최소화"]')
+  );
+  expect(minBtn).not.toBeNull();
+  minBtn?.click();
+  await flushClientState();
+  expect(minimized).toBe(1);
+
+  const closeBtn = /** @type {HTMLButtonElement | null} */ (
+    mounted.container.querySelector('.ts-win-tools button.close-btn')
+  );
+  expect(closeBtn).not.toBeNull();
+  closeBtn?.click();
+  await flushClientState();
+  expect(closed).toBe(1);
+
+  mounted.unmount();
+  expect(disposed).toBe(1);
+});
+

@@ -1,5 +1,5 @@
 <script>
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { Dialog } from 'bits-ui';
   import AppIcon from '../icons/AppIcon.svelte';
   import Icon from '../icons/Icon.svelte';
@@ -9,6 +9,11 @@
   import ShortcutPresetPicker from '../components/ShortcutPresetPicker.svelte';
   import FKeyVerifyCard from '../components/FKeyVerifyCard.svelte';
   import ConflictHowtoModal from './onboarding/ConflictHowtoModal.svelte';
+  import {
+    createOptimisticSettingUpdater,
+    createSyncSignal,
+    runAction as runCommandAction,
+  } from '../models/command.js';
   import { hasGlobalFKeys } from '../models/fkeyVerify.js';
   import { formatFirstRunConflict } from '../models/settingsMeta.js';
   import { defaultSlotCombo, formatComboReadable } from '../models/shortcutDisplay.js';
@@ -64,9 +69,55 @@
   let practiceDone = $state(false);
   let practiceTracker = createPracticeTracker(0);
 
-  function runAction(action) {
-    return client.run(/** @type {any} */ (action));
+  const settingUpdater = createOptimisticSettingUpdater({
+    getClient: () => client,
+    labelPrefix: 'firstRun',
+    getSettings: () => state?.settings ?? {},
+    setSettings: (next) => {
+      if (state) {
+        state = { ...state, settings: next };
+        syncLang(state);
+      }
+    },
+    isReadonly: () => Boolean(state?.readonly),
+  });
+
+  const permRefreshSync = createSyncSignal({
+    getClient: () => client,
+    label: 'firstRun.permRefresh',
+    send: () => {
+      return client.run('perm.refresh');
+    },
+  });
+
+  function applySyncedState(s) {
+    if (!s) return;
+    state = s;
+    syncLang(s);
+    settingUpdater.markSynced();
   }
+
+  function runAction(action) {
+    return runCommandAction(
+      client,
+      `firstRun.${action}`,
+      () => {
+        return client.run(/** @type {any} */ (action));
+      },
+      {
+        onResync: applySyncedState,
+      },
+    );
+  }
+
+  function setSetting(path, value) {
+    return settingUpdater.set(path, value);
+  }
+
+  onDestroy(() => {
+    settingUpdater.dispose();
+    permRefreshSync.dispose();
+  });
 
   $effect(() => {
     let alive = true;
@@ -74,6 +125,7 @@
       if (!alive || !s) return;
       state = s;
       syncLang(s);
+      settingUpdater.markSynced();
 
       if (!stepInitialized) {
         step =
@@ -100,7 +152,7 @@
       }
     };
 
-    client.getState().then(applyState);
+    client.getState().then(applyState).catch(() => {});
     const off = client.subscribe((e) => {
       if (e.type === 'state') applyState(e.state);
       if (currentId === 'ready') {
@@ -167,9 +219,9 @@
   $effect(() => {
     if (!open || platform !== 'macos') return;
     if (permissions != null && !hasMissingPerm) return;
-    runAction('perm.refresh');
+    void permRefreshSync.send('perm');
     const timer = setInterval(() => {
-      runAction('perm.refresh');
+      void permRefreshSync.send('perm');
     }, 1000);
     return () => clearInterval(timer);
   });
@@ -207,7 +259,7 @@
     if (onboardingThrottle.shouldTrack(`step:${nextStepId}`)) {
       trackUi(client, 'onboarding_step', { step: nextStepId });
     }
-    void client.updateSetting('onboarding.step', clamped);
+    void setSetting('onboarding.step', clamped);
   }
 
   function handlePrev() {
@@ -228,13 +280,27 @@
       trackUi(client, 'onboarding_step', { step: 'practice_capture' });
     }
     trackUi(client, 'onboarding_step', { step: 'completed' });
-    void client.updateSetting('onboarding.done', true);
-    void client.updateSetting('onboarding.step', 0);
-    open = false;
-    onClose?.();
-    if (triggerCapture) {
-      void client.run('capture.region');
-    }
+    void runCommandAction(
+      client,
+      'firstRun.complete',
+      async () => {
+        const doneRes = await client.updateSetting('onboarding.done', true);
+        if (doneRes && typeof doneRes === 'object' && doneRes.ok === false) return doneRes;
+        const stepRes = await client.updateSetting('onboarding.step', 0);
+        if (stepRes && typeof stepRes === 'object' && stepRes.ok === false) return stepRes;
+        return { ok: true };
+      },
+      {
+        onSuccess: () => {
+          open = false;
+          onClose?.();
+          if (triggerCapture) {
+            void runAction('capture.region');
+          }
+        },
+        onResync: applySyncedState,
+      },
+    );
   }
 
   function handleTryNow() {
@@ -247,13 +313,25 @@
   }
 
   function handleChangeShortcuts() {
-    open = false;
     if (onChangeShortcuts) {
+      open = false;
       onChangeShortcuts();
-    } else {
-      client.run('settings.open');
-      onClose?.();
+      return;
     }
+    void runCommandAction(
+      client,
+      'firstRun.openSettings',
+      () => {
+        return client.run('settings.open');
+      },
+      {
+        onSuccess: () => {
+          open = false;
+          onClose?.();
+        },
+        onResync: applySyncedState,
+      },
+    );
   }
 
   function confirmSkip() {
@@ -309,7 +387,7 @@
               type="button"
               class="ink-first-lang-btn ink-focus"
               data-active={lang === 'ko' ? 'true' : undefined}
-              onclick={() => client.updateSetting('general.lang', 'ko')}
+              onclick={() => void setSetting('general.lang', 'ko')}
             >
               한국어
             </button>
@@ -317,7 +395,7 @@
               type="button"
               class="ink-first-lang-btn ink-focus"
               data-active={lang === 'en' ? 'true' : undefined}
-              onclick={() => client.updateSetting('general.lang', 'en')}
+              onclick={() => void setSetting('general.lang', 'en')}
             >
               English
             </button>
@@ -578,7 +656,7 @@
             <Switch
               checked={autostartOn}
               label={t('onboarding.autostart.rowLabel')}
-              onCheckedChange={(v) => client.updateSetting('general.autostart', v)}
+              onCheckedChange={(v) => void setSetting('general.autostart', v)}
             />
           </div>
         </div>

@@ -6,6 +6,7 @@
   import Keycap from '../components/Keycap.svelte';
   import Icon from '../icons/Icon.svelte';
   import { HELP_GUIDES, TROUBLESHOOT_ITEMS, resolveGuideId } from '../components/help/guides.js';
+  import { runAction } from '../models/command.js';
   import { createKeyThrottle, trackUi } from '../models/telemetryUi.js';
   import { t } from '../i18n/index.svelte.js';
 
@@ -101,7 +102,18 @@
 
   function handleTry(guide) {
     if (guide?.tryAction) {
-      void client.run(guide.tryAction);
+      void runAction(
+        client,
+        `help.try:${guide.tryAction}`,
+        () => {
+          return client.run(guide.tryAction);
+        },
+        {
+          onResync: (s) => {
+            state = s;
+          },
+        },
+      );
     }
   }
 

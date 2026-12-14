@@ -9,6 +9,7 @@
   import Magnifier from '../components/Magnifier.svelte';
   import SelectionFrame from '../components/SelectionFrame.svelte';
   import { setLang, syncLang, t } from '../i18n/index.svelte.js';
+  import { createSyncSignal, fireAndLog } from '../models/command.js';
   import { formatComboReadable } from '../models/shortcutDisplay.js';
   import { summarizeCaptureAnnotations, trackUi } from '../models/telemetryUi.js';
   import {
@@ -369,12 +370,22 @@
     return Math.max(0, Math.round(ms * 10) / 10);
   }
 
+  const annotSync = createSyncSignal({
+    getClient: () => client,
+    label: 'capture.annotations',
+    send: (/** @type {{ session: number, monitorId: number, count: number, snapshot?: any }} */ p) => {
+      return client.captureAnnotations(p.session, p.monitorId, p.count, p.snapshot);
+    },
+  });
+
   function flushSyncMetrics(session = activeSession, mon = monitor) {
     if (session === null || !mon || metricsReportedSession === session) return;
     const summary = syncCtrl.metrics.summary();
     metricsReportedSession = session;
     if (summary.samples > 0 && typeof client.captureInput === 'function') {
-      client.captureInput({ type: 'syncMetrics', session, monitorId: mon.id, summary });
+      fireAndLog(client, 'capture.syncMetrics', () => {
+        return client.captureInput({ type: 'syncMetrics', session, monitorId: mon.id, summary });
+      });
     }
   }
 
@@ -701,11 +712,13 @@
       if (session !== activeSession || readySentSession === session) return;
       readySentSession = session;
       const paintMs = roundMs(nowMs() - paintStartAt);
-      client.overlayReady(session, {
-        monitorId: monitor?.id,
-        epoch: sessionEpoch,
-        loadMs: roundMs(loadMs),
-        paintMs,
+      fireAndLog(client, 'capture.overlayReady', () => {
+        return client.overlayReady(session, {
+          monitorId: monitor?.id,
+          epoch: sessionEpoch,
+          loadMs: roundMs(loadMs),
+          paintMs,
+        });
       });
       deferTimer = setTimeout(() => {
         deferTimer = null;
@@ -754,7 +767,7 @@
   }
 
   /**
-   * 되살리기(R2-UNDO-1)용 주석 스냅숏 직렬화.
+   * 되살리기(R2-UNDO-1)용 주석 스냅샷 직렬화.
    * @param {{ anchor: { x: number, y: number }, engine: import('../ink/inkEngine.js').InkEngine }} a
    * @param {import('@screen-ink/client').OverlayMonitor} mon
    */
@@ -781,7 +794,7 @@
   }
 
   /**
-   * 엔진이 바뀔 때마다: 단추 상태 + 주석 개수·스냅숏·스택 깊이가 바뀌면 Rust에 알린다(결과 경로 및 되살리기·다중 모니터 동기화).
+   * 엔진이 바뀔 때마다: 단추 상태 + 주석 개수·스냅샷·스택 깊이가 바뀌면 Rust에 알린다(결과 경로 및 되살리기·다중 모니터 동기화).
    * @param {import('../ink/inkEngine.js').InkEngine} engine
    */
   function syncAnnot(engine) {
@@ -803,7 +816,12 @@
       annotReported = effectiveCount;
       annotReportedDocRev = docRev;
       if (monitor && activeSession === a.session && typeof client.captureAnnotations === 'function') {
-        client.captureAnnotations(a.session, monitor.id, effectiveCount, effectiveCount > 0 ? serializeAnnotSnapshot(a, monitor) : null);
+        void annotSync.send(`${a.session}:${monitor.id}`, {
+          session: a.session,
+          monitorId: monitor.id,
+          count: effectiveCount,
+          snapshot: effectiveCount > 0 ? serializeAnnotSnapshot(a, monitor) : null,
+        });
       }
     }
     const undoDepth = engine.undoStack.length;
@@ -965,7 +983,13 @@
     if (!a) return;
     a.off();
     if (report && annotReported > 0 && monitor && activeSession === a.session && typeof client.captureAnnotations === 'function') {
-      client.captureAnnotations(a.session, monitor.id, 0);
+      void annotSync.send(`${a.session}:${monitor.id}`, {
+        session: a.session,
+        monitorId: monitor.id,
+        count: 0,
+      });
+    } else if (!report && monitor) {
+      annotSync.clear(`${a.session}:${monitor.id}`);
     }
     annot = null;
     annotTool = null;
@@ -1358,12 +1382,12 @@
     if (!mon || activeSession === null || req.session !== activeSession) return;
     if (typeof client.captureCommitAnnotated !== 'function') return;
     const sendFailed = () => {
-      void Promise.resolve(
-        client.captureCommitAnnotated(
+      fireAndLog(client, 'capture.commitFailed', () => {
+        return client.captureCommitAnnotated(
           { session: req.session, seq: req.seq, action: req.action, monitorId: mon.id, w: 0, h: 0, mosaics: [], failed: true },
           new Uint8Array(0),
-        ),
-      ).catch(() => {});
+        );
+      });
     };
     const a = annot;
     if (!a || a.session !== req.session) {
@@ -1375,7 +1399,11 @@
     if (!items.length) {
       annotReported = 0;
       if (typeof client.captureAnnotations === 'function') {
-        client.captureAnnotations(a.session, mon.id, 0);
+        void annotSync.send(`${a.session}:${mon.id}`, {
+          session: a.session,
+          monitorId: mon.id,
+          count: 0,
+        });
       }
       return; // 개수 0 알림이 먼저 갔다 — Rust가 주석 없이 낸다
     }
@@ -1739,6 +1767,7 @@
       channelOff?.();
       off();
       clearOverlay();
+      annotSync.dispose();
       clearAfterimage();
       clearFontFallbackNotice();
       clearCcbyNotice();

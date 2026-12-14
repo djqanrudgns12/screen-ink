@@ -6,29 +6,31 @@
    *   checked?: boolean,
    *   disabled?: boolean,
    *   label?: string,
+   *   ariaLabel?: string,
    *   onCheckedChange?: (checked: boolean) => void,
    *   class?: string,
    * }}
    */
   let {
-    checked = $bindable(false),
+    checked = false,
     disabled = false,
     label = '',
+    ariaLabel = '',
     onCheckedChange = undefined,
     class: className = '',
   } = $props();
 
   function handleChange(next) {
-    checked = next;
-    onCheckedChange?.(next);
+    if (next !== Boolean(checked)) {
+      onCheckedChange?.(next);
+    }
   }
 </script>
 
 <BitsSwitch.Root
-  {checked}
+  bind:checked={() => Boolean(checked), handleChange}
   {disabled}
-  aria-label={label || undefined}
-  onCheckedChange={handleChange}
+  aria-label={label || ariaLabel || undefined}
   class="ink-switch ink-focus {className}"
 >
   <BitsSwitch.Thumb class="ink-switch-thumb" />

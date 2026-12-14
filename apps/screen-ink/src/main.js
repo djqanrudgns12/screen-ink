@@ -61,10 +61,10 @@ async function bootstrap() {
     const themeQ = params.get('theme');
     const scaleQ = params.get('textScale');
     if (themeQ === 'light' || themeQ === 'dark' || themeQ === 'system') {
-      void client.updateSetting('general.theme', themeQ);
+      await client.updateSetting('general.theme', themeQ).catch(() => {});
     }
     if (scaleQ === 'large' || scaleQ === 'normal') {
-      void client.updateSetting('general.textScale', scaleQ);
+      await client.updateSetting('general.textScale', scaleQ).catch(() => {});
     }
   } else {
     const root = document.getElementById('app');

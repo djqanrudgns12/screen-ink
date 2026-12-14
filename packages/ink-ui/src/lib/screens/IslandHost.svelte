@@ -522,9 +522,9 @@
             const seq = queue.seq;
             const act = current.secondaryButton?.action;
             if (act) {
-              await safeCall(client, `island.secondaryAction:${act}`, () =>
-                client.run(/** @type {import('@screen-ink/client').InkAction} */ (act)),
-              );
+              await safeCall(client, `island.secondaryAction:${act}`, () => {
+                return client.run(/** @type {import('@screen-ink/client').InkAction} */ (act));
+              });
             }
             if (queue.seq === seq && current?.kind !== 'mode') {
               queue = dismissIsland(queue);
@@ -543,9 +543,9 @@
       onClick: async () => {
         const seq = queue.seq;
         if (parsed.action) {
-          await safeCall(client, `island.chipAction:${parsed.action}`, () =>
-            client.run(/** @type {import('@screen-ink/client').InkAction} */ (parsed.action)),
-          );
+          await safeCall(client, `island.chipAction:${parsed.action}`, () => {
+            return client.run(/** @type {import('@screen-ink/client').InkAction} */ (parsed.action));
+          });
         }
         if (queue.seq === seq && current?.kind !== 'mode') {
           queue = dismissIsland(queue);

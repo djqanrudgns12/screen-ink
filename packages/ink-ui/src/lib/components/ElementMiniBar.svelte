@@ -124,6 +124,10 @@
     style:left={`${pos.x}px`}
     style:top={`${pos.y}px`}
     onpointerdown={stop}
+    onpointermove={(e) => {
+      onHover(true);
+      stop(e);
+    }}
     onpointerup={stop}
     onpointerenter={() => onHover(true)}
     onpointerleave={() => onHover(false)}

@@ -173,6 +173,70 @@ export function createTauriClient(opts = {}) {
     },
     systemFonts: () => callCmd('system_fonts'),
     audioInputs: () => callCmd('audio_inputs'),
+    textFocus: (place) => callCmd('text_focus', { place: String(place ?? '') }),
+    async observeWindowBounds(handlers = {}) {
+      if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return null;
+      if (handlers?.signal?.aborted) return null;
+      const win = getCurrentWindow();
+      let disposed = false;
+      const isAborted = () => disposed || Boolean(handlers?.signal?.aborted);
+      /** @type {(() => void) | null} */
+      let offResize = null;
+      /** @type {(() => void) | null} */
+      let offMove = null;
+      if (typeof handlers?.onResized === 'function') {
+        offResize = await win.onResized(() => {
+          if (!isAborted()) handlers.onResized();
+        });
+        if (isAborted()) {
+          offResize?.();
+          return null;
+        }
+      }
+      if (typeof handlers?.onMoved === 'function') {
+        offMove = await win.onMoved(() => {
+          if (!isAborted()) handlers.onMoved();
+        });
+        if (isAborted()) {
+          offResize?.();
+          offMove?.();
+          return null;
+        }
+      }
+      return {
+        label: win.label,
+        async readBounds() {
+          const [rawScale, pos, size] = await Promise.all([
+            win.scaleFactor(),
+            win.outerPosition(),
+            win.outerSize(),
+          ]);
+          const scale = Math.max(0.5, rawScale);
+          return {
+            x: pos.x / scale,
+            y: pos.y / scale,
+            width: size.width / scale,
+            height: size.height / scale,
+            physX: pos.x,
+            physY: pos.y,
+          };
+        },
+        async minimize() {
+          await win.minimize();
+        },
+        async close() {
+          await win.close();
+        },
+        dispose() {
+          if (disposed) return;
+          disposed = true;
+          offResize?.();
+          offMove?.();
+          offResize = null;
+          offMove = null;
+        },
+      };
+    },
     async run(action, id, opts) {
       if (action === 'island.ready' && !(await ensureHub().islandReady)) return;
       return callCmd('run', {

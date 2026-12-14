@@ -27,6 +27,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }));
 
 const prewarmBoardSpy = vi.fn(async () => {});
+const releaseBoardSpy = vi.fn(() => {});
 const prewarmWebglSpy = vi.fn(() => true);
 
 vi.mock('@screen-ink/ui/ink/boardSurface.js', async (importOriginal) => {
@@ -34,6 +35,7 @@ vi.mock('@screen-ink/ui/ink/boardSurface.js', async (importOriginal) => {
   return {
     .../** @type {any} */ (actual),
     prewarmBoardAssets: (...args) => prewarmBoardSpy(...args),
+    releaseDecodedBoardAssets: (...args) => releaseBoardSpy(...args),
   };
 });
 
@@ -147,8 +149,9 @@ test('Phase 0 추가: Tauri 밖(window.__TAURI_INTERNALS__ 없음)에서 view=se
   }
 }, 20000); // CI 러너에서 App·설정 화면 동적 로드가 5초 기본 제한을 넘는다(단언은 그대로)
 
-test('C1-03·A-11: 주 모니터 오버레이는 5초 뒤 칠판+WebGL, 보조 모니터는 10초 뒤 칠판만 예열하고 작은 창은 예열하지 않는다', async () => {
+test('주 모니터 오버레이는 5초 뒤 WebGL만 예열하고 부팅 시 칠판 대형 비트맵 유휴 디코딩을 하지 않는다', async () => {
   prewarmBoardSpy.mockClear();
+  releaseBoardSpy.mockClear();
   prewarmWebglSpy.mockClear();
   vi.useFakeTimers();
   const origRic = globalThis.requestIdleCallback;
@@ -168,20 +171,16 @@ test('C1-03·A-11: 주 모니터 오버레이는 5초 뒤 칠판+WebGL, 보조 �
     expect(prewarmWebglSpy).toHaveBeenCalledTimes(0);
     recRes.unmount();
 
-    // 2) 보조 모니터 오버레이(monitorId = 1, primary = false): 6초 뒤에도 0, 10초 유휴 뒤 칠판 2종만(WebGL 0)
+    // 2) 보조 모니터 오버레이(monitorId = 1, primary = false): 10초가 지나도 칠판 비트맵 디코딩 0, WebGL 0
     const auxRes = render(App, {
       props: { client: /** @type {any} */ (client), view: 'overlay', monitorId: 1, primary: false },
     });
-    await vi.advanceTimersByTimeAsync(6000);
+    await vi.advanceTimersByTimeAsync(11000);
     expect(prewarmBoardSpy).toHaveBeenCalledTimes(0);
     expect(prewarmWebglSpy).toHaveBeenCalledTimes(0);
-    await vi.advanceTimersByTimeAsync(4500);
-    expect(prewarmBoardSpy).toHaveBeenCalledTimes(2);
-    expect(prewarmWebglSpy).toHaveBeenCalledTimes(0);
     auxRes.unmount();
-    prewarmBoardSpy.mockClear();
 
-    // 3) 주 모니터 오버레이(monitorId = 0): 1초 시점에는 0회, 5초 유휴 뒤에만 1회(보드 2종 + WebGL) 실행
+    // 3) 주 모니터 오버레이(monitorId = 0): 1초 시점에는 0회, 5초 유휴 뒤 WebGL만 1회 예열(칠판 비트맵 0회)
     const priRes = render(App, {
       props: { client: /** @type {any} */ (client), view: 'overlay', monitorId: 0, primary: true },
     });
@@ -190,7 +189,7 @@ test('C1-03·A-11: 주 모니터 오버레이는 5초 뒤 칠판+WebGL, 보조 �
     expect(prewarmWebglSpy).toHaveBeenCalledTimes(0);
 
     await vi.advanceTimersByTimeAsync(4500);
-    expect(prewarmBoardSpy).toHaveBeenCalledTimes(2);
+    expect(prewarmBoardSpy).toHaveBeenCalledTimes(0);
     expect(prewarmWebglSpy).toHaveBeenCalledTimes(1);
     priRes.unmount();
   } finally {
@@ -475,9 +474,11 @@ test('설정 창은 screen-ink://settings-tab을 hub 한 경로로만 구독해 
     );
     await flushClientState();
 
-    // App.svelte가 window listen('screen-ink://settings-tab')으로 이중 구독하지 않아야 한다
+    // App.svelte가 window listen('screen-ink://settings-tab')이나 죽은 'screen-ink://first-run'을 구독하지 않아야 한다
     const directTabListeners = listenSpy.mock.calls.filter(([name]) => name === 'screen-ink://settings-tab');
     expect(directTabListeners).toHaveLength(0);
+    const firstRunListeners = listenSpy.mock.calls.filter(([name]) => name === 'screen-ink://first-run');
+    expect(firstRunListeners).toHaveLength(0);
 
     // hub 경로로 한 번 수신 시 탭 전환과 ui_surface_opened 기록이 한 번만 일어난다
     trackedSurfaces.length = 0;
@@ -491,5 +492,93 @@ test('설정 창은 screen-ink://settings-tab을 hub 한 경로로만 구독해 
     unmount();
     vi.unstubAllGlobals();
     listenSpy.mockImplementation(async () => () => {});
+  }
+}, 20000);
+
+test('칠판·판서 오버레이 종료 후 60초 유휴 경과 시 releaseDecodedBoardAssets를 호출하고 재진입 시 타이머를 취소한다', async () => {
+  releaseBoardSpy.mockClear();
+  vi.useFakeTimers();
+  try {
+    const client = createFakeClient();
+    const { unmount } = render(App, {
+      props: { client: /** @type {any} */ (client), view: 'overlay', monitorId: 0, primary: false },
+    });
+    await flushClientState();
+
+    // 1) 칠판 진입 후 종료
+    await client.run('board');
+    await flushClientState();
+    await client.drawFinish({ session: (await client.getState()).mode.session ?? 1, keep: false });
+    await flushClientState();
+
+    // 2) 30초 시점에 재진입하면 유휴 해제 타이머가 취소된다
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(releaseBoardSpy).toHaveBeenCalledTimes(0);
+
+    await client.run('board');
+    await flushClientState();
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(releaseBoardSpy).toHaveBeenCalledTimes(0);
+
+    // 3) 다시 닫은 뒤 60초 유휴가 지나면 비트맵 해제 1회 호출
+    const st = await client.getState();
+    await client.drawFinish({ session: /** @type {any} */ (st.mode).session, keep: false });
+    await flushClientState();
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(releaseBoardSpy).toHaveBeenCalledTimes(0);
+
+    await vi.advanceTimersByTimeAsync(1500);
+    await flushClientState();
+    expect(releaseBoardSpy).toHaveBeenCalledTimes(1);
+    unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('오버레이 렌더 예외 발생 시 svelte:boundary가 포착해 drawFinish로 세션을 정리하고 먹통 창을 막는다', async () => {
+  /** @type {Array<(e: any) => void>} */
+  const subs = [];
+  const finishCalls = [];
+  const client = {
+    ...createFakeClient(),
+    subscribe(fn) {
+      subs.push(fn);
+      return () => {};
+    },
+    drawFinish: async (payload) => {
+      finishCalls.push(payload);
+    },
+  };
+
+  const { unmount } = render(App, {
+    props: { client: /** @type {any} */ (client), view: 'overlay', monitorId: 0, primary: false },
+  });
+  try {
+    await flushClientState();
+    // DrawOverlay 청크가 미리 로드되도록 정상 세션을 잠깐 열었다 닫기 전에, 손상된 monitor.bounds(null)로 렌더 예외 유발
+    const badDraw = {
+      session: 77,
+      board: false,
+      monitor: {
+        id: 0,
+        get bounds() {
+          throw new Error('simulated overlay render crash');
+        },
+        scale: 1,
+      },
+      initialView: { s: 1, tx: 0, ty: 0 },
+    };
+    for (const fn of subs) {
+      fn({ type: 'draw', draw: badDraw });
+    }
+    await vi.waitFor(
+      () => {
+        expect(finishCalls).toContainEqual({ session: 77, keep: false });
+      },
+      { timeout: 15000 },
+    );
+  } finally {
+    unmount();
   }
 }, 20000);
