@@ -86,7 +86,7 @@
     shouldAvoidIsland,
     shouldClearLocalAvoidOnIslandEvent,
     shouldExpandDrawPalette,
-  } from '../models/drawUi.js';
+  } from '../models/drawIslandUi.js';
   import {
     ISLAND_SPRING,
     applyCaptureView,

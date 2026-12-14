@@ -1,24 +1,109 @@
+<script module>
+  import CapturePage from './CapturePage.svelte';
+
+  /** @type {Record<string, () => Promise<{ default: any }>>} */
+  const TAB_LOADERS = {
+    recording: () => import('./RecordingPage.svelte'),
+    draw: () => import('./DrawBoardPage.svelte'),
+    zoom: () => import('./ZoomPage.svelte'),
+    pin: () => import('./PinPage.svelte'),
+    clipboard: () => import('./ClipboardPage.svelte'),
+    timer: () => import('./TimerPage.svelte'),
+    storage: () => import('./StoragePage.svelte'),
+    shortcuts: () => import('./ShortcutsPage.svelte'),
+    general: () => import('./GeneralPage.svelte'),
+    help: () => import('./HelpPage.svelte'),
+    info: () => import('./AboutPage.svelte'),
+    stats: () => import('./AdminStatsPage.svelte'),
+  };
+
+  /** @type {Map<string, any>} */
+  const TAB_COMPONENT_CACHE = new Map([['capture', CapturePage]]);
+  /** @type {Map<string, Promise<any>>} */
+  const TAB_INFLIGHT = new Map();
+  /** @type {Set<() => void>} */
+  const TAB_CACHE_LISTENERS = new Set();
+
+  /** @type {any} */
+  let cachedFirstRunSheet = null;
+  /** @type {Promise<any> | null} */
+  let inflightFirstRunSheet = null;
+
+  function notifyTabCacheUpdated() {
+    for (const listener of TAB_CACHE_LISTENERS) {
+      listener();
+    }
+  }
+
+  /**
+   * 이미 로드되어 모듈 캐시에 들어 있는 설정 탭 컴포넌트를 동기 반환한다.
+   * @param {string} tabId
+   * @returns {any}
+   */
+  export function getCachedTabComponent(tabId) {
+    return TAB_COMPONENT_CACHE.get(tabId) ?? null;
+  }
+
+  /**
+   * 설정 탭 컴포넌트를 동적 로드하고 모듈 맵에 캐시한다.
+   * 이미 로드된 탭은 즉시 캐시에서 반환하고, 진행 중인 로드는 같은 Promise를 공유한다.
+   * @param {string} tabId
+   * @returns {Promise<any>}
+   */
+  export function loadSettingsTabComponent(tabId) {
+    const cached = TAB_COMPONENT_CACHE.get(tabId);
+    if (cached) return Promise.resolve(cached);
+    const inflight = TAB_INFLIGHT.get(tabId);
+    if (inflight) return inflight;
+    const loader = TAB_LOADERS[tabId];
+    if (!loader) return Promise.resolve(CapturePage);
+    const promise = loader().then(
+      (mod) => {
+        TAB_INFLIGHT.delete(tabId);
+        const comp = mod?.default ?? null;
+        if (comp) {
+          TAB_COMPONENT_CACHE.set(tabId, comp);
+          notifyTabCacheUpdated();
+        }
+        return comp;
+      },
+      (err) => {
+        TAB_INFLIGHT.delete(tabId);
+        throw err;
+      },
+    );
+    TAB_INFLIGHT.set(tabId, promise);
+    return promise;
+  }
+
+  /** @returns {Promise<any>} */
+  function loadFirstRunSheetComponent() {
+    if (cachedFirstRunSheet) return Promise.resolve(cachedFirstRunSheet);
+    if (inflightFirstRunSheet) return inflightFirstRunSheet;
+    const promise = import('./FirstRunSheet.svelte').then(
+      (mod) => {
+        inflightFirstRunSheet = null;
+        cachedFirstRunSheet = mod?.default ?? null;
+        if (cachedFirstRunSheet) notifyTabCacheUpdated();
+        return cachedFirstRunSheet;
+      },
+      (err) => {
+        inflightFirstRunSheet = null;
+        throw err;
+      },
+    );
+    inflightFirstRunSheet = promise;
+    return promise;
+  }
+</script>
+
 <script>
   import { withSlotLabels } from '../models/shortcutLabels.js';
-  import { tick, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import AppIcon from '../icons/AppIcon.svelte';
   import Icon from '../icons/Icon.svelte';
   import Keycap from '../components/Keycap.svelte';
   import Banner from '../components/Banner.svelte';
-  import ShortcutsPage from './ShortcutsPage.svelte';
-  import CapturePage from './CapturePage.svelte';
-  import RecordingPage from './RecordingPage.svelte';
-  import DrawBoardPage from './DrawBoardPage.svelte';
-  import ZoomPage from './ZoomPage.svelte';
-  import PinPage from './PinPage.svelte';
-  import ClipboardPage from './ClipboardPage.svelte';
-  import TimerPage from './TimerPage.svelte';
-  import StoragePage from './StoragePage.svelte';
-  import GeneralPage from './GeneralPage.svelte';
-  import HelpPage from './HelpPage.svelte';
-  import AboutPage from './AboutPage.svelte';
-  import AdminStatsPage from './AdminStatsPage.svelte';
-  import FirstRunSheet from './FirstRunSheet.svelte';
   import { searchSettings } from '../models/settingsSearch.js';
   import { formatDefaultsNoticeList } from '../models/shortcutDisplay.js';
   import { attachSelfLayoutReporter } from '../models/selfLayoutReporter.js';
@@ -119,14 +204,48 @@
     return VALID_TABS.has(tabId) ? tabId : 'capture';
   }
 
-  let activeTab = $state('capture');
+  let activeTab = $state(untrack(() => normalizeTabId(initialTab)));
   let state = $state.raw(null);
   let isRecordingShortcut = $state(false);
   let isTestingFkey = $state(false);
   let isInHelpDetail = $state(false);
-  let firstRunOpen = $state(false);
+  let firstRunOpen = $state(untrack(() => Boolean(firstRun)));
   let lastFirstRunNonce = 0;
   let noticesDismissed = $state(false);
+  let tabCacheRev = $state(0);
+
+  const onTabCacheUpdated = () => {
+    tabCacheRev += 1;
+  };
+  TAB_CACHE_LISTENERS.add(onTabCacheUpdated);
+  onDestroy(() => {
+    TAB_CACHE_LISTENERS.delete(onTabCacheUpdated);
+  });
+
+  function ensureTabLoaded(tabId) {
+    if (getCachedTabComponent(tabId)) return;
+    loadSettingsTabComponent(tabId).catch((err) => logUiError(client, `settings.loadTab.${tabId}`, err));
+  }
+
+  function ensureFirstRunLoaded() {
+    if (cachedFirstRunSheet) return;
+    loadFirstRunSheetComponent().catch((err) => logUiError(client, 'settings.loadFirstRun', err));
+  }
+
+  ensureTabLoaded(untrack(() => activeTab));
+  if (untrack(() => firstRunOpen)) {
+    ensureFirstRunLoaded();
+  }
+
+  let ActiveTabComp = $derived.by(() => {
+    void tabCacheRev;
+    return getCachedTabComponent(activeTab);
+  });
+
+  let FirstRunSheetComp = $derived.by(() => {
+    void tabCacheRev;
+    return cachedFirstRunSheet;
+  });
 
   // 설정 찾기(R2-SET-1) + 반응형 Compact 레일
   let searchQuery = $state('');
@@ -262,9 +381,16 @@
         lastTabNonce = nonce;
         switchTab(target);
       } else {
-        activeTab = normalizeTabId(target);
+        const nextTab = normalizeTabId(target);
+        activeTab = nextTab;
+        ensureTabLoaded(nextTab);
       }
     });
+  });
+
+  $effect(() => {
+    const tab = activeTab;
+    untrack(() => ensureTabLoaded(tab));
   });
 
   $effect(() => {
@@ -279,6 +405,12 @@
     if (firstRunNonce > 0 && firstRunNonce !== lastFirstRunNonce) {
       lastFirstRunNonce = firstRunNonce;
       firstRunOpen = true;
+    }
+  });
+
+  $effect(() => {
+    if (firstRunOpen) {
+      untrack(() => ensureFirstRunLoaded());
     }
   });
 
@@ -358,6 +490,7 @@
       trackUi(client, 'ui_surface_opened', { surface: 'settings_tab', key: target });
     }
     activeTab = target;
+    ensureTabLoaded(target);
     isRecordingShortcut = false;
     isTestingFkey = false;
     if (target !== 'help') {
@@ -367,15 +500,24 @@
   }
 
   async function jumpToSetting(tabId, settingId, matchTexts = []) {
-    switchTab(tabId);
+    const targetTab = normalizeTabId(tabId);
+    switchTab(targetTab);
     searchOpen = false;
     compactSearchOpen = false;
     if (settingId?.startsWith('help:')) {
       helpInitialGuide = settingId.slice('help:'.length);
     }
 
+    if (!getCachedTabComponent(targetTab)) {
+      try {
+        await loadSettingsTabComponent(targetTab);
+      } catch (err) {
+        logUiError(client, `settings.loadTab.${targetTab}`, err);
+        return;
+      }
+    }
     await tick();
-    if (!mainEl) return;
+    if (!mainEl || activeTab !== targetTab) return;
 
     const findTarget = () => {
       if (!mainEl) return null;
@@ -887,34 +1029,28 @@
 
     {#if activeTab === 'capture'}
       <CapturePage {client} onShortcutRecordingChange={(v) => (isRecordingShortcut = v)} />
-    {:else if activeTab === 'recording'}
-      <RecordingPage {client} onShortcutRecordingChange={(v) => (isRecordingShortcut = v)} />
-    {:else if activeTab === 'draw'}
-      <DrawBoardPage {client} onShortcutRecordingChange={(v) => (isRecordingShortcut = v)} />
-    {:else if activeTab === 'zoom'}
-      <ZoomPage {client} onShortcutRecordingChange={(v) => (isRecordingShortcut = v)} />
-    {:else if activeTab === 'pin'}
-      <PinPage {client} onShortcutRecordingChange={(v) => (isRecordingShortcut = v)} />
-    {:else if activeTab === 'clipboard'}
-      <ClipboardPage {client} onShortcutRecordingChange={(v) => (isRecordingShortcut = v)} />
-    {:else if activeTab === 'timer'}
-      <TimerPage {client} onShortcutRecordingChange={(v) => (isRecordingShortcut = v)} />
+    {:else if !ActiveTabComp}
+      <div class="ink-page" aria-busy="true"></div>
+    {:else if activeTab === 'recording' || activeTab === 'draw' || activeTab === 'zoom' || activeTab === 'pin' || activeTab === 'clipboard' || activeTab === 'timer'}
+      {#key activeTab}
+        <ActiveTabComp {client} onShortcutRecordingChange={(v) => (isRecordingShortcut = v)} />
+      {/key}
     {:else if activeTab === 'storage'}
-      <StoragePage {client} />
+      <ActiveTabComp {client} />
     {:else if activeTab === 'shortcuts'}
-      <ShortcutsPage
+      <ActiveTabComp
         {client}
         onRecordingChange={(v) => (isRecordingShortcut = v)}
         onTestingChange={(v) => (isTestingFkey = v)}
       />
     {:else if activeTab === 'general'}
-      <GeneralPage
+      <ActiveTabComp
         {client}
         onTestingChange={(v) => (isTestingFkey = v)}
         onNavigateTab={(tabId) => switchTab(tabId)}
       />
     {:else if activeTab === 'help'}
-      <HelpPage
+      <ActiveTabComp
         {client}
         initialGuideId={helpInitialGuide}
         onNavigateTab={(tabId) => switchTab(tabId)}
@@ -930,15 +1066,15 @@
         }}
       />
     {:else if activeTab === 'stats'}
-      <AdminStatsPage {client} status={adminStatus} />
+      <ActiveTabComp {client} status={adminStatus} />
     {:else}
-      <AboutPage {client} />
+      <ActiveTabComp {client} />
     {/if}
   </main>
 </div>
 
-{#if firstRunOpen}
-  <FirstRunSheet
+{#if firstRunOpen && FirstRunSheetComp}
+  <FirstRunSheetComp
     {client}
     bind:open={firstRunOpen}
     onTestingChange={(v) => (isTestingFkey = v)}

@@ -57,7 +57,7 @@ import {
 } from './drawKeys.js';
 import { advanceScale, createWheelReader, viewportScaleSnap, wheelTargetScale } from './zoomMotion.js';
 
-import { INK_COLORS, INK_COLOR_CODES } from '../models/palette.js';
+import { INK_COLORS, INK_COLOR_CODES, MARKER_OPACITY } from './inkPalette.js';
 import { translate } from '../i18n/core.js';
 import {
   DEFAULT_BOARD_ID,
@@ -231,9 +231,8 @@ export const INK_SCHEMA_VERSION = 1;
 export const MAX_UNDO = 200;
 export const MAX_UNDO_BYTES = 64 * 1024 * 1024;
 
-/** 판서 펜 색(10 §2 · R2-ANN-1) — palette.js에서 공용 색 표를 읽는다. */
-export { INK_COLORS, INK_COLOR_CODES };
-export const MARKER_OPACITY = 0.38;
+/** 판서 펜 색(10 §2 · R2-ANN-1)·형광펜 투명도 — 공용 팔레트(inkPalette.js)를 그대로 내보낸다. */
+export { INK_COLORS, INK_COLOR_CODES, MARKER_OPACITY };
 export const DEFAULT_FONT_FAMILY = 'IBM Plex Sans KR';
 /** 글자 크기 = 화면 굵기 × 6 (02 §3.7). */
 export const TEXT_SIZE_MUL = 6;
