@@ -73,113 +73,13 @@ fn spawn_record_poll<R: Runtime>(app: &AppHandle<R>, waiter: Option<ink_app::rec
     });
 }
 
-/// 종료·재시작 시 단계별 시간 예산. 녹화 마무리가 길어져도 설정 flush 시간을 남긴다.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ShutdownBudget {
-    pub(crate) total: Duration,
-    pub(crate) record_wait: Duration,
-    pub(crate) store_flush: Duration,
-}
-
-impl Default for ShutdownBudget {
-    fn default() -> Self {
-        Self {
-            total: Duration::from_secs(5),
-            record_wait: Duration::from_millis(3_000),
-            store_flush: Duration::from_millis(1_500),
-        }
-    }
-}
-
-impl ShutdownBudget {
-    /// 사용자 종료·재시작 시 macOS 작성기 마무리(최대 15초) + 스트림 정지(3초)까지 실제로 기다리는 예산.
-    pub(crate) fn user_shutdown() -> Self {
-        Self {
-            total: Duration::from_secs(21),
-            record_wait: Duration::from_secs(18),
-            store_flush: Duration::from_millis(1_500),
-        }
-    }
-}
-
-/// 종료 중 메인 스레드 녹화 상태 확인 결과.
-#[derive(Clone)]
-pub(crate) enum RecordShutdownPoll {
-    /// 활성 녹화·마무리·대기 작업이 모두 끝났다.
-    Completed,
-    /// 아직 진행 중인 워커 작업이 있어 대기 핸들로 이어서 기다려야 한다.
-    Pending(ink_app::record::RecordWaiter),
-    /// 메인 스레드가 응답 제한 시간 안에 답하지 못했다(완료로 간주하지 않는다).
-    MainThreadTimedOut,
-    /// 메인 스레드 디스패치나 채널이 끊어져 확인에 실패했다.
-    Failed,
-}
-
-/// 종료 중 녹화 마무리 대기 결과.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RecordShutdownOutcome {
-    Completed,
-    TimedOut,
-    PollFailed,
-}
-
-pub(crate) fn should_proceed_user_exit(outcome: RecordShutdownOutcome) -> bool {
-    outcome == RecordShutdownOutcome::Completed
-}
+pub(crate) use ink_app::shutdown::{
+    drive_record_shutdown_wait, should_proceed_user_exit, RecordShutdownOutcome,
+    RecordShutdownPoll, ShutdownBudget,
+};
 
 static SHUTDOWN_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SHUTDOWN_IN_PROGRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub(crate) fn drive_record_shutdown_wait(
-    mut waiter: Option<ink_app::record::RecordWaiter>,
-    max_wait: Duration,
-    mut poll_next: impl FnMut(Duration) -> RecordShutdownPoll,
-) -> RecordShutdownOutcome {
-    let deadline = Instant::now() + max_wait;
-    let mut polled_once = false;
-    loop {
-        if let Some(w) = waiter.take() {
-            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
-                log::warn!("shutdown record finalize timed out; leftover recovery will handle it on next launch");
-                return RecordShutdownOutcome::TimedOut;
-            };
-            if rem.is_zero() || !w.wait_timeout(rem) {
-                log::warn!("shutdown record finalize timed out; leftover recovery will handle it on next launch");
-                return RecordShutdownOutcome::TimedOut;
-            }
-        }
-        let rem = match deadline.checked_duration_since(Instant::now()) {
-            Some(r) if !r.is_zero() => r,
-            _ if !polled_once => Duration::from_millis(1),
-            _ => {
-                log::warn!("shutdown record finalize timed out while waiting for main thread");
-                return RecordShutdownOutcome::TimedOut;
-            }
-        };
-        polled_once = true;
-        match poll_next(rem) {
-            RecordShutdownPoll::Completed => return RecordShutdownOutcome::Completed,
-            RecordShutdownPoll::Pending(next) => {
-                waiter = Some(next);
-            }
-            RecordShutdownPoll::MainThreadTimedOut => {
-                let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                    log::warn!("shutdown record finalize timed out while waiting for main thread");
-                    return RecordShutdownOutcome::TimedOut;
-                };
-                if left.is_zero() {
-                    log::warn!("shutdown record finalize timed out while waiting for main thread");
-                    return RecordShutdownOutcome::TimedOut;
-                }
-                std::thread::sleep(left.min(Duration::from_millis(10)));
-            }
-            RecordShutdownPoll::Failed => {
-                log::warn!("shutdown record finalize poll failed");
-                return RecordShutdownOutcome::PollFailed;
-            }
-        }
-    }
-}
 
 /// 종료·재시작 요청이 겹쳐도 녹화 마무리를 기다리는 시간은 한 번으로 제한한다.
 pub(crate) fn finish_shutdown<R: Runtime>(app: &AppHandle<R>, restart: bool) {
@@ -1318,14 +1218,6 @@ pub async fn run<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn 종료_예산은_녹화_대기_상한을_줄여_설정_flush_시간을_보장한다() {
-        let b = ShutdownBudget::default();
-        assert!(b.record_wait <= Duration::from_millis(3_000));
-        assert!(b.store_flush >= Duration::from_millis(1_500));
-        assert!(b.record_wait + b.store_flush <= b.total);
-    }
 
     #[test]
     fn 사용자_종료는_녹화_마무리_완료까지_기다리고_진행_안내를_보낸다() {

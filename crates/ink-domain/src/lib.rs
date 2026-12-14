@@ -25,6 +25,7 @@ pub mod text;
 pub mod timing;
 pub mod topmost;
 pub mod vault;
+pub mod window_drag;
 pub mod window_layout;
 pub mod zoom;
 pub mod zoom_filter;

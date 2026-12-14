@@ -1,230 +1,34 @@
 //! 타이머 위젯 창 120Hz 8방향 자유 리사이즈(macOS · Windows).
 //!
-//! - 반대편 모서리 고정(opposite-edge anchoring)과 최소 크기(220×124)·작업 영역 클램프를 순수 계산으로 보장한다.
-//! - Windows에서 `resizable(false)` + 투명 캔버스를 유지한 채 단일 `SetWindowPos`로 8방향 리사이즈를 수행해
-//!   `WS_THICKFRAME` 유령 테두리와 리사이즈 지터를 동시에 제거한다.
+//! 반대편 모서리 고정·최소 크기·작업 영역 클램프 및 세션 관리는 `ink_domain::window_drag::timer_resize`에 두고,
+//! 이 모듈은 전역 커서·단추 조회와 네이티브 창 크기 적용 어댑터만 맡는다.
 
-use crate::timer::{TimerBoundsPayload, TimerStore, TimerWindowMode, MIN_H, MIN_W, PREFIX};
-use ink_domain::geometry::{LogicalRect, Monitor, PhysPoint, PhysRect};
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use crate::timer::{TimerBoundsPayload, TimerStore, TimerWindowMode, PREFIX};
+pub use ink_domain::window_drag::timer_resize::{TimerResizeDir, TimerResizeSessions};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewWindow};
 
 #[cfg(any(target_os = "macos", windows))]
-const TICK: Duration = Duration::from_millis(8);
-const MAX_RESIZE: Duration = Duration::from_secs(30);
+use crate::timer::{MIN_H, MIN_W};
+#[cfg(any(target_os = "macos", windows))]
+use ink_domain::window_drag::{
+    timer_resize::{compute_timer_resize_rect, decide, ResizeTick, MAX_RESIZE},
+    TICK,
+};
+#[cfg(any(target_os = "macos", windows))]
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+#[cfg(any(target_os = "macos", windows))]
+use std::time::{Duration, Instant};
+
 pub(crate) const EVT_RESIZE_END: &str = "screen-ink://timer-resize-end";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
-pub enum TimerResizeDir {
-    #[serde(rename = "n", alias = "North")]
-    N,
-    #[serde(rename = "s", alias = "South")]
-    S,
-    #[serde(rename = "e", alias = "East")]
-    E,
-    #[serde(rename = "w", alias = "West")]
-    W,
-    #[serde(rename = "nw", alias = "NorthWest")]
-    Nw,
-    #[serde(rename = "ne", alias = "NorthEast")]
-    Ne,
-    #[serde(rename = "sw", alias = "SouthWest")]
-    Sw,
-    #[serde(rename = "se", alias = "SouthEast")]
-    Se,
-}
-
-impl TimerResizeDir {
-    pub const fn has_north(self) -> bool {
-        matches!(self, Self::N | Self::Nw | Self::Ne)
-    }
-
-    pub const fn has_south(self) -> bool {
-        matches!(self, Self::S | Self::Sw | Self::Se)
-    }
-
-    pub const fn has_west(self) -> bool {
-        matches!(self, Self::W | Self::Nw | Self::Sw)
-    }
-
-    pub const fn has_east(self) -> bool {
-        matches!(self, Self::E | Self::Ne | Self::Se)
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct ResizeSession {
-    pub gen: u64,
-    pub dir: TimerResizeDir,
-    #[allow(dead_code)]
-    pub monitor: Monitor,
-    pub start_rect_l: LogicalRect,
-    pub work_rect_l: LogicalRect,
-    pub start_cursor_l: (f64, f64),
-    pub last_rect_l: LogicalRect,
-    pub last_phys: PhysRect,
-    pub always_on_top: bool,
-    pub started: Instant,
-}
-
-#[derive(Clone, Default)]
-pub struct TimerResizeSessions {
-    inner: Arc<Mutex<HashMap<String, ResizeSession>>>,
-    next_gen: Arc<AtomicU64>,
-}
-
-impl TimerResizeSessions {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, ResizeSession>> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn begin(
-        &self,
-        label: &str,
-        dir: TimerResizeDir,
-        monitor: Monitor,
-        start_rect_l: LogicalRect,
-        work_rect_l: LogicalRect,
-        start_cursor_l: (f64, f64),
-        start_phys: PhysRect,
-        always_on_top: bool,
-        now: Instant,
-    ) -> u64 {
-        let gen = self.next_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        self.lock().insert(
-            label.to_string(),
-            ResizeSession {
-                gen,
-                dir,
-                monitor,
-                start_rect_l,
-                work_rect_l,
-                start_cursor_l,
-                last_rect_l: start_rect_l,
-                last_phys: start_phys,
-                always_on_top,
-                started: now,
-            },
-        );
-        gen
-    }
-
-    pub(crate) fn get(&self, label: &str, gen: u64) -> Option<ResizeSession> {
-        self.lock().get(label).cloned().filter(|s| s.gen == gen)
-    }
-
-    pub(crate) fn apply_step(
-        &self,
-        label: &str,
-        gen: u64,
-        rect_l: LogicalRect,
-        phys: PhysRect,
-    ) -> bool {
-        let mut g = self.lock();
-        let Some(s) = g.get_mut(label).filter(|s| s.gen == gen) else {
-            return false;
-        };
-        if s.last_phys == phys {
-            return false;
-        }
-        s.last_rect_l = rect_l;
-        s.last_phys = phys;
-        true
-    }
-
-    pub(crate) fn finish(&self, label: &str, gen: Option<u64>) -> Option<ResizeSession> {
-        let mut g = self.lock();
-        let matches = match (g.get(label), gen) {
-            (Some(_), None) => true,
-            (Some(s), Some(want)) => s.gen == want,
-            (None, _) => false,
-        };
-        if matches {
-            g.remove(label)
-        } else {
-            None
-        }
-    }
-
-    pub(crate) fn cancel(&self, label: &str) -> bool {
-        self.lock().remove(label).is_some()
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ResizeTick {
-    Continue,
-    End,
-}
-
-pub(crate) fn decide(session: &ResizeSession, button_down: bool, now: Instant) -> ResizeTick {
-    if !button_down || now.saturating_duration_since(session.started) >= MAX_RESIZE {
-        ResizeTick::End
-    } else {
-        ResizeTick::Continue
-    }
-}
-
-/// 8방향 리사이즈 논리 사각형을 순수 계산한다(반대편 모서리 고정 + 최소 크기 + 작업 영역 클램프).
-pub(crate) fn compute_timer_resize_rect(
-    dir: TimerResizeDir,
-    start: LogicalRect,
-    dx: f64,
-    dy: f64,
-    min_w: f64,
-    min_h: f64,
-    work: LogicalRect,
-) -> LogicalRect {
-    let min_w = min_w.max(1.0);
-    let min_h = min_h.max(1.0);
-    let start_left = start.x;
-    let start_top = start.y;
-    let start_right = start.x + start.w.max(min_w);
-    let start_bottom = start.y + start.h.max(min_h);
-
-    let (x, w) = if dir.has_west() {
-        let anchor_right = start_right;
-        let min_left = work.x.min(start_left);
-        let max_left = (anchor_right - min_w).max(min_left);
-        let nx = (start_left + dx).clamp(min_left, max_left);
-        (nx, (anchor_right - nx).max(min_w))
-    } else if dir.has_east() {
-        let anchor_left = start_left;
-        let max_right = (work.x + work.w).max(start_right);
-        let min_right = anchor_left + min_w;
-        let nr = (start_right + dx).clamp(min_right, max_right.max(min_right));
-        (anchor_left, (nr - anchor_left).max(min_w))
-    } else {
-        (start_left, start.w.max(min_w))
-    };
-
-    let (y, h) = if dir.has_north() {
-        let anchor_bottom = start_bottom;
-        let min_top = work.y.min(start_top);
-        let max_top = (anchor_bottom - min_h).max(min_top);
-        let ny = (start_top + dy).clamp(min_top, max_top);
-        (ny, (anchor_bottom - ny).max(min_h))
-    } else if dir.has_south() {
-        let anchor_top = start_top;
-        let max_bottom = (work.y + work.h).max(start_bottom);
-        let min_bottom = anchor_top + min_h;
-        let nb = (start_bottom + dy).clamp(min_bottom, max_bottom.max(min_bottom));
-        (anchor_top, (nb - anchor_top).max(min_h))
-    } else {
-        (start_top, start.h.max(min_h))
-    };
-
-    LogicalRect { x, y, w, h }
-}
-
+#[cfg(any(target_os = "macos", windows))]
 mod host {
-    use super::*;
+    use ink_domain::geometry::{LogicalRect, Monitor, PhysPoint, PhysRect};
+    use tauri::{Runtime, WebviewWindow};
 
-    #[cfg(any(target_os = "macos", windows))]
     pub(super) fn button_down() -> bool {
         #[cfg(target_os = "macos")]
         {
@@ -236,7 +40,6 @@ mod host {
         }
     }
 
-    #[cfg(any(target_os = "macos", windows))]
     pub(super) fn cursor_logical(scale: f64) -> (f64, f64) {
         #[cfg(target_os = "macos")]
         {
@@ -251,7 +54,6 @@ mod host {
         }
     }
 
-    #[cfg(any(target_os = "macos", windows))]
     pub(super) fn read_start_geometry<R: Runtime>(
         win: &WebviewWindow<R>,
     ) -> Option<(Monitor, LogicalRect, LogicalRect, PhysRect)> {
@@ -335,7 +137,6 @@ mod host {
         }
     }
 
-    #[cfg(any(target_os = "macos", windows))]
     pub(super) fn logical_to_phys(mon: &Monitor, r: LogicalRect) -> PhysRect {
         #[cfg(target_os = "macos")]
         {
@@ -355,7 +156,6 @@ mod host {
         }
     }
 
-    #[cfg(any(target_os = "macos", windows))]
     pub(super) fn place<R: Runtime>(
         win: &WebviewWindow<R>,
         rect_l: LogicalRect,
@@ -391,7 +191,6 @@ mod host {
 
 #[cfg(any(target_os = "macos", windows))]
 fn spawn_ticker<R: Runtime>(app: &AppHandle<R>, store: TimerStore, label: String, gen: u64) {
-    use std::sync::atomic::AtomicBool;
     let busy = Arc::new(AtomicBool::new(false));
     let thread_app = app.clone();
     let thread_store = store.clone();
@@ -584,105 +383,4 @@ pub async fn timer_resize_end<R: Runtime>(
         end_on_main(h, &label, None);
     })
     .await
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const START: LogicalRect = LogicalRect {
-        x: 300.0,
-        y: 200.0,
-        w: 560.0,
-        h: 380.0,
-    };
-    const WORK: LogicalRect = LogicalRect {
-        x: 0.0,
-        y: 25.0,
-        w: 1440.0,
-        h: 875.0,
-    };
-
-    #[test]
-    fn 리사이즈_8방향_모두_반대편_모서리를_고정한채_크기를_변경한다() {
-        let start_right = START.x + START.w;
-        let start_bottom = START.y + START.h;
-
-        // West: right 고정
-        let w = compute_timer_resize_rect(TimerResizeDir::W, START, -80.0, 40.0, MIN_W, MIN_H, WORK);
-        assert_eq!(w.x, 220.0);
-        assert_eq!(w.x + w.w, start_right);
-        assert_eq!(w.y, START.y);
-        assert_eq!(w.h, START.h);
-
-        // NorthWest: right + bottom 동시 고정
-        let nw = compute_timer_resize_rect(TimerResizeDir::Nw, START, 50.0, 60.0, MIN_W, MIN_H, WORK);
-        assert_eq!(nw.x, 350.0);
-        assert_eq!(nw.y, 260.0);
-        assert_eq!(nw.x + nw.w, start_right);
-        assert_eq!(nw.y + nw.h, start_bottom);
-
-        // NorthEast: left + bottom 고정
-        let ne = compute_timer_resize_rect(TimerResizeDir::Ne, START, 100.0, -50.0, MIN_W, MIN_H, WORK);
-        assert_eq!(ne.x, START.x);
-        assert_eq!(ne.y, 150.0);
-        assert_eq!(ne.w, 660.0);
-        assert_eq!(ne.y + ne.h, start_bottom);
-
-        // SouthWest: right + top 고정
-        let sw = compute_timer_resize_rect(TimerResizeDir::Sw, START, -40.0, 90.0, MIN_W, MIN_H, WORK);
-        assert_eq!(sw.x, 260.0);
-        assert_eq!(sw.x + sw.w, start_right);
-        assert_eq!(sw.y, START.y);
-        assert_eq!(sw.h, 470.0);
-
-        // SouthEast: left + top 고정
-        let se = compute_timer_resize_rect(TimerResizeDir::Se, START, 70.0, 80.0, MIN_W, MIN_H, WORK);
-        assert_eq!(se.x, START.x);
-        assert_eq!(se.y, START.y);
-        assert_eq!(se.w, 630.0);
-        assert_eq!(se.h, 460.0);
-    }
-
-    #[test]
-    fn 최소크기_클램프에서도_반대편_고정_모서리가_밀려나지_않는다() {
-        let start_right = START.x + START.w;
-        let start_bottom = START.y + START.h;
-
-        let clamped_nw =
-            compute_timer_resize_rect(TimerResizeDir::Nw, START, 900.0, 900.0, MIN_W, MIN_H, WORK);
-        assert_eq!(clamped_nw.w, MIN_W);
-        assert_eq!(clamped_nw.h, MIN_H);
-        assert_eq!(clamped_nw.x + clamped_nw.w, start_right);
-        assert_eq!(clamped_nw.y + clamped_nw.h, start_bottom);
-    }
-
-    #[test]
-    fn 음수_좌표_보조_모니터에서도_작업영역_바깥으로_넘치지_않는다() {
-        let neg_work = LogicalRect {
-            x: -1920.0,
-            y: 0.0,
-            w: 1920.0,
-            h: 1040.0,
-        };
-        let neg_start = LogicalRect {
-            x: -1700.0,
-            y: 120.0,
-            w: 560.0,
-            h: 380.0,
-        };
-        let r = compute_timer_resize_rect(
-            TimerResizeDir::Nw,
-            neg_start,
-            -900.0,
-            -500.0,
-            MIN_W,
-            MIN_H,
-            neg_work,
-        );
-        assert_eq!(r.x, -1920.0);
-        assert_eq!(r.y, 0.0);
-        assert_eq!(r.x + r.w, neg_start.x + neg_start.w);
-        assert_eq!(r.y + r.h, neg_start.y + neg_start.h);
-    }
 }

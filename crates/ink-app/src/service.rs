@@ -3704,7 +3704,7 @@ impl InkService {
         let return_target = self.cap.return_target.take();
         self.ports.overlay.hide(session);
         // 녹화 중이면 녹화 상태로 돌아간다(녹화는 캡처와 겹칠 수 있음)
-        self.mode = self.rest_mode();
+        self.transition_to_rest(crate::mode_coordinator::ModeTransitionOpts::mode_only());
         self.cap.delay_capture = false;
         self.snapshot = None;
         self.end_selection();

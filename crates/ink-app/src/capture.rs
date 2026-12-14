@@ -4642,7 +4642,7 @@ impl InkService {
         let annot_items = self.cap.annot.items.clone();
         let annot_snapshots = self.cap.annot.snapshots.clone();
         self.ports.overlay.hide_keep_frames(session);
-        self.mode = self.rest_mode();
+        self.transition_to_rest(crate::mode_coordinator::ModeTransitionOpts::mode_only());
         self.cap.delay_capture = false;
         self.end_selection();
         self.after_capture_end();

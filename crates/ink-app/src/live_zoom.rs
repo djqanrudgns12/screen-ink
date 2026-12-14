@@ -638,8 +638,7 @@ impl InkService {
             }
             self.ports.overlay.set_keep_warm(false);
             self.stop_zoom_device();
-            self.mode = self.rest_mode();
-            self.island(IslandEvent::new(IslandKind::End, ""));
+            self.transition_to_rest(crate::mode_coordinator::ModeTransitionOpts::end_island());
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.draw.displayChanged")));
             self.emit_state();
             return false;
@@ -699,8 +698,7 @@ impl InkService {
                 self.zoom.hide_pending = true;
                 log::warn!("zoom cold resume failed: {e}");
                 self.ports.overlay.set_keep_warm(false);
-                self.mode = self.rest_mode();
-                self.island(IslandEvent::new(IslandKind::End, ""));
+                self.transition_to_rest(crate::mode_coordinator::ModeTransitionOpts::end_island());
                 self.notify_zoom_stopped(&e);
                 self.emit_state();
                 return false;
@@ -1037,7 +1035,7 @@ impl InkService {
             warm_paused,
             paused_at: Instant::now(),
         });
-        self.mode = self.rest_mode();
+        self.transition_to_rest(crate::mode_coordinator::ModeTransitionOpts::mode_only());
         self.cap.return_target = Some(crate::capture::CaptureReturnTarget::LiveZoom);
         let mut synthetic = std::collections::BTreeSet::new();
         if view.scale > 1.001 {
@@ -1335,7 +1333,7 @@ impl InkService {
         self.ports.overlay.set_keep_warm(false);
         self.unregister_zoom_keys();
         // 녹화 중이면 녹화 상태로 돌아간다(단계 6)
-        self.mode = self.rest_mode();
+        self.transition_to_rest(crate::mode_coordinator::ModeTransitionOpts::mode_only());
         if let Some(at) = self.zoom.entered.take() {
             log::info!(
                 "mode exit zoom ({} ticks, {:.1} s, hud_emit move={} stop={} map={} other={})",

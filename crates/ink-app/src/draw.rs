@@ -1230,9 +1230,7 @@ impl InkService {
         if self.ports.probe.secure_desktop() {
             if start.zoom_linked {
                 self.end_suspended_zoom(false);
-                self.mode = self.rest_mode();
-                self.island(IslandEvent::new(IslandKind::End, ""));
-                self.emit_state();
+                self.transition_to_rest(crate::mode_coordinator::ModeTransitionOpts::end_island_and_emit_state());
             }
             if !self.secure_notified {
                 self.secure_notified = true;
@@ -1278,9 +1276,7 @@ impl InkService {
             log::warn!("draw: no monitor in layout");
             if zoom_linked {
                 self.end_suspended_zoom(false);
-                self.mode = self.rest_mode();
-                self.island(IslandEvent::new(IslandKind::End, ""));
-                self.emit_state();
+                self.transition_to_rest(crate::mode_coordinator::ModeTransitionOpts::end_island_and_emit_state());
             }
             self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
             return;
@@ -1326,9 +1322,7 @@ impl InkService {
                 self.zoom.hide_pending = true;
                 if !self.confirm_zoom_hidden_for_handoff() {
                     self.end_suspended_zoom(false);
-                    self.mode = self.rest_mode();
-                    self.island(IslandEvent::new(IslandKind::End, ""));
-                    self.emit_state();
+                    self.transition_to_rest(crate::mode_coordinator::ModeTransitionOpts::end_island_and_emit_state());
                     self.notify_zoom_hide_pending();
                     return;
                 }
@@ -1355,9 +1349,7 @@ impl InkService {
                         log::warn!("draw capture: no frame for the cursor monitor");
                         if zoom_linked {
                             self.end_suspended_zoom(false);
-                            self.mode = self.rest_mode();
-                            self.island(IslandEvent::new(IslandKind::End, ""));
-                            self.emit_state();
+                            self.transition_to_rest(crate::mode_coordinator::ModeTransitionOpts::end_island_and_emit_state());
                         }
                         self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
                         return;
@@ -1368,9 +1360,7 @@ impl InkService {
                     self.track_error("draw", "no_permission");
                     if zoom_linked {
                         self.end_suspended_zoom(false);
-                        self.mode = self.rest_mode();
-                        self.island(IslandEvent::new(IslandKind::End, ""));
-                        self.emit_state();
+                        self.transition_to_rest(crate::mode_coordinator::ModeTransitionOpts::end_island_and_emit_state());
                     }
                     self.island(self.no_screen_permission_island());
                     return;
@@ -1380,9 +1370,7 @@ impl InkService {
                     self.track_error("draw", "screen_failed");
                     if zoom_linked {
                         self.end_suspended_zoom(false);
-                        self.mode = self.rest_mode();
-                        self.island(IslandEvent::new(IslandKind::End, ""));
-                        self.emit_state();
+                        self.transition_to_rest(crate::mode_coordinator::ModeTransitionOpts::end_island_and_emit_state());
                     }
                     self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
                     return;
@@ -1434,9 +1422,7 @@ impl InkService {
                 self.ports.overlay.hide(session);
                 if zoom_linked {
                     self.end_suspended_zoom(false);
-                    self.mode = self.rest_mode();
-                    self.island(IslandEvent::new(IslandKind::End, ""));
-                    self.emit_state();
+                    self.transition_to_rest(crate::mode_coordinator::ModeTransitionOpts::end_island_and_emit_state());
                 }
                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.draw.openError")));
                 return;
@@ -1505,7 +1491,7 @@ impl InkService {
             self.end_suspended_zoom(settle_suspended);
         }
         // 녹화 중이면 녹화 상태로 돌아간다(단계 6)
-        self.mode = self.rest_mode();
+        self.transition_to_rest(crate::mode_coordinator::ModeTransitionOpts::mode_only());
         self.draw.entry = None;
         self.draw.dialog_open = None;
         self.draw.active_frame = None;
@@ -1804,7 +1790,7 @@ impl InkService {
                 self.draw.entry = None;
                 self.draw.pending_resume = None;
                 self.draw.dialog_open = None;
-                self.mode = self.rest_mode();
+                self.transition_to_rest(crate::mode_coordinator::ModeTransitionOpts::mode_only());
                 self.cap.return_target = Some(crate::capture::CaptureReturnTarget::Draw(Box::new(sus)));
                 let mut synthetic = std::collections::BTreeSet::new();
                 if reply.header.zoomed || reply.header.board || ds.board {
