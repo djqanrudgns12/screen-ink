@@ -595,25 +595,55 @@ fn hr(what: &str) -> impl Fn(windows::core::Error) -> String + '_ {
 }
 
 fn qpc_freq() -> i64 {
+    static QPC_FREQ: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    let cached = QPC_FREQ.load(Ordering::Relaxed);
+    if cached > 0 {
+        return cached;
+    }
     let mut f = 0i64;
-    // SAFETY: QPC 주파수 질의.
-    let _ = unsafe { QueryPerformanceFrequency(&mut f) };
-    f.max(1)
+    // SAFETY: QPC 주파수는 WinXP 이후 항상 성공하며 양수 상수를 돌려준다.
+    let ok = unsafe { QueryPerformanceFrequency(&mut f) };
+    debug_assert!(ok.is_ok());
+    let freq = f.max(1);
+    QPC_FREQ.store(freq, Ordering::Relaxed);
+    freq
 }
 
 fn qpc_now() -> i64 {
     let mut c = 0i64;
-    // SAFETY: QPC 카운터 질의.
-    let _ = unsafe { QueryPerformanceCounter(&mut c) };
+    // SAFETY: QPC 카운터는 WinXP 이후 항상 성공한다.
+    let ok = unsafe { QueryPerformanceCounter(&mut c) };
+    debug_assert!(ok.is_ok());
     c
 }
 
-static WGC_SUPPORTED_CACHE: OnceLock<bool> = OnceLock::new();
+/// `0 = 미조회`, `1 = 미지원 확정`, `2 = 지원 확정`(일시 WinRT 오류는 캐시하지 않고 다음 세션에서 재시도).
+static WGC_SUPPORTED_CACHE: AtomicU8 = AtomicU8::new(0);
 /// `0 = 미조회`, `1 = 거부됨`, `2 = 허용됨`(허용은 프로세스 수명 동안 캐시해 매 진입 WinRT IPC 제거).
 static BORDERLESS_CACHE: AtomicU8 = AtomicU8::new(0);
 
+fn resolve_wgc_supported(
+    cache: &AtomicU8,
+    probe: impl FnOnce() -> Result<bool, ()>,
+) -> bool {
+    match cache.load(Ordering::Acquire) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    match probe() {
+        Ok(supported) => {
+            cache.store(if supported { 2 } else { 1 }, Ordering::Release);
+            supported
+        }
+        Err(()) => false,
+    }
+}
+
 fn wgc_supported() -> bool {
-    *WGC_SUPPORTED_CACHE.get_or_init(|| GraphicsCaptureSession::IsSupported().unwrap_or(false))
+    resolve_wgc_supported(&WGC_SUPPORTED_CACHE, || {
+        GraphicsCaptureSession::IsSupported().map_err(|_| ())
+    })
 }
 
 fn borderless_allowed() -> bool {
@@ -1285,10 +1315,14 @@ impl GpuPresenter {
         self.cb = None;
         // DestroyWindow 호출 전 반드시 DirectComposition 트리를 분리·커밋·해제한다.
         if let Some(ref target) = self.dcomp_target {
-            let _ = unsafe { target.SetRoot(None) };
+            if let Err(e) = unsafe { target.SetRoot(None) } {
+                log::debug!("dcomp SetRoot(None) failed during cleanup: {e}");
+            }
         }
         if let Some(ref dev) = self.dcomp_device {
-            let _ = unsafe { dev.Commit() };
+            if let Err(e) = unsafe { dev.Commit() } {
+                log::debug!("dcomp Commit() failed during cleanup: {e}");
+            }
         }
         self.dcomp_visual = None;
         self.dcomp_target = None;
@@ -2483,10 +2517,32 @@ fn run_wgc_session(
                     let _ = reply.send(presenter.read_original_frame(0));
                 }
                 Cmd::Pause { reply } => {
+                    sync_presenter_before_pause(
+                        paused,
+                        &shared,
+                        &mut presenter,
+                        out_w,
+                        out_h,
+                        swapchain_wait_ms,
+                        &mut rendered_vp,
+                        &mut rendered_crisp,
+                        &mut pending_present,
+                    );
                     paused = true;
                     let _ = reply.send(Ok(()));
                 }
                 Cmd::PauseSnapshot { monitor_id, reply } => {
+                    sync_presenter_before_pause(
+                        paused,
+                        &shared,
+                        &mut presenter,
+                        out_w,
+                        out_h,
+                        swapchain_wait_ms,
+                        &mut rendered_vp,
+                        &mut rendered_crisp,
+                        &mut pending_present,
+                    );
                     paused = true;
                     let _ = reply.send(presenter.read_original_frame(monitor_id));
                 }
@@ -2647,6 +2703,61 @@ fn run_wgc_session(
     let _ = done_tx.send(());
 }
 
+fn sync_pause_viewport_state<R>(
+    paused: bool,
+    rendered_vp: &mut Option<ViewportF>,
+    rendered_crisp: &mut bool,
+    pending_present: &mut bool,
+    latest_vp: ViewportF,
+    latest_crisp: bool,
+    render_latest: R,
+) -> Option<ViewportF>
+where
+    R: FnOnce(ViewportF, bool) -> bool,
+{
+    if paused || (!vp_differs(*rendered_vp, latest_vp) && *rendered_crisp == latest_crisp) {
+        *pending_present = false;
+        return None;
+    }
+    if render_latest(latest_vp, latest_crisp) {
+        *rendered_vp = Some(latest_vp);
+        *rendered_crisp = latest_crisp;
+        *pending_present = false;
+        None
+    } else {
+        *pending_present = false;
+        *rendered_vp
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_presenter_before_pause(
+    paused: bool,
+    shared: &SharedState,
+    presenter: &mut GpuPresenter,
+    out_w: u32,
+    out_h: u32,
+    swapchain_wait_ms: u32,
+    rendered_vp: &mut Option<ViewportF>,
+    rendered_crisp: &mut bool,
+    pending_present: &mut bool,
+) {
+    let (latest_vp, _) = shared.latest();
+    let latest_crisp = shared.crisp_text();
+    let fallback = sync_pause_viewport_state(
+        paused,
+        rendered_vp,
+        rendered_crisp,
+        pending_present,
+        latest_vp,
+        latest_crisp,
+        |vp, crisp| presenter.wait_swapchain(swapchain_wait_ms) && presenter.render(vp, out_w, out_h, crisp, 0).is_ok(),
+    );
+    if let Some(actual_vp) = fallback {
+        shared.set_viewport(actual_vp);
+    }
+}
+
 fn run_dxgi_worker(
     monitor: PhysRect,
     initial_vp: ViewportF,
@@ -2741,10 +2852,32 @@ fn run_dxgi_worker(
                     let _ = reply.send(pipe.presenter.read_original_frame(0));
                 }
                 Cmd::Pause { reply } => {
+                    sync_presenter_before_pause(
+                        paused,
+                        &shared,
+                        &mut pipe.presenter,
+                        out_w,
+                        out_h,
+                        swapchain_wait_ms,
+                        &mut rendered_vp,
+                        &mut rendered_crisp,
+                        &mut pending_present,
+                    );
                     paused = true;
                     let _ = reply.send(Ok(()));
                 }
                 Cmd::PauseSnapshot { monitor_id, reply } => {
+                    sync_presenter_before_pause(
+                        paused,
+                        &shared,
+                        &mut pipe.presenter,
+                        out_w,
+                        out_h,
+                        swapchain_wait_ms,
+                        &mut rendered_vp,
+                        &mut rendered_crisp,
+                        &mut pending_present,
+                    );
                     paused = true;
                     let _ = reply.send(pipe.presenter.read_original_frame(monitor_id));
                 }
@@ -3431,8 +3564,24 @@ mod tests {
 
     #[test]
     fn 확대회귀_작업자가_살아도_기한이_지나고_창이_사라졌으면_진행한다() {
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE};
+        let dead_hwnd = unsafe {
+            let h = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                windows::core::w!("STATIC"),
+                windows::core::PCWSTR::null(),
+                WINDOW_STYLE(0),
+                0, 0, 0, 0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            ).unwrap();
+            DestroyWindow(h).unwrap();
+            h.0 as isize
+        };
         let (_held, rx) = mpsc::channel();
-        let mut hide = GpuHide::waiting(ZoomWindow::with_handle(0x7fff1234), rx);
+        let mut hide = GpuHide::waiting(ZoomWindow::with_handle(dead_hwnd), rx);
         if let GpuHide::Waiting { deadline, .. } = &mut hide {
             *deadline = Instant::now();
         }
@@ -3807,5 +3956,53 @@ mod tests {
         }
         assert!(retired.load(Ordering::Acquire), "설치된 훅의 작업자가 언훅한 뒤 종료해야 한다");
         assert!(!z.zorder_dirty);
+    }
+
+    #[test]
+    fn 일시정지_스냅샷은_미반영_최신_뷰포트를_즉시_동기화한다() {
+        let old_vp = ViewportF { ox: 100.0, oy: 80.0, scale: 2.0 };
+        let latest_vp = ViewportF { ox: 124.5, oy: 92.0, scale: 2.0 };
+        let mut rendered_vp = Some(old_vp);
+        let mut rendered_crisp = true;
+        let mut pending_present = true;
+        let mut render_calls = Vec::new();
+
+        let fallback = sync_pause_viewport_state(
+            false,
+            &mut rendered_vp,
+            &mut rendered_crisp,
+            &mut pending_present,
+            latest_vp,
+            true,
+            |vp, crisp| {
+                render_calls.push((vp, crisp));
+                true
+            },
+        );
+        assert_eq!(fallback, None);
+        assert_eq!(render_calls, vec![(latest_vp, true)]);
+        assert_eq!(rendered_vp, Some(latest_vp));
+        assert!(!pending_present);
+    }
+
+    #[test]
+    fn 일시_wgc_지원_조회_실패는_캐시되지_않고_다음_세션에서_성공을_고정한다() {
+        let cache = AtomicU8::new(0);
+        let mut calls = 0usize;
+        assert!(!resolve_wgc_supported(&cache, || {
+            calls += 1;
+            Err(())
+        }));
+        assert_eq!(calls, 1);
+        assert!(resolve_wgc_supported(&cache, || {
+            calls += 1;
+            Ok(true)
+        }));
+        assert_eq!(calls, 2);
+        assert!(resolve_wgc_supported(&cache, || {
+            calls += 1;
+            Ok(false)
+        }));
+        assert_eq!(calls, 2);
     }
 }

@@ -776,8 +776,9 @@ pub struct CaptureState {
     clipboard_writer: Option<ClipboardWriter>,
     rect_request: u64,
     pending_rect: Option<u64>,
+    /// 네이티브 커서 선조회를 사용하는 플랫폼 능력값(기본값은 `Platform::Win`에서 활성화, 시험에서 양쪽 경로 모두 주입 가능).
+    pub(crate) native_first_move: bool,
     /// 첫 입력 전에는 네이티브 커서로 웹뷰에 아직 전달되지 않은 이동을 확인한다.
-    #[cfg(windows)]
     native_move_pending: bool,
     pub(crate) single_surface: bool,
     pub(crate) delay_capture: bool,
@@ -837,7 +838,7 @@ pub struct CaptureState {
     pub(crate) last_toast: Option<CaptureToastEvent>,
     /// 현재 `last_toast`가 가리키는 캡처 ID(`B-08`: 새 캡처 시작 뒤 이전 토스트 클릭 차단).
     pub(crate) last_toast_capture_id: Option<u64>,
-    /// 비동기 저장·스냅숏 경합 가드 (`B-08`, `B-15`)
+    /// 비동기 저장·스냅샷 경합 가드 (`B-08`, `B-15`)
     pub(crate) capture_seq: u64,
     pub(crate) save_req_seq: u64,
     pub(crate) inflight_save: Option<(u64, u64, String)>,
@@ -863,11 +864,9 @@ pub(crate) enum CaptureReturnTarget {
 pub(crate) struct EntryProbe {
     /// 단축키를 받은 순간
     pub(crate) pressed: Option<Instant>,
-    /// 윈도우에서 첫 후보 사슬의 강조를 네이티브 창에 반영한 시각.
-    #[cfg(windows)]
+    /// 첫 후보 사슬의 강조를 네이티브 창에 반영한 시각.
     pub(crate) first_highlight_ms: Option<f64>,
     /// 첫 후보를 만든 이동의 처리 시작·계산 완료 시각.
-    #[cfg(windows)]
     pub(crate) first_move: Option<(Instant, Instant)>,
     /// 진입 순간 커서 아래 창
     pub(crate) window: Option<u64>,
@@ -900,6 +899,14 @@ impl EntryProbe {
 impl CaptureState {
     pub fn with_ranges(ranges: History) -> Self {
         CaptureState { ranges, ..Default::default() }
+    }
+
+    pub fn with_ranges_for_platform(ranges: History, platform: ink_domain::shortcuts::Platform) -> Self {
+        CaptureState {
+            ranges,
+            native_first_move: platform == ink_domain::shortcuts::Platform::Win,
+            ..Default::default()
+        }
     }
 }
 
@@ -1136,8 +1143,7 @@ impl InkService {
         };
         self.cap.selector = Some(sel);
         self.snapshot = Some(snap);
-        #[cfg(windows)]
-        {
+        if self.cap.native_first_move {
             self.cap.native_move_pending = matches!(self.mode, Mode::Capture { kind: CaptureKind::Region, .. });
             if self.first_native_move() {
                 return;
@@ -1147,9 +1153,8 @@ impl InkService {
     }
 
     /// 창을 여는 동안 실제로 이동한 커서를 먼저 처리한다. 제자리면 모니터 전체 강조를 유지한다.
-    #[cfg(windows)]
     fn first_native_move(&mut self) -> bool {
-        if !self.cap.native_move_pending || self.cap.metrics.is_some() {
+        if !self.cap.native_first_move || !self.cap.native_move_pending || self.cap.metrics.is_some() {
             return false;
         }
         let Some(origin) = self.cap.selector.as_ref().and_then(Selector::hover_point) else { return false };
@@ -1193,10 +1198,7 @@ impl InkService {
         if let Some(line) = self.cap.probe.line() {
             log::info!("{line}");
         }
-        #[cfg(windows)]
-        {
-            self.cap.native_move_pending = false;
-        }
+        self.cap.native_move_pending = false;
         self.cap.magnifier_monitors.clear();
         self.cap.magnifier_rgb = false;
         for entry in self.cap.inbox.pending.drain(..) { (entry.applied)(None); }
@@ -1530,17 +1532,17 @@ impl InkService {
             return;
         }
         if let CaptureInput::SceneApplied { session, monitor_id, seq: _, kind } = input {
-            if self.session() == Some(session) && kind == "firstHighlight" {
-                #[cfg(windows)]
-                if self.cap.probe.first_highlight_ms.is_none() && self.cap.metrics.is_some() {
-                    if let Some(pressed) = self.cap.probe.pressed {
-                        let elapsed = ms_since(pressed);
-                        self.cap.probe.first_highlight_ms = Some(elapsed);
-                        log::info!("highlight first [{elapsed:.1} ms] (webview mon {monitor_id})");
-                    }
+            if self.session() == Some(session)
+                && kind == "firstHighlight"
+                && self.cap.native_first_move
+                && self.cap.probe.first_highlight_ms.is_none()
+                && self.cap.metrics.is_some()
+            {
+                if let Some(pressed) = self.cap.probe.pressed {
+                    let elapsed = ms_since(pressed);
+                    self.cap.probe.first_highlight_ms = Some(elapsed);
+                    log::info!("highlight first [{elapsed:.1} ms] (webview mon {monitor_id})");
                 }
-                #[cfg(not(windows))]
-                let _ = monitor_id;
             }
             return;
         }
@@ -1571,8 +1573,7 @@ impl InkService {
         if self.cap.pending_rect.is_some() {
             return;
         }
-        #[cfg(windows)]
-        if !matches!(input, CaptureInput::Move { .. } | CaptureInput::MoveBatch { .. }) {
+        if self.cap.native_first_move && !matches!(input, CaptureInput::Move { .. } | CaptureInput::MoveBatch { .. }) {
             self.cap.native_move_pending = false;
         }
         if let CaptureInput::FinishCustom { session, points } = input {
@@ -1692,8 +1693,7 @@ impl InkService {
                 if self.cap.probe.moves.len() < MAX_PROBE_MOVES {
                     self.cap.probe.moves.push(ms_since(t));
                 }
-                #[cfg(windows)]
-                if self.cap.probe.first_move.is_none() && self.cap.metrics.is_some() {
+                if self.cap.native_first_move && self.cap.probe.first_move.is_none() && self.cap.metrics.is_some() {
                     self.cap.probe.first_move = Some((t, Instant::now()));
                 }
                 let after_phase = sel.view().phase;
@@ -1808,8 +1808,7 @@ impl InkService {
         if is_move && self.cap.probe.moves.len() < MAX_PROBE_MOVES {
             self.cap.probe.moves.push(ms_since(t));
         }
-        #[cfg(windows)]
-        if is_move && self.cap.probe.first_move.is_none() && self.cap.metrics.is_some() {
+        if self.cap.native_first_move && is_move && self.cap.probe.first_move.is_none() && self.cap.metrics.is_some() {
             self.cap.probe.first_move = Some((t, Instant::now()));
         }
         let phase = sel.view().phase;
@@ -1871,8 +1870,7 @@ impl InkService {
                 self.cap.probe.v_ms = Some((bg, ms_since(p)));
             }
         }
-        #[cfg(windows)]
-        if self.first_native_move() {
+        if self.cap.native_first_move && self.first_native_move() {
             return;
         }
         let (Some(_), Some(mut sel), Some(snap)) = (self.session(), self.cap.selector.take(), self.snapshot.take()) else { return };
@@ -1952,12 +1950,16 @@ impl InkService {
             log::debug!("highlight {:?} level {} path {}", rect, v.level, v.path.join(" > "));
         }
         self.cap.drawn = rect;
-        #[cfg(windows)]
-        let paint = (self.cap.probe.first_highlight_ms.is_none() && self.cap.probe.first_move.is_some()).then(Instant::now);
+        let paint = (self.cap.native_first_move && self.cap.probe.first_highlight_ms.is_none() && self.cap.probe.first_move.is_some()).then(Instant::now);
         self.ports.overlay.highlight(session, rect);
         // 단일 표면(A-1) 모드에서는 WebView가 rAF 적용 뒤 SceneApplied(firstHighlight)를 보낼 때만 W20을 기록한다(스텁 금지).
-        #[cfg(windows)]
-        if !self.cap.single_surface && self.cap.probe.first_highlight_ms.is_none() && self.cap.metrics.is_some() && rect.is_some() && sel.hover_point().is_some() {
+        if self.cap.native_first_move
+            && !self.cap.single_surface
+            && self.cap.probe.first_highlight_ms.is_none()
+            && self.cap.metrics.is_some()
+            && rect.is_some()
+            && sel.hover_point().is_some()
+        {
             if let Some(pressed) = self.cap.probe.pressed {
                 let elapsed = ms_since(pressed);
                 self.cap.probe.first_highlight_ms = Some(elapsed);
@@ -5004,9 +5006,7 @@ mod tests {
             v_ms: Some((12.34, 40.0)),
             a_ms: Some((95.0, 120.0, 80.4)),
             moves: vec![0.5, 1.0, 2.0],
-            #[cfg(windows)]
             first_highlight_ms: None,
-            #[cfg(windows)]
             first_move: None,
         };
         let line = p.line().unwrap();
@@ -5877,5 +5877,137 @@ mod tests {
                 ("draw".to_string(), "copy_busy".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn 네이티브_첫_이동_능력값은_런타임_분기_양쪽_모두에서_정확히_동작한다() {
+        use crate::*;
+        use ink_domain::geometry::{Monitor, MonitorLayout};
+        use ink_domain::naming::NameContext;
+        use ink_domain::shortcuts::Platform;
+        use ink_domain::snapshot::CaptureKind;
+        use std::sync::atomic::{AtomicI32, Ordering};
+
+        struct MovingMonitors {
+            cx: Arc<AtomicI32>,
+        }
+        impl MonitorProbe for MovingMonitors {
+            fn layout(&self) -> MonitorLayout {
+                MonitorLayout::new(vec![Monitor {
+                    id: 0,
+                    bounds: PhysRect::new(0, 0, 200, 120),
+                    work: PhysRect::new(0, 0, 200, 120),
+                    scale: 1.0,
+                    primary: true,
+                }])
+            }
+            fn cursor(&self) -> PhysPoint {
+                let x = self.cx.fetch_add(40, Ordering::SeqCst);
+                PhysPoint { x, y: 30 }
+            }
+        }
+        struct Stub;
+        impl HotkeyRegistry for Stub {
+            fn register(&mut self, _s: &str, _a: &str) -> Result<(), HotkeyError> { Ok(()) }
+            fn unregister(&mut self, _a: &str) {}
+        }
+        impl SystemProbe for Stub {
+            fn running_apps(&self) -> Vec<String> { vec![] }
+            fn live_bindings(&self) -> Option<Vec<ink_domain::shortcuts::LiveBinding>> { Some(vec![]) }
+        }
+        impl SettingsStore for Stub {
+            fn load(&mut self) -> Loaded { Loaded::default() }
+            fn save_section(&mut self, _n: &str, _d: &serde_json::Value) -> Result<(), StoreError> { Ok(()) }
+            fn location(&self) -> StoreLocation { StoreLocation::default() }
+        }
+        impl Notifier for Stub {
+            fn state(&self, _s: &InkState) {}
+            fn island(&self, _e: &IslandEvent) {}
+        }
+        impl ScreenSource for Stub {
+            fn capture(&mut self, layout: &MonitorLayout) -> Result<Vec<Frame>, String> {
+                Ok(layout
+                    .monitors
+                    .iter()
+                    .map(|m| Frame {
+                        monitor_id: m.id,
+                        width: m.bounds.w as u32,
+                        height: m.bounds.h as u32,
+                        bgra: Arc::new(vec![120u8; (m.bounds.w * m.bounds.h * 4) as usize]),
+                    })
+                    .collect())
+            }
+        }
+        impl WindowCatalog for Stub {
+            fn windows(&self) -> Vec<RawWindow> {
+                vec![RawWindow {
+                    handle: 10,
+                    rect: PhysRect::new(40, 10, 80, 60),
+                    visible: true,
+                    ..Default::default()
+                }]
+            }
+        }
+        impl OverlayHost for Stub {
+            fn prepare(&mut self, _layout: &MonitorLayout) {}
+            fn show(&mut self, _session: &OverlaySession, _frames: Vec<Frame>) -> Result<Option<Instant>, String> { Ok(None) }
+            fn highlight(&mut self, _session: u64, _rect: Option<PhysRect>) {}
+            fn hide(&mut self, _session: u64) {}
+        }
+        impl ElementSource for Stub {
+            fn request(&self, _w: u64, _e: &str) {}
+            fn elements_at(&self, _w: u64, _p: PhysPoint) -> Vec<ink_domain::recog::ElementCand> { vec![] }
+            fn clear(&self) {}
+        }
+        impl Clipboard for Stub {
+            fn set_image(&mut self, _w: u32, _h: u32, _bgra: &[u8]) -> Result<(), String> { Ok(()) }
+            fn set_text(&mut self, _t: &str) -> Result<(), String> { Ok(()) }
+        }
+        impl FileSink for Stub {
+            fn save_png(&mut self, _f: &str, stem: &str, _w: u32, _h: u32, _p: &[u8]) -> Result<SavedFile, String> {
+                Ok(SavedFile { name: format!("{stem}.png"), path: format!("{stem}.png"), fell_back: false, bytes: 0 })
+            }
+        }
+        impl Clock for Stub {
+            fn local(&self) -> NameContext { NameContext { year: 2026, month: 12, day: 15, hour: 3, minute: 0, second: 0, app: None, n: 0 } }
+            fn unix(&self) -> u64 { 0 }
+        }
+
+        let make = |platform: Platform, override_flag: Option<bool>| {
+            let cx = Arc::new(AtomicI32::new(10));
+            let ports = Ports {
+                hotkeys: Box::new(Stub),
+                probe: Box::new(Stub),
+                store: Box::new(Stub),
+                notifier: Box::new(Stub),
+                screen: Box::new(Stub),
+                windows: Box::new(Stub),
+                monitors: Box::new(MovingMonitors { cx }),
+                overlay: Box::new(Stub),
+                elements: Box::new(Stub),
+                vision: Box::new(NoVision),
+                clipboard: Box::new(Stub),
+                files: Box::new(Stub),
+                pins: Box::new(NoPins),
+                clock: Box::new(Stub),
+            };
+            let mut svc = InkService::new(ports, platform, "test");
+            if let Some(flag) = override_flag {
+                svc.set_native_first_move(flag);
+            }
+            svc
+        };
+
+        // 1) native_first_move = true: 창을 여는 동안 이동한 네이티브 커서를 즉시 반영해 첫 후보 계측을 채운다.
+        let mut win_like = make(Platform::Mac, Some(true));
+        win_like.start_capture(CaptureKind::Region);
+        assert!(win_like.cap.metrics.is_some());
+        assert!(win_like.cap.probe.first_move.is_some());
+
+        // 2) native_first_move = false: 웹뷰 첫 입력이 올 때까지 진입 시점 원점을 유지한다.
+        let mut mac_like = make(Platform::Win, Some(false));
+        mac_like.start_capture(CaptureKind::Region);
+        assert!(mac_like.cap.metrics.is_none());
+        assert!(mac_like.cap.probe.first_move.is_none());
     }
 }

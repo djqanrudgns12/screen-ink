@@ -287,6 +287,7 @@ pub struct ZoomState {
     pub(crate) settings_cache: ZoomSettingsCache,
     pub(crate) cached_scale_target_bits: u64,
     pub(crate) cached_scale_label: String,
+    hud_state: LiveZoomState,
     pub(crate) entered: Option<Instant>,
     pub(crate) ticks: u64,
     pub(crate) emit_cursor_move: u64,
@@ -326,6 +327,20 @@ impl Default for ZoomState {
             settings_cache: ZoomSettingsCache::default(),
             cached_scale_target_bits: u64::MAX,
             cached_scale_label: String::new(),
+            hud_state: LiveZoomState {
+                session: 0,
+                monitor_id: 0,
+                monitor_label: String::new(),
+                scale: 1.0,
+                scale_label: String::new(),
+                viewport: ink_domain::zoom::NormRect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 },
+                monitor_scale: 1.0,
+                cursor_css: None,
+                cursor_style: String::new(),
+                show_minimap: true,
+                locked: false,
+                sample_t: 0.0,
+            },
             entered: None,
             ticks: 0,
             emit_cursor_move: 0,
@@ -352,6 +367,7 @@ impl InkService {
         self.end_zoom();
         self.end_suspended_zoom(false);
         if !self.confirm_zoom_hidden() {
+            self.demote_zoom_linked_draw_if_active();
             return;
         }
         self.zoom.magnifier = magnifier;
@@ -376,7 +392,7 @@ impl InkService {
                     };
                     if let Err(e) = self.zoom.magnifier.reconfigure_share_compat(view.monitor_bounds, frame, compat) {
                         log::warn!("live zoom shareCompat reconfigure failed: {e}");
-                        self.end_zoom_internal(false);
+                        self.end_zoom_internal(true);
                         self.notify_zoom_stopped(&e);
                         return;
                     }
@@ -554,7 +570,7 @@ impl InkService {
             Err(error) => {
                 // 고정이 실패해도 판서는 연다: 돋보기를 멈추고 사라진 것을 확인한 뒤 깨끗한 화면을 새로 찍는다(같은 확대 위치).
                 if !self.recover_failed_zoom_pause("draw", &error) {
-                    self.end_zoom_internal(false);
+                    self.end_zoom_internal(true);
                     self.notify_zoom_hide_pending();
                     return;
                 }
@@ -598,6 +614,7 @@ impl InkService {
     pub(crate) fn resume_zoom_from_draw(&mut self, draw_session: u64, view_override: Option<DrawViewTransform>) {
         let Some(mut sus) = self.zoom.suspended.take() else {
             self.close_draw_with(false);
+            self.flush_deferred_pins();
             return;
         };
         let same_layout = self.ports.monitors.layout().fingerprint() == sus.layout_fingerprint;
@@ -614,7 +631,11 @@ impl InkService {
     /// `LiveZoom` 중 `F1` 캡처 종료·취소 후 원래 확대 상태(`Following`/`Locked` 포함)로 복귀한다.
     /// 방금 만들어진 캡처 프리뷰 카드를 지우지 않기 위해 `dismiss_capture_toast()`는 절대 부르지 않는다.
     pub(crate) fn resume_zoom_from_capture(&mut self) {
-        let Some(sus) = self.zoom.suspended.take() else { return };
+        let Some(mut sus) = self.zoom.suspended.take() else { return };
+        if sus.view.pan_state == PanState::Following {
+            sus.view.cancel_enter();
+            sus.view.reengage_remaining_sec = zoom::REENGAGE_BLEND_SEC;
+        }
         let _ = self.resume_suspended_zoom_session(sus, None, true);
     }
 
@@ -633,12 +654,13 @@ impl InkService {
             log::warn!("zoom return: monitor/layout changed — ending");
             if let Some(ds) = closing_draw_session {
                 self.ports.overlay.hide(ds);
-                self.draw.entry = None;
-                self.draw.session = None;
+                self.clear_active_draw_fields();
             }
             self.ports.overlay.set_keep_warm(false);
             self.stop_zoom_device();
+            self.emit_live_zoom_finished();
             self.transition_to_rest(crate::mode_coordinator::ModeTransitionOpts::end_island());
+            self.flush_deferred_pins();
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.draw.displayChanged")));
             self.emit_state();
             return false;
@@ -665,8 +687,7 @@ impl InkService {
                 Ok(()) => {
                     if let Some(ds) = closing_draw_session {
                         self.ports.overlay.hide(ds);
-                        self.draw.entry = None;
-                        self.draw.session = None;
+                        self.clear_active_draw_fields();
                     }
                     match self.zoom.magnifier.finish_resume(frame) {
                         Ok(()) => {
@@ -690,15 +711,16 @@ impl InkService {
         if !ok {
             if let Some(ds) = closing_draw_session {
                 self.ports.overlay.hide(ds);
-                self.draw.entry = None;
-                self.draw.session = None;
+                self.clear_active_draw_fields();
             }
             self.zoom.magnifier.set_share_compat(share_compat);
             if let Err(e) = self.zoom.magnifier.start_frame(mon.bounds, frame) {
                 self.zoom.hide_pending = true;
                 log::warn!("zoom cold resume failed: {e}");
                 self.ports.overlay.set_keep_warm(false);
+                self.emit_live_zoom_finished();
                 self.transition_to_rest(crate::mode_coordinator::ModeTransitionOpts::end_island());
+                self.flush_deferred_pins();
                 self.notify_zoom_stopped(&e);
                 self.emit_state();
                 return false;
@@ -724,7 +746,9 @@ impl InkService {
         self.zoom.pending_cursor = None;
         self.zoom.last_tick = Some(Instant::now());
         self.zoom.last_sent_key = None;
-        self.zoom.entered = Some(Instant::now());
+        if self.zoom.entered.is_none() {
+            self.zoom.entered = Some(Instant::now());
+        }
         self.zoom.ticks = 0;
         self.zoom.emit_cursor_move = 0;
         self.zoom.emit_stop = 0;
@@ -749,7 +773,7 @@ impl InkService {
         true
     }
 
-    fn sample_zoom_frame_for(view: &LiveZoomView, orig: &crate::Frame) -> Option<crate::Frame> {
+    pub(crate) fn sample_zoom_frame_for(view: &LiveZoomView, orig: &crate::Frame) -> Option<crate::Frame> {
         let expected = (orig.width as usize).checked_mul(orig.height as usize).and_then(|p| p.checked_mul(4))?;
         if expected == 0 {
             return None;
@@ -847,7 +871,7 @@ impl InkService {
             Ok(PauseOutcome::StoppedFallback) => false,
             Err(error) => {
                 if !self.recover_failed_zoom_pause("F2", &error) {
-                    self.end_zoom_internal(false);
+                    self.end_zoom_internal(true);
                     self.notify_zoom_hide_pending();
                     return HotkeyOutcome::Ignored;
                 }
@@ -862,7 +886,7 @@ impl InkService {
         } else {
             self.zoom.hide_pending = true;
             if !self.confirm_zoom_hidden_for_handoff() {
-                self.end_zoom_internal(false);
+                self.end_zoom_internal(true);
                 self.notify_zoom_hide_pending();
                 return HotkeyOutcome::Ignored;
             }
@@ -928,7 +952,7 @@ impl InkService {
         };
         let layout = self.ports.monitors.layout();
         let Some(mon) = layout.monitors.iter().find(|m| m.id == view.monitor_id).cloned() else {
-            self.end_zoom_internal(false);
+            self.end_zoom_internal(true);
             self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
             return HotkeyOutcome::Captured;
         };
@@ -950,7 +974,7 @@ impl InkService {
             Ok(PauseOutcome::StoppedFallback) => (false, false),
             Err(error) => {
                 if !self.recover_failed_zoom_pause("F1", &error) {
-                    self.end_zoom_internal(false);
+                    self.end_zoom_internal(true);
                     self.notify_zoom_hide_pending();
                     return HotkeyOutcome::Ignored;
                 }
@@ -964,7 +988,7 @@ impl InkService {
         if orig.is_none() || !warm_paused || (backdrop_was_visible && layout.monitors.len() > 1) {
             self.zoom.hide_pending = true;
             if !self.confirm_zoom_hidden_for_handoff() {
-                self.end_zoom_internal(false);
+                self.end_zoom_internal(true);
                 self.notify_zoom_hide_pending();
                 return HotkeyOutcome::Ignored;
             }
@@ -973,7 +997,7 @@ impl InkService {
             Some(f) => match Self::sample_zoom_frame_for(&view, &f) {
                 Some(zf) => vec![zf],
                 None => {
-                    self.end_zoom_internal(false);
+                    self.end_zoom_internal(true);
                     self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
                     return HotkeyOutcome::Captured;
                 }
@@ -985,7 +1009,7 @@ impl InkService {
                     for f in frames {
                         if f.monitor_id == mon.id {
                             let Some(zf) = Self::sample_zoom_frame_for(&view, &f) else {
-                                self.end_zoom_internal(false);
+                                self.end_zoom_internal(true);
                                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
                                 return HotkeyOutcome::Captured;
                             };
@@ -996,7 +1020,7 @@ impl InkService {
                         }
                     }
                     if !zoomed_ok {
-                        self.end_zoom_internal(false);
+                        self.end_zoom_internal(true);
                         self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
                         return HotkeyOutcome::Captured;
                     }
@@ -1004,19 +1028,22 @@ impl InkService {
                 }
                 Err(e) if e.starts_with(crate::NO_SCREEN_PERMISSION) => {
                     log::warn!("zoom F1 capture failed: {e}");
-                    self.end_zoom_internal(false);
+                    self.end_zoom_internal(true);
                     self.island(self.no_screen_permission_island());
                     return HotkeyOutcome::Captured;
                 }
                 other => {
                     log::warn!("zoom F1 capture failed: {}", other.err().as_deref().unwrap_or("no frames"));
-                    self.end_zoom_internal(false);
+                    self.end_zoom_internal(true);
                     self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
                     return HotkeyOutcome::Captured;
                 }
             },
         };
 
+        if warm_paused {
+            self.zoom.magnifier.mark_draw_visible();
+        }
         self.zoom.view = None;
         self.unregister_zoom_keys();
         self.zoom.pending_cursor = None;
@@ -1052,6 +1079,7 @@ impl InkService {
             if let Some(target) = self.cap.return_target.take() {
                 self.discard_capture_return_target(target);
             }
+            self.flush_deferred_pins();
         }
         HotkeyOutcome::Captured
     }
@@ -1061,9 +1089,26 @@ impl InkService {
         self.ports.overlay.set_keep_warm(false);
         let Some(_) = self.zoom.suspended.take() else { return };
         self.stop_zoom_device();
+        self.emit_live_zoom_finished();
         if settle_hidden {
             self.confirm_zoom_hidden();
         }
+    }
+
+    /// 일시 정지된 확대 세션 번호(세대 타이머 식별용).
+    pub fn suspended_zoom_session(&self) -> Option<u64> {
+        self.zoom.suspended.as_ref().map(|s| s.zoom_session)
+    }
+
+    /// 지정한 확대 세션 세대에 해당하는 동결 배경만 내린다(이전 판서 타이머가 새 세션을 건드리지 않게 보호).
+    pub fn hide_paused_zoom_for_session(&mut self, zoom_session: u64) -> bool {
+        let Some(sus) = self.zoom.suspended.as_mut() else { return false };
+        if sus.zoom_session == zoom_session && sus.backdrop_visible {
+            sus.backdrop_visible = false;
+            self.zoom.magnifier.hide_paused();
+            return true;
+        }
+        false
     }
 
     /// UI `draw_ready`가 400 ms 안에 오지 않을 때 동결 배경 창 고착을 막는 안전 타임아웃.
@@ -1155,6 +1200,7 @@ impl InkService {
         if let Some((_, target)) = self.cap.deferred_return_for_save_as.take() {
             self.discard_capture_return_target(target);
         }
+        self.demote_zoom_linked_draw_if_active();
         self.notify_zoom_hide_pending();
         false
     }
@@ -1322,6 +1368,29 @@ impl InkService {
         self.end_zoom_internal(true);
     }
 
+    pub(crate) fn emit_live_zoom_finished(&mut self) {
+        let Some(at) = self.zoom.entered.take() else { return };
+        log::info!(
+            "mode exit zoom ({} ticks, {:.1} s, hud_emit move={} stop={} map={} other={})",
+            self.zoom.ticks,
+            at.elapsed().as_secs_f64(),
+            self.zoom.emit_cursor_move,
+            self.zoom.emit_stop,
+            self.zoom.emit_minimap,
+            self.zoom.emit_other
+        );
+        self.track(
+            crate::ports::TelemetryEvent::activity("live_zoom_finished", Some("live_zoom"))
+                .prop("duration_bucket", crate::duration_bucket_secs(at.elapsed().as_secs()))
+                .prop("start_scale_bucket", crate::scale_bucket(self.zoom.start_scale))
+                .prop("max_scale_bucket", crate::scale_bucket(self.zoom.max_scale))
+                .prop("zoom_draw_used", self.zoom.zoom_draw_used)
+                .prop("lock_used", self.zoom.lock_used)
+                .prop("cursor_style", self.settings.str("zoom.cursorStyle").to_string())
+                .prop("minimap_on", self.settings.bool("zoom.minimap")),
+        );
+    }
+
     fn end_zoom_internal(&mut self, flush_pins: bool) {
         if !self.zooming() {
             self.end_suspended_zoom(false);
@@ -1334,27 +1403,7 @@ impl InkService {
         self.unregister_zoom_keys();
         // 녹화 중이면 녹화 상태로 돌아간다(단계 6)
         self.transition_to_rest(crate::mode_coordinator::ModeTransitionOpts::mode_only());
-        if let Some(at) = self.zoom.entered.take() {
-            log::info!(
-                "mode exit zoom ({} ticks, {:.1} s, hud_emit move={} stop={} map={} other={})",
-                self.zoom.ticks,
-                at.elapsed().as_secs_f64(),
-                self.zoom.emit_cursor_move,
-                self.zoom.emit_stop,
-                self.zoom.emit_minimap,
-                self.zoom.emit_other
-            );
-            self.track(
-                crate::ports::TelemetryEvent::activity("live_zoom_finished", Some("live_zoom"))
-                    .prop("duration_bucket", crate::duration_bucket_secs(at.elapsed().as_secs()))
-                    .prop("start_scale_bucket", crate::scale_bucket(self.zoom.start_scale))
-                    .prop("max_scale_bucket", crate::scale_bucket(self.zoom.max_scale))
-                    .prop("zoom_draw_used", self.zoom.zoom_draw_used)
-                    .prop("lock_used", self.zoom.lock_used)
-                    .prop("cursor_style", self.settings.str("zoom.cursorStyle").to_string())
-                    .prop("minimap_on", self.settings.bool("zoom.minimap")),
-            );
-        }
+        self.emit_live_zoom_finished();
         self.zoom.view = None;
         self.zoom.pending_cursor = None;
         self.zoom.cursor_motion = CursorMotion::default();
@@ -1402,7 +1451,7 @@ impl InkService {
         cache
     }
 
-    /// 틱 하나(시험은 `dt_sec`를 직접 준다): 커서 읽기 → 따라가기/고정·배율 → 돋보기 갱신 → HUD(바뀐 때만).
+    /// 틱 하나(시험은 `dt_sec`를 직접 준다): 커서 읽기 → 따라가기/고정·배율 → 돋보기 갱신 → HUD(바뀔 때만).
     pub fn tick_zoom_with(&mut self, dt_sec: f64) -> bool {
         let Mode::LiveZoom { session, .. } = self.mode else {
             return false;
@@ -1450,30 +1499,31 @@ impl InkService {
 
     /// HUD·가짜 클라이언트·어댑터 훅 입력.
     pub fn zoom_input(&mut self, input: ZoomInput) {
-        if let ZoomInput::TransitionTimedOut { session } = input {
-            match self.mode {
-                Mode::Draw { zoom_linked: true, .. } => {
-                    if self.zoom.suspended.as_ref().is_some_and(|s| session.is_none() || session == Some(s.zoom_session)) {
-                        self.zoom.magnifier.mark_draw_visible();
-                    }
-                }
-                Mode::LiveZoom { session: active_session, .. } => {
-                    if session.is_none() || session == Some(active_session) {
-                        self.zoom.magnifier.cancel_transition();
-                        self.emit_zoom();
-                    }
-                }
-                _ => {
-                    if self.zoom.suspended.is_none() {
-                        self.stop_zoom_device();
-                    }
+        let Mode::LiveZoom { session: active_session, .. } = self.mode else {
+            if matches!(
+                input,
+                ZoomInput::Wheel { .. }
+                    | ZoomInput::Scroll { .. }
+                    | ZoomInput::Lock { .. }
+                    | ZoomInput::Unlock { .. }
+                    | ZoomInput::TransitionTimedOut { .. }
+            ) {
+                if self.zoom.suspended.is_some() {
+                    self.zoom.magnifier.mark_draw_visible();
+                } else {
+                    self.stop_zoom_device();
+                    self.track_error("zoom", "orphan_hook");
                 }
             }
             return;
-        }
-        let Mode::LiveZoom { session: active_session, .. } = self.mode else {
-            return;
         };
+        if let ZoomInput::TransitionTimedOut { session } = input {
+            if session.is_none() || session == Some(active_session) {
+                self.zoom.magnifier.cancel_transition();
+                self.emit_zoom();
+            }
+            return;
+        }
         let valid_session = |s: Option<u64>| s.is_none() || s == Some(active_session);
         if self.zoom.exiting {
             match input {
@@ -1724,21 +1774,27 @@ impl InkService {
             self.zoom.cached_scale_label = zoom::format_live_scale(view.target);
             self.zoom.cached_scale_target_bits = target_bits;
         }
-        let state = LiveZoomState {
-            session,
-            monitor_id: view.monitor_id,
-            monitor_label: self.zoom.monitor_label.clone(),
-            scale: view.scale,
-            scale_label: self.zoom.cached_scale_label.clone(),
-            viewport,
-            monitor_scale: dpi,
-            cursor_css,
-            cursor_style: cfg.cursor_style.to_string(),
-            show_minimap: cfg.show_minimap,
-            locked,
-            sample_t: self.zoom.cursor_sample_t,
-        };
-        self.ports.notifier.zoom(Some(&state));
+        let hud = &mut self.zoom.hud_state;
+        hud.session = session;
+        hud.monitor_id = view.monitor_id;
+        if hud.monitor_label != self.zoom.monitor_label {
+            hud.monitor_label.clone_from(&self.zoom.monitor_label);
+        }
+        hud.scale = view.scale;
+        if hud.scale_label != self.zoom.cached_scale_label {
+            hud.scale_label.clone_from(&self.zoom.cached_scale_label);
+        }
+        hud.viewport = viewport;
+        hud.monitor_scale = dpi;
+        hud.cursor_css = cursor_css;
+        if hud.cursor_style != cfg.cursor_style {
+            hud.cursor_style.clear();
+            hud.cursor_style.push_str(cfg.cursor_style);
+        }
+        hud.show_minimap = cfg.show_minimap;
+        hud.locked = locked;
+        hud.sample_t = self.zoom.cursor_sample_t;
+        self.ports.notifier.zoom(Some(&self.zoom.hud_state));
         self.zoom.last_sent_key = Some(key);
     }
 
@@ -1784,6 +1840,8 @@ mod tests {
     #[derive(Clone, Default)]
     struct TestCap {
         draw_sessions: Arc<Mutex<Vec<DrawSession>>>,
+        zoom_ptrs: Arc<Mutex<Vec<(usize, usize, usize)>>>,
+        cursor_pos: Arc<Mutex<PhysPoint>>,
     }
 
     struct StubPort {
@@ -1809,6 +1867,15 @@ mod tests {
         fn draw(&self, session: &DrawSession) {
             self.cap.draw_sessions.lock().unwrap().push(session.clone());
         }
+        fn zoom(&self, state: Option<&LiveZoomState>) {
+            if let Some(st) = state {
+                self.cap.zoom_ptrs.lock().unwrap().push((
+                    st.monitor_label.as_ptr() as usize,
+                    st.scale_label.as_ptr() as usize,
+                    st.cursor_style.as_ptr() as usize,
+                ));
+            }
+        }
     }
     impl ScreenSource for StubPort {
         fn capture(&mut self, layout: &MonitorLayout) -> Result<Vec<Frame>, String> {
@@ -1827,7 +1894,14 @@ mod tests {
         fn layout(&self) -> MonitorLayout {
             MonitorLayout::new(vec![Monitor { id: 0, bounds: PhysRect::new(0, 0, 1280, 720), work: PhysRect::new(0, 0, 1280, 720), scale: 1.0, primary: true }])
         }
-        fn cursor(&self) -> PhysPoint { PhysPoint { x: 640, y: 360 } }
+        fn cursor(&self) -> PhysPoint {
+            let p = *self.cap.cursor_pos.lock().unwrap();
+            if p == PhysPoint::default() {
+                PhysPoint { x: 640, y: 360 }
+            } else {
+                p
+            }
+        }
     }
     impl OverlayHost for StubPort {
         fn prepare(&mut self, _layout: &MonitorLayout) {}
@@ -1909,5 +1983,36 @@ mod tests {
             assert!(last.zoom_linked);
             assert_eq!(last.initial_action.as_deref(), Some(expect_action));
         }
+    }
+
+    #[test]
+    fn 확대_240hz_커서_틱은_문자열_버퍼를_재사용하고_단축키_표는_arc로_공유된다() {
+        let cap = TestCap::default();
+        let mut svc = mk_zoom_svc(cap.clone());
+
+        // 1) state() 연속 호출 시 단축키 표 59+행을 깊은 복제하지 않고 동일 Arc 슬라이스를 공유하며 JSON 모양은 배열 그대로다.
+        let s1 = svc.state();
+        let s2 = svc.state();
+        assert!(Arc::ptr_eq(&s1.shortcuts, &s2.shortcuts));
+        let json_val = serde_json::to_value(&s1).expect("InkState JSON 직렬화");
+        assert!(json_val["shortcuts"].is_array());
+        assert_eq!(json_val["shortcuts"].as_array().unwrap().len(), s1.shortcuts.len());
+
+        // 2) 240Hz 커서 이동 틱 동안 LiveZoomState의 문자열 버퍼 3개는 재할당 없이 제자리 재사용된다.
+        svc.start_zoom();
+        for step in 1..=240 {
+            *cap.cursor_pos.lock().unwrap() = PhysPoint {
+                x: 100 + (step * 4) % 1000,
+                y: 80 + (step * 3) % 560,
+            };
+            svc.tick_zoom_with(1.0 / 240.0);
+        }
+        let ptrs = cap.zoom_ptrs.lock().unwrap();
+        assert!(ptrs.len() > 50, "커서 이동 틱마다 HUD 상태가 발신되어야 한다");
+        let first = ptrs[0];
+        assert!(
+            ptrs.iter().all(|&p| p == first),
+            "240Hz 커서 이동 틱 동안 monitor_label/scale_label/cursor_style 힙 재할당이 0회여야 한다"
+        );
     }
 }

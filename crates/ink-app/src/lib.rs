@@ -62,6 +62,6 @@ pub use state::{
 pub use live_zoom::{ZoomHandoff, ZoomInput};
 pub use ports::{
     after_ms_bucket, duration_bucket_secs, scale_bucket, strokes_bucket, Magnifier, MagnifierFrame, NoMagnifier, NoopTelemetry, PauseOutcome, TelemetryEvent, TelemetrySink,
-    ZOOM_HIDE_PENDING, ZOOM_UNSUPPORTED,
+    ZoomInputGate, ZOOM_HIDE_PENDING, ZOOM_UNSUPPORTED,
 };
 pub use state::{LiveZoomState, MicStatus};

@@ -5,6 +5,7 @@ use ink_domain::geometry::{MonitorLayout, PhysPoint};
 use ink_domain::i18n::{tr, Lang};
 use ink_domain::shortcuts::LiveBinding;
 use ink_domain::snapshot::RawWindow;
+pub use ink_domain::zoom_pointer::ZoomInputGate;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -579,6 +580,16 @@ pub trait OverlayHost: Send {
     /// `frame`이 없으면(칠판) 주소도 없음. 끝은 `hide(session)`. 못 하는 곳은 실패로 알린다(조용히 빈 모드가 되지 않게).
     fn show_draw(&mut self, _session: &crate::state::DrawSession, _frame: Option<Frame>) -> Result<Option<String>, String> {
         Err("draw overlay not supported".into())
+    }
+    /// 판서 진입 시 배경 원본 프레임(`frame`)과 함께 네이티브 정지 덮개용 사전 확대 프레임(`cover`)을 전달한다.
+    /// 기본 구현은 `show_draw(session, frame)`으로 위임해 기존 어댑터와의 호환성을 보장한다.
+    fn show_draw_with_cover(
+        &mut self,
+        session: &crate::state::DrawSession,
+        frame: Option<Frame>,
+        _cover: Option<&Frame>,
+    ) -> Result<Option<String>, String> {
+        self.show_draw(session, frame)
     }
     /// 판서 진입 직후 첫 페인트 완료(`draw_ready`)·에러·타임아웃 시 네이티브 정지 덮개를 숨긴다.
     fn hide_draw_cover(&mut self) {}

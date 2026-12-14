@@ -1382,11 +1382,7 @@ impl InkService {
             self.rec.quiet_until = self.rec.quiet_until.max(now + NOTICE_MS);
         } else if mic_wanted && mic_supported && mic_access != Some(MicStatus::Granted) {
             let mut ev = IslandEvent::new(IslandKind::Info, self.t("island.record.micDenied")).detail(self.t("island.record.videoOnly"));
-            if self.platform == Platform::Mac {
-                ev = ev.button(&self.t("island.perm.openScreenBtn"), crate::ACTION_PERM_MIC, None);
-            }
-            #[cfg(windows)]
-            if self.platform == Platform::Win {
+            if matches!(self.platform, Platform::Mac | Platform::Win) {
                 ev = ev.button(&self.t("island.perm.openScreenBtn"), crate::ACTION_PERM_MIC, None);
             }
             effects.islands.push(ev);

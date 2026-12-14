@@ -27,8 +27,9 @@ pub mod topmost;
 pub mod vault;
 pub mod window_drag;
 pub mod window_layout;
+pub mod windowshot;
 pub mod zoom;
 pub mod zoom_filter;
-pub mod windowshot;
+pub mod zoom_pointer;
 
 pub use shortcuts::{Level, Platform};

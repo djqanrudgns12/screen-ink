@@ -743,7 +743,7 @@ pub struct InkService {
     /// 단축키 표를 실제로 만든 횟수(상태 방송 비용 확인용)
     rows_built: std::sync::atomic::AtomicU64,
     /// 마지막으로 만든 단축키 표와 그 입력
-    rows_cache: Mutex<Option<(RowsInput, Vec<ShortcutRow>)>>,
+    rows_cache: Mutex<Option<(RowsInput, Arc<[ShortcutRow]>)>>,
     /// 저장소 회복 등으로 OS 효과(자동 실행·통계·자동 업데이트 등)를 지금 설정에 다시 맞춰야 함
     runtime_resync: bool,
     /// 방금 롤백에서 '지금 키를 그대로 두었다' 안내를 띄움 — 이어지는 일반 저장 실패 안내로 덮지 않는다
@@ -1162,7 +1162,7 @@ impl InkService {
             pending: None,
             ready_samples: VecDeque::new(),
             secure_notified: false,
-            cap: crate::capture::CaptureState::with_ranges(ranges),
+            cap: crate::capture::CaptureState::with_ranges_for_platform(ranges, platform),
             draw: Default::default(),
             zoom: Default::default(),
             pkg: Default::default(),
@@ -1718,16 +1718,16 @@ impl InkService {
         self.rows_built.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// 단축키 표. 입력이 지난번과 같으면 다시 분석하지 않고 지난 표를 쓴다.
-    fn rows(&self) -> Vec<ShortcutRow> {
+    /// 단축키 표. 입력이 지난번과 같으면 다시 분석하지 않고 지난 표(`Arc<[ShortcutRow]>`)를 공유해 돌려준다.
+    fn rows(&self) -> Arc<[ShortcutRow]> {
         let mut cache = self.rows_cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((input, rows)) = cache.as_ref() {
             if input.matches(self) {
-                return rows.clone();
+                return Arc::clone(rows);
             }
         }
-        let rows = self.build_rows();
-        *cache = Some((RowsInput::of(self), rows.clone()));
+        let rows: Arc<[ShortcutRow]> = Arc::from(self.build_rows());
+        *cache = Some((RowsInput::of(self), Arc::clone(&rows)));
         rows
     }
 
@@ -2414,9 +2414,14 @@ impl InkService {
             let combo = self.settings.shortcut(&id).to_string();
             let _ = self.register_slot(&id, &combo);
         }
-        #[cfg(target_os = "windows")]
-        log::info!("전역 단축키 등록 {}개, 실패 {}개", self.registered.len(), self.failures.len());
+        if self.platform == Platform::Win {
+            log::info!("전역 단축키 등록 {}개, 실패 {}개", self.registered.len(), self.failures.len());
+        }
         self.failures.len()
+    }
+
+    pub fn set_native_first_move(&mut self, enabled: bool) {
+        self.cap.native_first_move = enabled;
     }
 
     /// 칸 하나를 지금 값으로 등록(이미 등록돼 있으면 해제 후). 설정은 건드리지 않는다.
@@ -3720,15 +3725,15 @@ impl InkService {
             }
         }
         self.island(IslandEvent::new(IslandKind::End, ""));
-        if flush_pins {
-            self.flush_deferred_pins();
-        }
         if let Some(target) = return_target {
             if flush_pins {
                 self.resume_capture_return_target(target);
             } else {
                 self.discard_capture_return_target(target);
             }
+        }
+        if flush_pins && matches!(self.mode, Mode::Idle | Mode::Recording { .. }) {
+            self.flush_deferred_pins();
         }
         self.emit_state();
     }
@@ -4738,6 +4743,7 @@ impl InkService {
         self.end_capture_quiet();
         self.cancel_delay_quiet();
         self.clear_discarded_capture();
+        self.flush_deferred_pins();
         self.unpin_all(false);
         self.record_waiter()
     }

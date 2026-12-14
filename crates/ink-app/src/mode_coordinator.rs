@@ -39,11 +39,11 @@ impl ModeTransitionOpts {
         }
     }
 
-    /// 상태 필드를 휴식 모드로 전환하고 섬 종료 알림 및 상태 방송을 즉시 수행한다.
-    pub(crate) const fn end_island_and_emit_state() -> Self {
+    /// 상태 필드를 휴식 모드로 전환하고 섬 종료·보류 핀 표시·상태 방송을 모두 즉시 수행한다.
+    pub(crate) const fn end_island_flush_and_emit_state() -> Self {
         Self {
             emit_island_end: true,
-            flush_pins: false,
+            flush_pins: true,
             emit_state: true,
             emit_defaults_notice_jit: false,
         }
@@ -68,6 +68,53 @@ impl InkService {
             self.maybe_emit_defaults_notice_jit();
         }
         next
+    }
+
+    /// 판서 종료·확대 복귀 시 대용량 배경 프레임과 대기 상태를 빠짐없이 해제한다.
+    pub(crate) fn clear_active_draw_fields(&mut self) -> Option<crate::state::DrawSession> {
+        self.draw.entry = None;
+        self.draw.dialog_open = None;
+        self.draw.active_frame = None;
+        self.draw.pending_capture = None;
+        self.draw.pending_resume = None;
+        self.draw.session.take()
+    }
+
+    /// 확대 연동 판서 진입 실패 시 일시 정지된 확대를 마감하고 보류 핀을 포함해 휴식 상태로 복귀한다.
+    pub(crate) fn abort_zoom_linked_to_rest(&mut self) {
+        self.end_suspended_zoom(false);
+        self.transition_to_rest(ModeTransitionOpts::end_island_flush_and_emit_state());
+    }
+
+    /// 일시 정지된 확대가 소모된 뒤 숨김 확인 실패 등으로 캡처가 취소되었을 때,
+    /// 반쯤 깨진 확대 연동 판서가 남지 않도록 일반 판서로 강등하고 상태를 재방송한다.
+    pub(crate) fn demote_zoom_linked_draw_if_active(&mut self) -> bool {
+        let Mode::Draw {
+            session,
+            board,
+            monitor_id,
+            started_ms,
+            zoom_linked: true,
+        } = self.mode
+        else {
+            return false;
+        };
+        self.mode = Mode::Draw {
+            session,
+            board,
+            monitor_id,
+            started_ms,
+            zoom_linked: false,
+        };
+        if let Some(ds) = self.draw.session.as_mut() {
+            ds.zoom_linked = false;
+            ds.defer_right_click_up = false;
+            let updated = ds.clone();
+            self.ports.notifier.draw(&updated);
+        }
+        self.emit_draw_island();
+        self.emit_state();
+        true
     }
 }
 
@@ -96,10 +143,10 @@ mod tests {
             }
         );
         assert_eq!(
-            ModeTransitionOpts::end_island_and_emit_state(),
+            ModeTransitionOpts::end_island_flush_and_emit_state(),
             ModeTransitionOpts {
                 emit_island_end: true,
-                flush_pins: false,
+                flush_pins: true,
                 emit_state: true,
                 emit_defaults_notice_jit: false,
             }
