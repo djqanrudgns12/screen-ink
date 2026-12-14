@@ -459,8 +459,8 @@ fn compute_and_place_for_pin_with_layout<R: Runtime>(
     true
 }
 
-/// 앱 시작 시 비모달 서식 도구막대 창(`ink-pinbar`)을 1회 프리워밍 생성한다.
-pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+/// 비모달 서식 도구막대 창(`ink-pinbar`)을 처음 필요해질 때 1회 지연 생성한다.
+pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::WebviewWindow<R>> {
     let builder = crate::app_window(app, PIN_TOOLBAR, WebviewUrl::App("index.html?view=pin-toolbar".into()))
         .title(crate::tr(app, "plugin.window.pinToolbar"))
         .inner_size(DEFAULT_BAR_SIZE.0 + TOOLBAR_PAD_PT * 2.0, DEFAULT_BAR_SIZE.1 + TOOLBAR_PAD_PT * 2.0)
@@ -481,6 +481,12 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let win = builder.build()?;
     crate::chrome::apply_class_b(&win, true);
     crate::island_hit::install_for(&win, EVT_BOUNDS)?;
+    crate::exclude_from_capture(app, PIN_TOOLBAR);
+
+    #[cfg(target_os = "macos")]
+    if let Ok(ns) = win.ns_window() {
+        ink_platform_macos::window::configure(ns, ink_platform_macos::window::Role::PinToolbar);
+    }
 
     #[cfg(windows)]
     {
@@ -525,7 +531,21 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         }
     });
 
-    Ok(())
+    Ok(win)
+}
+
+/// 첫 핀이 열리거나 서식 툴바가 필요해질 때 메인 스레드(`Ink::lock()` 밖)에서 `ink-pinbar`를 보장한다.
+pub(crate) fn ensure_window<R: Runtime>(app: &AppHandle<R>) -> (Option<tauri::WebviewWindow<R>>, bool) {
+    if let Some(w) = app.get_webview_window(PIN_TOOLBAR) {
+        return (Some(w), false);
+    }
+    match build(app) {
+        Ok(w) => (Some(w), true),
+        Err(e) => {
+            log::error!("pin toolbar window lazy build failed: {e}");
+            (None, false)
+        }
+    }
 }
 
 fn schedule_blur_close<R: Runtime>(app: &AppHandle<R>, seq: u64) {
@@ -572,6 +592,10 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, pin_id: u64, payload: PinToolbarOpen
         return 0;
     }
     if app.state::<crate::pins::PinStore>().get(pin_id).is_none() {
+        return 0;
+    }
+    let (toolbar_win, cold_built) = ensure_window(app);
+    if toolbar_win.is_none() {
         return 0;
     }
 
@@ -627,6 +651,25 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, pin_id: u64, payload: PinToolbarOpen
 
     apply_toolbar_focusable(app, false);
     compute_and_place_for_pin(app, pin_id, Some(EVT_OPEN), false);
+    if cold_built {
+        let replay_app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            for delay_ms in [80u64, 220, 450] {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                let h = replay_app.clone();
+                let _ = replay_app.run_on_main_thread(move || {
+                    let still_active = {
+                        let st = h.state::<PinToolbarStore>();
+                        let g = st.lock();
+                        g.open && g.session_seq == seq && g.active_pin_id == Some(pin_id)
+                    };
+                    if still_active {
+                        compute_and_place_for_pin(&h, pin_id, Some(EVT_OPEN), false);
+                    }
+                });
+            }
+        });
+    }
     seq
 }
 
@@ -695,9 +738,11 @@ pub fn close<R: Runtime>(app: &AppHandle<R>, only_if_pin: Option<u64>) {
         (was_open, prev_pin, seq)
     };
 
-    apply_toolbar_focusable(app, false);
-    hide_toolbar_window(app);
-    let _ = app.emit_to(PIN_TOOLBAR, EVT_HIDE, serde_json::json!({ "sessionSeq": closed.2 }));
+    if app.get_webview_window(PIN_TOOLBAR).is_some() {
+        apply_toolbar_focusable(app, false);
+        hide_toolbar_window(app);
+        let _ = app.emit_to(PIN_TOOLBAR, EVT_HIDE, serde_json::json!({ "sessionSeq": closed.2 }));
+    }
     if closed.0 {
         if let Some(pid) = closed.1 {
             emit_state_to_pin(app, pid, closed.2, false, "selection", false, false);

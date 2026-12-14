@@ -212,8 +212,8 @@ pub fn shortcut_capture<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, acti
     }
     ink.lock().begin_shortcut_capture();
     update::set_shortcut_capture(&app, true);
-    std::thread::spawn(move || {
-        std::thread::sleep(SHORTCUT_CAPTURE_LIMIT);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(SHORTCUT_CAPTURE_LIMIT).await;
         if SHORTCUT_CAPTURE_GEN.load(Ordering::SeqCst) != gen {
             return;
         }

@@ -3,7 +3,9 @@
 //! 순수 세션·혼합 DPI 히스테리시스·자석 스냅 기하는 `ink_domain::window_drag::timer`에 두고,
 //! 이 모듈은 전역 커서·단추 조회와 네이티브 창 배치 어댑터만 맡는다.
 
-use crate::timer::{TimerBoundsPayload, TimerStore, EVT_MODE_CHANGED, PREFIX};
+use crate::timer::{TimerBoundsPayload, TimerStore, PREFIX};
+#[cfg(any(target_os = "macos", windows))]
+use crate::timer::EVT_MODE_CHANGED;
 pub use ink_domain::window_drag::timer::TimerDragSessions;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewWindow};
 

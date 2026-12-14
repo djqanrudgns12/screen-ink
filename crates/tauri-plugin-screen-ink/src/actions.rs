@@ -16,8 +16,6 @@ use crate::settings_window::{
 use crate::tray::TrayPinTarget;
 use crate::windows::hide_popover;
 use crate::{adapters, timer, tr_for, trf_for, update, Ink, POPOVER, SETTINGS, WIZARD};
-#[cfg(target_os = "macos")]
-use crate::EVT_STATE;
 use ink_app::{HotkeyOutcome, IslandEvent, IslandKind};
 use ink_domain::shortcuts::catalog;
 use ink_domain::snapshot::CaptureKind;
@@ -26,8 +24,6 @@ use std::sync::atomic::Ordering;
 #[cfg(windows)]
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-#[cfg(target_os = "macos")]
-use tauri::Emitter;
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
@@ -781,14 +777,14 @@ pub async fn run<R: Runtime>(
         }
         "captureToast.pause" => {
             if let Some(st) = app.try_state::<CaptureToastState>() {
-                if id.map_or(true, |cid| st.active_id.load(Ordering::SeqCst) == cid) {
+                if id.is_none_or(|cid| st.active_id.load(Ordering::SeqCst) == cid) {
                     st.paused.store(true, Ordering::SeqCst);
                 }
             }
         }
         "captureToast.resume" => {
             if let Some(st) = app.try_state::<CaptureToastState>() {
-                if id.map_or(true, |cid| st.active_id.load(Ordering::SeqCst) == cid) {
+                if id.is_none_or(|cid| st.active_id.load(Ordering::SeqCst) == cid) {
                     st.paused.store(false, Ordering::SeqCst);
                 }
             }
@@ -1129,7 +1125,7 @@ pub async fn run<R: Runtime>(
                             let lang = s.lang();
                             s.refresh_permissions();
                             s.island(IslandEvent::new(IslandKind::Result, tr_for(lang, "plugin.perm.axGranted")));
-                            let _ = app.emit(EVT_STATE, &s.state());
+                            s.emit_state();
                         });
                         return;
                     }

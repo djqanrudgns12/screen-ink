@@ -225,7 +225,7 @@ pub(crate) async fn finish_prepared_copy<R: Runtime>(
             })
         },
         |wait| async move {
-            let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(wait)).await;
+            tokio::time::sleep(wait).await;
         },
     )
     .await

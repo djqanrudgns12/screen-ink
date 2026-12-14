@@ -299,7 +299,9 @@ impl VaultManager {
 }
 
 fn emit_vault_snapshot<R: Runtime>(app: &AppHandle<R>, snap: &VaultSnapshot) {
-    let _ = app.emit(EVT_VAULT, snap);
+    let _ = crate::emit_to_labels(app, EVT_VAULT, snap, |label| {
+        matches!(label, CLIPBOARD | crate::SETTINGS)
+    });
 }
 
 fn emit_island_msg<R: Runtime>(app: &AppHandle<R>, kind: IslandKind, text: String) {
@@ -1056,7 +1058,7 @@ fn register_recording_exclusion(ns: *mut std::ffi::c_void) {
     }
 }
 
-pub(crate) fn build_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+pub(crate) fn build_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::WebviewWindow<R>> {
     let dark = chrome::is_dark_for_app(app);
     let mut builder = crate::app_window(app, CLIPBOARD, WebviewUrl::App("index.html?view=clipboard".into()))
         .title(crate::tr(app, "plugin.window.clipboard"))
@@ -1082,6 +1084,7 @@ pub(crate) fn build_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> 
     match builder.build() {
         Ok(win) => {
             chrome::apply_class_a(&win, true, dark);
+            crate::exclude_from_capture(app, CLIPBOARD);
             let h = app.clone();
             win.on_window_event(move |e| match e {
                 WindowEvent::Focused(false) => {
@@ -1107,13 +1110,20 @@ pub(crate) fn build_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> 
                 ink_platform_macos::window::configure(ns, ink_platform_macos::window::Role::Popover);
                 register_recording_exclusion(ns);
             }
-            Ok(())
+            Ok(win)
         }
         Err(e) => {
             log::error!("clipboard vault window build failed: {e}");
             Err(e)
         }
     }
+}
+
+pub(crate) fn ensure_window<R: Runtime>(app: &AppHandle<R>) -> Option<tauri::WebviewWindow<R>> {
+    if let Some(w) = app.get_webview_window(CLIPBOARD) {
+        return Some(w);
+    }
+    build_window(app).ok()
 }
 
 pub(crate) fn hide_window<R: Runtime>(app: &AppHandle<R>) {
@@ -1187,7 +1197,7 @@ fn place_widget_windows_passes(
 }
 
 pub(crate) fn toggle_window<R: Runtime>(app: &AppHandle<R>) {
-    let Some(w) = app.get_webview_window(CLIPBOARD) else {
+    let Some(w) = ensure_window(app) else {
         return;
     };
     let visible = w.is_visible().unwrap_or(false);
@@ -1273,6 +1283,13 @@ pub(crate) fn toggle_window<R: Runtime>(app: &AppHandle<R>) {
                 let _ = w.set_size(tauri::PhysicalSize::new(rect.w as u32, rect.h as u32));
             }
         }
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = w.center();
         let _ = w.show();
         let _ = w.set_focus();
     }
@@ -1434,6 +1451,11 @@ pub(crate) fn copy_entry<R: Runtime>(app: &AppHandle<R>, id: &str, from_widget: 
         #[cfg(target_os = "macos")]
         {
             ink_platform_macos::clipboard::set_text(&text)?;
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let _ = (app, text);
+            return Err("clipboard write not supported on this platform".into());
         }
     }
 

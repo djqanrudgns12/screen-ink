@@ -259,6 +259,7 @@ pub fn apply_class_b<R: Runtime>(w: &WebviewWindow<R>, disable_transitions: bool
 
 /// 시스템 복구 사건(`Resume`, `Unlock`, `DisplayChange`, `ThemeChange`) 뒤 모든 Class B 투명 캔버스 창과
 /// 타이머 위젯 창(`ink-timer-*`)의 투명·테두리 차단을 일괄 재적용한다(`R-SYS-6`).
+#[cfg(any(windows, target_os = "macos"))]
 pub fn restore_all_transparent_windows<R: Runtime>(app: &AppHandle<R>) {
     let timer_store = app.try_state::<crate::timer::TimerStore>();
     for (label, w) in app.webview_windows() {

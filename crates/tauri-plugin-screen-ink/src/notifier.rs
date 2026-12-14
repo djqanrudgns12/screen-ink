@@ -134,8 +134,8 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
             let prev = *meta;
             *meta = Some((state.settings_revision, state.mode));
             (
-                prev.map_or(true, |(rev, _)| rev != state.settings_revision),
-                prev.map_or(true, |(_, m)| m != state.mode),
+                prev.is_none_or(|(rev, _)| rev != state.settings_revision),
+                prev.is_none_or(|(_, m)| m != state.mode),
                 prev.map(|(_, m)| m),
             )
         };
@@ -450,18 +450,19 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
     }
 
     fn capture_command(&self, session: u64, monitor_id: u32, command: &str) {
-        let _ = self.app.emit(EVT_CAPTURE_COMMAND, serde_json::json!({ "session": session, "monitorId": monitor_id, "command": command }));
+        let payload = serde_json::json!({ "session": session, "monitorId": monitor_id, "command": command });
+        let _ = crate::emit_to_labels(&self.app, EVT_CAPTURE_COMMAND, payload, overlay::is_overlay_label);
     }
 
     fn draw(&self, session: &ink_app::DrawSession) {
-        perf_emit!(EVT_DRAW, "*", json: session);
-        let _ = self.app.emit(EVT_DRAW, session);
+        perf_emit!(EVT_DRAW, "ink-overlay-*", json: session);
+        let _ = crate::emit_to_labels(&self.app, EVT_DRAW, session, overlay::is_overlay_label);
     }
 
     fn draw_command(&self, session: u64, command: &str) {
         let payload = serde_json::json!({ "session": session, "command": command });
-        perf_emit!(EVT_DRAW_COMMAND, "*", json: &payload);
-        let _ = self.app.emit(EVT_DRAW_COMMAND, payload);
+        perf_emit!(EVT_DRAW_COMMAND, "ink-overlay-*", json: &payload);
+        let _ = crate::emit_to_labels(&self.app, EVT_DRAW_COMMAND, payload, overlay::is_overlay_label);
     }
 
     fn zoom(&self, state: Option<&ink_app::LiveZoomState>) {
@@ -486,7 +487,9 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
                 st.paused.store(false, Ordering::SeqCst);
                 hide_capture_toast_at(app, generation, None);
             }
-            let _ = app.emit(EVT_CAPTURE_TOAST, event);
+            let _ = crate::emit_to_labels(app, EVT_CAPTURE_TOAST, event, |label| {
+                matches!(label, CAPTURE_TOAST | WIZARD)
+            });
         });
     }
 
@@ -550,7 +553,7 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
         let app = self.app.clone();
         let seq = req.seq;
         tauri::async_runtime::spawn(async move {
-            let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(Duration::from_millis(1500))).await;
+            tokio::time::sleep(Duration::from_millis(1500)).await;
             let h = app.clone();
             let _ = app.run_on_main_thread(move || {
                 if let Some(ink) = h.try_state::<Ink>() {
@@ -638,15 +641,28 @@ mod tests {
             taskbar_light_cache: Default::default(),
             last_state_meta: Default::default(),
         };
+        let toast_win =
+            tauri::WebviewWindowBuilder::new(&app, CAPTURE_TOAST, tauri::WebviewUrl::default())
+                .build()
+                .expect("capture toast test window");
+        let other_win =
+            tauri::WebviewWindowBuilder::new(&app, crate::POPOVER, tauri::WebviewUrl::default())
+                .build()
+                .expect("popover test window");
         let (tx, rx) = std::sync::mpsc::channel();
-        app.listen(EVT_CAPTURE_TOAST, move |event| {
+        toast_win.listen(EVT_CAPTURE_TOAST, move |event| {
             tx.send(event.payload().to_owned()).unwrap();
+        });
+        let (other_tx, other_rx) = std::sync::mpsc::channel();
+        other_win.listen(EVT_CAPTURE_TOAST, move |event| {
+            other_tx.send(event.payload().to_owned()).unwrap();
         });
         adapters::commit_capture(|| {
             notifier.capture_toast(None);
             assert!(rx.try_recv().is_err());
         });
         assert_eq!(rx.try_recv().expect("닫기 이벤트"), "null");
+        assert!(other_rx.try_recv().is_err(), "비대상 창에는 토스트 이벤트가 전달되지 않아야 한다");
     }
 
     #[test]

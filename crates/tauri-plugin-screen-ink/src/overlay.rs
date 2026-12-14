@@ -767,6 +767,79 @@ fn build_vault_asset_response(mime: &'static str, bytes: Vec<u8>) -> Option<Resp
         .ok()
 }
 
+fn etag_matches(req: &Request<Vec<u8>>, etag: &str) -> bool {
+    req.headers()
+        .get("if-none-match")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|raw| raw.split(',').map(str::trim).any(|item| item == etag || item == "*"))
+}
+
+fn not_modified_pin_response(etag: &str, cache_control: &'static str) -> Option<Response<Vec<u8>>> {
+    Response::builder()
+        .status(304)
+        .header("ETag", etag)
+        .header("Cache-Control", cache_control)
+        .header("Access-Control-Allow-Origin", "*")
+        .body(Vec::new())
+        .ok()
+}
+
+fn serve_pin_image_response(
+    id: u64,
+    img: &crate::pins::PinImageSource,
+    req: &Request<Vec<u8>>,
+) -> Option<Response<Vec<u8>>> {
+    if let Some(q) = req.uri().query() {
+        let req_rev = q
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("rev="))
+            .and_then(|s| s.parse::<u64>().ok());
+        if let Some((rev, (content_type, bytes))) =
+            req_rev.and_then(|rev| img.display.cached(rev).map(|hit| (rev, hit)))
+        {
+            let etag = format!("\"pin-{id}-r{rev}\"");
+            if etag_matches(req, &etag) {
+                return not_modified_pin_response(&etag, VAULT_ASSET_CACHE_CONTROL);
+            }
+            return Response::builder()
+                .header("Content-Type", content_type)
+                .header("Cache-Control", VAULT_ASSET_CACHE_CONTROL)
+                .header("ETag", etag)
+                .header("Access-Control-Allow-Origin", "*")
+                .body(bytes.as_slice().to_vec())
+                .ok();
+        }
+    }
+    let etag = format!("\"pin-{id}-orig\"");
+    if etag_matches(req, &etag) {
+        return not_modified_pin_response(&etag, "no-cache");
+    }
+    if img.has_alpha {
+        let arc = img
+            .encoded_png
+            .get_or_init(|| {
+                crate::adapters::encode_png_preserving_alpha(img.w, img.h, &img.bgra, true)
+                    .ok()
+                    .map(std::sync::Arc::new)
+            })
+            .as_ref()?;
+        return Response::builder()
+            .header("Content-Type", "image/png")
+            .header("Cache-Control", "no-cache")
+            .header("ETag", etag)
+            .header("Access-Control-Allow-Origin", "*")
+            .body(arc.as_slice().to_vec())
+            .ok();
+    }
+    Response::builder()
+        .header("Content-Type", "image/bmp")
+        .header("Cache-Control", "no-cache")
+        .header("ETag", etag)
+        .header("Access-Control-Allow-Origin", "*")
+        .body(ink_domain::bmp::encode(img.w, img.h, &img.bgra))
+        .ok()
+}
+
 /// `ink://` 프로토콜 비동기 처리기(`spawn_blocking` 워커에서 호출해 UI 메인 스레드를 막지 않는다).
 pub fn serve_async<R: Runtime>(app: &AppHandle<R>, req: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     let not_found = || Response::builder().status(404).body(Vec::new()).unwrap();
@@ -836,44 +909,8 @@ pub fn serve_async<R: Runtime>(app: &AppHandle<R>, req: &Request<Vec<u8>>) -> Re
     if first == Some("pin") {
         let Some(id) = parts.next().and_then(|s| s.parse::<u64>().ok()) else { return not_found() };
         let Some(store) = app.try_state::<crate::pins::PinStore>() else { return not_found() };
-        let Some(entry) = store.get(id) else { return not_found() };
-        let crate::pins::PinEntryKind::Image { w, h, bgra, has_alpha, encoded_png, display, .. } = entry.kind else {
-            return not_found();
-        };
-        if let Some(q) = req.uri().query() {
-            let req_rev = q
-                .split('&')
-                .find_map(|kv| kv.strip_prefix("rev="))
-                .and_then(|s| s.parse::<u64>().ok());
-            if let Some((content_type, bytes)) = req_rev.and_then(|rev| display.cached(rev)) {
-                return Response::builder()
-                    .header("Content-Type", content_type)
-                    .header("Cache-Control", "no-store")
-                    .header("Access-Control-Allow-Origin", "*")
-                    .body((*bytes).clone())
-                    .unwrap_or_else(|_| not_found());
-            }
-        }
-        if has_alpha {
-            let Some(arc) = encoded_png
-                .get_or_init(|| crate::adapters::encode_png_preserving_alpha(w, h, &bgra, true).ok().map(std::sync::Arc::new))
-                .as_ref()
-            else {
-                return not_found();
-            };
-            return Response::builder()
-                .header("Content-Type", "image/png")
-                .header("Cache-Control", "no-store")
-                .header("Access-Control-Allow-Origin", "*")
-                .body((**arc).clone())
-                .unwrap_or_else(|_| not_found());
-        }
-        return Response::builder()
-            .header("Content-Type", "image/bmp")
-            .header("Cache-Control", "no-store")
-            .header("Access-Control-Allow-Origin", "*")
-            .body(ink_domain::bmp::encode(w, h, &bgra))
-            .unwrap_or_else(|_| not_found());
+        let Some(img) = store.get_image_source(id) else { return not_found() };
+        return serve_pin_image_response(id, &img, req).unwrap_or_else(not_found);
     }
     let (Some("frame"), Some(s), Some(m)) = (first, parts.next(), parts.next()) else { return not_found() };
     let (Ok(session), Ok(monitor)) = (s.parse::<u64>(), m.parse::<u32>()) else { return not_found() };
@@ -1213,6 +1250,7 @@ impl<R: Runtime> TauriOverlayHost<R> {
         if !self.app.get_webview_window(crate::SETTINGS).is_some_and(|w| w.is_visible().unwrap_or(false)) {
             ink_platform_macos::window::deactivate();
         }
+        crate::pins::schedule_first_idle_prewarm(&self.app);
     }
 }
 
@@ -1305,15 +1343,12 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
             m.frame_url = Some(frame_url(session.session, m.id));
         }
         // 2) 웹뷰 오버레이(투명: 어둡게·선택·확대경)를 그 위에. 위치·크기·투명 배경은 prepare·hide에서 미리 맞춰 둠
-        self.app.emit(EVT_OVERLAY, &payload).map_err(|e| e.to_string())?;
+        crate::emit_to_labels(&self.app, EVT_OVERLAY, &payload, |l| l.starts_with(PREFIX))
+            .map_err(|e| e.to_string())?;
         let cursor = session.cursor;
         for (_, w) in &windows {
             show_raw(w.as_ref().expect("checked above"), true).map_err(|e| e.to_string())?;
         }
-        // 맥: 올렸는데 지금 Space 소속에서 빠진 창은 `show_raw`(→ `window::order_front`)가 그 자리에서 다시 끼운다
-        // (`space_join::repair_after_front`, 기록 `space_join: window #… was off the active space`). 안 끼우면 창이 화면에
-        // 없고 웹뷰가 그리기를 멈춰 3초 뒤 "응답하지 않아 닫았어요"가 된다(2026-12-12 맥북). 정상이면 상태 읽기뿐이다.
-        // 키(Esc·Enter)는 커서가 있는 모니터 창이 받는다
         let focus = session.monitors.iter().find(|m| m.bounds.contains(cursor)).or(session.monitors.first());
         self.focus_monitor = focus.map(|m| m.id);
         if let Some(m) = focus {
@@ -1325,6 +1360,15 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
     }
 
     fn show_draw(&mut self, session: &ink_app::DrawSession, frame: Option<Frame>) -> Result<Option<String>, String> {
+        self.show_draw_with_cover(session, frame, None)
+    }
+
+    fn show_draw_with_cover(
+        &mut self,
+        session: &ink_app::DrawSession,
+        frame: Option<Frame>,
+        cover: Option<&Frame>,
+    ) -> Result<Option<String>, String> {
         let m = &session.monitor;
         // 창은 prepare(배치가 바뀌면 다시 맞춤)가 미리 만들어 둔다 — 아직이면 다음 진입부터
         let w = self.app.get_webview_window(&label(m.id)).ok_or("overlay window not ready")?;
@@ -1357,42 +1401,44 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
                 None
             }
         };
-        // 확대 연계 판서(`zoom_linked`)는 돋보기 동결 배경(`FrozenBackdrop`)을 쓰고,
-        // 일반 화면 판서(칠판 제외)는 웹뷰 첫 페인트가 뜰 때까지 네이티브 정지 덮개로 검정 번쩍임을 막는다(CORE-02 · NEW-15).
+        // 확대 연계 판서(`zoom_linked`)는 동결 배경(`FrozenBackdrop`)을 기본으로 쓰되,
+        // 동결 배경이 없어 코어가 사전 샘플링 덮개(`cover`)를 전달했거나 일반 화면 판서일 때는
+        // 웹뷰 첫 페인트가 뜰 때까지 네이티브 정지 덮개로 1× 실화면·검정 번쩍임을 막는다.
         let cover_gen = self.bump_draw_cover_gen();
-        let show_cover = !session.zoom_linked;
-        if show_cover {
-            if let Some(f) = &frame {
-                #[cfg(windows)]
-                let _ = self.freeze.show_bright(m.id, m.bounds, f.bgra.clone(), f.width, f.height);
-                #[cfg(target_os = "macos")]
-                {
-                    let gen_ref = self.draw_cover_gen.clone();
-                    let monitor_id = m.id;
-                    let bounds = m.bounds;
-                    let w_px = f.width;
-                    let h_px = f.height;
-                    let bgra = f.bgra.clone();
-                    on_main(&self.app, move || {
-                        if gen_ref.load(Ordering::SeqCst) == cover_gen {
-                            let space = ink_platform_macos::space();
-                            let _ = ink_platform_macos::freeze::show_bright(
-                                monitor_id,
-                                &space,
-                                bounds,
-                                w_px,
-                                h_px,
-                                &bgra,
-                                ink_platform_macos::freeze::FreezeShare::Shared,
-                            );
-                        }
-                    });
-                }
+        let cover_frame = cover.or_else(|| (!session.zoom_linked).then_some(frame.as_ref()).flatten());
+        let has_cover = cover_frame.is_some();
+        if let Some(cf) = cover_frame {
+            #[cfg(windows)]
+            let _ = self.freeze.show_bright(m.id, m.bounds, cf.bgra.clone(), cf.width, cf.height);
+            #[cfg(target_os = "macos")]
+            {
+                let gen_ref = self.draw_cover_gen.clone();
+                let monitor_id = m.id;
+                let bounds = m.bounds;
+                let w_px = cf.width;
+                let h_px = cf.height;
+                let bgra = cf.bgra.clone();
+                on_main(&self.app, move || {
+                    if gen_ref.load(Ordering::SeqCst) == cover_gen {
+                        let space = ink_platform_macos::space();
+                        let _ = ink_platform_macos::freeze::show_bright(
+                            monitor_id,
+                            &space,
+                            bounds,
+                            w_px,
+                            h_px,
+                            &bgra,
+                            ink_platform_macos::freeze::FreezeShare::Shared,
+                        );
+                    }
+                });
             }
+            #[cfg(all(not(windows), not(target_os = "macos")))]
+            let _ = (cf, cover_gen);
         }
         // 투명 창을 먼저 보여도 화면은 그대로다(배경 = 방금 찍은 그 화면). 세션 알림은 서비스가 곧 보낸다.
         if let Err(e) = show_raw(&w, true) {
-            if show_cover && frame.is_some() {
+            if has_cover {
                 self.hide_draw_cover();
             }
             return Err(e.to_string());
@@ -1406,11 +1452,11 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
         if log::log_enabled!(log::Level::Debug) {
             log::debug!("draw enter cursor_probe={:?}", ink_platform_windows::events::cursor_probe());
         }
-        if show_cover && frame.is_some() {
+        if has_cover {
             let app = self.app.clone();
             let gen_ref = self.draw_cover_gen.clone();
             tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(1500)).await;
+                tokio::time::sleep(Duration::from_millis(3000)).await;
                 if gen_ref.load(Ordering::SeqCst) != cover_gen {
                     return;
                 }
@@ -1422,8 +1468,24 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
                 let _ = app.run_on_main_thread(|| {
                     ink_platform_windows::freeze::hide_all_active();
                 });
+                #[cfg(all(not(windows), not(target_os = "macos")))]
+                let _ = &app;
             });
         }
+        let session_id = session.session;
+        let app_timeout = self.app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(3000)).await;
+            let h = app_timeout.clone();
+            let _ = app_timeout.run_on_main_thread(move || {
+                if let Some(ink) = h.try_state::<crate::Ink>() {
+                    let mut s = ink.lock();
+                    if s.timeout_draw_ready(session_id) {
+                        s.emit_state();
+                    }
+                }
+            });
+        });
         Ok(url)
     }
 
@@ -1781,5 +1843,40 @@ mod tests {
             Some("image/webp")
         );
         assert_eq!(resp.body().as_slice(), b"webp");
+    }
+
+    #[test]
+    fn pin_image_response_revalidates_etag_without_recloning_body() {
+        let img = crate::pins::PinImageSource {
+            w: 2,
+            h: 2,
+            bgra: Arc::new(vec![10, 20, 30, 128, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 200]),
+            has_alpha: true,
+            encoded_png: Arc::new(std::sync::OnceLock::new()),
+            display: crate::pins::PinDisplay::default(),
+        };
+        let req1 = Request::builder()
+            .uri("http://ink.localhost/pin/42")
+            .body(Vec::new())
+            .unwrap();
+        let resp1 = serve_pin_image_response(42, &img, &req1).expect("cold png response");
+        assert_eq!(resp1.status(), 200);
+        assert!(!resp1.body().is_empty());
+        let etag = resp1
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .expect("etag header")
+            .to_string();
+        assert_eq!(etag, "\"pin-42-orig\"");
+
+        let req2 = Request::builder()
+            .uri("http://ink.localhost/pin/42")
+            .header("if-none-match", &etag)
+            .body(Vec::new())
+            .unwrap();
+        let resp2 = serve_pin_image_response(42, &img, &req2).expect("304 response");
+        assert_eq!(resp2.status(), 304);
+        assert!(resp2.body().is_empty(), "304 revalidation must not clone image bytes");
     }
 }

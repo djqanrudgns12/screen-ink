@@ -119,7 +119,7 @@ use std::sync::MutexGuard;
 use std::time::Duration;
 use std::time::Instant;
 use tauri::plugin::{Builder as PluginBuilder, TauriPlugin};
-use tauri::{AppHandle, Manager, RunEvent, Runtime, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, WebviewUrl, WebviewWindowBuilder};
 #[cfg(test)]
 use tauri::{PhysicalPosition, Rect};
 use tauri_plugin_global_shortcut::ShortcutState;
@@ -143,6 +143,27 @@ pub(crate) fn app_window<R: Runtime>(app: &AppHandle<R>, label: impl Into<String
         }
     });
     builder
+}
+
+/// 지정한 창 라벨 조건에 맞는 대상에게만 1회 직렬화로 이벤트를 전달한다(`P-11`).
+pub(crate) fn emit_to_labels<R, S, F>(
+    app: &AppHandle<R>,
+    event: &str,
+    payload: S,
+    match_label: F,
+) -> tauri::Result<()>
+where
+    R: Runtime,
+    S: serde::Serialize + Clone,
+    F: Fn(&str) -> bool,
+{
+    app.emit_filter(event, payload, |target| match target {
+        tauri::EventTarget::Window { label }
+        | tauri::EventTarget::Webview { label }
+        | tauri::EventTarget::WebviewWindow { label }
+        | tauri::EventTarget::AnyLabel { label } => match_label(label.as_str()),
+        _ => false,
+    })
 }
 
 pub const POPOVER: &str = "ink-popover";

@@ -126,7 +126,7 @@ impl SelfLayoutStore {
     fn self_dom_disabled() -> bool {
         #[cfg(not(test))]
         {
-            static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); // audit-ok(P-07): immutable process env flag
             *DISABLED.get_or_init(|| std::env::var_os("SCREEN_INK_SELF_DOM").is_some_and(|v| v == "0"))
         }
         #[cfg(test)]
@@ -412,7 +412,7 @@ impl<R: Runtime> WindowCatalog for TauriWindowCatalog<R> {
                 SurfaceRole::UserPin => {
                     let id = label.strip_prefix(crate::pins::PREFIX).and_then(|s| s.parse::<u64>().ok());
                     let pin = id.and_then(|i| pin_store.as_ref().and_then(|ps| ps.get(i)));
-                    let ex = pin.as_ref().map_or(true, |e| !e.visible);
+                    let ex = pin.as_ref().is_none_or(|e| !e.visible);
                     let cb = root_bounds.or_else(|| pin.map(|e| e.rect));
                     (ex, cb)
                 }

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewUrl, WebviewWindow, WindowEvent};
 
 pub const PREFIX: &str = "ink-timer-";
+#[cfg(any(windows, target_os = "macos"))]
 pub const EVT_POWER: &str = "screen-ink://system-power";
 pub const EVT_AUDIO_OWNER: &str = "screen-ink://timer-audio-owner";
 pub const EVT_CLOSE_ALL: &str = "screen-ink://timer-close-all";
@@ -911,6 +912,7 @@ pub fn close_all<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// 절전 복귀 시 모든 타이머 창에 monotonic 시계 오차 보정·알람 복구 이벤트를 보낸다.
+#[cfg(any(windows, target_os = "macos"))]
 pub fn on_system_resume<R: Runtime>(app: &AppHandle<R>) {
     emit_to_all_timers(app, EVT_POWER, serde_json::json!({ "kind": "resume" }));
 }

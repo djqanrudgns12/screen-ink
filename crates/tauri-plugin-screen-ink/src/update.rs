@@ -6,22 +6,26 @@
 //! - Windows (`exe-updater` feature): `ink_platform_windows::updater` (`latest-win-exe.json` · minisign · SHA-256 · WinVerifyTrust · NSIS).
 //! - Windows Store: Store 패키지 신원이 있으면 운영체제의 업데이트 API를 쓴다.
 
-use crate::{tr, Ink, UPDATE};
+use crate::UPDATE;
+#[cfg(any(target_os = "macos", windows))]
+use crate::{tr, Ink, SETTINGS};
 #[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build"))))]
-use crate::EVT_UPDATE;
+use crate::{EVT_UPDATE, POPOVER};
 use ink_app::ports::PresentationProbe;
 #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
 use ink_app::ports::PresentationState;
-use ink_app::{IslandEvent, SystemEvent};
+#[cfg(any(target_os = "macos", windows))]
+use ink_app::IslandEvent;
+use ink_app::SystemEvent;
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
 #[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build"))))]
-use tauri::{LogicalSize, WebviewUrl, WindowEvent};
+use tauri::{Emitter, LogicalSize, WebviewUrl, WindowEvent};
 
 pub const ACTION_CHECK: &str = "update.check";
 pub const ACTION_OPEN: &str = "update.open";
@@ -34,6 +38,7 @@ pub const ACTION_HIDE: &str = "update.hide";
 pub const ACTION_OPEN_NOTES: &str = "update.openReleaseNotes";
 /// Microsoft Store 판: Store 앱의 상품 페이지를 연다.
 pub const ACTION_OPEN_STORE: &str = "update.openStore";
+#[cfg(any(target_os = "macos", windows))]
 pub const EVT_UPDATE_CHECK_FINISHED: &str = "screen-ink://update-check-finished";
 
 #[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build")), test))]
@@ -81,9 +86,10 @@ fn position_update_window<R: Runtime>(w: &tauri::WebviewWindow<R>, rect: ink_dom
     }
     let _ = w.set_position(tauri::PhysicalPosition::new(rect.x, rect.y));
 }
+#[cfg(any(target_os = "macos", windows))]
 const CHECK_RESULTS_CAPACITY: usize = 16;
 
-#[cfg(any(target_os = "macos", feature = "exe-updater", test))]
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
 const RELEASE_URL_PREFIX: &str = "https://github.com/djqanrudgns12/screen-ink/";
 
 static CURRENT: Mutex<UpdateStateEnvelope> = Mutex::new(UpdateStateEnvelope {
@@ -404,7 +410,11 @@ pub struct UpdateCheckFinishedPayload {
 }
 
 impl UpdateSteps {
-    #[cfg(any(not(windows), feature = "exe-updater", feature = "store-build", test))]
+    #[cfg(any(
+        target_os = "macos",
+        all(windows, any(feature = "exe-updater", feature = "store-build")),
+        test
+    ))]
     pub fn for_status(status: &str, percent: u8) -> Self {
         match status {
             "downloading" => Self {
@@ -471,6 +481,7 @@ pub fn get_update_check_result(request_id: &str) -> Option<UpdateCheckFinishedPa
         .cloned()
 }
 
+#[cfg(any(target_os = "macos", windows))]
 pub(super) fn record_and_emit_check_finished<R: Runtime>(app: &AppHandle<R>, payload: UpdateCheckFinishedPayload) {
     {
         let mut guard = CHECK_RESULTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -479,7 +490,9 @@ pub(super) fn record_and_emit_check_finished<R: Runtime>(app: &AppHandle<R>, pay
         }
         guard.push_back(payload.clone());
     }
-    if let Err(e) = app.emit(EVT_UPDATE_CHECK_FINISHED, payload) {
+    if let Err(e) = crate::emit_to_labels(app, EVT_UPDATE_CHECK_FINISHED, payload, |label| {
+        matches!(label, SETTINGS | UPDATE)
+    }) {
         log::warn!("event=check_finished_emit outcome=failed err={}", e.to_string().chars().count());
     }
 }
@@ -491,7 +504,9 @@ pub(super) fn publish<R: Runtime>(app: &AppHandle<R>, revision: u64, snap: Optio
         snapshot: snap,
     };
     *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = envelope.clone();
-    if let Err(e) = app.emit(EVT_UPDATE, envelope) {
+    if let Err(e) = crate::emit_to_labels(app, EVT_UPDATE, envelope, |label| {
+        matches!(label, POPOVER | SETTINGS | UPDATE)
+    }) {
         log::warn!("event=update_snapshot_emit outcome=failed err={}", e.to_string().chars().count());
     }
     // 트레이 툴팁 첫 줄(새 버전)도 업데이트 상태가 바뀔 때 다시 계산한다.
@@ -553,12 +568,13 @@ fn is_tray_user_click(event: &tauri::tray::TrayIconEvent) -> bool {
     )
 }
 
+#[cfg(any(target_os = "macos", windows))]
 fn island<R: Runtime>(app: &AppHandle<R>, ev: IslandEvent) {
     let h = app.clone();
     let _ = app.run_on_main_thread(move || h.state::<Ink>().lock().island(ev));
 }
 
-#[cfg(any(target_os = "macos", feature = "exe-updater", test))]
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
 pub fn validate_release_url(url: &str) -> bool {
     let trimmed = url.trim();
     trimmed.starts_with(RELEASE_URL_PREFIX)
@@ -866,6 +882,10 @@ pub fn schedule<R: Runtime>(app: &AppHandle<R>, probe: Arc<dyn PresentationProbe
             }
         });
     }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (app, probe);
+    }
 }
 
 pub fn check_with_request<R: Runtime>(app: &AppHandle<R>, manual: bool, request_id: Option<String>) {
@@ -882,6 +902,11 @@ pub fn check_with_request<R: Runtime>(app: &AppHandle<R>, manual: bool, request_
         if manual {
             coordinator::push_msg(coordinator::CoordMsg::ManualCheck(request_id));
         }
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (app, manual, request_id);
     }
 }
 
@@ -983,7 +1008,7 @@ fn local_today() -> String {
     format!("{:04}-{:02}-{:02}", now.year, now.month, now.day)
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(all(not(any(windows, target_os = "macos")), test))]
 use crate::today as local_today;
 
 #[cfg(test)]

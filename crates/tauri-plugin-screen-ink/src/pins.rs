@@ -228,6 +228,15 @@ pub struct PinEntry {
     pub layout_rev: u64,
 }
 
+pub(crate) struct PinImageSource {
+    pub w: u32,
+    pub h: u32,
+    pub bgra: Arc<Vec<u8>>,
+    pub has_alpha: bool,
+    pub encoded_png: SharedPngCache,
+    pub display: PinDisplay,
+}
+
 /// 핀 콘텐츠와 배율·표시 상태 저장소(잠금 순서: `Ink → PinStore`만 허용).
 #[derive(Clone, Default)]
 pub struct PinStore {
@@ -238,6 +247,7 @@ pub struct PinStore {
     pub(crate) drags: crate::pin_drag::PinDragSessions,
     standby: Arc<Mutex<StandbySlot>>,
     standby_id: Arc<AtomicU64>,
+    first_idle_prewarmed: Arc<AtomicBool>,
 }
 
 static TEXT_FIT_WARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -262,6 +272,36 @@ impl PinStore {
 
     pub fn get(&self, id: u64) -> Option<PinEntry> {
         self.lock().get(&id).cloned()
+    }
+
+    pub(crate) fn has_entry(&self, id: u64) -> bool {
+        self.lock().contains_key(&id)
+    }
+
+    pub(crate) fn get_image_source(&self, id: u64) -> Option<PinImageSource> {
+        let guard = self.lock();
+        match &guard.get(&id)?.kind {
+            PinEntryKind::Image {
+                w,
+                h,
+                bgra,
+                has_alpha,
+                encoded_png,
+                display,
+            } => Some(PinImageSource {
+                w: *w,
+                h: *h,
+                bgra: Arc::clone(bgra),
+                has_alpha: *has_alpha,
+                encoded_png: Arc::clone(encoded_png),
+                display: display.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn claim_first_idle_prewarm(&self) -> bool {
+        !self.first_idle_prewarmed.swap(true, Ordering::AcqRel)
     }
 
     pub(crate) fn standby_id(&self) -> Option<u64> {
@@ -316,6 +356,7 @@ impl PinStore {
 
     /// 핀 엔트리 등록과 예열 슬롯 소비/대기 전환을 단일 `standby` 잠금 안에서 원자적으로 처리한다.
     pub(crate) fn open_and_take_standby(&self, id: u64, entry: PinEntry) -> OpenStandbyPlan {
+        self.first_idle_prewarmed.store(true, Ordering::Release);
         let mut slot = self.standby.lock().unwrap_or_else(|e| e.into_inner());
         slot.highest_opened_id = slot.highest_opened_id.max(id);
         let plan = match slot.state {
@@ -1152,6 +1193,12 @@ fn activate_pin_window_on_main<R: Runtime>(
     #[cfg(target_os = "macos")]
     sync_visible_pin_windows(store, app);
 
+    if app.get_webview_window(crate::pin_toolbar::PIN_TOOLBAR).is_none() {
+        crate::overlay::defer(app, |app| {
+            let _ = crate::pin_toolbar::ensure_window(app);
+        });
+    }
+
     let await_fit = matches!(
         entry.kind,
         PinEntryKind::Text {
@@ -1164,8 +1211,8 @@ fn activate_pin_window_on_main<R: Runtime>(
         let app_wd = app.clone();
         let store_wd = store.clone();
         let timeout_ms = text_fit_timeout_ms();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(timeout_ms));
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(timeout_ms)).await;
             if matches!(
                 store_wd.get(id),
                 Some(PinEntry {
@@ -1307,6 +1354,15 @@ fn spawn_cold_pin_window<R: Runtime>(app: AppHandle<R>, store: PinStore, id: u64
             })
             .map(|_| ())
     })
+}
+
+/// 첫 오버레이(캡처/판서) 세션이 끝난 뒤 유휴 시점에 대기 핀 `ink-pin-1`을 1회만 예열한다.
+pub(crate) fn schedule_first_idle_prewarm<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(store) = app.try_state::<PinStore>() {
+        if store.claim_first_idle_prewarm() {
+            schedule_prewarm_pin_window(app, &store, 1, Duration::from_millis(800));
+        }
+    }
 }
 
 /// 지정 지연 뒤에 다음 핀 번호용 숨김 Standby 창 1개를 백그라운드로 사전 예열한다.
@@ -1531,13 +1587,17 @@ fn emit_display<R: Runtime>(app: &AppHandle<R>, id: u64, url: String, rev: u64) 
 /// 그림 핀을 물리 px 칸 `slot`에 그릴 표시본을 정한다: 원본의 65% 미만이면 `delay` 뒤 작업 스레드에서 원본 비율 그대로
 /// Lanczos3 축소본을 만들어 알리고, 원본으로 돌아갈 때는 화면이 이미 원본을 보이고 있지 않을 때만 알린다.
 pub(crate) fn schedule_display<R: Runtime>(app: AppHandle<R>, store: PinStore, id: u64, slot: (u32, u32), delay: Duration) {
-    let Some(PinEntry {
-        kind: PinEntryKind::Image { w, h, bgra, has_alpha, display, .. },
-        ..
-    }) = store.get(id)
-    else {
+    let Some(img) = store.get_image_source(id) else {
         return;
     };
+    let PinImageSource {
+        w,
+        h,
+        bgra,
+        has_alpha,
+        display,
+        ..
+    } = img;
     let (rev, (dst_w, dst_h)) = match display.plan((w, h), slot) {
         DisplayPlan::Keep => return,
         DisplayPlan::ShowOriginal { rev } => {
@@ -1547,26 +1607,37 @@ pub(crate) fn schedule_display<R: Runtime>(app: AppHandle<R>, store: PinStore, i
         DisplayPlan::Downsample { rev, dst } => (rev, dst),
     };
 
-    std::thread::spawn(move || {
+    tauri::async_runtime::spawn(async move {
         if !delay.is_zero() {
-            std::thread::sleep(delay);
+            tokio::time::sleep(delay).await;
         }
-        if !display.is_current(rev) || store.get(id).is_none() {
+        if !display.is_current(rev) || !store.has_entry(id) {
             return;
         }
-        let resampled = downsample_bgra_lanczos3(w, h, &bgra, dst_w, dst_h, has_alpha);
-        if !display.is_current(rev) || store.get(id).is_none() {
-            return;
-        }
-        let out = resampled.and_then(|px| {
-            if has_alpha {
-                crate::adapters::encode_png_preserving_alpha(dst_w, dst_h, &px, true)
-                    .ok()
-                    .map(|png| ("image/png", png, (dst_w, dst_h)))
-            } else {
-                Some(("image/bmp", ink_domain::bmp::encode(dst_w, dst_h, &px), (dst_w, dst_h)))
+        let display_bg = display.clone();
+        let store_bg = store.clone();
+        let Ok(out) = tauri::async_runtime::spawn_blocking(move || {
+            let resampled = downsample_bgra_lanczos3(w, h, &bgra, dst_w, dst_h, has_alpha);
+            if !display_bg.is_current(rev) || !store_bg.has_entry(id) {
+                return None;
             }
-        });
+            Some(resampled.and_then(|px| {
+                if has_alpha {
+                    crate::adapters::encode_png_preserving_alpha(dst_w, dst_h, &px, true)
+                        .ok()
+                        .map(|png| ("image/png", png, (dst_w, dst_h)))
+                } else {
+                    Some(("image/bmp", ink_domain::bmp::encode(dst_w, dst_h, &px), (dst_w, dst_h)))
+                }
+            }))
+        })
+        .await
+        else {
+            return;
+        };
+        let Some(out) = out else {
+            return;
+        };
         if out.is_none() {
             log::warn!("pin {id} display downsample {w}x{h} -> {dst_w}x{dst_h} failed; showing original");
         }
