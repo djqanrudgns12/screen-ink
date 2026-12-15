@@ -786,6 +786,43 @@ test('저장 해상도 target_size 규칙(half·max1920·4:1 긴 띠·logical1x)
   assert.deepEqual([toast.kind, toast.morphed, toast.width, toast.height, toast.scaleMode], ['save', true, 320, 240, 'half']);
 });
 
+test('캡처별 「이미지 파일 저장 시」: 영역·빠른 캡처는 각자 직접 설정, 빈 항목·꺼짐은 파일·저장 값', async () => {
+  const c = createFakeClient();
+  const events = [];
+  c.subscribe((e) => events.push(e));
+  const lastToast = () => events.findLast((e) => e.type === 'captureToast').toast;
+  for (const [k, v] of [
+    ['output.format', 'png'],
+    ['output.scaleMode', 'native'],
+    ['capture.quickResult', 'save'],
+    ['capture.quickOutputCustom', true],
+    ['capture.quickFormat', 'webp'],
+    ['capture.outputCustom', true],
+    ['capture.format', 'jpg'],
+  ]) {
+    await c.updateSetting(k, v);
+  }
+
+  // 빠른 캡처(화면 전체): 빠른 캡처 묶음(WebP), 비운 해상도는 파일·저장 값(원본)
+  await c.run('capture.window');
+  let toast = lastToast();
+  assert.deepEqual([toast.kind, toast.source, toast.format, toast.scaleMode], ['save', 'quickScreen', 'webp', 'native']);
+
+  // 영역 캡처 저장: 영역 묶음(JPG)
+  await c.run('capture.region');
+  await c.captureInput({ type: 'move', x: 800, y: 500 });
+  await c.captureInput({ type: 'down', x: 800, y: 500, button: 0 });
+  await c.captureInput({ type: 'up', x: 800, y: 500, button: 0 });
+  await c.captureInput({ type: 'command', name: 'save' });
+  toast = lastToast();
+  assert.deepEqual([toast.source, toast.format], ['region', 'jpg']);
+
+  // 빠른 캡처 묶음을 끄면 파일·저장 값(PNG)
+  await c.updateSetting('capture.quickOutputCustom', false);
+  await c.run('capture.window');
+  assert.equal(lastToast().format, 'png');
+});
+
 test('고정 영역 설정 검증·자유형 최소 안내·스크롤 진행 섬 [완료]/[취소]', async () => {
   const c = createFakeClient();
   const events = [];

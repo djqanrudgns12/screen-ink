@@ -2046,7 +2046,7 @@ impl InkService {
         let folder = self.resolve_capture_folder(false);
         let date_dir = self.current_date_dir();
         let scale = if ticket.scale.is_finite() && ticket.scale > 0.0 { ticket.scale } else { 1.0 };
-        let mut opts = self.save_opts_for_scale(scale, scale > 0.0, false, false);
+        let mut opts = self.save_opts_for_scale(ink_domain::output::OutputProfile::Default, scale, scale > 0.0, false, false);
         let (target_w, target_h) = opts.target_size(ticket.meta.w, ticket.meta.h);
         if opts.format.max_dimension().is_some_and(|limit| target_w.max(target_h) > limit) {
             opts.format = ink_domain::output::ImageFormat::Png;
@@ -2070,7 +2070,7 @@ impl InkService {
     fn make_draw_save_target(&mut self) -> DrawSaveTarget {
         let folder = self.settings.str("output.folder").to_string();
         let scale = self.draw.session.as_ref().map(|d| d.monitor.scale).unwrap_or(1.0);
-        let opts = self.save_opts_for_scale(scale, scale > 0.0, false, false);
+        let opts = self.save_opts_for_scale(ink_domain::output::OutputProfile::Default, scale, scale > 0.0, false, false);
         let (mut t, spec) = self.reserve_save_target_with_ext(&folder, None, opts.format.ext());
         t.opts = opts;
         t.seq = Some(spec);

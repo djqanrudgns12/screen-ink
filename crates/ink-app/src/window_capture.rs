@@ -369,6 +369,7 @@ impl InkService {
             scale_known,
             spans_mixed_dpi,
             attribution: None,
+            output_profile: ink_domain::output::OutputProfile::for_capture(quick_policy),
         };
         self.cap.repeat = Some(if source == CaptureToastSource::ActiveWindow {
             crate::capture_extra::RepeatTarget::ActiveWindow { quick_policy }

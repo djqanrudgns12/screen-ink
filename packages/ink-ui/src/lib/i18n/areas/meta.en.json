@@ -135,6 +135,14 @@
   "meta.setting.capture.historyMax": "Capture history",
   "meta.setting.capture.magnet": "Snap to edges",
   "meta.setting.capture.quickFolder": "Quick capture save folder",
+  "meta.setting.capture.format": "Region capture file format",
+  "meta.setting.capture.outputCustom": "Region capture: when saving image files",
+  "meta.setting.capture.quality": "Region capture save quality",
+  "meta.setting.capture.quickFormat": "Quick capture file format",
+  "meta.setting.capture.quickOutputCustom": "Quick capture: when saving image files",
+  "meta.setting.capture.quickQuality": "Quick capture save quality",
+  "meta.setting.capture.quickScaleMode": "Quick capture export resolution",
+  "meta.setting.capture.scaleMode": "Region capture export resolution",
   "meta.setting.capture.quickMode": "Quick capture mode",
   "meta.setting.capture.quickResult": "Quick capture action",
   "meta.setting.capture.result": "On Enter or double-click",
@@ -211,6 +219,7 @@
   "meta.storage.msix": "Store app",
   "meta.storage.portable": "Portable",
   "meta.value.countItems": "{n}",
+  "meta.value.sameAsDefault": "Same as Files & Storage setting",
   "meta.setting.capture.fixedWidth": "Fixed region width",
   "meta.setting.capture.fixedHeight": "Fixed region height"
 }
