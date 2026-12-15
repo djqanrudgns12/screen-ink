@@ -1081,7 +1081,18 @@ pub(crate) fn build_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<taur
         .shadow(true)
         .always_on_top(true)
         .skip_taskbar(true)
-        .visible(false);
+        .visible(false)
+        // 공용 처리(Windows 웹뷰 메모리 추적, `app_window`)를 이 처리기가 대신하므로 그대로 하고,
+        // 첫 호출에 만든 창이면 페이지가 다 뜬 이 때 띄운다.
+        .on_page_load(|window, page| {
+            if matches!(page.event(), tauri::webview::PageLoadEvent::Finished) {
+                #[cfg(windows)]
+                crate::overlay::track_webview_memory(&window);
+                let app = window.app_handle().clone();
+                let a = app.clone();
+                let _ = app.run_on_main_thread(move || show_pending(&a));
+            }
+        });
     #[cfg(target_os = "macos")]
     {
         builder = builder
@@ -1140,6 +1151,7 @@ pub(crate) fn ensure_window<R: Runtime>(app: &AppHandle<R>) -> Option<tauri::Web
 }
 
 pub(crate) fn hide_window<R: Runtime>(app: &AppHandle<R>) {
+    FIRST_SHOW_PENDING.store(false, Ordering::SeqCst);
     if let Some(mgr) = app.try_state::<Arc<VaultManager>>() {
         mgr.set_blur_guard(false);
     }
@@ -1209,10 +1221,41 @@ fn place_widget_windows_passes(
     }
 }
 
+/// 첫 호출에 만든 창을 페이지가 다 뜬 뒤 띄울 차례인지.
+static FIRST_SHOW_PENDING: AtomicBool = AtomicBool::new(false);
+/// 페이지 로드 신호가 오지 않을 때 대신 띄우는 시한.
+const FIRST_SHOW_FALLBACK: Duration = Duration::from_millis(1500);
+
+/// 띄울 차례가 남아 있으면 띄운다(페이지 로드 완료·대체 시한 중 먼저 온 쪽 한 번).
+fn show_pending<R: Runtime>(app: &AppHandle<R>) {
+    if !FIRST_SHOW_PENDING.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(w) = app.get_webview_window(CLIPBOARD) {
+        show_widget(app, &w);
+    }
+}
+
 pub(crate) fn toggle_window<R: Runtime>(app: &AppHandle<R>) {
+    // 보관함 창은 첫 사용 때 만든다. 만들자마자 띄우면 Windows에서 첫 호출의 창이 보이지 않고 두 번째 호출에서야
+    // 떴다(실기: 숨은 창은 15 ms에 생겼으나 2.2초 동안 표시되지 않음). 미리 만들어 두던 때처럼 페이지가 다 뜬 뒤 띄운다.
+    let fresh = app.get_webview_window(CLIPBOARD).is_none();
+    if fresh {
+        FIRST_SHOW_PENDING.store(true, Ordering::SeqCst);
+    }
     let Some(w) = ensure_window(app) else {
+        FIRST_SHOW_PENDING.store(false, Ordering::SeqCst);
         return;
     };
+    if fresh {
+        let h = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(FIRST_SHOW_FALLBACK);
+            let a = h.clone();
+            let _ = h.run_on_main_thread(move || show_pending(&a));
+        });
+        return;
+    }
     let visible = w.is_visible().unwrap_or(false);
     #[cfg(target_os = "macos")]
     let on_space = w
@@ -1225,7 +1268,12 @@ pub(crate) fn toggle_window<R: Runtime>(app: &AppHandle<R>) {
         hide_window(app);
         return;
     }
+    show_widget(app, &w);
+}
 
+/// 커서가 있는 모니터에 자리를 잡아 띄우고 포커스를 준다.
+fn show_widget<R: Runtime>(app: &AppHandle<R>, w: &tauri::WebviewWindow<R>) {
+    FIRST_SHOW_PENDING.store(false, Ordering::SeqCst);
     if let Some(mgr) = app.try_state::<Arc<VaultManager>>() {
         mgr.set_blur_guard(false);
         let snap = mgr.snapshot();
@@ -1233,7 +1281,7 @@ pub(crate) fn toggle_window<R: Runtime>(app: &AppHandle<R>) {
     }
 
     let dark = chrome::is_dark_for_app(app);
-    chrome::apply_class_a(&w, true, dark);
+    chrome::apply_class_a(w, true, dark);
 
     #[cfg(target_os = "macos")]
     {

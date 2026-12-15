@@ -7,6 +7,8 @@
 //!
 //! Windows·그 밖: 대화상자 플러그인. 호출한 창이 보이면 그 창을 부모로 준다 — 항상 위에 있는 판서 오버레이(단축키 표)에서
 //! 열어도 대화상자가 오버레이 뒤에 깔리지 않고 그 위에 모달로 뜬다. 숨은 창(닫은 트레이 팝오버)은 부모로 주지 않는다.
+//! 부모를 따로 받지 않았으면 지금 포커스된 우리 창(설정 단추·저장 단축키를 누른 창)을 부모로 쓴다 — 부모가 없으면
+//! 설정 창을 한 번 누르는 순간 파일 창이 설정 뒤로 숨어 찾기 어려웠다(실기, 가져오기·내보내기·폴더 고르기).
 
 use std::path::PathBuf;
 use tauri::{AppHandle, Runtime, WebviewWindow};
@@ -101,6 +103,14 @@ pub(crate) async fn ask<R: Runtime>(app: &AppHandle<R>, ask: Ask<'_, R>) -> Resu
         if let Some(dir) = dir {
             d = d.set_directory(dir);
         }
+        let focused;
+        let parent = match parent {
+            Some(w) => Some(w),
+            None => {
+                focused = focused_window(app);
+                focused.as_ref()
+            }
+        };
         if let Some(w) = parent.filter(|w| w.is_visible().unwrap_or(false)) {
             d = d.set_parent(w);
         }
@@ -113,6 +123,15 @@ pub(crate) async fn ask<R: Runtime>(app: &AppHandle<R>, ask: Ask<'_, R>) -> Resu
         .map_err(|e| e.to_string())?;
         picked.map(|p| p.into_path().map_err(|e| e.to_string())).transpose()
     }
+}
+
+/// 지금 포커스된 우리 창(보이는 것만). 부모를 받지 않은 대화상자의 부모로 쓴다.
+#[cfg(not(target_os = "macos"))]
+fn focused_window<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
+    use tauri::Manager;
+    app.webview_windows()
+        .into_values()
+        .find(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false))
 }
 
 #[cfg(test)]
