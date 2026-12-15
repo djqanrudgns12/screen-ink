@@ -50,6 +50,12 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     steps:
       - uses: actions/checkout@v5
+      - name: Tauri Linux 시스템 개발 패키지 설치
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
       - name: Rust 도구 판 읽기(rust-toolchain.toml)
         shell: bash
         run: echo "RUST_TOOLCHAIN=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_ENV"
@@ -60,8 +66,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: 시험(도메인·유스케이스·V·저장소·가짜·재생)
         run: cargo test -p ink-domain -p ink-app -p ink-vision -p ink-store -p ink-platform-fake
-      - name: clippy
-        run: cargo clippy -p ink-domain -p ink-app -p ink-vision -p ink-store -p ink-platform-fake --all-targets -- -D warnings
+      - name: clippy(코어 및 Linux 플러그인)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo clippy -p ink-domain -p ink-app -p ink-vision -p ink-store -p ink-platform-fake --all-targets -- -D warnings
+          cargo clippy -p tauri-plugin-screen-ink --all-targets -- -D warnings
+          cargo clippy -p tauri-plugin-screen-ink --features telemetry,admin-stats --all-targets -- -D warnings
 
   windows:
     runs-on: windows-latest
@@ -84,18 +95,25 @@ jobs:
       - name: 새 장면 인식 Top-1 80% 검사
         shell: bash
         run: |
+          set -euo pipefail
           cargo run -p ink-platform-fake --bin recog-replay -- --holdout --min-top1 80
           cargo run -p ink-platform-fake --bin recog-replay -- --holdout-dir bench/recog/holdout2 --min-top1 80
-      - name: clippy(Windows 어댑터·플러그인 포함)
+      - name: clippy(Windows 어댑터·플러그인 4개 출시 채널 포함)
         shell: bash
         run: |
+          set -euo pipefail
           cargo clippy --workspace --exclude screen-ink --all-targets -- -D warnings
           cargo clippy -p ink-platform-windows -p tauri-plugin-screen-ink --features exe-updater --all-targets -- -D warnings
           cargo clippy -p ink-platform-windows -p tauri-plugin-screen-ink --features exe-updater,telemetry --all-targets -- -D warnings
+          cargo clippy -p ink-platform-windows --features store-build --all-targets -- -D warnings
           cargo clippy -p tauri-plugin-screen-ink --features store-build,telemetry --all-targets -- -D warnings
+          cargo clippy -p tauri-plugin-screen-ink --features exe-updater,telemetry,admin-stats --all-targets -- -D warnings
+          cargo clippy -p tauri-plugin-screen-ink --features store-build,telemetry,admin-stats --all-targets -- -D warnings
+          cargo clippy -p tauri-plugin-screen-ink --features exe-updater,require-authenticode,telemetry --all-targets -- -D warnings
       - name: 명령 권한 생성물이 커밋돼 있는지(명령을 바꾸고 cargo check 결과를 빠뜨리면 실패)
         shell: bash
         run: |
+          set -euo pipefail
           cargo check -p tauri-plugin-screen-ink
           status="$(git status --porcelain -- crates/tauri-plugin-screen-ink/permissions crates/tauri-plugin-screen-ink/schemas)"
           if [ -n "$status" ]; then
@@ -107,13 +125,17 @@ jobs:
       - name: 시험(Windows 어댑터 전체 단위 시험 · Store 및 exe-updater 양쪽)
         shell: bash
         run: |
+          set -euo pipefail
           cargo test -p ink-platform-windows --lib -- --test-threads=1
           cargo test -p ink-platform-windows --features exe-updater --lib -- --test-threads=1
+          cargo test -p ink-platform-windows --features store-build --lib -- --test-threads=1
           cargo test -p ink-platform-windows --test rb15_16
           cargo test -p tauri-plugin-screen-ink --features exe-updater,telemetry --lib -- --test-threads=1
+          cargo test -p tauri-plugin-screen-ink --features store-build,telemetry --lib -- --test-threads=1
       - name: 훅 불변식 전용 검사 (Windows)
         shell: bash
         run: |
+          set -euo pipefail
           out=$(cargo test -p ink-platform-windows --lib -- win_hook_ 마우스_훅_ --test-threads=1)
           printf '%s\n' "$out"
           passed=$(printf '%s\n' "$out" | sed -n 's/.*test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' | tail -1)
@@ -125,6 +147,7 @@ jobs:
       - name: clippy(시험 도구)
         shell: bash
         run: |
+          set -euo pipefail
           cargo clippy --manifest-path bench/recog/tools/rb04-win32/Cargo.toml -- -D warnings
           cargo clippy --manifest-path bench/recog/tools/rb20-frozen/Cargo.toml -- -D warnings
           cargo clippy --manifest-path bench/recog/tools/snipaste-diff/Cargo.toml -- -D warnings
@@ -145,16 +168,22 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # Windows에서 고친 공통 코드가 맥 빌드를 깨지 않는지 + 비GUI 단위 시험
       - name: clippy(맥 어댑터·플러그인 포함)
+        shell: bash
         run: |
+          set -euo pipefail
           cargo clippy --workspace --exclude screen-ink --exclude ink-platform-windows --all-targets -- -D warnings
           cargo clippy -p tauri-plugin-screen-ink --features telemetry --all-targets -- -D warnings
+          cargo clippy -p tauri-plugin-screen-ink --features telemetry,admin-stats --all-targets -- -D warnings
       - name: 시험(맥 어댑터·플러그인 비GUI 단위 시험)
+        shell: bash
         run: |
+          set -euo pipefail
           cargo test -p ink-platform-macos --lib -- --test-threads=1
           cargo test -p tauri-plugin-screen-ink --features telemetry --lib -- --test-threads=1
       - name: 훅 불변식 전용 검사 (macOS)
         shell: bash
         run: |
+          set -euo pipefail
           out=$(cargo test -p ink-platform-macos --lib -- mac_tap_ 맥_마우스_탭_ sim7_tap_machine_ --test-threads=1)
           printf '%s\n' "$out"
           passed=$(printf '%s\n' "$out" | sed -n 's/.*test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' | tail -1)
@@ -175,7 +204,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run i18n:check
-      - name: 구조 감시(새 위반만 실패)
+      - name: 구조 감사(새 위반만 실패)
         run: npm run audit:ratchet
       - run: npm test
       - name: 판서 엔진 연산 횟수 게이트
@@ -183,7 +212,7 @@ jobs:
       - run: npm run check
       - run: npm run build
       - name: 운영 번들 검사
-        run: npm run check:dist
+        run: npm run check:dist && node scripts/check-bundle-budget.mjs
       - name: 에셋 무결성 검사
         run: node scripts/check-board-assets.mjs && node scripts/check-timer-assets.mjs
       - name: 요소 원천·고지·팩 무결성 검사

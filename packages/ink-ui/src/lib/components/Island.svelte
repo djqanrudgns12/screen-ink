@@ -7,7 +7,7 @@
     formatBoardIslandMeta,
     getDrawPaletteSwatches,
     shouldExpandDrawPalette,
-  } from '../models/drawUi.js';
+  } from '../models/drawIslandUi.js';
   import { extractHexColor, formatCapturePath, shouldOmitButtonKeys } from '../models/islandQueue.js';
   import { isLightColor } from '../models/palette.js';
   import Keycap from './Keycap.svelte';

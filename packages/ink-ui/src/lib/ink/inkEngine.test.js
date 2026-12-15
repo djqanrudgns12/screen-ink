@@ -2255,3 +2255,42 @@ test('ElementItem 배치(4x 줌)·8방향 리사이즈(모서리 비율고정/Sh
   const afterCorner = /** @type {any} */ (e4.items[0]);
   assert.ok(Math.abs(afterCorner.w / afterCorner.h - 2) < 1e-6, '변 신축 후 대각 드래그는 현재 2:1 비율 유지');
 });
+
+test('생성 후 platform이 macos로 갱신되어도 맥 줄 단위 휠 입력의 목표 배율이 1.1이 된다', () => {
+  const e = new InkEngine({ viewport: { w: 1280, h: 720 } });
+  assert.equal(e.platform, 'windows');
+  e.platform = 'macos';
+  e.wheel({ x: 640, y: 360, deltaY: -4.000244140625, deltaMode: 0, t: 100 });
+  assert.equal(e.zoomTarget, 1.1);
+
+  const eOut = new InkEngine({ viewport: { w: 1280, h: 720 }, view: { s: 2, tx: -320, ty: -180 } });
+  eOut.platform = 'macos';
+  eOut.wheel({ x: 640, y: 360, deltaY: 4.000244140625, deltaMode: 0, t: 100 });
+  assert.equal(eOut.zoomTarget, 1.9);
+});
+
+test('동일한 단축키 구성을 다시 setShortcuts로 넘기면 불필요한 notify를 발생시키지 않는다', () => {
+  const e = new InkEngine({ viewport: { w: 1280, h: 720 }, platform: 'windows' });
+  const shortcuts = [
+    { id: 'd-pen', combo: 'P' },
+    { id: 'd-eraser', combo: 'E' },
+    { id: 'd-undo', combo: 'Ctrl+Z' },
+  ];
+  e.setShortcuts(shortcuts);
+
+  let notifications = 0;
+  const off = e.subscribe(() => {
+    notifications += 1;
+  });
+  e.setShortcuts(shortcuts.map((s) => ({ ...s })));
+  assert.equal(notifications, 0, '매핑이 같으면 notify 생략');
+
+  e.setShortcuts([
+    { id: 'd-pen', combo: 'B' },
+    { id: 'd-eraser', combo: 'E' },
+    { id: 'd-undo', combo: 'Ctrl+Z' },
+  ]);
+  assert.equal(notifications, 1, '매핑이 달라지면 notify 1회');
+  off();
+});
+

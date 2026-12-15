@@ -212,7 +212,7 @@ fn largest_component_seed(mask: &[Px], w: i32, h: i32) -> Option<(i32, i32)> {
                 continue;
             }
             let (count, _) = flood(mask, w, h, (x, y), &mut seen);
-            if best.map_or(true, |(c, _)| count > c) {
+            if best.is_none_or(|(c, _)| count > c) {
                 best = Some((count, (x, y)));
             }
         }

@@ -5,6 +5,7 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 #### This default permission set includes the following:
 
 - `allow-get-state`
+- `allow-window-content-ready`
 - `allow-take-pending-settings-tab`
 - `allow-get-storage-stats`
 - `allow-get-update-state`
@@ -2523,6 +2524,32 @@ Enables the vault_toggle_pin command without any pre-configured scope.
 <td>
 
 Denies the vault_toggle_pin command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-window-content-ready`
+
+</td>
+<td>
+
+Enables the window_content_ready command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-window-content-ready`
+
+</td>
+<td>
+
+Denies the window_content_ready command without any pre-configured scope.
 
 </td>
 </tr>

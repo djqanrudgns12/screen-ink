@@ -1,6 +1,6 @@
 //! 녹화 범위 표시 창(단계 6.4, 04 S11): 네 귀 빨간 꺾쇠 + 바깥 22% 어둡게(`SelectionFrame state="recording"`).
 //!
-//! - 창 하나(`ink-rec-frame`)를 시작할 때 숨겨 만들어 둔다 — 녹화 중 서비스 잠금 안에서 웹뷰를 새로 만들면 교착될 수 있다.
+//! - 서비스 잠금 밖에서 필요할 때 창을 만들고, 각 창이 구독을 마치면 마지막 배치를 다시 보낸다.
 //! - 클릭 통과·포커스 없음·`WDA_EXCLUDEFROMCAPTURE`(영상에 안 찍힘, R-REC-2). 녹화하는 모니터 전체를 덮고,
 //!   범위는 그 창 안 논리 px로 `screen-ink://recframe` 이벤트에 실어 보낸다(UI는 좌표를 바꾸지 않는다, R-DPI-1).
 //! - 창 추적 녹화(단계 6.4): 대상 창이 움직이거나 크기가 바뀌면 녹화기의 자리 변화 알림으로 꺾쇠 창을 옮기고,
@@ -177,29 +177,48 @@ fn build_rec_window<R: Runtime>(app: &AppHandle<R>, label: &str) -> tauri::Resul
     Ok(w)
 }
 
-pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        let count = ink_platform_macos::space().screens.len().max(1);
-        build_rec_window(app, REC_FRAME)?;
-        for idx in 1..count {
-            if let Err(e) = build_rec_window(app, &slot_label(idx)) {
-                log::warn!("rec frame slot {idx} build failed: {e}");
-            }
-        }
-        Ok(())
+/// 같은 영역의 갱신은 생략되므로 새 구독자에게는 SHOWN 판정과 무관하게 해당 슬롯을 전달한다.
+pub(crate) fn replay_current<R: Runtime>(app: &AppHandle<R>, label: &str) -> Result<(), String> {
+    let place = LAST_PLACES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(label).copied());
+    if let Some(place) = place {
+        app.emit_to(label, EVT_REC_FRAME, place)
+            .map_err(|e| e.to_string())?;
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        build_rec_window(app, REC_FRAME)?;
-        Ok(())
+    Ok(())
+}
+
+static LAST_PLACES: Mutex<Option<std::collections::HashMap<String, FramePlace>>> = Mutex::new(None);
+
+fn store_and_emit_place<R: Runtime>(app: &AppHandle<R>, label: &str, place: FramePlace) {
+    LAST_PLACES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(label.to_string(), place);
+    let _ = app.emit_to(label, EVT_REC_FRAME, place);
+}
+
+fn clear_stored_places() {
+    if let Some(map) = LAST_PLACES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        map.clear();
     }
 }
 
 #[cfg(target_os = "macos")]
 pub(crate) fn ensure_windows<R: Runtime>(app: &AppHandle<R>) {
+    // 녹화 테두리가 실제로 켜져 있을 때만 모니터 변경에 맞춰 부족한 슬롯을 보충한다.
+    if SHOWN.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+        return;
+    }
     let count = ink_platform_macos::space().screens.len().max(1);
     crate::overlay::defer(app, move |app| {
+        if SHOWN.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+            return;
+        }
         for idx in 0..count {
             let label = slot_label(idx);
             if app.get_webview_window(&label).is_none() {
@@ -261,10 +280,29 @@ fn queue_windows_rect<R: Runtime>(app: &AppHandle<R>, want: Option<(PhysRect, bo
 
 #[cfg(windows)]
 fn apply_windows_rect<R: Runtime>(app: &AppHandle<R>, frame: Option<(PhysRect, bool)>) {
-    let Some(w) = app.get_webview_window(REC_FRAME) else { return };
-    let Ok(hwnd) = w.hwnd() else { return };
     let prev = *SHOWN.lock().unwrap_or_else(|e| e.into_inner());
-    let next = frame.and_then(|(rect, tracking)| {
+    let Some((rect, tracking)) = frame else {
+        clear_stored_places();
+        if let Some(w) = app.get_webview_window(REC_FRAME) {
+            if let Ok(hwnd) = w.hwnd() {
+                ink_platform_windows::events::set_window_shown(hwnd.0 as isize, false);
+            }
+        }
+        *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        return;
+    };
+    let (w, cold_built) = match app.get_webview_window(REC_FRAME) {
+        Some(existing) => (existing, false),
+        None => match build_rec_window(app, REC_FRAME) {
+            Ok(built) => (built, true),
+            Err(e) => {
+                log::warn!("rec frame lazy build failed: {e}");
+                return;
+            }
+        },
+    };
+    let Ok(hwnd) = w.hwnd() else { return };
+    let next = (|| {
         let bounds = if tracking {
             // 두 모니터에 걸친 창도 양쪽 꺾쇠가 보이도록 겹치는 모니터를 함께 덮는다.
             ink_platform_windows::screen::monitor_layout().monitors.into_iter()
@@ -276,11 +314,12 @@ fn apply_windows_rect<R: Runtime>(app: &AppHandle<R>, frame: Option<(PhysRect, b
             PhysRect::new(m.position().x, m.position().y, m.size().width as i32, m.size().height as i32)
         };
         Some(Shown { rect, bounds, tracking })
-    });
-    if next == prev {
+    })();
+    if next == prev && !cold_built {
         return;
     }
     let Some(Shown { rect, bounds, tracking }) = next else {
+        clear_stored_places();
         ink_platform_windows::events::set_window_shown(hwnd.0 as isize, false);
         *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
         return;
@@ -303,7 +342,7 @@ fn apply_windows_rect<R: Runtime>(app: &AppHandle<R>, frame: Option<(PhysRect, b
         global_width: None,
         global_height: None,
     };
-    let _ = app.emit_to(REC_FRAME, EVT_REC_FRAME, place);
+    store_and_emit_place(app, REC_FRAME, place);
     if prev.is_none() {
         crate::chrome::apply_class_b(&w, true);
     }
@@ -348,6 +387,9 @@ fn queue_macos_rect<R: Runtime>(app: &AppHandle<R>, want: Option<(PhysRect, bool
 fn hide_macos_slots_from<R: Runtime>(app: &AppHandle<R>, start_idx: usize, max_slots: usize) {
     for idx in start_idx..max_slots {
         let label = slot_label(idx);
+        if let Some(meta) = LAST_PLACES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            meta.remove(&label);
+        }
         if let Some(w) = app.get_webview_window(&label) {
             if let Ok(ns) = w.ns_window() {
                 ink_platform_macos::window::order_out(ns);
@@ -360,6 +402,7 @@ fn hide_macos_slots_from<R: Runtime>(app: &AppHandle<R>, start_idx: usize, max_s
 fn apply_macos_rect<R: Runtime>(app: &AppHandle<R>, frame: Option<(PhysRect, bool)>) {
     let prev = *SHOWN.lock().unwrap_or_else(|e| e.into_inner());
     let Some((rect, tracking)) = frame else {
+        clear_stored_places();
         if let Some(prev_shown) = prev {
             hide_macos_slots_from(app, 0, prev_shown.slot_count.max(1));
             *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -380,6 +423,7 @@ fn apply_macos_rect<R: Runtime>(app: &AppHandle<R>, frame: Option<(PhysRect, boo
         .collect();
     let slices = compute_monitor_slices((pt.x, pt.y, pt.w, pt.h), &screens, tracking);
     if slices.is_empty() {
+        clear_stored_places();
         let prev_slots = prev.as_ref().map_or(1, |s| s.slot_count.max(1));
         hide_macos_slots_from(app, 0, prev_slots);
         *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -401,7 +445,7 @@ fn apply_macos_rect<R: Runtime>(app: &AppHandle<R>, frame: Option<(PhysRect, boo
         };
         if let Ok(ns) = win.ns_window() {
             if ink_platform_macos::window::place(ns, &space, *mon_bounds) {
-                let _ = app.emit_to(&label, EVT_REC_FRAME, *place);
+                store_and_emit_place(app, &label, *place);
                 ink_platform_macos::window::order_front(ns);
                 active_slots = active_slots.max(idx + 1);
             }
@@ -429,35 +473,102 @@ fn apply_rect<R: Runtime>(app: &AppHandle<R>, want: Option<PhysRect>) {
             *shown = None;
         }
     }
-    let Some(w) = app.get_webview_window(REC_FRAME) else { return };
     let Some(r) = want else {
-        let _ = w.hide();
+        clear_stored_places();
+        if let Some(w) = app.get_webview_window(REC_FRAME) {
+            let _ = w.hide();
+        }
         return;
     };
-    let (cx, cy) = ((r.x + r.w / 2) as f64, (r.y + r.h / 2) as f64);
-    let Some(m) = w.monitor_from_point(cx, cy).ok().flatten() else { return };
-    *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shown { rect: r });
-    let (pos, size, scale) = (*m.position(), *m.size(), m.scale_factor().max(0.5));
-    let _ = w.set_position(PhysicalPosition::new(pos.x, pos.y));
-    let _ = w.set_size(PhysicalSize::new(size.width, size.height));
-    let place = FramePlace {
-        x: (r.x - pos.x) as f64 / scale,
-        y: (r.y - pos.y) as f64 / scale,
-        width: r.w as f64 / scale,
-        height: r.h as f64 / scale,
-        aligned: false,
-        edges: None,
-        corners: None,
-        global_width: None,
-        global_height: None,
-    };
-    let _ = app.emit_to(REC_FRAME, EVT_REC_FRAME, place);
-    let _ = w.show();
+    let handle = app.clone();
+    crate::overlay::defer(app, move |app| {
+        let w = match app.get_webview_window(REC_FRAME) {
+            Some(existing) => existing,
+            None => match build_rec_window(app, REC_FRAME) {
+                Ok(built) => built,
+                Err(e) => {
+                    log::warn!("rec frame lazy build failed: {e}");
+                    return;
+                }
+            },
+        };
+        let (cx, cy) = ((r.x + r.w / 2) as f64, (r.y + r.h / 2) as f64);
+        let Some(m) = w.monitor_from_point(cx, cy).ok().flatten().or_else(|| w.primary_monitor().ok().flatten()) else { return };
+        *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shown { rect: r });
+        let (pos, size, scale) = (*m.position(), *m.size(), m.scale_factor().max(0.5));
+        let _ = w.set_position(PhysicalPosition::new(pos.x, pos.y));
+        let _ = w.set_size(PhysicalSize::new(size.width, size.height));
+        let place = FramePlace {
+            x: (r.x - pos.x) as f64 / scale,
+            y: (r.y - pos.y) as f64 / scale,
+            width: r.w as f64 / scale,
+            height: r.h as f64 / scale,
+            aligned: false,
+            edges: None,
+            corners: None,
+            global_width: None,
+            global_height: None,
+        };
+        store_and_emit_place(&handle, REC_FRAME, place);
+        let _ = w.show();
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 늦게_준비된_녹화_창에만_마지막_위치를_보내고_종료_뒤에는_보내지_않는다() {
+        use tauri::Listener;
+
+        let app = tauri::test::mock_app();
+        let label = "ink-rec-frame-2";
+        let slot = tauri::WebviewWindowBuilder::new(&app, label, Default::default())
+            .build()
+            .unwrap();
+        let other = tauri::WebviewWindowBuilder::new(&app, REC_FRAME, Default::default())
+            .build()
+            .unwrap();
+        let place = FramePlace {
+            x: 20.0,
+            y: 40.0,
+            width: 600.0,
+            height: 300.0,
+            aligned: true,
+            edges: None,
+            corners: None,
+            global_width: None,
+            global_height: None,
+        };
+        store_and_emit_place(app.handle(), REC_FRAME, place);
+        let moved = FramePlace { x: 80.0, ..place };
+        store_and_emit_place(app.handle(), label, moved);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slot.listen(EVT_REC_FRAME, move |e| {
+            tx.send(e.payload().to_owned()).unwrap()
+        });
+        let (other_tx, other_rx) = std::sync::mpsc::channel();
+        other.listen(EVT_REC_FRAME, move |_| other_tx.send(()).unwrap());
+
+        tauri::async_runtime::block_on(crate::commands::window_content_ready(
+            slot.clone(),
+            app.handle().clone(),
+        ))
+        .unwrap();
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            serde_json::to_string(&moved).unwrap()
+        );
+        assert!(other_rx.try_recv().is_err());
+        clear_stored_places();
+        tauri::async_runtime::block_on(crate::commands::window_content_ready(
+            slot.clone(),
+            app.handle().clone(),
+        ))
+        .unwrap();
+        assert!(rx.try_recv().is_err());
+    }
 
     #[test]
     fn 창_추적과_일반_녹화의_상태_동기화_판정() {

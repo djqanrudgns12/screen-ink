@@ -7,7 +7,7 @@
   import Keycap from '../components/Keycap.svelte';
   import { locale, syncLang, t } from '../i18n/index.svelte.js';
   import { attachSelfLayoutReporter } from '../models/selfLayoutReporter.js';
-  import { logUiError } from '../models/safeCall.js';
+  import { logUiError, runAction as runCommandAction } from '../models/command.js';
   import { primaryShortcut } from '../models/shortcutDisplay.js';
   import { trackUi } from '../models/telemetryUi.js';
   import {
@@ -168,7 +168,45 @@
       theme: resolvedThemeName(),
       hotkeys_enabled: hotkeysEnabled,
     });
-    client.run(/** @type {any} */ (action));
+    void runCommandAction(
+      client,
+      `tray.run:${action}`,
+      () => {
+        return client.run(/** @type {any} */ (action));
+      },
+      {
+        onResync: (s) => {
+          state = s;
+          syncLang(s);
+        },
+      },
+    );
+  }
+
+  /** @param {boolean} next */
+  function handleHotkeysToggle(next) {
+    const prev = hotkeysEnabled;
+    if (state) {
+      state = { ...state, hotkeysEnabled: next };
+    }
+    void runCommandAction(
+      client,
+      'tray.setHotkeysEnabled',
+      () => {
+        return client.setHotkeysEnabled(next);
+      },
+      {
+        onRollback: () => {
+          if (state) {
+            state = { ...state, hotkeysEnabled: prev };
+          }
+        },
+        onResync: (s) => {
+          state = s;
+          syncLang(s);
+        },
+      },
+    );
   }
 
   function resetMoreView() {
@@ -771,7 +809,7 @@
           checked={hotkeysEnabled}
           label={t('tray.footer.shortcutsToggle')}
           class="ink-tray-switch"
-          onCheckedChange={(v) => client.setHotkeysEnabled(v)}
+          onCheckedChange={handleHotkeysToggle}
         />
         <button
           type="button"

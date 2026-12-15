@@ -17,7 +17,7 @@ use objc2_quartz_core::CALayer;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 
 type CFTypeRef = *const c_void;
 
@@ -443,7 +443,21 @@ struct CompiledPipeline {
 unsafe impl Send for CompiledPipeline {}
 unsafe impl Sync for CompiledPipeline {}
 
-static COMPILED_PIPELINE: OnceLock<Result<CompiledPipeline, String>> = OnceLock::new();
+static COMPILED_PIPELINE: Mutex<Option<&'static CompiledPipeline>> = Mutex::new(None);
+
+fn cache_or_try_init<T>(
+    slot: &Mutex<Option<&'static T>>,
+    init: impl FnOnce() -> Result<T, String>,
+) -> Result<&'static T, String> {
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cached) = *guard {
+        return Ok(cached);
+    }
+    let built = init()?;
+    let leaked: &'static T = Box::leak(Box::new(built));
+    *guard = Some(leaked);
+    Ok(leaked)
+}
 
 fn compile_pipeline() -> Result<CompiledPipeline, String> {
     // SAFETY: Metal 공식 ObjC·C API로 기본 장치 + MSL 셰이더 + 렌더 파이프라인을 1회 컴파일한다.
@@ -493,10 +507,7 @@ fn compile_pipeline() -> Result<CompiledPipeline, String> {
 }
 
 fn compiled_pipeline() -> Result<&'static CompiledPipeline, String> {
-    match COMPILED_PIPELINE.get_or_init(compile_pipeline) {
-        Ok(cp) => Ok(cp),
-        Err(e) => Err(e.clone()),
-    }
+    cache_or_try_init(&COMPILED_PIPELINE, compile_pipeline)
 }
 
 /// 앱 기동 직후 백그라운드 스레드에서 `MTLDevice` + MSL + `MTLRenderPipelineState`를 사전 컴파일한다(`CORE-03`).
@@ -906,5 +917,37 @@ impl Drop for MetalRenderer {
             unsafe { CFRelease(self.tex_cache) };
             self.tex_cache = ptr::null();
         }
+    }
+}
+
+#[cfg(test)]
+mod retry_cache_tests {
+    use super::cache_or_try_init;
+    use std::sync::Mutex;
+
+    #[test]
+    fn 일시_초기화_실패는_캐시되지_않고_다음_호출에서_재시도해_성공을_고정한다() {
+        let slot: Mutex<Option<&'static u32>> = Mutex::new(None);
+        let mut attempts = 0u32;
+        let first = cache_or_try_init(&slot, || {
+            attempts += 1;
+            Err("transient device unavailable".into())
+        });
+        assert!(first.is_err());
+        assert_eq!(attempts, 1);
+
+        let second = cache_or_try_init(&slot, || {
+            attempts += 1;
+            Ok(42)
+        });
+        assert_eq!(second.copied(), Ok(42));
+        assert_eq!(attempts, 2);
+
+        let third = cache_or_try_init(&slot, || {
+            attempts += 1;
+            Ok(99)
+        });
+        assert_eq!(third.copied(), Ok(42));
+        assert_eq!(attempts, 2);
     }
 }

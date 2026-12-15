@@ -2,12 +2,18 @@
 // - 검색 결과가 줄어들 때 searchIndex가 안전하게 0으로 초기화됨 검증
 // - Ctrl+Z undo 거부 시 unhandledrejection 0건 검증
 // - windowKeyNotice 배너·단축키 탭 전환(tabNonce)·CapturePage 동적 빠른 캡처 라벨·Island 2줄 카드 검증
-import { fireEvent } from '@testing-library/svelte';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { fireEvent, waitFor } from '@testing-library/svelte';
 import { expect, test } from 'vitest';
 import { createFakeClient } from '@screen-ink/client/fake';
 import Island from '../lib/components/Island.svelte';
 import CapturePage from '../lib/screens/CapturePage.svelte';
-import SettingsWindow from '../lib/screens/SettingsWindow.svelte';
+import SettingsWindow, {
+  getCachedTabComponent,
+  loadSettingsTabComponent,
+} from '../lib/screens/SettingsWindow.svelte';
 import { flushClientState, renderWithClient } from './helpers.js';
 
 test('SettingsWindow는 검색 결과가 줄어들 때 searchIndex를 0으로 맞추고 undo 거부 시 unhandledrejection이 0건이다', async () => {
@@ -220,4 +226,101 @@ test('SettingsWindow는 기본 단축키 2판 배너에 옛 키 → 새 키 목�
   await flushClientState();
   expect((await keepClient.getState()).shortcuts.find((r) => r.id === 'draw')?.combo).toBe('Alt+1');
   expect(kept.container.querySelector('.ink-top-banners .ink-banner')).toBeNull();
+});
+
+test('SettingsWindow는 기본 진입 탭만 정적 import하고 나머지 탭은 동적 import 뒤 모듈 캐시로 즉시 재전환한다', async () => {
+  const thisDir = dirname(fileURLToPath(import.meta.url));
+  const src = readFileSync(resolve(thisDir, '../lib/screens/SettingsWindow.svelte'), 'utf8');
+  expect(src).toMatch(/import\s+CapturePage\s+from\s+['"]\.\/CapturePage\.svelte['"]/);
+  for (const lazyPage of [
+    'RecordingPage.svelte',
+    'DrawBoardPage.svelte',
+    'ZoomPage.svelte',
+    'PinPage.svelte',
+    'ClipboardPage.svelte',
+    'TimerPage.svelte',
+    'StoragePage.svelte',
+    'ShortcutsPage.svelte',
+    'GeneralPage.svelte',
+    'HelpPage.svelte',
+    'AboutPage.svelte',
+    'AdminStatsPage.svelte',
+    'FirstRunSheet.svelte',
+  ]) {
+    expect(src).not.toMatch(new RegExp(`\\bfrom\\s+['"]\\.\\/${lazyPage.replace('.', '\\.')}['"]`));
+    expect(src).toMatch(new RegExp(`import\\(['"]\\.\\/${lazyPage.replace('.', '\\.')}['"]\\)`));
+  }
+
+  expect(getCachedTabComponent('capture')).toBe(CapturePage);
+  expect(getCachedTabComponent('pin')).toBeNull();
+
+  // 진행 중 동적 로드 Promise 공유 및 캐시 적재 확인
+  const p1 = loadSettingsTabComponent('pin');
+  const p2 = loadSettingsTabComponent('pin');
+  expect(p1).toBe(p2);
+  const pinComp = await p1;
+  expect(pinComp).toBeTruthy();
+  expect(getCachedTabComponent('pin')).toBe(pinComp);
+
+  const client = createFakeClient({ platform: 'windows' });
+  const { container, getByRole, unmount } = renderWithClient(SettingsWindow, { client });
+  // 기본 첫 진입 탭(capture)은 첫 프레임부터 지연 없이 렌더된다
+  expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+  expect(container.querySelector('[data-setting-id="capture.result"]')).toBeTruthy();
+  await flushClientState();
+
+  // 아직 열지 않은 storage 탭 클릭 → 동적 로드 후 렌더 및 캐시 적재
+  expect(getCachedTabComponent('storage')).toBeNull();
+  const storageNav = getByRole('button', { name: '파일·저장' });
+  await fireEvent.click(storageNav);
+  await waitFor(() => {
+    expect(container.querySelector('[data-setting-id="output.scaleMode"]')).toBeTruthy();
+  });
+  expect(storageNav.getAttribute('aria-current')).toBe('page');
+  expect(getCachedTabComponent('storage')).toBeTruthy();
+
+  // capture로 돌아갔다가 이미 캐시된 storage로 재전환하면 자리 표시자 없이 즉시 렌더된다
+  await fireEvent.click(getByRole('button', { name: '화면 캡처' }));
+  expect(container.querySelector('[data-setting-id="capture.result"]')).toBeTruthy();
+  await fireEvent.click(storageNav);
+  expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+  expect(container.querySelector('[data-setting-id="output.scaleMode"]')).toBeTruthy();
+  unmount();
+});
+
+test('SettingsWindow는 미로드 탭으로의 검색 점프와 별칭 딥링크(initialTab)에서도 로드 완료 후 대상 화면을 표시한다', async () => {
+  expect(getCachedTabComponent('zoom')).toBeNull();
+  expect(getCachedTabComponent('info')).toBeNull();
+
+  const client = createFakeClient({ platform: 'windows' });
+  const { container, getByRole, unmount } = renderWithClient(SettingsWindow, { client });
+  await flushClientState();
+
+  // 검색어로 아직 로드되지 않은 zoom 탭의 항목을 찾아 Enter로 점프
+  const searchInput = /** @type {HTMLInputElement} */ (getByRole('combobox', { name: '설정 찾기' }));
+  await fireEvent.focus(searchInput);
+  await fireEvent.input(searchInput, { target: { value: '미니맵' } });
+  await flushClientState();
+  await fireEvent.keyDown(searchInput, { key: 'Enter' });
+
+  await waitFor(() => {
+    const row = container.querySelector('[data-setting-id="zoom.minimap"]');
+    expect(row).toBeTruthy();
+    expect(row?.classList.contains('ink-search-flash')).toBe(true);
+  });
+  expect(getByRole('button', { name: '화면 확대' }).getAttribute('aria-current')).toBe('page');
+  unmount();
+
+  // 별칭 딥링크('about' → 'info')로 바로 열기
+  const deep = renderWithClient(SettingsWindow, {
+    client: createFakeClient({ platform: 'windows' }),
+    props: { initialTab: 'about' },
+  });
+  expect(deep.getByRole('button', { name: '정보' }).getAttribute('aria-current')).toBe('page');
+  await waitFor(() => {
+    expect(getCachedTabComponent('info')).toBeTruthy();
+    expect(deep.container.querySelector('[aria-busy="true"]')).toBeNull();
+    expect(deep.container.textContent).toContain('라이선스');
+  });
+  deep.unmount();
 });

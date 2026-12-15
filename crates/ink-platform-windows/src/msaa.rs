@@ -39,7 +39,7 @@ pub const STATE_OFFSCREEN: u32 = 0x1_0000;
 
 /// UIA 결과가 비었는지(실패 = None). 08 §4.2 M: "A가 비거나 시간 초과일 때만".
 pub fn uia_is_empty(found: Option<usize>) -> bool {
-    found.map_or(true, |n| n <= 1)
+    found.is_none_or(|n| n <= 1)
 }
 
 /// MSAA 역할(`ROLE_SYSTEM_*`) → 컨트롤 종류. 이름·글자는 담지 않는다.
@@ -165,7 +165,7 @@ pub fn to_elements(found: &[AccInfo], window: Option<PhysRect>) -> Vec<ink_domai
     found
         .iter()
         .filter(|i| keep(i))
-        .filter(|i| window.map_or(true, |w| i.rect.intersect(&w).is_some()))
+        .filter(|i| window.is_none_or(|w| i.rect.intersect(&w).is_some()))
         .map(|i| ink_domain::recog::ElementCand { rect: i.rect, control: control_from_role(i.role), from_msaa: true })
         .filter(|e| seen.insert((e.rect, e.control)))
         .collect()

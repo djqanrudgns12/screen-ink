@@ -379,3 +379,42 @@ test('receive에서 getBuffer가 undefined를 돌려주거나 예외를 던져�
   assert.equal(await p2, null);
   assert.equal(released.length, 0);
 });
+
+test('readDrawFrame은 request() 완료 시점부터 공유 버퍼 대기 시한을 재고 request() 실패 시 즉시 null로 폴백한다', async (t) => {
+  const webview = new EventTarget();
+  const released = [];
+  webview.releaseBuffer = (buffer) => released.push(buffer);
+  globalThis.chrome = { webview };
+  t.after(() => {
+    delete globalThis.chrome;
+  });
+
+  // 1) request()가 거부되면 1초 타이머를 기다리지 않고 즉시 null 반환
+  const t0 = Date.now();
+  const failed = await readDrawFrame(301, new AbortController().signal, async () => {
+    throw new Error('ipc failed');
+  });
+  const elapsedReject = Date.now() - t0;
+  assert.equal(failed, null);
+  assert.ok(elapsedReject < 300, `request 실패 시 즉시 폴백해야 함 (경과: ${elapsedReject}ms)`);
+
+  // 2) 느린 환경에서 request() 완료까지 1050ms가 걸린 직후 공유 버퍼가 도착해도 버퍼를 버리지 않고 수신해야 함
+  const slowBuf = new Uint8Array([9, 8, 7, 255]).buffer;
+  const slowImg = /** @type {any} */ (
+    await readDrawFrame(302, new AbortController().signal, async () => {
+      await new Promise((r) => setTimeout(r, 1050));
+      setTimeout(() => {
+        webview.dispatchEvent(
+          Object.assign(new Event('sharedbufferreceived'), {
+            additionalData: { session: 302, width: 1, height: 1, format: 'bgra8' },
+            getBuffer: () => slowBuf,
+          }),
+        );
+      }, 20);
+    })
+  );
+  assert.ok(slowImg && slowImg.kind === 'raw-bgra', '느린 request() 완료 직후 도착한 공유 버퍼가 유지되어야 함');
+  assert.deepEqual(Array.from(slowImg.data), [9, 8, 7, 255]);
+  assert.deepEqual(released, [slowBuf]);
+});
+

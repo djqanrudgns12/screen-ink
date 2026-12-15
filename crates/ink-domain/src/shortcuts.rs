@@ -22,7 +22,7 @@ pub enum Platform {
 
 impl Platform {
     pub fn current() -> Self {
-        if cfg!(target_os = "macos") {
+        if std::env::consts::OS == "macos" {
             Platform::Mac
         } else {
             Platform::Win

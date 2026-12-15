@@ -9,6 +9,7 @@
   import Magnifier from '../components/Magnifier.svelte';
   import SelectionFrame from '../components/SelectionFrame.svelte';
   import { setLang, syncLang, t } from '../i18n/index.svelte.js';
+  import { fireAndLog } from '../models/command.js';
   import { formatComboReadable } from '../models/shortcutDisplay.js';
   import { summarizeCaptureAnnotations, trackUi } from '../models/telemetryUi.js';
   import {
@@ -369,12 +370,26 @@
     return Math.max(0, Math.round(ms * 10) / 10);
   }
 
+  // 주석 개수·스냅샷은 앞 응답을 기다리지 않고 부른 순서대로 바로 보낸다.
+  // 결과 명령(고정·복사·저장)이 같은 IPC 순서로 뒤따르므로, 대기열에 묶어 두면 명령이 먼저 닿아
+  // Rust가 주석(모자이크) 없이 원본을 낼 수 있다.
+  /** @param {{ session: number, monitorId: number, count: number, snapshot?: any }} p */
+  function sendAnnotations(p) {
+    fireAndLog(client, 'capture.annotations', () =>
+      p.snapshot !== undefined
+        ? client.captureAnnotations(p.session, p.monitorId, p.count, p.snapshot)
+        : client.captureAnnotations(p.session, p.monitorId, p.count),
+    );
+  }
+
   function flushSyncMetrics(session = activeSession, mon = monitor) {
     if (session === null || !mon || metricsReportedSession === session) return;
     const summary = syncCtrl.metrics.summary();
     metricsReportedSession = session;
     if (summary.samples > 0 && typeof client.captureInput === 'function') {
-      client.captureInput({ type: 'syncMetrics', session, monitorId: mon.id, summary });
+      fireAndLog(client, 'capture.syncMetrics', () => {
+        return client.captureInput({ type: 'syncMetrics', session, monitorId: mon.id, summary });
+      });
     }
   }
 
@@ -701,11 +716,13 @@
       if (session !== activeSession || readySentSession === session) return;
       readySentSession = session;
       const paintMs = roundMs(nowMs() - paintStartAt);
-      client.overlayReady(session, {
-        monitorId: monitor?.id,
-        epoch: sessionEpoch,
-        loadMs: roundMs(loadMs),
-        paintMs,
+      fireAndLog(client, 'capture.overlayReady', () => {
+        return client.overlayReady(session, {
+          monitorId: monitor?.id,
+          epoch: sessionEpoch,
+          loadMs: roundMs(loadMs),
+          paintMs,
+        });
       });
       deferTimer = setTimeout(() => {
         deferTimer = null;
@@ -754,7 +771,7 @@
   }
 
   /**
-   * 되살리기(R2-UNDO-1)용 주석 스냅숏 직렬화.
+   * 되살리기(R2-UNDO-1)용 주석 스냅샷 직렬화.
    * @param {{ anchor: { x: number, y: number }, engine: import('../ink/inkEngine.js').InkEngine }} a
    * @param {import('@screen-ink/client').OverlayMonitor} mon
    */
@@ -781,7 +798,7 @@
   }
 
   /**
-   * 엔진이 바뀔 때마다: 단추 상태 + 주석 개수·스냅숏·스택 깊이가 바뀌면 Rust에 알린다(결과 경로 및 되살리기·다중 모니터 동기화).
+   * 엔진이 바뀔 때마다: 단추 상태 + 주석 개수·스냅샷·스택 깊이가 바뀌면 Rust에 알린다(결과 경로 및 되살리기·다중 모니터 동기화).
    * @param {import('../ink/inkEngine.js').InkEngine} engine
    */
   function syncAnnot(engine) {
@@ -803,7 +820,12 @@
       annotReported = effectiveCount;
       annotReportedDocRev = docRev;
       if (monitor && activeSession === a.session && typeof client.captureAnnotations === 'function') {
-        client.captureAnnotations(a.session, monitor.id, effectiveCount, effectiveCount > 0 ? serializeAnnotSnapshot(a, monitor) : null);
+        sendAnnotations({
+          session: a.session,
+          monitorId: monitor.id,
+          count: effectiveCount,
+          snapshot: effectiveCount > 0 ? serializeAnnotSnapshot(a, monitor) : null,
+        });
       }
     }
     const undoDepth = engine.undoStack.length;
@@ -965,7 +987,11 @@
     if (!a) return;
     a.off();
     if (report && annotReported > 0 && monitor && activeSession === a.session && typeof client.captureAnnotations === 'function') {
-      client.captureAnnotations(a.session, monitor.id, 0);
+      sendAnnotations({
+        session: a.session,
+        monitorId: monitor.id,
+        count: 0,
+      });
     }
     annot = null;
     annotTool = null;
@@ -1358,12 +1384,12 @@
     if (!mon || activeSession === null || req.session !== activeSession) return;
     if (typeof client.captureCommitAnnotated !== 'function') return;
     const sendFailed = () => {
-      void Promise.resolve(
-        client.captureCommitAnnotated(
+      fireAndLog(client, 'capture.commitFailed', () => {
+        return client.captureCommitAnnotated(
           { session: req.session, seq: req.seq, action: req.action, monitorId: mon.id, w: 0, h: 0, mosaics: [], failed: true },
           new Uint8Array(0),
-        ),
-      ).catch(() => {});
+        );
+      });
     };
     const a = annot;
     if (!a || a.session !== req.session) {
@@ -1375,7 +1401,11 @@
     if (!items.length) {
       annotReported = 0;
       if (typeof client.captureAnnotations === 'function') {
-        client.captureAnnotations(a.session, mon.id, 0);
+        sendAnnotations({
+          session: a.session,
+          monitorId: mon.id,
+          count: 0,
+        });
       }
       return; // 개수 0 알림이 먼저 갔다 — Rust가 주석 없이 낸다
     }

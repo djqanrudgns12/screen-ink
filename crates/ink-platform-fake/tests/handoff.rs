@@ -193,7 +193,10 @@ fn 확대중_캡처_키와_트레이_캡처도_돋보기가_사라진_뒤에_찍
     s.on_hotkey("zoom");
     w.timeline.clear();
     assert_eq!(s.on_hotkey("region"), HotkeyOutcome::Captured);
-    assert_eq!(w.timeline.events(), ["magnifier.pause", "magnifier.wait_hidden", "screen.capture", "overlay.show"]);
+    assert_eq!(
+        w.timeline.events(),
+        ["magnifier.pause", "magnifier.wait_hidden", "screen.capture", "magnifier.mark_draw_visible", "overlay.show"]
+    );
 
     // F1 취소 시 LiveZoom으로 복귀한 상태에서 트레이 창 캡처는 돋보기를 끄고 사라진 뒤 찍는다
     s.on_hotkey("region");

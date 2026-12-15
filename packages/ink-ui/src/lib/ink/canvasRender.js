@@ -6,8 +6,9 @@
 import { INK_COLORS, TEXT_LINE_HEIGHT } from './inkEngine.js';
 import { arrowHeadPoints, itemBBox, unionRect, ARROW_HEAD_DEG } from './hitTest.js';
 import { docRectToView, viewToDoc } from './coords.js';
-import { BOARD_TEMPLATE_MAP, getBoardTemplate, isDarkBoard } from './boardTemplates.js';
-import { resolveBoardInkColor, selectionColorForBoard } from './boardContrast.js';
+import { getBoardTemplate, isDarkBoard } from './boardTemplates.js';
+import { selectionColorForBoard } from './boardContrast.js';
+import { BOARD_COLORS, resolveInkColor } from './inkPalette.js';
 import { drawBoardSurface } from './boardSurface.js';
 import { measureTextItemInkX, paintTextItem } from './textStyle.js';
 import { formatCanvasFont, normalizeFontWeight } from '../models/fontPicker.js';
@@ -78,12 +79,8 @@ import { defaultElementAssetCache } from './elementAssetCache.js';
  * @property {ReturnType<typeof import('./elementAssetCache.js').createElementAssetCache>} [assetCache]
  */
 
-/** 칠판 바탕 대표 색(하위 호환 white/black 별칭 포함). */
-export const BOARD_COLORS = Object.freeze({
-  ...Object.fromEntries(Object.entries(BOARD_TEMPLATE_MAP).map(([id, tpl]) => [id, tpl.fallbackHex])),
-  white: BOARD_TEMPLATE_MAP['white-dot'].fallbackHex,
-  black: BOARD_TEMPLATE_MAP['black-slate'].fallbackHex,
-});
+/** 칠판 바탕 대표 색·표시 색 해석 — 공용 팔레트(inkPalette.js)를 그대로 내보낸다. */
+export { BOARD_COLORS, resolveInkColor };
 export const MARKER_OPACITY_ON_BLACK = 0.45;
 /** 고르기 테두리·핸들(--ink-accent). */
 export const SELECTION_COLOR = '#FF9F0A';
@@ -114,16 +111,6 @@ export function resolveDrawableImage(img, createCanvas) {
  */
 function rectsIntersect(a, b) {
   return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
-}
-
-/**
- * 표시 색: 보드 톤·배경 대비에 맞춰 비파괴 보정(어두운 보드 K→W, 밝은 보드 W→K, 저대비 리프트/싱크).
- * @param {string} code
- * @param {InkBackground} background
- * @param {{ tool?: string, minimalSafeOnly?: boolean }} [opts]
- */
-export function resolveInkColor(code, background, opts = {}) {
-  return resolveBoardInkColor(code, background, opts);
 }
 
 /**

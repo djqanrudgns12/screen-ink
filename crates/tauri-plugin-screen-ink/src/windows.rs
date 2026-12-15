@@ -1,7 +1,7 @@
 use crate::island::{CAPTURE_TOAST_SIZE, ISLAND_SIZE};
 #[cfg(windows)]
 use crate::tray::TrayPinTarget;
-use crate::{app_window, chrome, island_hit, pin_toolbar, rec_frame, tr, Ink, CAPTURE_TOAST, EVT_STATE, ISLAND, POPOVER};
+use crate::{app_window, chrome, island_hit, tr, Ink, CAPTURE_TOAST, EVT_STATE, ISLAND, POPOVER};
 #[cfg(windows)]
 use ink_domain::geometry::PhysRect;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -316,15 +316,6 @@ pub(crate) fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Res
         }
         Err(e) => log::error!("capture toast window build failed (isolated): {e}"),
     }
-    if let Err(e) = pin_toolbar::build(app) {
-        log::error!("pin toolbar window build failed (isolated): {e}");
-    }
-    if let Err(e) = rec_frame::build(app) {
-        log::error!("rec frame window build failed (isolated): {e}");
-    }
-    if let Err(e) = crate::clipboard_vault::build_window(app) {
-        log::error!("clipboard vault window build failed (isolated): {e}");
-    }
     Ok(())
 }
 
@@ -433,6 +424,8 @@ pub(crate) fn toggle_popover<R: Runtime>(
         let _ = app.emit_to(POPOVER, EVT_STATE, &st);
         (dark, recording_active)
     };
+    // 숨은 동안에는 보관함 변경을 보내지 않으므로, 열기 직전 지금 상태를 한 번 넘긴다(서비스 잠금을 놓은 뒤)
+    crate::clipboard_vault::emit_snapshot_to_popover(app);
     chrome::apply_class_a(&w, true, dark);
     sync_popover_recording_exclusion_inner(app, recording_active, true);
     // 맥: 활성화하지 않는 패널을 지금 Space(전체 화면 앱 포함)에 올리고 키 창으로만 — 앱을 활성화하면 Space가 넘어간다.

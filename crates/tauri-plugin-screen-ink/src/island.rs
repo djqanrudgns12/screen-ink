@@ -1,7 +1,6 @@
 use crate::{island_hit, Ink, CAPTURE_TOAST, EVT_ISLAND_DOCK, EVT_ISLAND_GEN, ISLAND};
 #[cfg(windows)]
 use crate::{chrome, overlay};
-use ink_app::IslandKind;
 use ink_domain::geometry::PhysRect;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -160,10 +159,8 @@ pub(crate) fn island_body_top_y(monitor: &ink_domain::geometry::Monitor, window:
     window.y + (ISLAND_SHADOW_PAD_TOP * monitor.scale).round() as i32
 }
 
-/// 모드 섬이나 활성 모드 위 일시 알림은 UI가 닫을 때까지 창을 유지하므로 8초 안전 숨김을 걸지 않는다.
-pub(crate) fn should_schedule_island_fallback(kind: IslandKind, mode_active: bool) -> bool {
-    kind != IslandKind::Mode && kind != IslandKind::End && !mode_active
-}
+#[cfg(test)]
+pub(crate) use ink_app::presentation::should_schedule_island_fallback;
 
 /// 일시 섬의 안전 자동 숨김 시간. `duration_ms`가 기본(8초)보다 길면 UI 타이머+4초 여유까지 보장한다.
 pub(crate) fn island_fallback_duration(duration_ms: Option<u32>) -> Duration {
@@ -177,6 +174,8 @@ pub(crate) fn island_fallback_duration(duration_ms: Option<u32>) -> Duration {
 /// `monitor_id`가 없거나 해당 모니터를 찾지 못하면 커서 모니터로 폴백한다.
 pub(crate) fn monitor_island_placement<R: Runtime>(app: &AppHandle<R>, monitor_id: Option<u32>, avoid: Option<PhysRect>) -> Option<(PhysRect, IslandDock)> {
     if let Some(id) = monitor_id {
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        let _ = id;
         #[cfg(windows)]
         {
             if let Some(m) = ink_platform_windows::screen::monitor_layout().monitors.iter().find(|m| m.id == id) {

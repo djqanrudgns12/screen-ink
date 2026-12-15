@@ -450,14 +450,46 @@ test('CORE-02 · NEW-15: DrawOverlay RevealGate는 rAF 후 drawReady를 보내�
   assert.match(appSrc, /\{#key drawHere\.session\}/);
 });
 
-test('즉시 판서 시작: 일반 1× 정지 화면 판서는 네이티브 덮개 위에서 즉시 준비되고 확대·복원·칠판은 기존 규칙을 유지한다', () => {
+test('즉시 판서 시작: 일반 1× 정지 화면 판서와 네이티브 확대 연동 판서는 네이티브 덮개 위에서 즉시 준비되고 복원·칠판·비네이티브 미리보기는 대기한다', () => {
   assert.equal(hasNativeDrawCover({ board: false, zoomLinked: false, restoreOnOpen: false }), true);
   assert.equal(
     hasNativeDrawCover({ board: false, zoomLinked: false, restoreOnOpen: false, initialView: { s: 1, tx: 0, ty: 0 } }),
     true,
   );
   assert.equal(hasNativeDrawCover({ board: true, zoomLinked: false, restoreOnOpen: false }), false);
-  assert.equal(hasNativeDrawCover({ board: false, zoomLinked: true, restoreOnOpen: false }), false);
+  assert.equal(hasNativeDrawCover({ board: false, zoomLinked: true, restoreOnOpen: false }), true);
+  assert.equal(
+    hasNativeDrawCover({
+      board: false,
+      zoomLinked: true,
+      restoreOnOpen: false,
+      initialView: { s: 2, tx: -300, ty: -180 },
+      monitor: { frameUrl: 'http://ink.localhost/frame/1/0' },
+    }),
+    true,
+  );
+  assert.equal(
+    hasNativeDrawCover({
+      board: false,
+      zoomLinked: true,
+      restoreOnOpen: false,
+      initialView: { s: 2, tx: -300, ty: -180 },
+      monitor: { frameUrl: 'ink://localhost/frame/1/0' },
+    }),
+    true,
+  );
+  assert.equal(
+    hasNativeDrawCover({
+      board: false,
+      zoomLinked: true,
+      restoreOnOpen: false,
+      initialView: { s: 2, tx: -300, ty: -180 },
+      monitor: { frameUrl: 'frame.png' },
+    }),
+    false,
+  );
+  assert.equal(hasNativeDrawCover({ board: false, zoomLinked: true, restoreOnOpen: true }), false);
+  assert.equal(hasNativeDrawCover({ board: false, zoomLinked: true, resumeOnOpen: true }), false);
   assert.equal(hasNativeDrawCover({ board: false, zoomLinked: false, restoreOnOpen: true }), false);
   assert.equal(
     hasNativeDrawCover({ board: false, zoomLinked: false, restoreOnOpen: false, initialView: { s: 2, tx: 0, ty: 0 } }),

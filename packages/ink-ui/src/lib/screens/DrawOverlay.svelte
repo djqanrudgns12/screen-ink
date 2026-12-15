@@ -29,7 +29,7 @@
   import { buildDrawIslandPatch, clampDrawSettingWidth } from '../models/drawToolbar.js';
   import { saveMenuHints } from '../models/captureToolbar.js';
   import { summarizeBoardSession, summarizeDrawSession } from '../models/telemetryUi.js';
-  import { fireAndLog, formatErrorMessage } from '../models/safeCall.js';
+  import { fireAndLog, formatErrorMessage, safeCall } from '../models/safeCall.js';
   import {
     DRAW_IDLE_DIM_MS,
     DRAW_MINIMAP_MARGIN_PX,
@@ -57,23 +57,41 @@
    *   client: import('@screen-ink/client').InkClient,
    *   session: import('@screen-ink/client').DrawSession,
    *   monitorId?: number,
+   *   platform?: 'windows' | 'macos',
+   *   onStateSync?: (state: any, sourceSession: number) => void,
    *   class?: string,
    * }}
    */
-  let { client, session, monitorId = 0, class: className = '' } = $props();
+  let {
+    client,
+    session,
+    monitorId = 0,
+    platform: initialPlatform = undefined,
+    onStateSync = undefined,
+    class: className = '',
+  } = $props();
 
   // 세션 하나 = 엔진 하나(App.svelte가 세션마다 이 화면을 새로 만든다 — {#key})
-  const engine = untrack(
-    () =>
-      new InkEngine({
-        docOptions: documentOptionsFromSession(session),
-        view: session.initialView,
-        zoomLinked: Boolean(session.zoomLinked),
-        autoInkColor: session.autoInkColor,
-        initialDrawColor: session.initialDrawColor,
-        viewport: { w: typeof window !== 'undefined' ? window.innerWidth : session.monitor.bounds.w, h: typeof window !== 'undefined' ? window.innerHeight : session.monitor.bounds.h },
-      }),
-  );
+  const engine = untrack(() => {
+    const resolvedPlatform =
+      initialPlatform === 'macos' || /** @type {any} */ (client)?.platform === 'macos'
+        ? 'macos'
+        : initialPlatform === 'windows' || /** @type {any} */ (client)?.platform === 'windows'
+          ? 'windows'
+          : undefined;
+    return new InkEngine({
+      docOptions: documentOptionsFromSession(session),
+      view: session.initialView,
+      zoomLinked: Boolean(session.zoomLinked),
+      autoInkColor: session.autoInkColor,
+      initialDrawColor: session.initialDrawColor,
+      ...(resolvedPlatform ? { platform: resolvedPlatform } : {}),
+      viewport: {
+        w: typeof window !== 'undefined' ? window.innerWidth : session.monitor.bounds.w,
+        h: typeof window !== 'undefined' ? window.innerHeight : session.monitor.bounds.h,
+      },
+    });
+  });
   const sessionId = untrack(() => session.session);
   const drawModeUseCount = untrack(() =>
     recordDrawModeUse(seenDrawModeSessions, session.zoomLinked ? 'zoom-draw' : session.board ? 'board' : 'draw', sessionId),
@@ -89,7 +107,7 @@
   let initialCursor = $derived(sessionCursorToCss(session));
 
   let frameUrl = $derived(session.board ? '' : session.monitor?.frameUrl || '');
-  // 일반 1× 화면 판서는 네이티브 정지 덮개가 이미 1:1 원본을 표시하므로 배경 이미지 도착 전에도 즉시 판서를 시작할 수 있다.
+  // 네이티브 정지 덮개(1× 화면 판서 및 네이티브 확대 연동 판서)가 이미 화면을 덮고 있으면 배경 이미지 도착 전에도 즉시 판서를 시작할 수 있다.
   let nativeCoverReady = $derived(Boolean(frameUrl) && hasNativeDrawCover(session));
   // Alt+Shift+1 / F1 복귀 재개가 끝나기 전에는 빈 캔버스가 먼저 보이지 않게 대기한다(W47-A).
   let restorePending = $state(untrack(() => Boolean(session.restoreOnOpen || session.resumeOnOpen)));
@@ -98,6 +116,8 @@
   );
 
   let finished = false;
+  let unmounted = false;
+  let resyncGeneration = 0;
   let closing = $state(false);
   let readySent = false;
   let pendingEarlyRightUp = false;
@@ -107,8 +127,14 @@
   let readyRaf2 = 0;
   /** @type {ReturnType<typeof setTimeout> | null} */
   let readyWatchdog = null;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let postFinishResyncTimer = null;
   let imageReadyAt = 0;
   let stateApplied = false;
+  /** @type {number | null} */
+  let lastSettingsRevision = null;
+  /** @type {string | null} */
+  let lastShortcutsSig = null;
   /** @type {Record<string, any> | null} */
   let lastPatch = null;
   let lastSyncedStyleRaw = '';
@@ -260,6 +286,27 @@
     }
   }
 
+  /** @param {number} delayMs */
+  function armReadyWatchdog(delayMs) {
+    clearReadyWatchdog();
+    if (readySent || finished) return;
+    readyWatchdog = setTimeout(() => {
+      readyWatchdog = null;
+      if (readySent || finished) return;
+      if (session.zoomLinked && frameUrl && bgImage === null && !bgFailed) return;
+      logUi('warn', 'draw reveal watchdog fallback');
+      sendReady(nowMs(), 0, { usedGl: false, bgFailed });
+    }, delayMs);
+  }
+
+  $effect(() => {
+    const waitingZoomFrame = Boolean(session.zoomLinked && frameUrl && bgImage === null && !bgFailed);
+    if (waitingZoomFrame || readySent || finished) return;
+    if (session.zoomLinked && frameUrl) {
+      armReadyWatchdog(250);
+    }
+  });
+
   onMount(() => {
     const initAct = session?.initialAction;
     if (initAct === 'element') {
@@ -269,12 +316,9 @@
     } else if (initAct === 'number' || initAct === 'check') {
       engine.setStampConfig({ mode: initAct });
     }
-    readyWatchdog = setTimeout(() => {
-      readyWatchdog = null;
-      if (readySent || finished) return;
-      logUi('warn', 'draw reveal watchdog fallback');
-      sendReady(nowMs(), 0, { usedGl: false, bgFailed });
-    }, 1200);
+    if (!session.zoomLinked || !frameUrl) {
+      armReadyWatchdog(1200);
+    }
     return clearReadyWatchdog;
   });
 
@@ -315,17 +359,37 @@
 
   // ───────────── 설정·키(화면 안 키는 설정값에서, R-KEY-6) ─────────────
 
+  /**
+   * @param {ReadonlyArray<{ id: string, combo: string }> | null | undefined} shortcuts
+   * @param {'windows' | 'macos'} platform
+   */
+  function computeShortcutsSignature(shortcuts, platform) {
+    if (!Array.isArray(shortcuts)) return `${platform}|null`;
+    return `${platform}|${shortcuts.map((s) => `${s?.id ?? ''}:${s?.combo ?? ''}`).join('\0')}`;
+  }
+
   /** @param {any} state */
   function applyState(state) {
     if (!state) return;
+    const isInitial = !stateApplied;
     syncLang(state);
     const platform = state.platform === 'macos' ? 'macos' : 'windows';
-    if (engine.platform !== platform) engine.platform = platform;
-    if (Array.isArray(state.shortcuts)) engine.setShortcuts(state.shortcuts);
+    const platformChanged = engine.platform !== platform;
+    if (platformChanged) engine.platform = platform;
+    if (Array.isArray(state.shortcuts)) {
+      const nextSig = computeShortcutsSignature(state.shortcuts, platform);
+      if (isInitial || platformChanged || nextSig !== lastShortcutsSig) {
+        lastShortcutsSig = nextSig;
+        engine.setShortcuts(state.shortcuts);
+      }
+    }
+    const nextRev = typeof state.settingsRevision === 'number' ? state.settingsRevision : null;
+    const settingsChanged = isInitial || nextRev === null || nextRev !== lastSettingsRevision;
     // 처음 한 번은 펜 색·굵기도 설정값으로(그 뒤에는 그리는 중 바꾼 값을 지킨다)
-    if (state.settings) {
+    if (state.settings && settingsChanged) {
+      lastSettingsRevision = nextRev;
       saveHints = saveMenuHints(state.settings);
-      engine.setSettings(state.settings, { initial: !stateApplied });
+      engine.setSettings(state.settings, { initial: isInitial });
       recentBoards = updateRecentBoardTemplates(state.settings['board.recentTemplates']);
       defaultBoardId = normalizeBoardTemplateId(state.settings['board.defaultTemplate'], DEFAULT_BOARD_ID);
       const rawStyle = typeof state.settings['annotate.style'] === 'string' ? state.settings['annotate.style'] : '';
@@ -700,19 +764,22 @@
         break;
       case 'help':
         helpOpen = fx.open;
-        if (fx.open) teleCheatsheetOpened = true;
+        if (fx.open) {
+          teleCheatsheetOpened = true;
+          engine.pointerLeave();
+        }
         break;
       case 'centerCursor':
         // 1× 복귀는 엔진이 했다 — 운영체제 커서는 옮기지 않는다
         break;
-      case 'notice':
+      case 'notice': {
         if (fx.action === 'undo') teleClearUsed = true;
         lastPatch = null;
-        fireAndLog(client, 'draw.islandNotice', () =>
-          client.drawIsland({ ...patchOf(), notice: fx.text, ...(fx.action === 'undo' ? { noticeAction: 'undo' } : {}) }),
-        );
+        const noticePatch = { ...patchOf(), notice: fx.text, ...(fx.action === 'undo' ? { noticeAction: 'undo' } : {}) };
+        fireAndLog(client, 'draw.islandNotice', () => client.drawIsland(noticePatch));
         lastPatch = patchOf();
         break;
+      }
       case 'suggest':
         pushIsland();
         break;
@@ -731,12 +798,8 @@
         recentBoards = nextRecent;
         if (typeof client?.updateSetting === 'function') {
           fireAndLog(client, 'draw.recentBoards', () => client.updateSetting('board.recentTemplates', nextRecent));
-          fireAndLog(client, 'draw.lastBoard', () =>
-            client.updateSetting(
-              isLightBoard(fx.templateId) ? 'board.lastLightTemplate' : 'board.lastDarkTemplate',
-              fx.templateId,
-            ),
-          );
+          const tplKey = isLightBoard(fx.templateId) ? 'board.lastLightTemplate' : 'board.lastDarkTemplate';
+          fireAndLog(client, 'draw.lastBoard', () => client.updateSetting(tplKey, fx.templateId));
         }
         break;
       }
@@ -955,6 +1018,47 @@
     if (timer) clearTimeout(timer);
   }
 
+  function clearPostFinishResync() {
+    resyncGeneration += 1;
+    if (postFinishResyncTimer !== null) {
+      clearTimeout(postFinishResyncTimer);
+      postFinishResyncTimer = null;
+    }
+  }
+
+  async function resyncOverlayState(context) {
+    if (unmounted || typeof client?.getState !== 'function') return;
+    const generation = ++resyncGeneration;
+    const st = await safeCall(client, context, () => client.getState());
+    // 이전 종료 요청의 응답이 새 판서나 재시도의 상태를 덮지 않게 부모 호출 전에 거른다.
+    if (unmounted || generation !== resyncGeneration || session.session !== sessionId || !st.ok || !st.value) return;
+    if (st.value.mode?.mode === 'draw' && st.value.mode.session !== sessionId) return;
+    onStateSync?.(st.value, sessionId);
+    applyState(st.value);
+    if (st.value.mode?.mode === 'draw') {
+      closing = false;
+      finished = false;
+    }
+  }
+
+  function releaseClosingFrame() {
+    const closingImg = bgImage;
+    bgImage = null;
+    closeFrameSafely(closingImg);
+    flushDeferredFrameCloses();
+  }
+
+  function schedulePostFinishResync() {
+    clearPostFinishResync();
+    if (unmounted || typeof client?.getState !== 'function') return;
+    postFinishResyncTimer = setTimeout(() => {
+      postFinishResyncTimer = null;
+      if (!unmounted) {
+        void resyncOverlayState('draw.finish.reconcile');
+      }
+    }, 250);
+  }
+
   /** ZoomDraw → LiveZoom 복귀(그린 내용은 보관하지 않고 현재 확대·이동만 승계). 세션당 한 번. */
   async function returnToZoom(view) {
     if (finished) return;
@@ -962,6 +1066,7 @@
     closing = true;
     pendingEarlyRightUp = false;
     clearReadyWatchdog();
+    clearPostFinishResync();
     const savedView = view ? { s: view.s, tx: view.tx, ty: view.ty } : { ...engine.view };
     if (readyRaf1 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf1);
     if (readyRaf2 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf2);
@@ -974,30 +1079,30 @@
     }
     const summary = buildFinishSummary();
     await flushPendingExports(5000);
-    const closingImg = bgImage;
-    bgImage = null;
-    closeFrameSafely(closingImg);
-    flushDeferredFrameCloses();
-    fireAndLog(client, 'draw.finishReturnToZoom', () =>
-      client.drawFinish(
-        {
-          session: sessionId,
-          action: 'returnToZoom',
-          keep: false,
-          view: savedView,
-        },
-        summary,
-      ),
-    );
+    const finishOpts = { session: sessionId, action: 'returnToZoom', keep: false, view: savedView };
+    const res = await safeCall(client, 'draw.finishReturnToZoom', () => client.drawFinish(finishOpts, summary));
+    if (!res.ok || /** @type {any} */ (res.value)?.ok === false) {
+      if (unmounted) {
+        releaseClosingFrame();
+        return;
+      }
+      closing = false;
+      finished = false;
+      await resyncOverlayState('draw.finishReturnToZoom.resync');
+      return;
+    }
+    releaseClosingFrame();
+    schedulePostFinishResync();
   }
 
   /** 판서 끝(보관 여부는 Rust가 draw.keep·항목 수로 정한다). 세션당 한 번. */
-  async function finish() {
+  async function finish(opts = {}) {
     if (finished) return;
     finished = true;
-    closing = true;
+    if (!opts.fromUnmount) closing = true;
     pendingEarlyRightUp = false;
     clearReadyWatchdog();
+    clearPostFinishResync();
     flushStyleSaves();
     if (readyRaf1 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf1);
     if (readyRaf2 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf2);
@@ -1011,13 +1116,25 @@
     const doc = engine.hasItems() ? engine.exportDocument() : null;
     const summary = buildFinishSummary(doc ?? engine.doc);
     await flushPendingExports(5000);
-    const closingImg = bgImage;
-    bgImage = null;
-    closeFrameSafely(closingImg);
-    flushDeferredFrameCloses();
-    fireAndLog(client, 'draw.finish', () =>
-      client.drawFinish({ session: sessionId, keep: true, kept: doc ? { document: doc } : undefined }, summary),
-    );
+    if (opts.fromUnmount) {
+      releaseClosingFrame();
+    }
+    const finishOpts = { session: sessionId, keep: true, kept: doc ? { document: doc } : undefined };
+    const res = await safeCall(client, 'draw.finish', () => client.drawFinish(finishOpts, summary));
+    if (!res.ok || /** @type {any} */ (res.value)?.ok === false) {
+      if (unmounted || opts.fromUnmount) {
+        releaseClosingFrame();
+        return;
+      }
+      closing = false;
+      finished = false;
+      await resyncOverlayState('draw.finish.resync');
+      return;
+    }
+    if (!opts.fromUnmount) {
+      releaseClosingFrame();
+      schedulePostFinishResync();
+    }
   }
 
   $effect(() => {
@@ -1027,7 +1144,9 @@
 
   $effect(() => {
     return () => {
-      void finish();
+      unmounted = true;
+      clearPostFinishResync();
+      void finish({ fromUnmount: true });
     };
   });
 

@@ -26,6 +26,7 @@ const PARALLEL_MIN_PIXELS: usize = 1_000_000;
 pub(crate) fn vision_v3_enabled() -> bool {
     #[cfg(not(test))]
     {
+        // audit-ok(P-07): immutable process env flag
         static V3: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *V3.get_or_init(|| !std::env::var_os("SCREEN_INK_VISION_V3").is_some_and(|v| v == "0"))
     }

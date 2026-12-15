@@ -131,4 +131,50 @@ describe('ElementMiniBar.svelte', () => {
     await flushClientState();
     expect(onTextFocusChange).toHaveBeenLastCalledWith(false);
   });
+
+  test('막대 위에 커서를 둔 채 막대가 사라지거나 언마운트되면 호버 상태를 거둔다', async () => {
+    const engine = new InkEngine({ docOptions: { docSize: { w: 1280, h: 720 } } });
+    const item = engine.placeElement(
+      {
+        elementId: 'parametric:badge',
+        assetKind: 'parametric',
+        defaultSizePx: 100,
+        aspectRatio: 1,
+        recolorable: true,
+        params: { tpl: 'badge-num', text: '1', style: 'filled' },
+      },
+      { x: 300, y: 260 },
+    );
+    const onHover = vi.fn();
+    const props = {
+      engine,
+      item,
+      selectionBox: engine.selectionBox(),
+      view: engine.view,
+      viewport: { w: 1280, h: 720 },
+      onHover,
+    };
+
+    // 1) 선택이 풀려 막대가 사라지는 경우(✕ 삭제·Del·Esc) — pointerleave 없이도 false로 돌아온다
+    const first = renderWithClient(ElementMiniBar, { props });
+    await flushClientState();
+    const bar = /** @type {HTMLElement} */ (first.container.querySelector('.ink-el-minibar'));
+    expect(bar).not.toBeNull();
+    await fireEvent.pointerEnter(bar);
+    expect(onHover).toHaveBeenLastCalledWith(true);
+    await first.rerender({ ...props, item: null, selectionBox: null });
+    await flushClientState();
+    expect(first.container.querySelector('.ink-el-minibar')).toBeNull();
+    expect(onHover).toHaveBeenLastCalledWith(false);
+    first.unmount();
+
+    // 2) 부모의 표시 조건이 거짓이 되어 컴포넌트째 언마운트되는 경우
+    onHover.mockClear();
+    const second = renderWithClient(ElementMiniBar, { props });
+    await flushClientState();
+    await fireEvent.pointerEnter(/** @type {HTMLElement} */ (second.container.querySelector('.ink-el-minibar')));
+    expect(onHover).toHaveBeenLastCalledWith(true);
+    second.unmount();
+    expect(onHover).toHaveBeenLastCalledWith(false);
+  });
 });

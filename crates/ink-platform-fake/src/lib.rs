@@ -359,6 +359,10 @@ pub struct OverlayLog {
     pub highlights: Vec<Option<PhysRect>>,
     /// 판서로 띄운 세션과 받은 배경 이미지 크기(칠판은 None)
     pub draws: Vec<(DrawSession, Option<(u32, u32)>)>,
+    /// 판서 진입 시 함께 전달된 사전 확대 덮개 프레임 `(session, cover)`
+    pub draw_covers: Vec<(u64, Option<Frame>)>,
+    /// `hide_draw_cover` 호출 횟수
+    pub hide_draw_cover_calls: usize,
     /// 캡처 주석(4.9): 오버레이에 부탁한 주석 층(받은 순서)
     pub commit_requests: Vec<ink_app::capture::CommitRequest>,
     /// 주석 층을 부탁할 길이 없는 척(request_commit = false)
@@ -438,13 +442,27 @@ impl OverlayHost for FakeOverlay {
     }
 
     fn show_draw(&mut self, session: &DrawSession, frame: Option<Frame>) -> Result<Option<String>, String> {
+        self.show_draw_with_cover(session, frame, None)
+    }
+
+    fn show_draw_with_cover(
+        &mut self,
+        session: &DrawSession,
+        frame: Option<Frame>,
+        cover: Option<&Frame>,
+    ) -> Result<Option<String>, String> {
         let mut o = self.0.lock().unwrap();
         if o.fail_show {
             return Err("webview gone".into());
         }
         o.showing = Some((session.session, usize::from(frame.is_some())));
         o.draws.push((session.clone(), frame.as_ref().map(|f| (f.width, f.height))));
+        o.draw_covers.push((session.session, cover.cloned()));
         Ok(frame.map(|f| format!("fake://frame/{}/{}", session.session, f.monitor_id)))
+    }
+
+    fn hide_draw_cover(&mut self) {
+        self.0.lock().unwrap().hide_draw_cover_calls += 1;
     }
 
     fn flash_afterimage(&mut self, session: u64, rect: PhysRect, _layout: &MonitorLayout) {
@@ -1117,6 +1135,21 @@ impl OverlayHost for TracedOverlay {
         self.0.show_draw(session, frame)
     }
 
+    fn show_draw_with_cover(
+        &mut self,
+        session: &DrawSession,
+        frame: Option<Frame>,
+        cover: Option<&Frame>,
+    ) -> Result<Option<String>, String> {
+        self.1.push("overlay.show_draw");
+        self.0.show_draw_with_cover(session, frame, cover)
+    }
+
+    fn hide_draw_cover(&mut self) {
+        self.1.push("overlay.hide_draw_cover");
+        self.0.hide_draw_cover();
+    }
+
     fn flash_afterimage(&mut self, session: u64, rect: PhysRect, layout: &MonitorLayout) {
         self.0.flash_afterimage(session, rect, layout);
     }
@@ -1773,6 +1806,19 @@ pub struct MagnifierLog {
     pub display_profile_refreshes: usize,
     pub click_draw_supported: Option<bool>,
     pub resume_overlay_hints: Vec<Option<isize>>,
+    /// 현재 저수준 마우스/탭 훅이 살아 있는지
+    pub hook_active: bool,
+    /// 현재 입력 관문 상태(실제 Windows/macOS 훅과 동일한 전이 규칙)
+    pub input_gate: ink_app::ZoomInputGate,
+    /// 입력 관문 전이 이력
+    pub gate_history: Vec<ink_app::ZoomInputGate>,
+}
+
+impl MagnifierLog {
+    fn set_gate(&mut self, gate: ink_app::ZoomInputGate) {
+        self.input_gate = gate;
+        self.gate_history.push(gate);
+    }
 }
 
 #[derive(Clone, Default)]
@@ -1790,6 +1836,12 @@ impl ink_app::Magnifier for FakeMagnifier {
         m.starts += 1;
         m.running = Some((monitor, source, scale));
         m.on_screen = true;
+        m.hook_active = m.click_draw_supported.unwrap_or(true);
+        if m.hook_active {
+            m.set_gate(ink_app::ZoomInputGate::Active);
+        } else {
+            m.set_gate(ink_app::ZoomInputGate::PassThrough);
+        }
         Ok(())
     }
 
@@ -1803,6 +1855,8 @@ impl ink_app::Magnifier for FakeMagnifier {
         let mut m = self.0.lock().unwrap();
         if m.fail_update || m.running.is_none() {
             m.running = None;
+            m.hook_active = false;
+            m.set_gate(ink_app::ZoomInputGate::PassThrough);
             return Err("magnifier stopped".into());
         }
         m.updates.push((source, scale));
@@ -1835,15 +1889,21 @@ impl ink_app::Magnifier for FakeMagnifier {
         m.reconfigures.push(compat);
         m.running = Some((monitor, frame.source, frame.viewport.scale));
         m.last_frame = Some(frame);
+        m.hook_active = m.click_draw_supported.unwrap_or(true);
+        if m.hook_active {
+            m.set_gate(ink_app::ZoomInputGate::Active);
+        }
         Ok(())
     }
 
     fn stop(&mut self) {
         let mut m = self.0.lock().unwrap();
-        let was_active = m.running.take().is_some() || m.paused_view.take().is_some();
+        let was_active = m.running.take().is_some() || m.paused_view.take().is_some() || m.hook_active;
         if was_active {
             m.stops += 1;
         }
+        m.hook_active = false;
+        m.set_gate(ink_app::ZoomInputGate::PassThrough);
         m.last_frame = None;
     }
 
@@ -1876,13 +1936,23 @@ impl ink_app::Magnifier for FakeMagnifier {
             return Err("magnifier not active".into());
         };
         m.pauses += 1;
-        m.paused_view = Some(r);
         let outcome = m.pause_outcome.unwrap_or(if m.original_frame.is_some() {
             ink_app::PauseOutcome::FrozenBackdrop
         } else {
             ink_app::PauseOutcome::HiddenWarm
         });
-        m.on_screen = outcome == ink_app::PauseOutcome::FrozenBackdrop;
+        if outcome == ink_app::PauseOutcome::StoppedFallback {
+            m.paused_view = None;
+            m.on_screen = false;
+            m.hook_active = false;
+            m.set_gate(ink_app::ZoomInputGate::PassThrough);
+        } else {
+            m.paused_view = Some(r);
+            m.on_screen = outcome == ink_app::PauseOutcome::FrozenBackdrop;
+            if m.hook_active {
+                m.set_gate(ink_app::ZoomInputGate::Transitioning);
+            }
+        }
         Ok(outcome)
     }
 
@@ -1904,6 +1974,9 @@ impl ink_app::Magnifier for FakeMagnifier {
         m.running = Some((prev.0, frame.source, frame.viewport.scale));
         m.last_frame = Some(frame);
         m.on_screen = true;
+        if m.hook_active {
+            m.set_gate(ink_app::ZoomInputGate::Active);
+        }
         Ok(())
     }
 
@@ -1914,15 +1987,26 @@ impl ink_app::Magnifier for FakeMagnifier {
             return Err("injected finish_resume failure".into());
         }
         m.finish_resumes += 1;
+        if m.hook_active {
+            m.set_gate(ink_app::ZoomInputGate::Active);
+        }
         Ok(())
     }
 
     fn mark_draw_visible(&mut self) {
-        self.0.lock().unwrap().draw_visible_marks += 1;
+        let mut m = self.0.lock().unwrap();
+        m.draw_visible_marks += 1;
+        if m.hook_active {
+            m.set_gate(ink_app::ZoomInputGate::PassThrough);
+        }
     }
 
     fn cancel_transition(&mut self) {
-        self.0.lock().unwrap().transition_cancels += 1;
+        let mut m = self.0.lock().unwrap();
+        m.transition_cancels += 1;
+        if m.hook_active {
+            m.set_gate(ink_app::ZoomInputGate::Active);
+        }
     }
 
     fn refresh_display_profile(&mut self) {

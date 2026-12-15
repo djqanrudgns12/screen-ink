@@ -1,5 +1,6 @@
 <script>
   import { onMount, tick } from 'svelte';
+  import { fireAndLog } from '../models/safeCall.js';
   import PinFontMiniPicker from '../components/PinFontMiniPicker.svelte';
   import {
     FONT_SIZE_PRESETS,
@@ -159,7 +160,6 @@
           borrowFocus(false);
         }
         visible = true;
-        lastLayoutKey = '';
         void syncLayoutToRust();
       } else if (ev.type === 'pinToolbarHide') {
         if (ev.sessionSeq != null && sessionSeq !== 0 && ev.sessionSeq !== sessionSeq) return;
@@ -172,7 +172,13 @@
         client.reportPinToolbarBounds?.(null);
       }
     });
+    let alive = true;
+    void fireAndLog(client, 'pinToolbar.ready', async () => {
+      if (client.whenEventsReady && !(await client.whenEventsReady())) return;
+      if (alive) await client.windowContentReady?.();
+    });
     return () => {
+      alive = false;
       cancelGripDrag();
       borrowFocus(false);
       unsub?.();

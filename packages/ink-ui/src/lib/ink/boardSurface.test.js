@@ -7,11 +7,13 @@ import {
   computeNineSliceGeometry,
   computeRuledGeometry,
   drawBoardSurface,
+  ensureBoardAssetsLoaded,
   releaseDecodedBoardAssets,
   requestBoardAssets,
   requiredAssetKeysForBoard,
   seedDecodedBoardAsset,
   selectAspectBucket,
+  setBoardAssetLoaderForTest,
   snapDeviceLine,
 } from './boardSurface.js';
 import { BOARD_TEMPLATES } from './boardTemplates.js';
@@ -366,6 +368,79 @@ test('A-04 회귀: 4K·확대 칠판 그레인은 마스터 해상도에 미리 
     assertOneToOneGrain(main2.log, physW, physH);
   } finally {
     cache.dispose();
+    releaseDecodedBoardAssets();
+  }
+});
+
+test('칠판 유휴 해제 시 디코딩된 대형 비트맵을 닫고 다음 칠판 진입 시 정상 재디코딩한다', async () => {
+  releaseDecodedBoardAssets();
+  const prevImage = globalThis.Image;
+  const prevCreateBitmap = globalThis.createImageBitmap;
+  /** @type {Array<{ src: string, closed: boolean, close: () => void }>} */
+  const bitmaps = [];
+  let decodeCalls = 0;
+
+  // @ts-ignore
+  globalThis.Image = class FakeImage {
+    constructor() {
+      this.src = '';
+      this.decoding = 'auto';
+    }
+    async decode() {
+      decodeCalls += 1;
+    }
+  };
+  // @ts-ignore
+  globalThis.createImageBitmap = async (img) => {
+    const bmp = {
+      src: img.src,
+      width: 2560,
+      height: 1440,
+      closed: false,
+      close() {
+        this.closed = true;
+      },
+    };
+    bitmaps.push(bmp);
+    return bmp;
+  };
+  setBoardAssetLoaderForTest(async (key) => ({ default: `asset://${key}.webp` }));
+
+  try {
+    const first = await ensureBoardAssetsLoaded('black-slate', { physW: 2560, physH: 1440 });
+    assert.equal(first.length, 2);
+    assert.equal(decodeCalls, 2);
+    assert.equal(bitmaps.length, 2);
+    assert.equal(bitmaps.every((b) => !b.closed), true);
+
+    // 동일 세션 중 재호출 시 캐시 히트(추가 디코딩 0)
+    const cached = await ensureBoardAssetsLoaded('black-slate', { physW: 2560, physH: 1440 });
+    assert.equal(decodeCalls, 2);
+    assert.equal(cached[0], first[0]);
+
+    // 유휴 해제: 디코딩된 비트맵 close() 호출 + 캐시 비움
+    releaseDecodedBoardAssets();
+    assert.equal(bitmaps.every((b) => b.closed), true);
+
+    // 다음 칠판 진입 시 정상 재디코딩 및 onReady 알림
+    let readyCalls = 0;
+    requestBoardAssets('black-slate', {
+      physW: 2560,
+      physH: 1440,
+      scope: {},
+      onReady: () => {
+        readyCalls += 1;
+      },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(readyCalls, 1);
+    assert.equal(decodeCalls, 4);
+    assert.equal(bitmaps.length, 4);
+    assert.equal(bitmaps.slice(2).every((b) => !b.closed), true);
+  } finally {
+    setBoardAssetLoaderForTest(null);
+    globalThis.Image = prevImage;
+    globalThis.createImageBitmap = prevCreateBitmap;
     releaseDecodedBoardAssets();
   }
 });

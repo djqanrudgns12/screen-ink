@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewUrl, WebviewWindow, WindowEvent};
 
 pub const PREFIX: &str = "ink-timer-";
+#[cfg(any(windows, target_os = "macos"))]
 pub const EVT_POWER: &str = "screen-ink://system-power";
 pub const EVT_AUDIO_OWNER: &str = "screen-ink://timer-audio-owner";
 pub const EVT_CLOSE_ALL: &str = "screen-ink://timer-close-all";
@@ -465,7 +466,10 @@ fn apply_window_capture_exclude<R: Runtime>(win: &WebviewWindow<R>, exclude: boo
         .hwnd()
         .is_ok_and(|h| ink_platform_windows::events::exclude_from_capture(h.0 as isize, exclude));
     #[cfg(all(not(target_os = "macos"), not(windows)))]
-    let api_ok = false;
+    let api_ok = {
+        let _ = win;
+        false
+    };
 
     (resolve_effective_exclude(exclude, false, api_ok), wid)
 }
@@ -911,6 +915,7 @@ pub fn close_all<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// 절전 복귀 시 모든 타이머 창에 monotonic 시계 오차 보정·알람 복구 이벤트를 보낸다.
+#[cfg(any(windows, target_os = "macos"))]
 pub fn on_system_resume<R: Runtime>(app: &AppHandle<R>) {
     emit_to_all_timers(app, EVT_POWER, serde_json::json!({ "kind": "resume" }));
 }

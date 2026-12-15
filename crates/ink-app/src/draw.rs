@@ -1229,10 +1229,7 @@ impl InkService {
         self.cancel_delay_quiet();
         if self.ports.probe.secure_desktop() {
             if start.zoom_linked {
-                self.end_suspended_zoom(false);
-                self.mode = self.rest_mode();
-                self.island(IslandEvent::new(IslandKind::End, ""));
-                self.emit_state();
+                self.abort_zoom_linked_to_rest();
             }
             if !self.secure_notified {
                 self.secure_notified = true;
@@ -1277,10 +1274,7 @@ impl InkService {
         let Some(mon) = wanted.or_else(|| layout.nearest(cursor).cloned()) else {
             log::warn!("draw: no monitor in layout");
             if zoom_linked {
-                self.end_suspended_zoom(false);
-                self.mode = self.rest_mode();
-                self.island(IslandEvent::new(IslandKind::End, ""));
-                self.emit_state();
+                self.abort_zoom_linked_to_rest();
             }
             self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
             return;
@@ -1325,10 +1319,7 @@ impl InkService {
                 }
                 self.zoom.hide_pending = true;
                 if !self.confirm_zoom_hidden_for_handoff() {
-                    self.end_suspended_zoom(false);
-                    self.mode = self.rest_mode();
-                    self.island(IslandEvent::new(IslandKind::End, ""));
-                    self.emit_state();
+                    self.abort_zoom_linked_to_rest();
                     self.notify_zoom_hide_pending();
                     return;
                 }
@@ -1339,7 +1330,12 @@ impl InkService {
         let frame = if board {
             None
         } else if let DrawSource::Recent { id } = source {
-            let Some(entry) = self.cap.recent.get(id, self.clock_ms()) else { return };
+            let Some(entry) = self.cap.recent.get(id, self.clock_ms()) else {
+                if zoom_linked {
+                    self.abort_zoom_linked_to_rest();
+                }
+                return;
+            };
             let (frame, rect) = entry.draw_frame(mon.id, mon.bounds);
             let (s, tx, ty) = ink_domain::zoom::fit_rect_view(mon.bounds, mon.scale, rect);
             view = DrawViewTransform { s, tx, ty };
@@ -1354,10 +1350,7 @@ impl InkService {
                     None => {
                         log::warn!("draw capture: no frame for the cursor monitor");
                         if zoom_linked {
-                            self.end_suspended_zoom(false);
-                            self.mode = self.rest_mode();
-                            self.island(IslandEvent::new(IslandKind::End, ""));
-                            self.emit_state();
+                            self.abort_zoom_linked_to_rest();
                         }
                         self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
                         return;
@@ -1367,10 +1360,7 @@ impl InkService {
                     log::warn!("draw capture failed: {e}");
                     self.track_error("draw", "no_permission");
                     if zoom_linked {
-                        self.end_suspended_zoom(false);
-                        self.mode = self.rest_mode();
-                        self.island(IslandEvent::new(IslandKind::End, ""));
-                        self.emit_state();
+                        self.abort_zoom_linked_to_rest();
                     }
                     self.island(self.no_screen_permission_island());
                     return;
@@ -1379,10 +1369,7 @@ impl InkService {
                     log::warn!("draw capture failed: {e}");
                     self.track_error("draw", "screen_failed");
                     if zoom_linked {
-                        self.end_suspended_zoom(false);
-                        self.mode = self.rest_mode();
-                        self.island(IslandEvent::new(IslandKind::End, ""));
-                        self.emit_state();
+                        self.abort_zoom_linked_to_rest();
                     }
                     self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
                     return;
@@ -1423,9 +1410,25 @@ impl InkService {
             initial_action,
         };
 
+        let cover = if zoom_linked && !self.zoom.suspended.as_ref().is_some_and(|s| s.backdrop_visible) {
+            // F1 복귀 시 일시 정지된 돋보기에는 판서 중 바뀐 확대·이동이 반영되지 않는다.
+            let DrawViewTransform { s, tx, ty } = ds.initial_view;
+            let viewport = ink_domain::zoom::from_draw_transform(
+                ds.monitor.bounds,
+                ds.monitor.scale,
+                s,
+                tx,
+                ty,
+            );
+            frame
+                .as_ref()
+                .and_then(|f| Self::sample_zoom_frame_for(viewport, f))
+        } else {
+            None
+        };
         self.draw.active_frame = frame.clone();
         let t = Instant::now();
-        match self.ports.overlay.show_draw(&ds, frame) {
+        match self.ports.overlay.show_draw_with_cover(&ds, frame, cover.as_ref()) {
             Ok(url) => ds.monitor.frame_url = url,
             Err(e) => {
                 log::warn!("draw overlay show failed: {e}");
@@ -1433,10 +1436,7 @@ impl InkService {
                 self.draw.active_frame = None;
                 self.ports.overlay.hide(session);
                 if zoom_linked {
-                    self.end_suspended_zoom(false);
-                    self.mode = self.rest_mode();
-                    self.island(IslandEvent::new(IslandKind::End, ""));
-                    self.emit_state();
+                    self.abort_zoom_linked_to_rest();
                 }
                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.draw.openError")));
                 return;
@@ -1483,6 +1483,27 @@ impl InkService {
         Some(total)
     }
 
+    /// 현재 판서 세션이 원본 배경 프레임을 메모리에 쥐고 있는지(진단·단위 시험용).
+    pub fn has_active_draw_frame(&self) -> bool {
+        self.draw.active_frame.is_some()
+    }
+
+    /// `draw_ready`가 영구 누락된 비정상 상황에서 정지 덮개·동결 배경을 내리는 안전 타임아웃.
+    pub fn timeout_draw_ready(&mut self, session: u64) -> bool {
+        if self.active_draw(session).is_none() || self.draw.entry.is_none() {
+            return false;
+        }
+        self.draw.entry = None;
+        self.ports.overlay.hide_draw_cover();
+        if let Some(s) = self.zoom.suspended.as_mut().filter(|s| s.backdrop_visible) {
+            s.backdrop_visible = false;
+            self.zoom.magnifier.hide_paused();
+        }
+        self.track_error("draw", "ready_timeout");
+        self.island(IslandEvent::new(IslandKind::Problem, self.t("island.draw.openError")));
+        true
+    }
+
     /// 지금 판서가 아직 그려지기 전이면 진입 계측 줄(`draw_ready`가 남기는 것과 같은 모양, 출처 포함).
     pub fn draw_entry_line(&self, paint_ms: Option<f64>) -> Option<String> {
         self.entry_measure(paint_ms).map(|(_, line)| line)
@@ -1505,13 +1526,8 @@ impl InkService {
             self.end_suspended_zoom(settle_suspended);
         }
         // 녹화 중이면 녹화 상태로 돌아간다(단계 6)
-        self.mode = self.rest_mode();
-        self.draw.entry = None;
-        self.draw.dialog_open = None;
-        self.draw.active_frame = None;
-        self.draw.pending_capture = None;
-        self.draw.pending_resume = None;
-        let ds = self.draw.session.take();
+        self.transition_to_rest(crate::mode_coordinator::ModeTransitionOpts::mode_only());
+        let ds = self.clear_active_draw_fields();
         self.island(IslandEvent::new(IslandKind::End, ""));
         self.emit_state();
         ds
@@ -1590,14 +1606,14 @@ impl InkService {
         }
         if f.action == DrawFinishAction::ReturnToZoom {
             if let Some(ds) = self.active_draw(f.session).cloned() {
-                if ds.zoom_linked {
+                if ds.zoom_linked && self.zoom.suspended.is_some() {
                     let started_ms = self.draw.active_started_ms;
                     let telemetry_source = self.draw.active_source;
                     self.emit_draw_or_board_finished(&ds, started_ms, telemetry_source, false, true, summary.as_ref());
                     self.resume_zoom_from_draw(f.session, f.view);
+                    return;
                 }
             }
-            return;
         }
         if let Some(ds) = self.active_draw(f.session).cloned() {
             let started_ms = self.draw.active_started_ms;
@@ -1616,7 +1632,12 @@ impl InkService {
         // 기다리던 세션일 때만 꺼낸다 — 빠른 연속 전환에서도 세션 ID로 정확히 매칭한다(DZ-10).
         if let Some(pos) = self.draw.ended.iter().position(|e| e.session.session == f.session) {
             if let Some(e) = self.draw.ended.remove(pos) {
-                let kept = self.keep_ink(&e.session, f.keep, f.kept);
+                let keep_flag = if f.action == DrawFinishAction::ReturnToZoom && e.session.zoom_linked {
+                    false
+                } else {
+                    f.keep
+                };
+                let kept = self.keep_ink(&e.session, keep_flag, f.kept);
                 self.emit_draw_or_board_finished(&e.session, e.started_ms, e.telemetry_source, kept, false, summary.as_ref());
                 if kept && !e.quiet {
                     self.island(self.kept_island());
@@ -1804,7 +1825,7 @@ impl InkService {
                 self.draw.entry = None;
                 self.draw.pending_resume = None;
                 self.draw.dialog_open = None;
-                self.mode = self.rest_mode();
+                self.transition_to_rest(crate::mode_coordinator::ModeTransitionOpts::mode_only());
                 self.cap.return_target = Some(crate::capture::CaptureReturnTarget::Draw(Box::new(sus)));
                 let mut synthetic = std::collections::BTreeSet::new();
                 if reply.header.zoomed || reply.header.board || ds.board {
@@ -1833,10 +1854,16 @@ impl InkService {
             return;
         }
         self.draw.pending_capture = None;
+        if !matches!(self.mode, Mode::Draw { session, .. } if session == pending.session) {
+            return;
+        }
         self.fallback_draw_capture_async(pending);
     }
 
     fn fallback_draw_capture_async(&mut self, pending: PendingDrawCapture) {
+        if !matches!(self.mode, Mode::Draw { session, .. } if session == pending.session) {
+            return;
+        }
         self.end_draw(EndWhy::Switch);
         if !self.confirm_zoom_hidden() {
             self.notify_zoom_hide_pending();
@@ -1862,6 +1889,7 @@ impl InkService {
             if sus.session.zoom_linked {
                 self.end_suspended_zoom(false);
             }
+            self.flush_deferred_pins();
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.draw.displayChanged")));
             self.emit_state();
             return;

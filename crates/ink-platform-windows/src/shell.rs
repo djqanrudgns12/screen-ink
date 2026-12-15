@@ -223,7 +223,7 @@ mod win {
                 if view_has_selected(&view, &norm) {
                     return;
                 }
-                let can_retry = last_select_at.map_or(true, |t| t.elapsed() >= Duration::from_millis(150));
+                let can_retry = last_select_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(150));
                 if select_attempts < 2 && can_retry {
                     select_in_view(&view, fname);
                     select_attempts += 1;

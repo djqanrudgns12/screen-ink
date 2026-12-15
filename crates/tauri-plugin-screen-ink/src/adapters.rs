@@ -414,9 +414,17 @@ fn is_folder_unusable_error(err: &std::io::Error) -> bool {
 /// 저장 폴더. 빈 값 = 사진 폴더\Shookshok. 폴더를 만들 수 없으면 사진 폴더로(R-OUT-2).
 pub struct TauriFiles<R: Runtime> {
     pub app: AppHandle<R>,
+    cached_default_folder: std::sync::OnceLock<String>,
 }
 
 impl<R: Runtime> TauriFiles<R> {
+    pub fn new(app: AppHandle<R>) -> Self {
+        Self {
+            app,
+            cached_default_folder: std::sync::OnceLock::new(),
+        }
+    }
+
     fn pictures(&self) -> PathBuf {
         pictures_dir(&self.app)
     }
@@ -726,7 +734,9 @@ impl<R: Runtime> FileSink for TauriFiles<R> {
     }
 
     fn default_folder(&self) -> String {
-        self.pictures().to_string_lossy().into_owned()
+        self.cached_default_folder
+            .get_or_init(|| self.pictures().to_string_lossy().into_owned())
+            .clone()
     }
 
     fn file_exists(&self, folder: &str, date_dir: Option<&str>, file_name: &str) -> bool {

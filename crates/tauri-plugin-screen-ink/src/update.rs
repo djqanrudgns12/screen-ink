@@ -6,22 +6,26 @@
 //! - Windows (`exe-updater` feature): `ink_platform_windows::updater` (`latest-win-exe.json` · minisign · SHA-256 · WinVerifyTrust · NSIS).
 //! - Windows Store: Store 패키지 신원이 있으면 운영체제의 업데이트 API를 쓴다.
 
-use crate::{tr, Ink, UPDATE};
+use crate::UPDATE;
+#[cfg(any(target_os = "macos", windows))]
+use crate::{tr, Ink, SETTINGS};
 #[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build"))))]
-use crate::EVT_UPDATE;
+use crate::{EVT_UPDATE, POPOVER};
 use ink_app::ports::PresentationProbe;
 #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
 use ink_app::ports::PresentationState;
-use ink_app::{IslandEvent, SystemEvent};
+#[cfg(any(target_os = "macos", windows))]
+use ink_app::IslandEvent;
+use ink_app::SystemEvent;
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
 #[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build"))))]
-use tauri::{LogicalSize, WebviewUrl, WindowEvent};
+use tauri::{Emitter, LogicalSize, WebviewUrl, WindowEvent};
 
 pub const ACTION_CHECK: &str = "update.check";
 pub const ACTION_OPEN: &str = "update.open";
@@ -34,6 +38,7 @@ pub const ACTION_HIDE: &str = "update.hide";
 pub const ACTION_OPEN_NOTES: &str = "update.openReleaseNotes";
 /// Microsoft Store 판: Store 앱의 상품 페이지를 연다.
 pub const ACTION_OPEN_STORE: &str = "update.openStore";
+#[cfg(any(target_os = "macos", windows))]
 pub const EVT_UPDATE_CHECK_FINISHED: &str = "screen-ink://update-check-finished";
 
 #[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build")), test))]
@@ -81,9 +86,10 @@ fn position_update_window<R: Runtime>(w: &tauri::WebviewWindow<R>, rect: ink_dom
     }
     let _ = w.set_position(tauri::PhysicalPosition::new(rect.x, rect.y));
 }
+#[cfg(any(target_os = "macos", windows))]
 const CHECK_RESULTS_CAPACITY: usize = 16;
 
-#[cfg(any(target_os = "macos", feature = "exe-updater", test))]
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
 const RELEASE_URL_PREFIX: &str = "https://github.com/djqanrudgns12/screen-ink/";
 
 static CURRENT: Mutex<UpdateStateEnvelope> = Mutex::new(UpdateStateEnvelope {
@@ -404,7 +410,11 @@ pub struct UpdateCheckFinishedPayload {
 }
 
 impl UpdateSteps {
-    #[cfg(any(not(windows), feature = "exe-updater", feature = "store-build", test))]
+    #[cfg(any(
+        target_os = "macos",
+        all(windows, any(feature = "exe-updater", feature = "store-build")),
+        test
+    ))]
     pub fn for_status(status: &str, percent: u8) -> Self {
         match status {
             "downloading" => Self {
@@ -471,6 +481,7 @@ pub fn get_update_check_result(request_id: &str) -> Option<UpdateCheckFinishedPa
         .cloned()
 }
 
+#[cfg(any(target_os = "macos", windows))]
 pub(super) fn record_and_emit_check_finished<R: Runtime>(app: &AppHandle<R>, payload: UpdateCheckFinishedPayload) {
     {
         let mut guard = CHECK_RESULTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -479,7 +490,9 @@ pub(super) fn record_and_emit_check_finished<R: Runtime>(app: &AppHandle<R>, pay
         }
         guard.push_back(payload.clone());
     }
-    if let Err(e) = app.emit(EVT_UPDATE_CHECK_FINISHED, payload) {
+    if let Err(e) = crate::emit_to_labels(app, EVT_UPDATE_CHECK_FINISHED, payload, |label| {
+        matches!(label, SETTINGS | UPDATE)
+    }) {
         log::warn!("event=check_finished_emit outcome=failed err={}", e.to_string().chars().count());
     }
 }
@@ -491,7 +504,9 @@ pub(super) fn publish<R: Runtime>(app: &AppHandle<R>, revision: u64, snap: Optio
         snapshot: snap,
     };
     *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = envelope.clone();
-    if let Err(e) = app.emit(EVT_UPDATE, envelope) {
+    if let Err(e) = crate::emit_to_labels(app, EVT_UPDATE, envelope, |label| {
+        matches!(label, POPOVER | SETTINGS | UPDATE)
+    }) {
         log::warn!("event=update_snapshot_emit outcome=failed err={}", e.to_string().chars().count());
     }
     // 트레이 툴팁 첫 줄(새 버전)도 업데이트 상태가 바뀔 때 다시 계산한다.
@@ -553,12 +568,13 @@ fn is_tray_user_click(event: &tauri::tray::TrayIconEvent) -> bool {
     )
 }
 
+#[cfg(any(target_os = "macos", windows))]
 fn island<R: Runtime>(app: &AppHandle<R>, ev: IslandEvent) {
     let h = app.clone();
     let _ = app.run_on_main_thread(move || h.state::<Ink>().lock().island(ev));
 }
 
-#[cfg(any(target_os = "macos", feature = "exe-updater", test))]
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
 pub fn validate_release_url(url: &str) -> bool {
     let trimmed = url.trim();
     trimmed.starts_with(RELEASE_URL_PREFIX)
@@ -647,6 +663,7 @@ fn show_offer_window<R: Runtime>(h: &AppHandle<R>, focus: bool, valid: impl Fn()
     let monitors = crate::current_monitors();
     if let Some(w) = h.get_webview_window(UPDATE) {
         crate::chrome::apply_update_chrome(&w, dark);
+        resync_reopened_update_window(h);
         let _ = h.emit_to(UPDATE, EVT_UPDATE, current_state_envelope());
         let target_mon = match (w.outer_position(), w.outer_size()) {
             (Ok(pos), Ok(sz)) => monitors
@@ -734,6 +751,17 @@ fn show_offer_window<R: Runtime>(h: &AppHandle<R>, focus: bool, valid: impl Fn()
             false
         }
     }
+}
+
+/// 숨겨 둔 업데이트 창을 다시 보이기 직전. 숨은 동안에는 핀·녹화 변화가 이 창으로 가지 않으므로
+/// 먼저 열림으로 표시해 이제부터의 변화를 받게 한 뒤 지금 상태를 한 번 보낸다(설치 차단 판정이 옛 상태에 머물지 않게).
+/// 표시에 실패하면 `show_update_window`가 닫힘으로 되돌린다. 서비스 잠금은 상태를 읽는 동안만 쥔다.
+#[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build"))))]
+fn resync_reopened_update_window<R: Runtime>(h: &AppHandle<R>) {
+    UPDATE_WINDOW_OPEN.store(true, Ordering::Release);
+    let Some(ink) = h.try_state::<Ink>() else { return };
+    let st = ink.lock().state();
+    let _ = h.emit_to(UPDATE, crate::EVT_STATE, &st);
 }
 
 #[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build"))))]
@@ -866,6 +894,10 @@ pub fn schedule<R: Runtime>(app: &AppHandle<R>, probe: Arc<dyn PresentationProbe
             }
         });
     }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (app, probe);
+    }
 }
 
 pub fn check_with_request<R: Runtime>(app: &AppHandle<R>, manual: bool, request_id: Option<String>) {
@@ -882,6 +914,11 @@ pub fn check_with_request<R: Runtime>(app: &AppHandle<R>, manual: bool, request_
         if manual {
             coordinator::push_msg(coordinator::CoordMsg::ManualCheck(request_id));
         }
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (app, manual, request_id);
     }
 }
 
@@ -983,7 +1020,7 @@ fn local_today() -> String {
     format!("{:04}-{:02}-{:02}", now.year, now.month, now.day)
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(all(not(any(windows, target_os = "macos")), test))]
 use crate::today as local_today;
 
 #[cfg(test)]
@@ -994,6 +1031,34 @@ fn allow_auto_popup(snooze: &str, today: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "macos", all(windows, any(feature = "exe-updater", feature = "store-build"))))]
+    #[test]
+    fn 숨겨_둔_업데이트_창을_다시_열면_열림으로_표시한_뒤_지금_상태를_보낸다() {
+        use tauri::Listener;
+
+        let world = ink_platform_fake::FakeWorld::new();
+        let mut svc = ink_app::InkService::new(world.ports(), ink_domain::shortcuts::Platform::Win, "test");
+        svc.start();
+        let app = tauri::test::mock_app();
+        app.manage(Ink(Mutex::new(svc)));
+        let update_win = tauri::WebviewWindowBuilder::new(&app, UPDATE, tauri::WebviewUrl::default())
+            .build()
+            .expect("update test window");
+        let (tx, rx) = std::sync::mpsc::channel();
+        update_win.listen(crate::EVT_STATE, move |event| {
+            tx.send(event.payload().to_owned()).unwrap();
+        });
+
+        // 창을 닫아 숨긴 동안에는 상태 변화가 걸러진다
+        UPDATE_WINDOW_OPEN.store(false, Ordering::Release);
+        resync_reopened_update_window(app.handle());
+
+        assert!(is_window_open(), "다시 여는 순간부터 상태 변화를 받아야 한다");
+        let payload = rx.try_recv().expect("다시 열 때 지금 상태를 한 번 받아야 한다");
+        assert!(payload.contains("\"pins\""), "앱 상태 형식이어야 한다: {payload}");
+        UPDATE_WINDOW_OPEN.store(false, Ordering::Release);
+    }
 
     #[test]
     fn 트레이_아이콘을_누르면_사용자_복귀로_보고_지나가기는_무시한다() {

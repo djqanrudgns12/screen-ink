@@ -72,11 +72,10 @@ test('키 파일이 없으면 탭이 없고, 있으면 사용 통계 탭이 생�
       return { results: rows()[sectionOf(sql)], is_cached: true, last_refresh: '2026-12-08T02:00:00Z' };
     },
   });
-  const { findByRole, getByText } = renderWithClient(SettingsWindow, { client });
+  const { findByRole, findByText } = renderWithClient(SettingsWindow, { client });
   const tab = await findByRole('button', { name: '사용 통계' });
   await fireEvent.click(tab);
-  await flushClientState();
-  expect(getByText('슉쇽 사용 현황')).toBeTruthy();
+  expect(await findByText('슉쇽 사용 현황')).toBeTruthy();
   await waitFor(() => expect(sqls.length).toBe(8));
 
   const preview = await client.getTelemetryPreview();
