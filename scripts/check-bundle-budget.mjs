@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-// 상주 섬(IslandHost) 청크의 정적 ES import 그래프에 무거운 판서 엔진(inkEngine)이
-// 유입되지 않았는지 검증한다.
+// 상주 섬(IslandHost)·설정 창(SettingsWindow) 진입 청크의 정적 ES import 그래프를 순회해
+// 1) 무거운 판서 엔진(inkEngine)·판서/캡처 청크가 유입되지 않았는지(격리),
+// 2) 번역 사전(i18n-*)을 뺀 코드 크기와 진입 청크 크기가 예산 안인지 검증한다.
+// 번역 사전은 키가 늘 때마다 자연히 커지므로 예산에서 빼고 크기만 보고한다.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +26,21 @@ export const FORBIDDEN_CHUNK_PREFIXES = [
   'CaptureOverlay-',
   'captureToolbar-',
 ];
+
+/** 번역 사전 청크(`i18n-ko-*.js`·`i18n-en-*.js`) — 코드 예산에서 뺀다. */
+export const I18N_CHUNK_PATTERN = /^i18n-[a-z]+(?:-[a-z]+)?-[^/]+\.js$/i;
+
+const KIB = 1024;
+
+/**
+ * 진입점별 정적 체인 예산. 기준(2026-12-15, 번역 제외): 섬 코드 190.3 KiB·진입 24.5 KiB,
+ * 설정 창 코드 316.9 KiB·진입 79.5 KiB. 정상 성장 여유 약 15%를 두고, 넘으면 지연 로드를 먼저 검토한다.
+ * @type {ReadonlyArray<{ name: string, pattern: RegExp, isolateEngine: boolean, maxCodeBytes: number, maxEntryBytes: number }>}
+ */
+export const ENTRY_BUDGETS = Object.freeze([
+  { name: 'IslandHost', pattern: /^IslandHost-[^/]+\.js$/, isolateEngine: true, maxCodeBytes: 220 * KIB, maxEntryBytes: 32 * KIB },
+  { name: 'SettingsWindow', pattern: /^SettingsWindow-[^/]+\.js$/, isolateEngine: true, maxCodeBytes: 360 * KIB, maxEntryBytes: 96 * KIB },
+]);
 
 /** 이 토큰 뒤의 `/`는 나눗셈이 아니라 정규식 리터럴의 시작이다. */
 const REGEX_PREV_CHARS = new Set(['', '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '+', '-', '*', '%', '<', '>', '~', '^']);
@@ -171,42 +188,17 @@ export function extractStaticImports(code) {
 }
 
 /**
- * 빌드된 dist 디렉터리에서 `IslandHost-*.js`의 정적 import 체인을 순회해
- * 판서 엔진 청크·식별자 유입 여부를 검증한다.
- * @param {string} [distDir]
- * @param {{
- *   engineSignatures?: string[],
- *   forbiddenChunkPrefixes?: string[],
- * }} [opts]
+ * 진입 청크 하나의 정적 import 체인을 넓이 우선으로 순회한다.
+ * @param {string} distDir
+ * @param {string} assetsDir
+ * @param {string[]} entryNames
+ * @param {{ isolateEngine: boolean, engineSignatures: string[], forbiddenChunkPrefixes: string[] }} rules
  */
-export function analyzeBundleBudget(distDir = DEFAULT_DIST_DIR, opts = {}) {
-  const engineSignatures = opts.engineSignatures ?? INK_ENGINE_SIGNATURES;
-  const forbiddenChunkPrefixes = opts.forbiddenChunkPrefixes ?? FORBIDDEN_CHUNK_PREFIXES;
-
-  const assetsDir = path.join(distDir, 'assets');
-  if (!fs.existsSync(assetsDir) || !fs.statSync(assetsDir).isDirectory()) {
-    throw new Error(`dist/assets 디렉터리를 찾을 수 없습니다: ${assetsDir}`);
-  }
-
-  const assetNames = fs.readdirSync(assetsDir).filter((name) => name.endsWith('.js')).sort();
-  const islandEntries = assetNames.filter((name) => /^IslandHost-[^/]+\.js$/.test(name));
-  if (islandEntries.length === 0) {
-    throw new Error(`IslandHost-*.js 엔트리 청크를 찾을 수 없습니다: ${assetsDir}`);
-  }
-
-  // 전체 번들 중 실제로 판서 엔진이 존재함을 교차 확인해 시그니처 무력화(오탐 0건 착시)를 방지한다.
-  const engineHostChunks = [];
-  for (const name of assetNames) {
-    const content = fs.readFileSync(path.join(assetsDir, name), 'utf8');
-    if (engineSignatures.some((sig) => content.includes(sig))) {
-      engineHostChunks.push(name);
-    }
-  }
-
+function walkStaticChain(distDir, assetsDir, entryNames, rules) {
   const visited = new Set();
   const parentOf = new Map();
   const queue = [];
-  for (const entry of islandEntries) {
+  for (const entry of entryNames) {
     const abs = path.join(assetsDir, entry);
     visited.add(abs);
     queue.push(abs);
@@ -215,6 +207,8 @@ export function analyzeBundleBudget(distDir = DEFAULT_DIST_DIR, opts = {}) {
   const chunkViolations = [];
   const signatureViolations = [];
   let staticBytes = 0;
+  let i18nBytes = 0;
+  let entryBytes = 0;
 
   const buildChain = (targetAbs) => {
     const chain = [];
@@ -233,25 +227,21 @@ export function analyzeBundleBudget(distDir = DEFAULT_DIST_DIR, opts = {}) {
     }
     const baseName = path.basename(currentAbs);
     const code = fs.readFileSync(currentAbs, 'utf8');
-    staticBytes += Buffer.byteLength(code, 'utf8');
+    const bytes = Buffer.byteLength(code, 'utf8');
+    staticBytes += bytes;
+    if (I18N_CHUNK_PATTERN.test(baseName)) i18nBytes += bytes;
+    if (entryNames.includes(baseName)) entryBytes = Math.max(entryBytes, bytes);
 
-    for (const prefix of forbiddenChunkPrefixes) {
-      if (baseName.startsWith(prefix)) {
-        chunkViolations.push({
-          chunk: baseName,
-          prefix,
-          chain: buildChain(currentAbs),
-        });
+    if (rules.isolateEngine) {
+      for (const prefix of rules.forbiddenChunkPrefixes) {
+        if (baseName.startsWith(prefix)) {
+          chunkViolations.push({ chunk: baseName, prefix, chain: buildChain(currentAbs) });
+        }
       }
-    }
-
-    for (const sig of engineSignatures) {
-      if (code.includes(sig)) {
-        signatureViolations.push({
-          chunk: baseName,
-          signature: sig,
-          chain: buildChain(currentAbs),
-        });
+      for (const sig of rules.engineSignatures) {
+        if (code.includes(sig)) {
+          signatureViolations.push({ chunk: baseName, signature: sig, chain: buildChain(currentAbs) });
+        }
       }
     }
 
@@ -266,21 +256,89 @@ export function analyzeBundleBudget(distDir = DEFAULT_DIST_DIR, opts = {}) {
     }
   }
 
-  const staticChunks = [...visited].map((abs) => path.relative(distDir, abs).replace(/\\/g, '/'));
+  return {
+    staticChunks: [...visited].map((abs) => path.relative(distDir, abs).replace(/\\/g, '/')),
+    staticBytes,
+    i18nBytes,
+    codeBytes: staticBytes - i18nBytes,
+    entryBytes,
+    chunkViolations,
+    signatureViolations,
+  };
+}
+
+/**
+ * 빌드된 dist 디렉터리에서 진입 청크(기본: 상주 섬·설정 창)의 정적 import 체인을 순회해
+ * 판서 엔진 격리와 크기 예산을 검증한다. 맨 위 필드는 상주 섬(IslandHost) 결과다.
+ * @param {string} [distDir]
+ * @param {{
+ *   engineSignatures?: string[],
+ *   forbiddenChunkPrefixes?: string[],
+ *   entries?: ReadonlyArray<{ name: string, pattern: RegExp, isolateEngine: boolean, maxCodeBytes: number, maxEntryBytes: number }>,
+ * }} [opts]
+ */
+export function analyzeBundleBudget(distDir = DEFAULT_DIST_DIR, opts = {}) {
+  const engineSignatures = opts.engineSignatures ?? INK_ENGINE_SIGNATURES;
+  const forbiddenChunkPrefixes = opts.forbiddenChunkPrefixes ?? FORBIDDEN_CHUNK_PREFIXES;
+  const entryBudgets = opts.entries ?? ENTRY_BUDGETS;
+
+  const assetsDir = path.join(distDir, 'assets');
+  if (!fs.existsSync(assetsDir) || !fs.statSync(assetsDir).isDirectory()) {
+    throw new Error(`dist/assets 디렉터리를 찾을 수 없습니다: ${assetsDir}`);
+  }
+
+  const assetNames = fs.readdirSync(assetsDir).filter((name) => name.endsWith('.js')).sort();
+
+  // 전체 번들 중 실제로 판서 엔진이 존재함을 교차 확인해 시그니처 무력화(오탐 0건 착시)를 방지한다.
+  const engineHostChunks = [];
+  for (const name of assetNames) {
+    const content = fs.readFileSync(path.join(assetsDir, name), 'utf8');
+    if (engineSignatures.some((sig) => content.includes(sig))) {
+      engineHostChunks.push(name);
+    }
+  }
+
+  const entries = entryBudgets.map((budget) => {
+    const entryNames = assetNames.filter((name) => budget.pattern.test(name));
+    if (entryNames.length === 0) {
+      throw new Error(`${budget.name}-*.js 엔트리 청크를 찾을 수 없습니다: ${assetsDir}`);
+    }
+    const walked = walkStaticChain(distDir, assetsDir, entryNames, {
+      isolateEngine: budget.isolateEngine,
+      engineSignatures,
+      forbiddenChunkPrefixes,
+    });
+    const budgetViolations = [];
+    if (walked.codeBytes > budget.maxCodeBytes) {
+      budgetViolations.push({ entry: budget.name, kind: 'code', bytes: walked.codeBytes, limit: budget.maxCodeBytes });
+    }
+    if (walked.entryBytes > budget.maxEntryBytes) {
+      budgetViolations.push({ entry: budget.name, kind: 'entry', bytes: walked.entryBytes, limit: budget.maxEntryBytes });
+    }
+    return { name: budget.name, entryNames, maxCodeBytes: budget.maxCodeBytes, maxEntryBytes: budget.maxEntryBytes, ...walked, budgetViolations };
+  });
+
+  const island = entries.find((e) => e.name === 'IslandHost') ?? entries[0];
+  const chunkViolations = entries.flatMap((e) => e.chunkViolations);
+  const signatureViolations = entries.flatMap((e) => e.signatureViolations);
+  const budgetViolations = entries.flatMap((e) => e.budgetViolations);
   const ok =
     chunkViolations.length === 0 &&
     signatureViolations.length === 0 &&
+    budgetViolations.length === 0 &&
     engineHostChunks.length > 0;
 
   return {
     distDir,
     ok,
-    islandEntries,
+    islandEntries: island.entryNames,
     engineHostChunks,
-    staticChunks,
-    staticBytes,
+    staticChunks: island.staticChunks,
+    staticBytes: island.staticBytes,
     chunkViolations,
     signatureViolations,
+    budgetViolations,
+    entries,
   };
 }
 
@@ -288,13 +346,18 @@ export function analyzeBundleBudget(distDir = DEFAULT_DIST_DIR, opts = {}) {
  * @param {ReturnType<typeof analyzeBundleBudget>} result
  */
 export function formatBundleBudgetReport(result) {
+  const kib = (/** @type {number} */ b) => `${(b / KIB).toFixed(1)} KiB`;
   const lines = [];
   lines.push(`[check-bundle-budget] 대상: ${result.distDir}`);
-  lines.push(
-    `[check-bundle-budget] IslandHost 정적 import 체인: ${result.staticChunks.length}개 청크 (${(result.staticBytes / 1024).toFixed(1)} KiB)`,
-  );
-  for (const chunk of result.staticChunks) {
-    lines.push(`  - ${chunk}`);
+  for (const e of result.entries) {
+    lines.push(
+      `[check-bundle-budget] ${e.name} 정적 import 체인: ${e.staticChunks.length}개 청크 ${kib(e.staticBytes)}` +
+        ` = 코드 ${kib(e.codeBytes)}/예산 ${kib(e.maxCodeBytes)} + 번역 ${kib(e.i18nBytes)}` +
+        ` · 진입 청크 ${kib(e.entryBytes)}/예산 ${kib(e.maxEntryBytes)}`,
+    );
+    for (const chunk of e.staticChunks) {
+      lines.push(`  - ${chunk}`);
+    }
   }
   lines.push(
     `[check-bundle-budget] 판서 엔진 보유 청크(격리 확인): ${
@@ -306,6 +369,10 @@ export function formatBundleBudgetReport(result) {
   }
   for (const v of result.signatureViolations) {
     lines.push(`[check-bundle-budget][위반] 판서 엔진 식별자 유입(${v.signature}): ${v.chain.join(' -> ')}`);
+  }
+  for (const v of result.budgetViolations) {
+    const what = v.kind === 'code' ? '정적 체인 코드(번역 제외)' : '진입 청크';
+    lines.push(`[check-bundle-budget][위반] ${v.entry} ${what} ${kib(v.bytes)} > 예산 ${kib(v.limit)} — 지연 로드(import())로 옮길 수 있는지 먼저 본다`);
   }
   return lines.join('\n');
 }
@@ -330,7 +397,7 @@ if (isMain) {
   const result = analyzeBundleBudget(distDir);
   console.log(formatBundleBudgetReport(result));
   if (!result.ok) {
-    console.error('[check-bundle-budget] IslandHost 정적 번들 예산/격리 검사에 실패했습니다.');
+    console.error('[check-bundle-budget] 진입 청크 정적 번들 예산/격리 검사에 실패했습니다.');
     process.exit(1);
   }
 }
