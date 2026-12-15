@@ -626,3 +626,98 @@ test('오버레이 렌더 예외 발생 시 svelte:boundary가 포착해 drawFin
     unmount();
   }
 }, 20000);
+
+test('종료한 판서의 늦은 idle 응답이 다음 판서를 지우거나 종료하지 않는다', async () => {
+  const base = createFakeClient();
+  const idle = await base.getState();
+  const late = Promise.withResolvers();
+  const listeners = new Set();
+  const finishes = [];
+  const getState = vi.fn(() => base.getState());
+  const client = {
+    ...base,
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    getState,
+    async drawFinish({ session }) {
+      finishes.push(session);
+      // 종료 방송을 놓쳐 후속 상태 조회가 진행 중인 상황
+      getState.mockImplementationOnce(() => late.promise);
+    },
+  };
+  function start(session) {
+    const draw = {
+      session, board: true, monitor: { id: 0, bounds: { x: 0, y: 0, w: 1280, h: 720 }, scale: 1 },
+      initialView: { s: 1, tx: 0, ty: 0 },
+    };
+    for (const fn of [...listeners]) fn({ type: 'draw', draw });
+  }
+
+  const { container, unmount } = render(App, { props: { client, view: 'overlay', monitorId: 0 } });
+  try {
+    await flushClientState();
+    start(101);
+    const overlay = () => container.querySelector('.ink-draw-overlay');
+    await vi.waitFor(() => expect(overlay()).not.toBeNull(), { timeout: 15000 });
+    const first = overlay();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(getState.mock.results.at(-1)?.value).toBe(late.promise));
+    expect(finishes).toEqual([101]);
+    start(102);
+    await flushClientState();
+    const second = overlay();
+    expect(second).not.toBeNull();
+    expect(second).not.toBe(first);
+    late.resolve(idle);
+    await flushClientState();
+    await tick();
+    expect(finishes).toEqual([101]);
+    expect(overlay()).toBe(second);
+  } finally {
+    unmount();
+  }
+}, 20000);
+
+test('녹화 테두리는 첫 위치를 놓쳐도 구독이 끝난 뒤 같은 위치를 받아 표시한다', async () => {
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
+  const registered = Promise.withResolvers();
+  let receive;
+  listenSpy.mockImplementation(async (event, handler) => {
+    if (event === 'screen-ink://recframe') {
+      await registered.promise;
+      receive = handler;
+    }
+    return () => {};
+  });
+  const base = createFakeClient();
+  const place = { x: 21, y: 42, width: 300, height: 150 };
+  const replay = vi.fn(() => receive?.({ payload: place }));
+  const client = createTauriClient({
+    view: 'recframe',
+    _listen: async () => () => {},
+    _emitTo: async () => {},
+    _invoke: async (cmd) => {
+      if (cmd === 'plugin:screen-ink|get_state') return base.getState();
+      if (cmd === 'plugin:screen-ink|window_content_ready') replay();
+    },
+  });
+  const { container, unmount } = render(App, { props: { client, view: 'recframe' } });
+  try {
+    await flushClientState();
+    receive?.({ payload: place });
+    expect(replay).not.toHaveBeenCalled();
+    expect(container.querySelector('.ink-rec-frame')).toBeNull();
+    registered.resolve();
+    await flushClientState();
+    expect(replay).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(container.querySelector('.ink-rec-frame .ink-sel-frame')?.style.transform).toBe('translate3d(21px, 42px, 0)');
+    }, { timeout: 15000 });
+  } finally {
+    unmount();
+    vi.unstubAllGlobals();
+    listenSpy.mockImplementation(async () => () => {});
+  }
+}, 20000);

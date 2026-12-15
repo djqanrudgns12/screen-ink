@@ -554,6 +554,8 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   let shortcutCapturing = false;
   let mode = { mode: 'idle' };
   let sessionSeq = 0;
+  /** @type {any} */
+  let toolbarPayload = null;
   /** @type {any} 가짜 고르기 상태(세션마다 새로) */
   let capture = null;
   const clearCaptureInput = () => {
@@ -2221,49 +2223,40 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       sessionSeq += 1;
       const seq = sessionSeq;
       const mode = payload?.mode === 'card' ? 'card' : 'selection';
-      emit({
-        type: 'pinToolbarOpen',
-        payload: {
-          pinId,
-          sessionSeq: seq,
-          mode,
-          themeId: payload?.themeId ?? normalizePinTheme(settings['pin.theme']),
-          format: payload?.format ?? {},
-          canUndo: Boolean(payload?.canUndo),
-          canRedo: Boolean(payload?.canRedo),
-          hasSelection: Boolean(payload?.hasSelection),
-          side: 'below',
-          subDir: 'down',
-          barOffset: { x: 24, y: 24 },
-          subOffset: null,
-          pad: 24,
-        },
-      });
+      toolbarPayload = {
+        pinId,
+        sessionSeq: seq,
+        mode,
+        themeId: payload?.themeId ?? normalizePinTheme(settings['pin.theme']),
+        format: payload?.format ?? {},
+        canUndo: Boolean(payload?.canUndo),
+        canRedo: Boolean(payload?.canRedo),
+        hasSelection: Boolean(payload?.hasSelection),
+        side: 'below',
+        subDir: 'down',
+        barOffset: { x: 24, y: 24 },
+        subOffset: null,
+        pad: 24,
+      };
+      emit({ type: 'pinToolbarOpen', payload: toolbarPayload });
       emit({ type: 'pinToolbarState', sessionSeq: seq, pinId, open: true, mode, focusBorrowed: false, subOpen: false });
       return seq;
     },
     async pinToolbarSync(pinId, payload) {
-      emit({
-        type: 'pinToolbarSync',
-        payload: {
-          pinId,
-          sessionSeq,
-          mode: payload?.mode ?? 'selection',
-          themeId: payload?.themeId ?? normalizePinTheme(settings['pin.theme']),
-          format: payload?.format ?? {},
-          canUndo: Boolean(payload?.canUndo),
-          canRedo: Boolean(payload?.canRedo),
-          hasSelection: Boolean(payload?.hasSelection),
-          closeSub: Boolean(payload?.closeSub),
-          side: 'below',
-          subDir: 'down',
-          barOffset: { x: 24, y: 24 },
-          subOffset: null,
-          pad: 24,
-        },
-      });
+      if (toolbarPayload?.pinId !== pinId) return;
+      toolbarPayload = {
+        ...toolbarPayload,
+        ...payload,
+        closeSub: Boolean(payload?.closeSub),
+      };
+      emit({ type: 'pinToolbarSync', payload: toolbarPayload });
+    },
+    async windowContentReady() {
+      if (toolbarPayload) emit({ type: 'pinToolbarOpen', payload: toolbarPayload });
     },
     async pinToolbarClose(pinId) {
+      if (pinId != null && toolbarPayload?.pinId !== pinId) return;
+      toolbarPayload = null;
       emit({ type: 'pinToolbarHide', sessionSeq });
       if (pinId != null) {
         emit({ type: 'pinToolbarState', sessionSeq, pinId, open: false, mode: 'selection', focusBorrowed: false, subOpen: false });

@@ -58,7 +58,7 @@
    *   session: import('@screen-ink/client').DrawSession,
    *   monitorId?: number,
    *   platform?: 'windows' | 'macos',
-   *   onStateSync?: (state: any) => void,
+   *   onStateSync?: (state: any, sourceSession: number) => void,
    *   class?: string,
    * }}
    */
@@ -117,6 +117,7 @@
 
   let finished = false;
   let unmounted = false;
+  let resyncGeneration = 0;
   let closing = $state(false);
   let readySent = false;
   let pendingEarlyRightUp = false;
@@ -1018,6 +1019,7 @@
   }
 
   function clearPostFinishResync() {
+    resyncGeneration += 1;
     if (postFinishResyncTimer !== null) {
       clearTimeout(postFinishResyncTimer);
       postFinishResyncTimer = null;
@@ -1025,17 +1027,17 @@
   }
 
   async function resyncOverlayState(context) {
-    if (typeof client?.getState !== 'function') return;
+    if (unmounted || typeof client?.getState !== 'function') return;
+    const generation = ++resyncGeneration;
     const st = await safeCall(client, context, () => client.getState());
-    if (!st.ok || !st.value) return;
-    onStateSync?.(st.value);
-    if (!unmounted) {
-      applyState(st.value);
-      const stillThisDraw = st.value.mode?.mode === 'draw' && st.value.mode?.session === sessionId;
-      if (stillThisDraw) {
-        closing = false;
-        finished = false;
-      }
+    // 이전 종료 요청의 응답이 새 판서나 재시도의 상태를 덮지 않게 부모 호출 전에 거른다.
+    if (unmounted || generation !== resyncGeneration || session.session !== sessionId || !st.ok || !st.value) return;
+    if (st.value.mode?.mode === 'draw' && st.value.mode.session !== sessionId) return;
+    onStateSync?.(st.value, sessionId);
+    applyState(st.value);
+    if (st.value.mode?.mode === 'draw') {
+      closing = false;
+      finished = false;
     }
   }
 

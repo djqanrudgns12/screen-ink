@@ -773,7 +773,7 @@ impl InkService {
         true
     }
 
-    pub(crate) fn sample_zoom_frame_for(view: &LiveZoomView, orig: &crate::Frame) -> Option<crate::Frame> {
+    pub(crate) fn sample_zoom_frame_for(viewport: zoom::ViewportF, orig: &crate::Frame) -> Option<crate::Frame> {
         let expected = (orig.width as usize).checked_mul(orig.height as usize).and_then(|p| p.checked_mul(4))?;
         if expected == 0 {
             return None;
@@ -785,7 +785,7 @@ impl InkService {
         let sampled = ink_domain::image::sample_viewport_bgra(
             &orig.bgra,
             (orig.width, orig.height),
-            (view.viewport.ox, view.viewport.oy, view.viewport.scale),
+            (viewport.ox, viewport.oy, viewport.scale),
             (orig.width, orig.height),
         );
         if sampled.len() != expected {
@@ -847,7 +847,7 @@ impl InkService {
             .magnifier
             .original_frame()
             .filter(|f| f.monitor_id == cursor_mon.id && f.width == mon_w && f.height == mon_h)
-            .and_then(|orig| Self::sample_zoom_frame_for(&view, &orig))
+            .and_then(|orig| Self::sample_zoom_frame_for(view.viewport, &orig))
         {
             self.capture_rect_with_frames(
                 cursor_mon.bounds,
@@ -880,7 +880,7 @@ impl InkService {
         };
         let paused_zoomed = paused_orig
             .filter(|f| f.monitor_id == cursor_mon.id && f.width == mon_w && f.height == mon_h)
-            .and_then(|orig| Self::sample_zoom_frame_for(&view, &orig));
+            .and_then(|orig| Self::sample_zoom_frame_for(view.viewport, &orig));
         let zoomed_frame = if let Some(z) = paused_zoomed {
             Ok(z)
         } else {
@@ -894,7 +894,7 @@ impl InkService {
                 Ok(frames) => match frames
                     .into_iter()
                     .find(|f| f.monitor_id == cursor_mon.id)
-                    .and_then(|orig| Self::sample_zoom_frame_for(&view, &orig))
+                    .and_then(|orig| Self::sample_zoom_frame_for(view.viewport, &orig))
                 {
                     Some(z) => Ok(z),
                     None => Err("no frame".to_string()),
@@ -994,7 +994,7 @@ impl InkService {
             }
         }
         let pre_frames = match orig {
-            Some(f) => match Self::sample_zoom_frame_for(&view, &f) {
+            Some(f) => match Self::sample_zoom_frame_for(view.viewport, &f) {
                 Some(zf) => vec![zf],
                 None => {
                     self.end_zoom_internal(true);
@@ -1008,7 +1008,7 @@ impl InkService {
                     let mut zoomed_ok = false;
                     for f in frames {
                         if f.monitor_id == mon.id {
-                            let Some(zf) = Self::sample_zoom_frame_for(&view, &f) else {
+                            let Some(zf) = Self::sample_zoom_frame_for(view.viewport, &f) else {
                                 self.end_zoom_internal(true);
                                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
                                 return HotkeyOutcome::Captured;
@@ -1840,6 +1840,8 @@ mod tests {
     #[derive(Clone, Default)]
     struct TestCap {
         draw_sessions: Arc<Mutex<Vec<DrawSession>>>,
+        draw_cover: Arc<Mutex<Option<Frame>>>,
+        capture_request: Arc<Mutex<Option<crate::draw::DrawCaptureRequest>>>,
         zoom_ptrs: Arc<Mutex<Vec<(usize, usize, usize)>>>,
         cursor_pos: Arc<Mutex<PhysPoint>>,
     }
@@ -1866,6 +1868,10 @@ mod tests {
         fn island(&self, _e: &IslandEvent) {}
         fn draw(&self, session: &DrawSession) {
             self.cap.draw_sessions.lock().unwrap().push(session.clone());
+        }
+        fn request_draw_capture(&self, req: crate::draw::DrawCaptureRequest) -> bool {
+            *self.cap.capture_request.lock().unwrap() = Some(req);
+            true
         }
         fn zoom(&self, state: Option<&LiveZoomState>) {
             if let Some(st) = state {
@@ -1911,6 +1917,15 @@ mod tests {
         fn show_draw(&mut self, _session: &DrawSession, _frame: Option<Frame>) -> Result<Option<String>, String> {
             Ok(Some("ink://localhost/frame/1".into()))
         }
+        fn show_draw_with_cover(
+            &mut self,
+            session: &DrawSession,
+            frame: Option<Frame>,
+            cover: Option<&Frame>,
+        ) -> Result<Option<String>, String> {
+            *self.cap.draw_cover.lock().unwrap() = cover.cloned();
+            self.show_draw(session, frame)
+        }
     }
     impl ElementSource for StubPort {
         fn request(&self, _w: u64, _e: &str) {}
@@ -1938,7 +1953,15 @@ mod tests {
         fn stop(&mut self) {}
         fn pause(&mut self) -> Result<PauseOutcome, String> { Ok(PauseOutcome::HiddenWarm) }
         fn original_frame(&self) -> Option<Frame> {
-            Some(Frame { monitor_id: 0, width: 1280, height: 720, bgra: Arc::new(vec![0; 1280 * 720 * 4]) })
+            let bgra = (0..720)
+                .flat_map(|y| (0..1280).flat_map(move |x| [x as u8, y as u8, 0, 255]))
+                .collect();
+            Some(Frame {
+                monitor_id: 0,
+                width: 1280,
+                height: 720,
+                bgra: Arc::new(bgra),
+            })
         }
     }
 
@@ -1963,6 +1986,55 @@ mod tests {
         let mut svc = InkService::new(ports, Platform::Win, "test");
         svc.set_magnifier(Box::new(StubMag));
         svc
+    }
+
+    #[test]
+    fn 확대판서_f1_취소시_덮개가_현재_배율과_이동량을_따른다() {
+        let cap = TestCap::default();
+        let mut svc = mk_zoom_svc(cap.clone());
+        svc.start();
+        svc.start_zoom();
+        zoom::apply_draw_transform_and_resume(
+            svc.zoom.view.as_mut().unwrap(),
+            1.0,
+            2.0,
+            -640.0,
+            -360.0,
+        );
+        svc.zoom_input(ZoomInput::Lock {
+            session: None,
+            cursor: None,
+        });
+        assert_eq!(svc.draw_session().unwrap().initial_view.s, 2.0);
+        cap.draw_cover.lock().unwrap().take().unwrap();
+
+        assert_eq!(svc.on_hotkey("region"), HotkeyOutcome::Captured);
+        let req = cap.capture_request.lock().unwrap().take().unwrap();
+        svc.complete_draw_capture(crate::draw::DrawCaptureReply {
+            header: serde_json::from_value(serde_json::json!({
+                "seq": req.seq, "session": req.session, "ok": true, "w": 1280, "h": 720, "zoomed": true,
+                "resume": { "view": { "s": 4.0, "tx": -400.0, "ty": -200.0 } }
+            })).unwrap(),
+            bgra: vec![0; 1280 * 720 * 4],
+        });
+        assert!(matches!(svc.mode(), Mode::Capture { .. }));
+        svc.capture_input(crate::CaptureInput::Command {
+            name: "cancel".into(),
+        });
+        let resumed = svc.draw_session().unwrap();
+        assert!(resumed.resume_on_open && resumed.zoom_linked);
+        let view = resumed.initial_view;
+        assert_eq!((view.s, view.tx, view.ty), (4.0, -400.0, -200.0));
+
+        // 원본의 B·G 채널에 좌표를 넣었으므로 떨어진 두 점으로 원점과 배율을 함께 검증한다.
+        let cover = cap.draw_cover.lock().unwrap().take().unwrap();
+        for (x, y) in [(0, 0), (400, 320)] {
+            let i = (y * 1280 + x) * 4;
+            assert_eq!(
+                &cover.bgra[i..i + 2],
+                &[(100 + x / 4) as u8, (50 + y / 4) as u8]
+            );
+        }
     }
 
     #[test]

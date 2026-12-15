@@ -345,6 +345,7 @@ export function createTauriClient(opts = {}) {
     getUpdateState: () => callCmd('get_update_state'),
     timerReady: () => callCmd('timer_ready'),
     whenEventsReady: () => ensureHub().ready,
+    windowContentReady: () => callCmd('window_content_ready'),
     timerSetCaptureExclude: (exclude) => callCmd('timer_set_capture_exclude', { exclude: Boolean(exclude) }),
     timerOtherRects: () => callCmd('timer_other_rects'),
     timerClaimAudio: (kind) => callCmd('timer_claim_audio', { kind }),

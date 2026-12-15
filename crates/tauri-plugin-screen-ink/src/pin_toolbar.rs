@@ -9,7 +9,7 @@
 
 use ink_domain::geometry::{LogicalRect, Monitor, MonitorLayout, PhysPoint, PhysRect};
 use ink_domain::mode::Mode;
-use ink_domain::pin::{place_pin_toolbar, ToolbarPlacementInput, ToolbarSide};
+use ink_domain::pin::{place_pin_toolbar, ToolbarPlacement, ToolbarPlacementInput, ToolbarSide};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -100,14 +100,39 @@ struct ToolbarInner {
     has_selection: bool,
     last_side: Option<ToolbarSide>,
     manual_offset: Option<(f64, f64)>,
-    last_placement_bar_offset: (f64, f64),
-    last_window_rect_logical: Option<LogicalRect>,
+    last_placement: Option<ToolbarPlacement>,
     last_card_rect_logical: Option<LogicalRect>,
     last_scale: f64,
     drag: Option<DragSession>,
     was_open_before_move: Option<u64>,
     blur_gen: Arc<AtomicU64>,
     move_gen: Arc<AtomicU64>,
+}
+
+impl ToolbarInner {
+    fn payload(&self, force_close_sub: bool) -> Option<Value> {
+        if !self.open {
+            return None;
+        }
+        let pin_id = self.active_pin_id?;
+        let placement = self.last_placement?;
+        Some(serde_json::json!({
+            "pinId": pin_id,
+            "sessionSeq": self.session_seq,
+            "mode": self.mode,
+            "themeId": self.theme_id,
+            "format": self.format,
+            "canUndo": self.can_undo,
+            "canRedo": self.can_redo,
+            "hasSelection": self.has_selection,
+            "closeSub": force_close_sub,
+            "side": placement.side,
+            "subDir": placement.sub_dir,
+            "barOffset": { "x": placement.bar_offset.0, "y": placement.bar_offset.1 },
+            "subOffset": placement.sub_offset.map(|(x, y)| serde_json::json!({ "x": x, "y": y })),
+            "pad": TOOLBAR_PAD_PT,
+        }))
+    }
 }
 
 /// 외부 서식 도구막대(`ink-pinbar`) 상태 저장소(잠금 순서 최하위: `Ink → PinStore → PinToolbarStore`).
@@ -426,32 +451,16 @@ fn compute_and_place_for_pin_with_layout<R: Runtime>(
         });
 
         g.last_side = Some(placement.side);
-        g.last_placement_bar_offset = placement.bar_offset;
-        g.last_window_rect_logical = Some(placement.window_rect);
+        g.last_placement = Some(placement);
         g.last_card_rect_logical = Some(card_rect_l);
         g.last_scale = mon.scale.max(0.5);
 
-        let payload = serde_json::json!({
-            "pinId": pin_id,
-            "sessionSeq": g.session_seq,
-            "mode": g.mode,
-            "themeId": g.theme_id,
-            "format": g.format,
-            "canUndo": g.can_undo,
-            "canRedo": g.can_redo,
-            "hasSelection": g.has_selection,
-            "closeSub": force_close_sub,
-            "side": placement.side,
-            "subDir": placement.sub_dir,
-            "barOffset": { "x": placement.bar_offset.0, "y": placement.bar_offset.1 },
-            "subOffset": placement.sub_offset.map(|(x, y)| serde_json::json!({ "x": x, "y": y })),
-            "pad": TOOLBAR_PAD_PT,
-        });
+        let payload = emit_kind.and_then(|_| g.payload(force_close_sub));
         let pstate = (g.session_seq, g.mode.clone(), g.focus_borrowed, g.sub_open);
         (placement, payload, pstate)
     };
 
-    if let Some(evt) = emit_kind {
+    if let (Some(evt), Some(event_payload)) = (emit_kind, event_payload) {
         let _ = app.emit_to(PIN_TOOLBAR, evt, event_payload);
     }
     place_toolbar_window(&win, &mon, placement.window_rect);
@@ -535,17 +544,22 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::WebviewWind
 }
 
 /// 첫 핀이 열리거나 서식 툴바가 필요해질 때 메인 스레드(`Ink::lock()` 밖)에서 `ink-pinbar`를 보장한다.
-pub(crate) fn ensure_window<R: Runtime>(app: &AppHandle<R>) -> (Option<tauri::WebviewWindow<R>>, bool) {
-    if let Some(w) = app.get_webview_window(PIN_TOOLBAR) {
-        return (Some(w), false);
+pub(crate) fn ensure_window<R: Runtime>(app: &AppHandle<R>) -> Option<tauri::WebviewWindow<R>> {
+    app.get_webview_window(PIN_TOOLBAR).or_else(|| {
+        build(app)
+            .map_err(|e| log::error!("pin toolbar window lazy build failed: {e}"))
+            .ok()
+    })
+}
+
+/// 미리 만든 창도 구독이 늦을 수 있다. 창을 다시 배치하거나 포커스를 건드리지 않는다.
+pub(crate) fn replay_current<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    let payload = app.state::<PinToolbarStore>().lock().payload(false);
+    if let Some(payload) = payload {
+        app.emit_to(PIN_TOOLBAR, EVT_OPEN, payload)
+            .map_err(|e| e.to_string())?;
     }
-    match build(app) {
-        Ok(w) => (Some(w), true),
-        Err(e) => {
-            log::error!("pin toolbar window lazy build failed: {e}");
-            (None, false)
-        }
-    }
+    Ok(())
 }
 
 fn schedule_blur_close<R: Runtime>(app: &AppHandle<R>, seq: u64) {
@@ -594,8 +608,7 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, pin_id: u64, payload: PinToolbarOpen
     if app.state::<crate::pins::PinStore>().get(pin_id).is_none() {
         return 0;
     }
-    let (toolbar_win, cold_built) = ensure_window(app);
-    if toolbar_win.is_none() {
+    if ensure_window(app).is_none() {
         return 0;
     }
 
@@ -618,6 +631,7 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, pin_id: u64, payload: PinToolbarOpen
         g.active_pin_id = Some(pin_id);
         g.mode = if payload.mode == "card" { "card".into() } else { "selection".into() };
         g.open = true;
+        g.last_placement = None;
         store.open_flag.store(true, Ordering::Release);
         g.focus_borrowed = false;
         g.focus_grace_until = Some(Instant::now() + Duration::from_millis(180));
@@ -651,25 +665,6 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, pin_id: u64, payload: PinToolbarOpen
 
     apply_toolbar_focusable(app, false);
     compute_and_place_for_pin(app, pin_id, Some(EVT_OPEN), false);
-    if cold_built {
-        let replay_app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            for delay_ms in [80u64, 220, 450] {
-                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                let h = replay_app.clone();
-                let _ = replay_app.run_on_main_thread(move || {
-                    let still_active = {
-                        let st = h.state::<PinToolbarStore>();
-                        let g = st.lock();
-                        g.open && g.session_seq == seq && g.active_pin_id == Some(pin_id)
-                    };
-                    if still_active {
-                        compute_and_place_for_pin(&h, pin_id, Some(EVT_OPEN), false);
-                    }
-                });
-            }
-        });
-    }
     seq
 }
 
@@ -727,6 +722,7 @@ pub fn close<R: Runtime>(app: &AppHandle<R>, only_if_pin: Option<u64>) {
         let prev_pin = g.active_pin_id;
         let seq = g.session_seq;
         g.open = false;
+        g.last_placement = None;
         store.open_flag.store(false, Ordering::Release);
         g.focus_borrowed = false;
         g.sub_open = false;
@@ -863,9 +859,9 @@ pub fn drag_start<R: Runtime>(app: &AppHandle<R>, session_seq: u64, reset_to_aut
     let scale = g.last_scale.max(0.5);
     let cursor_l = cursor_logical_for_scale(scale);
     let current_offset = g.manual_offset.unwrap_or_else(|| {
-        if let (Some(win_r), Some(card_r)) = (g.last_window_rect_logical, g.last_card_rect_logical) {
-            let bx = win_r.x + g.last_placement_bar_offset.0;
-            let by = win_r.y + g.last_placement_bar_offset.1;
+        if let (Some(placement), Some(card_r)) = (g.last_placement, g.last_card_rect_logical) {
+            let bx = placement.window_rect.x + placement.bar_offset.0;
+            let by = placement.window_rect.y + placement.bar_offset.1;
             return (bx - card_r.x, by - card_r.y);
         }
         (0.0, g.last_card_rect_logical.map_or(160.0, |c| c.h) + TOOLBAR_GAP_PT)
@@ -1023,6 +1019,59 @@ pub fn on_pin_menu_opened<R: Runtime>(app: &AppHandle<R>, pin_id: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 늦게_준비된_툴바는_열린_핀의_최신_서식과_배치를_받는다() {
+        use tauri::Listener;
+
+        let app = tauri::test::mock_app();
+        let store = PinToolbarStore::default();
+        app.manage(store.clone());
+        let toolbar = tauri::WebviewWindowBuilder::new(&app, PIN_TOOLBAR, Default::default())
+            .build()
+            .unwrap();
+        let other = tauri::WebviewWindowBuilder::new(&app, crate::ISLAND, Default::default())
+            .build()
+            .unwrap();
+        {
+            let mut g = store.lock();
+            g.open = true;
+            g.session_seq = 3;
+            g.active_pin_id = Some(7);
+            g.format = serde_json::json!({ "fontSize": 27 });
+            g.last_placement = Some(ToolbarPlacement {
+                window_rect: LogicalRect {
+                    x: 20.0,
+                    y: 30.0,
+                    w: 500.0,
+                    h: 82.0,
+                },
+                bar_offset: (24.0, 24.0),
+                sub_offset: None,
+                side: ToolbarSide::Below,
+                sub_dir: ink_domain::pin::SubPopoverDir::Down,
+            });
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        toolbar.listen(EVT_OPEN, move |e| tx.send(e.payload().to_owned()).unwrap());
+        let ready = |window| {
+            tauri::async_runtime::block_on(crate::commands::window_content_ready(
+                window,
+                app.handle().clone(),
+            ))
+        };
+        assert!(ready(other).is_err());
+        assert!(rx.try_recv().is_err());
+        ready(toolbar.clone()).unwrap();
+        let payload: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        assert_eq!(payload["sessionSeq"], 3);
+        assert_eq!(payload["pinId"], 7);
+        assert_eq!(payload["format"]["fontSize"], 27);
+        assert_eq!(payload["barOffset"]["x"], 24.0);
+        store.lock().open = false;
+        ready(toolbar).unwrap();
+        assert!(rx.try_recv().is_err());
+    }
 
     #[test]
     fn 혼합_dpi_전환시_서식_막대는_먼저_이동한_뒤_실제_물리_크기를_일치시킨다() {

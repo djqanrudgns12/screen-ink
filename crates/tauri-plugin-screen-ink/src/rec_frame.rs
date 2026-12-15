@@ -1,6 +1,6 @@
 //! 녹화 범위 표시 창(단계 6.4, 04 S11): 네 귀 빨간 꺾쇠 + 바깥 22% 어둡게(`SelectionFrame state="recording"`).
 //!
-//! - 창 하나(`ink-rec-frame`)를 시작할 때 숨겨 만들어 둔다 — 녹화 중 서비스 잠금 안에서 웹뷰를 새로 만들면 교착될 수 있다.
+//! - 서비스 잠금 밖에서 필요할 때 창을 만들고, 각 창이 구독을 마치면 마지막 배치를 다시 보낸다.
 //! - 클릭 통과·포커스 없음·`WDA_EXCLUDEFROMCAPTURE`(영상에 안 찍힘, R-REC-2). 녹화하는 모니터 전체를 덮고,
 //!   범위는 그 창 안 논리 px로 `screen-ink://recframe` 이벤트에 실어 보낸다(UI는 좌표를 바꾸지 않는다, R-DPI-1).
 //! - 창 추적 녹화(단계 6.4): 대상 창이 움직이거나 크기가 바뀌면 녹화기의 자리 변화 알림으로 꺾쇠 창을 옮기고,
@@ -177,26 +177,18 @@ fn build_rec_window<R: Runtime>(app: &AppHandle<R>, label: &str) -> tauri::Resul
     Ok(w)
 }
 
-/// 방금 지연 생성된 녹화 테두리 웹뷰가 초기 마운트 중 첫 `EVT_REC_FRAME`을 놓치지 않도록 짧게 재전송한다.
-fn schedule_cold_place_replay<R: Runtime>(app: &AppHandle<R>, label: String) {
-    let replay_app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        for delay_ms in [70u64, 200, 420] {
-            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-            let h = replay_app.clone();
-            let lbl = label.clone();
-            let _ = replay_app.run_on_main_thread(move || {
-                let place = LAST_PLACES
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .as_ref()
-                    .and_then(|m| m.get(&lbl).copied());
-                if let Some(p) = place {
-                    let _ = h.emit_to(&lbl, EVT_REC_FRAME, p);
-                }
-            });
-        }
-    });
+/// 같은 영역의 갱신은 생략되므로 새 구독자에게는 SHOWN 판정과 무관하게 해당 슬롯을 전달한다.
+pub(crate) fn replay_current<R: Runtime>(app: &AppHandle<R>, label: &str) -> Result<(), String> {
+    let place = LAST_PLACES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(label).copied());
+    if let Some(place) = place {
+        app.emit_to(label, EVT_REC_FRAME, place)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 static LAST_PLACES: Mutex<Option<std::collections::HashMap<String, FramePlace>>> = Mutex::new(None);
@@ -351,9 +343,6 @@ fn apply_windows_rect<R: Runtime>(app: &AppHandle<R>, frame: Option<(PhysRect, b
         global_height: None,
     };
     store_and_emit_place(app, REC_FRAME, place);
-    if cold_built {
-        schedule_cold_place_replay(app, REC_FRAME.to_string());
-    }
     if prev.is_none() {
         crate::chrome::apply_class_b(&w, true);
     }
@@ -444,10 +433,10 @@ fn apply_macos_rect<R: Runtime>(app: &AppHandle<R>, frame: Option<(PhysRect, boo
     let mut active_slots = 0usize;
     for (idx, (_, mon_bounds, place)) in slices.iter().enumerate() {
         let label = slot_label(idx);
-        let (win, cold_built) = match app.get_webview_window(&label) {
-            Some(w) => (w, false),
+        let win = match app.get_webview_window(&label) {
+            Some(w) => w,
             None => match build_rec_window(app, &label) {
-                Ok(w) => (w, true),
+                Ok(w) => w,
                 Err(e) => {
                     log::warn!("rec frame slot {label} lazy build failed: {e}");
                     continue;
@@ -457,9 +446,6 @@ fn apply_macos_rect<R: Runtime>(app: &AppHandle<R>, frame: Option<(PhysRect, boo
         if let Ok(ns) = win.ns_window() {
             if ink_platform_macos::window::place(ns, &space, *mon_bounds) {
                 store_and_emit_place(app, &label, *place);
-                if cold_built {
-                    schedule_cold_place_replay(app, label);
-                }
                 ink_platform_macos::window::order_front(ns);
                 active_slots = active_slots.max(idx + 1);
             }
@@ -496,10 +482,10 @@ fn apply_rect<R: Runtime>(app: &AppHandle<R>, want: Option<PhysRect>) {
     };
     let handle = app.clone();
     crate::overlay::defer(app, move |app| {
-        let (w, cold_built) = match app.get_webview_window(REC_FRAME) {
-            Some(existing) => (existing, false),
+        let w = match app.get_webview_window(REC_FRAME) {
+            Some(existing) => existing,
             None => match build_rec_window(app, REC_FRAME) {
-                Ok(built) => (built, true),
+                Ok(built) => built,
                 Err(e) => {
                     log::warn!("rec frame lazy build failed: {e}");
                     return;
@@ -524,9 +510,6 @@ fn apply_rect<R: Runtime>(app: &AppHandle<R>, want: Option<PhysRect>) {
             global_height: None,
         };
         store_and_emit_place(&handle, REC_FRAME, place);
-        if cold_built {
-            schedule_cold_place_replay(&handle, REC_FRAME.to_string());
-        }
         let _ = w.show();
     });
 }
@@ -534,6 +517,58 @@ fn apply_rect<R: Runtime>(app: &AppHandle<R>, want: Option<PhysRect>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 늦게_준비된_녹화_창에만_마지막_위치를_보내고_종료_뒤에는_보내지_않는다() {
+        use tauri::Listener;
+
+        let app = tauri::test::mock_app();
+        let label = "ink-rec-frame-2";
+        let slot = tauri::WebviewWindowBuilder::new(&app, label, Default::default())
+            .build()
+            .unwrap();
+        let other = tauri::WebviewWindowBuilder::new(&app, REC_FRAME, Default::default())
+            .build()
+            .unwrap();
+        let place = FramePlace {
+            x: 20.0,
+            y: 40.0,
+            width: 600.0,
+            height: 300.0,
+            aligned: true,
+            edges: None,
+            corners: None,
+            global_width: None,
+            global_height: None,
+        };
+        store_and_emit_place(app.handle(), REC_FRAME, place);
+        let moved = FramePlace { x: 80.0, ..place };
+        store_and_emit_place(app.handle(), label, moved);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slot.listen(EVT_REC_FRAME, move |e| {
+            tx.send(e.payload().to_owned()).unwrap()
+        });
+        let (other_tx, other_rx) = std::sync::mpsc::channel();
+        other.listen(EVT_REC_FRAME, move |_| other_tx.send(()).unwrap());
+
+        tauri::async_runtime::block_on(crate::commands::window_content_ready(
+            slot.clone(),
+            app.handle().clone(),
+        ))
+        .unwrap();
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            serde_json::to_string(&moved).unwrap()
+        );
+        assert!(other_rx.try_recv().is_err());
+        clear_stored_places();
+        tauri::async_runtime::block_on(crate::commands::window_content_ready(
+            slot.clone(),
+            app.handle().clone(),
+        ))
+        .unwrap();
+        assert!(rx.try_recv().is_err());
+    }
 
     #[test]
     fn 창_추적과_일반_녹화의_상태_동기화_판정() {

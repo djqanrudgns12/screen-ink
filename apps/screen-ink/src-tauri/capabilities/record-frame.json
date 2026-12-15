@@ -10,6 +10,7 @@
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "screen-ink:allow-get-state",
+    "screen-ink:allow-window-content-ready",
     "screen-ink:allow-ui-log"
   ]
 }

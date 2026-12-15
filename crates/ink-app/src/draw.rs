@@ -1411,10 +1411,18 @@ impl InkService {
         };
 
         let cover = if zoom_linked && !self.zoom.suspended.as_ref().is_some_and(|s| s.backdrop_visible) {
+            // F1 복귀 시 일시 정지된 돋보기에는 판서 중 바뀐 확대·이동이 반영되지 않는다.
+            let DrawViewTransform { s, tx, ty } = ds.initial_view;
+            let viewport = ink_domain::zoom::from_draw_transform(
+                ds.monitor.bounds,
+                ds.monitor.scale,
+                s,
+                tx,
+                ty,
+            );
             frame
                 .as_ref()
-                .zip(self.zoom.suspended.as_ref())
-                .and_then(|(f, sus)| Self::sample_zoom_frame_for(&sus.view, f))
+                .and_then(|f| Self::sample_zoom_frame_for(viewport, f))
         } else {
             None
         };

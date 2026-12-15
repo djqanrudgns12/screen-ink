@@ -594,9 +594,16 @@
   onMount(() => {
     if (view !== 'recframe') return;
     if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
-    const un = listen('screen-ink://recframe', (e) => (recRect = e.payload));
-    void Promise.resolve(un).catch((err) => logUiError(client, 'app.recframeListen', err));
+    let alive = true;
+    const un = listen('screen-ink://recframe', (e) => {
+      if (alive) recRect = e.payload;
+    });
+    void fireAndLog(client, 'app.recframeListen', async () => {
+      await un;
+      if (alive) await client.windowContentReady?.();
+    });
     return () => {
+      alive = false;
       void Promise.resolve(un)
         .then((f) => f?.())
         .catch(() => {});
@@ -673,7 +680,8 @@
             {monitorId}
             {platform}
             session={drawHere}
-            onStateSync={(s) => {
+            onStateSync={(s, sourceSession) => {
+              if (drawHere?.session !== sourceSession) return;
               if (s?.mode) mode = s.mode;
               if (s?.mode?.mode !== 'draw') drawSession = null;
             }}

@@ -389,6 +389,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
     PluginBuilder::new("screen-ink")
         .invoke_handler(tauri::generate_handler![
             commands::settings::get_state,
+            commands::window_content_ready,
             commands::settings::take_pending_settings_tab,
             commands::settings::get_storage_stats,
             commands::update::get_update_state,

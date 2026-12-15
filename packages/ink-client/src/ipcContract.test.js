@@ -180,3 +180,31 @@ test('hub.js EVENT_MAP, tauri.js VIEW_EVENTS, 플러그인 Rust screen-ink:// �
   }
   assert.deepEqual(unmappedLibConsts, [], `lib.rs EVT_* 상수 중 hub.js 미매핑 항목: ${unmappedLibConsts.join(', ')}`);
 });
+
+test('녹화 테두리와 핀 툴바의 구독 완료 명령은 호출 창 외의 대상 인자를 받지 않는다', async () => {
+  const { createTauriClient } = await import('./tauri.js');
+  const capabilities = resolve(SRC_DIR, '../../../apps/screen-ink/src-tauri/capabilities');
+  const rec = JSON.parse(readFileSync(resolve(capabilities, 'record-frame.json'), 'utf8'));
+  assert.ok(rec.permissions.includes('screen-ink:allow-window-content-ready'));
+  assert.ok(rec.windows.includes('ink-rec-frame-*'));
+  const calls = [];
+  for (const view of ['pin-toolbar', 'recframe']) {
+    const client = createTauriClient({ view, _invoke: async (cmd, args) => { calls.push([cmd, args]); } });
+    await client.windowContentReady();
+  }
+  assert.deepEqual(calls, [
+    ['plugin:screen-ink|window_content_ready', undefined],
+    ['plugin:screen-ink|window_content_ready', undefined],
+  ]);
+});
+
+test('구독 전에 닫힌 핀 툴바는 준비 완료가 늦게 와도 다시 열리지 않는다', async () => {
+  const client = createFakeClient();
+  await client.pinToolbarOpen(1, { mode: 'card' });
+  await client.pinToolbarClose(1);
+  const received = [];
+  const off = client.subscribe((e) => received.push(e.type));
+  await client.windowContentReady();
+  off();
+  assert.deepEqual(received, []);
+});
