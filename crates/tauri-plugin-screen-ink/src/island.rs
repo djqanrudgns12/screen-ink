@@ -174,6 +174,8 @@ pub(crate) fn island_fallback_duration(duration_ms: Option<u32>) -> Duration {
 /// `monitor_id`가 없거나 해당 모니터를 찾지 못하면 커서 모니터로 폴백한다.
 pub(crate) fn monitor_island_placement<R: Runtime>(app: &AppHandle<R>, monitor_id: Option<u32>, avoid: Option<PhysRect>) -> Option<(PhysRect, IslandDock)> {
     if let Some(id) = monitor_id {
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        let _ = id;
         #[cfg(windows)]
         {
             if let Some(m) = ink_platform_windows::screen::monitor_layout().monitors.iter().find(|m| m.id == id) {

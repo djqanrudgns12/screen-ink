@@ -466,7 +466,10 @@ fn apply_window_capture_exclude<R: Runtime>(win: &WebviewWindow<R>, exclude: boo
         .hwnd()
         .is_ok_and(|h| ink_platform_windows::events::exclude_from_capture(h.0 as isize, exclude));
     #[cfg(all(not(target_os = "macos"), not(windows)))]
-    let api_ok = false;
+    let api_ok = {
+        let _ = win;
+        false
+    };
 
     (resolve_effective_exclude(exclude, false, api_ok), wid)
 }

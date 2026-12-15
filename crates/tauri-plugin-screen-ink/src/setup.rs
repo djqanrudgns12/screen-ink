@@ -18,8 +18,10 @@ use crate::windows::{build_static_windows, popover_active_or_just_closed, toggle
 use crate::windows::PopoverAnchorWin;
 #[cfg(target_os = "macos")]
 use crate::windows::PopoverAnchor;
+#[cfg(any(windows, target_os = "macos"))]
+use crate::chrome;
 use crate::{
-    adapters, chrome, overlay, pin_toolbar, pins, surfaces, telemetry, timer, update, zoom_hud,
+    adapters, overlay, pin_toolbar, pins, surfaces, telemetry, timer, update, zoom_hud,
     Ink, APP_DIR, CAPTURE_TOAST, ISLAND, LEGACY_DIR, TRAY_ID,
 };
 use ink_app::ports::PresentationState;
@@ -200,11 +202,11 @@ fn synthetic_default_monitor() -> ink_domain::geometry::Monitor {
 }
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
-fn cached_default_synthetic_bgra() -> Vec<u8> {
-    static DEFAULT_BGRA: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+fn cached_default_synthetic_bgra() -> Arc<Vec<u8>> {
+    static DEFAULT_BGRA: std::sync::OnceLock<Arc<Vec<u8>>> = std::sync::OnceLock::new();
     DEFAULT_BGRA
         .get_or_init(|| {
-            build_synthetic_bgra_pattern(SYNTHETIC_DESKTOP_W as u32, SYNTHETIC_DESKTOP_H as u32)
+            Arc::new(build_synthetic_bgra_pattern(SYNTHETIC_DESKTOP_W as u32, SYNTHETIC_DESKTOP_H as u32))
         })
         .clone()
 }
@@ -234,11 +236,10 @@ impl ScreenSource for NullScreen {
             let bgra = if w == SYNTHETIC_DESKTOP_W as u32 && h == SYNTHETIC_DESKTOP_H as u32 {
                 cached_default_synthetic_bgra()
             } else {
-                build_synthetic_bgra_pattern(w, h)
+                Arc::new(build_synthetic_bgra_pattern(w, h))
             };
             frames.push(ink_app::Frame {
                 monitor_id: mon.id,
-                bounds: mon.bounds,
                 width: w,
                 height: h,
                 bgra,
@@ -256,16 +257,24 @@ impl WindowCatalog for NullScreen {
         }
         vec![ink_domain::snapshot::RawWindow {
             handle: 1,
-            bounds: ink_domain::geometry::PhysRect::new(
+            pid: 0,
+            rect: ink_domain::geometry::PhysRect::new(
                 SYNTHETIC_DESKTOP_W / 5,
                 SYNTHETIC_DESKTOP_H / 5,
                 (SYNTHETIC_DESKTOP_W * 3) / 5,
                 (SYNTHETIC_DESKTOP_H * 3) / 5,
             ),
             exe: "synthetic-demo".into(),
-            self_window: false,
+            class: String::new(),
+            visible: true,
             minimized: false,
+            maximized: false,
             cloaked: false,
+            hung: false,
+            click_through: false,
+            layered_alpha: None,
+            topmost: false,
+            tool: false,
         }]
     }
 }
