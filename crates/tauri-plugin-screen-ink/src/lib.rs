@@ -8,6 +8,10 @@
 //! 스레드 규칙: 서비스는 메인 스레드에서만 만진다(동기 명령·트레이·단축키 처리). 창을 새로 만드는
 //! 명령(`run`)만 비동기로 두고(Windows WebView2 교착 회피) 서비스 일은 메인 스레드로 넘긴다.
 
+// Windows·맥 밖(리눅스 개발용 대체 경로)에서는 운영체제 전용 기능이 붙지 않아 쓰이지 않는 항목이 생긴다.
+// 출시 대상인 Windows·맥은 CI에서 그대로 -D warnings로 검사한다.
+#![cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code, clippy::needless_return))]
+
 #[cfg(all(feature = "store-build", feature = "exe-updater"))]
 compile_error!("store-build and exe-updater features cannot be enabled together");
 #[cfg(all(feature = "store-build", feature = "qa-harness"))]
