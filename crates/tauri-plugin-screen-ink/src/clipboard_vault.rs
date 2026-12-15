@@ -1249,8 +1249,8 @@ pub(crate) fn toggle_window<R: Runtime>(app: &AppHandle<R>) {
     };
     if fresh {
         let h = app.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(FIRST_SHOW_FALLBACK);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(FIRST_SHOW_FALLBACK).await;
             let a = h.clone();
             let _ = h.run_on_main_thread(move || show_pending(&a));
         });
