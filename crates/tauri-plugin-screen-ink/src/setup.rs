@@ -1064,6 +1064,9 @@ fn try_build_tray<R: Runtime>(app: &AppHandle<R>, initial: &InkState) -> tauri::
             let now = Instant::now();
             let action = match event {
                 TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Down, .. } => {
+                    // 맥: 우리가 내린 덮개가 화면에 남아 있으면 트레이를 누르는 순간 내린다(빠져나올 길).
+                    #[cfg(target_os = "macos")]
+                    ink_platform_macos::cover::enforce("tray click");
                     app.state::<Mutex<TrayClickState>>().lock().unwrap_or_else(|e| e.into_inner()).on_left_down(now)
                 }
                 TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } => {

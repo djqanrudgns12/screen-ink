@@ -62,6 +62,7 @@ mod desktop_shortcut;
 mod elements;
 mod env_probe;
 mod export;
+mod file_dialog;
 mod island;
 mod notifier;
 mod runtime_sync;

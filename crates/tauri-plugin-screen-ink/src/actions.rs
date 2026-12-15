@@ -333,6 +333,9 @@ pub(crate) fn not_ready<R: Runtime>(app: &AppHandle<R>, slot_or_action: &str) {
 
 pub(crate) fn on_hotkey<R: Runtime>(app: &AppHandle<R>, slot: &str, pressed: Instant) {
     log::debug!("hotkey {slot}");
+    // 맥: 우리가 내린 덮개가 화면에 남아 있으면 먼저 내린다(어느 단축키를 눌러도 빠져나올 수 있게). 정상이면 상태 읽기 몇 번.
+    #[cfg(target_os = "macos")]
+    ink_platform_macos::cover::enforce("hotkey");
     let (outcome, waiter) = {
         let ink = app.state::<Ink>();
         let mut s = ink.lock();
