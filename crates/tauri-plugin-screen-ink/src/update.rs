@@ -146,6 +146,21 @@ mod windows;
 #[cfg(all(windows, not(feature = "exe-updater")))]
 mod windows_store_stub;
 
+/// Store판과 일반 설치본이 함께 깔린 것을 한 번만 알린다(메인 스레드에서 부른다).
+/// 섬 창이 사건을 받을 수 있을 때 불러야 한다 — 받지 못한 채 '알렸음'만 남으면 다시는 뜨지 않는다.
+#[cfg(windows)]
+fn emit_coexistence_notice<R: Runtime>(app: &AppHandle<R>) {
+    let state_ref = app.state::<Ink>();
+    let mut service = state_ref.lock();
+    if service.settings().bool("update.coexistenceNotified") {
+        return;
+    }
+    let msg = crate::tr_for(service.lang(), "update.coexistenceNotice");
+    // 기본 1.2초로는 한 줄 문구도 다 읽기 어렵다 — 실행 안내와 같이 6초 둔다(마우스를 올리면 멈춘다).
+    service.island(IslandEvent::new(ink_app::IslandKind::Info, msg).duration_ms(6_000));
+    service.enqueue_update_record_detached(ink_app::package::UpdateRecord::CoexistenceNotified);
+}
+
 // Store 판 앱 안 업데이트(공식 Store API). 상태 기계는 모든 OS에서 시험한다.
 #[cfg(any(all(windows, feature = "store-build"), test))]
 mod store;

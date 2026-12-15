@@ -123,7 +123,10 @@ export function formatConflictBanner(conflicts, platform = 'windows', lang = 'ko
 
   const combos = (conflicts.combos ?? []).filter(Boolean);
   const mainKeys = combos.map((c) => c.split('+').at(-1) || '').filter(Boolean);
-  const allFKeys = mainKeys.length > 0 && mainKeys.every((k) => F_KEY_RE.test(k));
+  // F키 묶음 요약('F1·F3 등 4개')은 F키를 단독으로 잡는 앱용이다. 수식키 조합만 겹치면(Ctrl+F1 하나 등)
+  // 마지막 키만 보이면 'F1 사용 중'처럼 틀리게 읽히므로 조합 그대로 보인다.
+  const allFKeys =
+    mainKeys.length > 0 && mainKeys.every((k) => F_KEY_RE.test(k)) && combos.some((c) => F_KEY_RE.test(c));
 
   if (allFKeys) {
     const uniqF = [...new Set(mainKeys)];
