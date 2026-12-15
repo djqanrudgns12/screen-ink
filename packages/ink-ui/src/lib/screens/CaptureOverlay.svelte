@@ -1844,9 +1844,13 @@
     if (state.settings && typeof state.settings === 'object') {
       drawSettings = state.settings;
       saveHints = saveMenuHints(state.settings);
-      const fmt = state.settings['output.format'];
-      const qual = state.settings['output.quality'];
-      const scaleMode = state.settings['output.scaleMode'];
+      // 이 화면(영역 캡처)의 「이미지 파일 저장 시」 직접 설정이 켜져 있으면 그 값, 빈 항목은 파일·저장 탭 값
+      const ownOutput = state.settings['capture.outputCustom'] === true;
+      const pickOutput = (/** @type {string} */ own, /** @type {string} */ base) =>
+        ownOutput && state.settings[own] ? state.settings[own] : state.settings[base];
+      const fmt = pickOutput('capture.format', 'output.format');
+      const qual = pickOutput('capture.quality', 'output.quality');
+      const scaleMode = pickOutput('capture.scaleMode', 'output.scaleMode');
       outputDefaults = {
         format: fmt === 'jpg' || fmt === 'webp' ? fmt : 'png',
         quality: qual === 'sharp' || qual === 'compact' ? qual : 'balanced',

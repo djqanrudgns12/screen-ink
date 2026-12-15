@@ -153,6 +153,15 @@ fn fields() -> &'static [Field] {
             f("capture.fixedHeight", IntRange(1, 8192), json!(480)),
             f("capture.quickResult", Choice(&["copy", "save", "both"]), json!("copy")),
             f("capture.quickFolder", Folder, json!("")),
+            // 설정 › 화면 캡처 「이미지 파일 저장 시」: 끄면 「파일·저장」 값, 켜면 아래 값(빈 값 = 「파일·저장」 값과 같음)
+            f("capture.outputCustom", Bool, json!(false)),
+            f("capture.format", Choice(&["", "png", "jpg", "webp"]), json!("")),
+            f("capture.quality", Choice(&["", "sharp", "balanced", "compact"]), json!("")),
+            f("capture.scaleMode", Choice(&["", "native", "logical1x", "half", "max1920"]), json!("")),
+            f("capture.quickOutputCustom", Bool, json!(false)),
+            f("capture.quickFormat", Choice(&["", "png", "jpg", "webp"]), json!("")),
+            f("capture.quickQuality", Choice(&["", "sharp", "balanced", "compact"]), json!("")),
+            f("capture.quickScaleMode", Choice(&["", "native", "logical1x", "half", "max1920"]), json!("")),
             // 숨은 내부 값: 다른 이름으로 저장에 마지막으로 쓴 폴더와 그때의 지정 폴더 설정값(지정 폴더가 바뀌면 무효)
             f("capture.saveAsFolder", Folder, json!("")),
             f("capture.saveAsBase", Folder, json!("")),
@@ -1547,6 +1556,33 @@ mod tests {
         assert!(validate("record.quality", &json!("high")).is_ok());
         assert!(validate("record.maxResolution", &json!("1080p")).is_ok());
         assert!(validate("record.maxResolution", &json!("4k")).is_err());
+    }
+
+    #[test]
+    fn 캡처별_이미지_파일_저장_설정_기본값과_검증() {
+        // 이 키들이 없는 이전 설정 파일 = 기본값(끔·빈 값)으로 채우고 경고 없음
+        let (s, w) = Settings::from_data(&json!({ "values": { "output.format": "jpg" }, "shortcuts": {} }), Platform::Win);
+        assert!(w.is_empty(), "{w:?}");
+        for custom in ["capture.outputCustom", "capture.quickOutputCustom"] {
+            assert!(!s.bool(custom), "{custom}");
+        }
+        for key in ["capture.format", "capture.quality", "capture.scaleMode", "capture.quickFormat", "capture.quickQuality", "capture.quickScaleMode"] {
+            assert_eq!(s.str(key), "", "{key}");
+            assert!(validate(key, &json!("")).is_ok(), "{key}: 빈 값 = 기본값과 같음");
+        }
+        assert!(validate("capture.outputCustom", &json!(true)).is_ok());
+        assert!(validate("capture.outputCustom", &json!("on")).is_err());
+        assert!(validate("capture.format", &json!("webp")).is_ok());
+        assert!(validate("capture.quickFormat", &json!("avif")).is_err());
+        assert!(validate("capture.quality", &json!("compact")).is_ok());
+        assert!(validate("capture.quickQuality", &json!("best")).is_err());
+        assert!(validate("capture.scaleMode", &json!("max1920")).is_ok());
+        assert!(validate("capture.quickScaleMode", &json!("quarter")).is_err());
+
+        // 잘못된 값이 든 파일은 기본값(빈 값)으로 고쳐 읽는다
+        let (fixed, _) = Settings::from_data(&json!({ "values": { "capture.quickFormat": "gif", "capture.outputCustom": "yes" } }), Platform::Win);
+        assert_eq!(fixed.str("capture.quickFormat"), "");
+        assert!(!fixed.bool("capture.outputCustom"));
     }
 
     #[test]

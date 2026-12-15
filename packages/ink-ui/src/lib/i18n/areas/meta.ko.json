@@ -135,6 +135,14 @@
   "meta.setting.capture.historyMax": "캡처 기록",
   "meta.setting.capture.magnet": "자동 맞춤",
   "meta.setting.capture.quickFolder": "빠른 캡처 저장 위치",
+  "meta.setting.capture.format": "영역 캡처 파일 형식",
+  "meta.setting.capture.outputCustom": "영역 캡처 이미지 파일 저장 시",
+  "meta.setting.capture.quality": "영역 캡처 저장 화질",
+  "meta.setting.capture.quickFormat": "빠른 캡처 파일 형식",
+  "meta.setting.capture.quickOutputCustom": "빠른 캡처 이미지 파일 저장 시",
+  "meta.setting.capture.quickQuality": "빠른 캡처 저장 화질",
+  "meta.setting.capture.quickScaleMode": "빠른 캡처 저장 해상도",
+  "meta.setting.capture.scaleMode": "영역 캡처 저장 해상도",
   "meta.setting.capture.quickMode": "빠른 캡처 동작",
   "meta.setting.capture.quickResult": "빠른 캡처 완료 후 동작",
   "meta.setting.capture.result": "Enter · 더블클릭 하면",
@@ -211,6 +219,7 @@
   "meta.storage.msix": "스토어 앱",
   "meta.storage.portable": "무설치판",
   "meta.value.countItems": "{n}개",
+  "meta.value.sameAsDefault": "파일·저장 설정과 같음",
   "meta.setting.capture.fixedWidth": "고정 영역 너비",
   "meta.setting.capture.fixedHeight": "고정 영역 높이"
 }

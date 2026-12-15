@@ -132,6 +132,64 @@ impl ScaleMode {
     }
 }
 
+/// 정지 이미지 저장 설정을 어느 묶음에서 읽을지(설정 › 화면 캡처의 「이미지 파일 저장 시」).
+///
+/// 캡처 종류별 묶음이 `직접 설정`이 아니거나 항목이 빈 값이면 「파일·저장」 탭 값(`output.*`)을 따른다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OutputProfile {
+    /// 「파일·저장」 탭 값만 쓴다(핀·판서·칠판 저장).
+    #[default]
+    Default,
+    /// 영역 캡처(F1)와 지연·스크롤·고정 영역 등 빠른 캡처가 아닌 캡처.
+    Capture,
+    /// 빠른 캡처(화면 전체·활성 창·창 고르기).
+    Quick,
+}
+
+impl OutputProfile {
+    /// 캡처 결과의 묶음: 빠른 캡처 정책으로 찍은 결과만 `Quick`.
+    pub fn for_capture(quick: bool) -> Self {
+        if quick { Self::Quick } else { Self::Capture }
+    }
+
+    /// `[직접 설정 스위치, 형식, 화질, 해상도]` 설정 키. 기본 묶음은 `None`.
+    pub fn keys(self) -> Option<[&'static str; 4]> {
+        match self {
+            Self::Default => None,
+            Self::Capture => Some(["capture.outputCustom", "capture.format", "capture.quality", "capture.scaleMode"]),
+            Self::Quick => Some(["capture.quickOutputCustom", "capture.quickFormat", "capture.quickQuality", "capture.quickScaleMode"]),
+        }
+    }
+}
+
+/// 한 묶음에서 실제로 쓸 형식·화질·해상도.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OutputChoice {
+    pub format: ImageFormat,
+    pub quality: ImageQuality,
+    pub scale_mode: ScaleMode,
+}
+
+impl OutputChoice {
+    /// 설정 값을 읽어 묶음의 형식·화질·해상도를 정한다(`str_of`·`bool_of` = 설정 읽기).
+    pub fn resolve<'a>(profile: OutputProfile, str_of: impl Fn(&str) -> &'a str, bool_of: impl Fn(&str) -> bool) -> Self {
+        let base = Self {
+            format: ImageFormat::from_str_lossy(str_of("output.format")).unwrap_or_default(),
+            quality: ImageQuality::from_str_lossy(str_of("output.quality")).unwrap_or_default(),
+            scale_mode: ScaleMode::from_str_lossy(str_of("output.scaleMode")).unwrap_or_default(),
+        };
+        let Some([custom, format, quality, scale_mode]) = profile.keys() else { return base };
+        if !bool_of(custom) {
+            return base;
+        }
+        Self {
+            format: ImageFormat::from_str_lossy(str_of(format)).unwrap_or(base.format),
+            quality: ImageQuality::from_str_lossy(str_of(quality)).unwrap_or(base.quality),
+            scale_mode: ScaleMode::from_str_lossy(str_of(scale_mode)).unwrap_or(base.scale_mode),
+        }
+    }
+}
+
 /// 일회성(토스트/툴바) 저장 옵션 오버라이드.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -337,6 +395,50 @@ impl RecordMaxResolution {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_choice_follows_default_unless_profile_is_custom() {
+        let values = std::collections::HashMap::from([
+            ("output.format", "webp"),
+            ("output.quality", "sharp"),
+            ("output.scaleMode", "half"),
+            ("capture.format", "jpg"),
+            ("capture.quality", "compact"),
+            ("capture.scaleMode", "max1920"),
+            ("capture.quickFormat", ""),
+            ("capture.quickQuality", "balanced"),
+            ("capture.quickScaleMode", ""),
+        ]);
+        let custom = std::cell::Cell::new(false);
+        let str_of = |k: &str| values.get(k).copied().unwrap_or("");
+        let bool_of = |k: &str| custom.get() && (k == "capture.outputCustom" || k == "capture.quickOutputCustom");
+        let base = OutputChoice { format: ImageFormat::Webp, quality: ImageQuality::Sharp, scale_mode: ScaleMode::Half };
+
+        assert_eq!(OutputChoice::resolve(OutputProfile::Default, str_of, bool_of), base);
+        assert_eq!(OutputChoice::resolve(OutputProfile::Capture, str_of, bool_of), base, "직접 설정이 꺼져 있으면 기본값");
+        assert_eq!(OutputChoice::resolve(OutputProfile::Quick, str_of, bool_of), base);
+
+        custom.set(true);
+        assert_eq!(OutputChoice::resolve(OutputProfile::Default, str_of, bool_of), base, "기본 묶음은 직접 설정과 무관");
+        assert_eq!(
+            OutputChoice::resolve(OutputProfile::Capture, str_of, bool_of),
+            OutputChoice { format: ImageFormat::Jpg, quality: ImageQuality::Compact, scale_mode: ScaleMode::Max1920 }
+        );
+        assert_eq!(
+            OutputChoice::resolve(OutputProfile::Quick, str_of, bool_of),
+            OutputChoice { format: ImageFormat::Webp, quality: ImageQuality::Balanced, scale_mode: ScaleMode::Half },
+            "빈 항목은 기본값을 따른다"
+        );
+    }
+
+    #[test]
+    fn output_profile_for_capture_and_keys() {
+        assert_eq!(OutputProfile::for_capture(true), OutputProfile::Quick);
+        assert_eq!(OutputProfile::for_capture(false), OutputProfile::Capture);
+        assert_eq!(OutputProfile::default(), OutputProfile::Default);
+        assert!(OutputProfile::Default.keys().is_none());
+        assert_eq!(OutputProfile::Quick.keys().unwrap()[0], "capture.quickOutputCustom");
+    }
 
     fn joined(base: &str, sub: &str) -> String {
         std::path::Path::new(base).join(sub).to_string_lossy().into_owned()

@@ -143,6 +143,35 @@
   let excluded = $derived(Array.isArray(settings['capture.excluded']) ? settings['capture.excluded'] : []);
 
   let quickKey = $derived(formatComboReadable(shortcutFor('window'), platform));
+  let regionKey = $derived(formatComboReadable(shortcutFor('region'), platform));
+
+  /**
+   * 캡처 종류별 「이미지 파일 저장 시」 설정 키(빈 항목 = 파일·저장 탭 값을 따른다).
+   * @typedef {{ custom: string, format: string, quality: string, scale: string }} FileSaveKeys
+   */
+  /** @type {FileSaveKeys} */
+  const REGION_FILE_KEYS = { custom: 'capture.outputCustom', format: 'capture.format', quality: 'capture.quality', scale: 'capture.scaleMode' };
+  /** @type {FileSaveKeys} */
+  const QUICK_FILE_KEYS = {
+    custom: 'capture.quickOutputCustom',
+    format: 'capture.quickFormat',
+    quality: 'capture.quickQuality',
+    scale: 'capture.quickScaleMode',
+  };
+
+  /**
+   * 묶음의 실제 값: 항목이 비었거나 모르는 값이면 파일·저장 탭 값.
+   * @param {string} key
+   * @param {string} baseKey
+   * @param {string[]} allowed
+   * @param {string} fallback
+   */
+  function fileSaveValue(key, baseKey, allowed, fallback) {
+    const own = String(settings[key] ?? '');
+    if (allowed.includes(own)) return own;
+    const base = String(settings[baseKey] ?? '');
+    return allowed.includes(base) ? base : fallback;
+  }
   let cursorKey = $derived(formatComboReadable(shortcutFor('c-cursor') || 'C', platform) || 'C');
   let rawDelayKey = $derived(shortcutFor('delay'));
   let delayKey = $derived(rawDelayKey ? formatComboReadable(rawDelayKey, platform) : '');
@@ -170,6 +199,81 @@
   }
 </script>
 
+{#snippet fileSaveRows(keys)}
+  {@const custom = Boolean(settings[keys.custom] ?? false)}
+  {@const fmt = fileSaveValue(keys.format, 'output.format', ['png', 'jpg', 'webp'], 'png')}
+  {@const qual = fileSaveValue(keys.quality, 'output.quality', ['sharp', 'balanced', 'compact'], 'balanced')}
+  {@const scale = fileSaveValue(keys.scale, 'output.scaleMode', ['native', 'logical1x', 'half', 'max1920'], 'native')}
+  <Row settingId={keys.custom} label={t('page.capture.fileSave')} sub={t('page.capture.fileSaveSub')} stackOnNarrow={true}>
+    <Segmented
+      label={t('page.capture.fileSaveAria')}
+      value={custom ? 'custom' : 'default'}
+      disabled={readonly}
+      options={[
+        { value: 'default', label: t('page.capture.fileSave.default') },
+        { value: 'custom', label: t('page.capture.fileSave.custom') },
+      ]}
+      onChange={(v) => setSetting(keys.custom, v === 'custom')}
+    />
+  </Row>
+  {#if custom}
+    <!-- ink-row-wrap: 다음 줄이 구분선을 그리게 한다(이 상자 위에는 그리지 않음) -->
+    <div class="ink-row-wrap ink-file-opts-wrap">
+      <div class="ink-file-opts" role="group" aria-label={t('page.capture.fileSave.panelAria')}>
+        <div class="ink-file-opt" data-setting-id={keys.format}>
+          <span class="ink-file-opt-label">{t('page.capture.fileSave.format')}</span>
+          <Segmented
+            label={t('page.capture.fileSave.format')}
+            compact={true}
+            value={fmt}
+            disabled={readonly}
+            options={[
+              { value: 'png', label: t('page.capture.format.png') },
+              { value: 'jpg', label: t('page.capture.format.jpg') },
+              { value: 'webp', label: t('page.capture.format.webp') },
+            ]}
+            onChange={(v) => setSetting(keys.format, String(v))}
+          />
+        </div>
+        <div class="ink-file-opt" data-setting-id={keys.quality}>
+          <span class="ink-file-opt-label">
+            {t('page.capture.fileSave.quality')}
+            {#if fmt === 'png'}<em>{t('page.capture.fileSave.pngNote')}</em>{/if}
+          </span>
+          <Segmented
+            label={t('page.capture.fileSave.quality')}
+            compact={true}
+            value={qual}
+            disabled={readonly || fmt === 'png'}
+            options={[
+              { value: 'sharp', label: t('capture.saveOpts.sharp') },
+              { value: 'balanced', label: t('capture.saveOpts.balanced') },
+              { value: 'compact', label: t('capture.saveOpts.compact') },
+            ]}
+            onChange={(v) => setSetting(keys.quality, String(v))}
+          />
+        </div>
+        <div class="ink-file-opt" data-setting-id={keys.scale}>
+          <span class="ink-file-opt-label">{t('page.capture.fileSave.scale')}</span>
+          <Segmented
+            label={t('page.capture.fileSave.scale')}
+            compact={true}
+            value={scale}
+            disabled={readonly}
+            options={[
+              { value: 'native', label: t('page.capture.fileSave.scale.native') },
+              { value: 'logical1x', label: t('page.capture.fileSave.scale.logical1x') },
+              { value: 'half', label: t('capture.saveOpts.scale.half') },
+              { value: 'max1920', label: t('page.capture.fileSave.scale.max1920') },
+            ]}
+            onChange={(v) => setSetting(keys.scale, String(v))}
+          />
+        </div>
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
 <div class="ink-page">
   <PageHeader
     icon="region"
@@ -191,7 +295,7 @@
       onSecondary={() => (actionError = '')}
     />
   {/if}
-  <SectionLabel icon="image" title={t('page.capture.section.result')} />
+  <SectionLabel icon="image" title={t('page.capture.section.result')} tag={regionKey || undefined} />
   <Group>
     <Row settingId="capture.result" label={t('page.capture.result')} stackOnNarrow={true}>
       <Segmented
@@ -206,6 +310,8 @@
         onChange={(v) => setSetting('capture.result', String(v))}
       />
     </Row>
+
+    {@render fileSaveRows(REGION_FILE_KEYS)}
 
     <Row
       settingId="capture.toastDuration"
@@ -349,6 +455,8 @@
         {/if}
       </div>
     </Row>
+
+    {@render fileSaveRows(QUICK_FILE_KEYS)}
   </Group>
 
   <SectionLabel icon="crop" title={t('page.capture.fixedTitle')} />
@@ -470,6 +578,67 @@
 </div>
 
 <style>
+  /* 「이미지 파일 저장 시」 직접 설정: 줄 아래 옅은 안쪽 상자, 3칸을 얇은 세로선으로 나눈다 */
+  .ink-file-opts-wrap {
+    padding: 0 16px 13px;
+    container-type: inline-size;
+  }
+
+  .ink-file-opts {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(max-content, 1fr));
+    padding: 9px 0 11px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--ink-bg) 55%, var(--ink-group-bg));
+    border: 1px solid var(--ink-row-divider);
+  }
+
+  .ink-file-opt {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 5px;
+    min-width: 0;
+    padding: 0 16px;
+  }
+
+  .ink-file-opt + .ink-file-opt {
+    border-left: 1px solid var(--ink-row-divider);
+  }
+
+  .ink-file-opt-label {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    font-size: var(--ink-fs-xs);
+    font-weight: 500;
+    color: var(--ink-sub);
+  }
+
+  .ink-file-opt-label em {
+    font-style: normal;
+    font-weight: 400;
+    color: var(--ink-muted);
+  }
+
+  /* 좁은 창: 세로선 없이 왼쪽부터 줄바꿈(기본 규칙보다 뒤에 둬야 이긴다) */
+  @container (max-width: 560px) {
+    .ink-file-opts {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 24px;
+      padding: 9px 16px 11px;
+    }
+
+    .ink-file-opt {
+      padding: 0;
+    }
+
+    .ink-file-opt + .ink-file-opt {
+      border-left: 0;
+    }
+  }
+
   .ink-fixed-input {
     width: 88px;
     padding: 4px 7px;

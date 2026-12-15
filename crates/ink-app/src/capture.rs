@@ -16,7 +16,7 @@ use ink_domain::magnet::Edges;
 use ink_domain::mode::Mode;
 use ink_domain::naming;
 use ink_domain::pin as pin_math;
-use ink_domain::output::{ImageFormat, ImageQuality, SaveImageOpts, SaveImageOverride, ScaleMode};
+use ink_domain::output::{ImageFormat, ImageQuality, OutputChoice, OutputProfile, SaveImageOpts, SaveImageOverride, ScaleMode};
 use ink_domain::recog::{build_chain_with, metrics_of, Evidence, Node, RecogMetrics};
 use ink_domain::modekeys::CaptureKeys;
 use ink_domain::selection::{Button, Command, Context, Effect, Input, Key, Phase, Selector};
@@ -533,6 +533,8 @@ pub(crate) struct LastCapture {
     pub scale_known: bool,
     pub spans_mixed_dpi: bool,
     pub attribution: Option<String>,
+    /// 파일로 저장할 때 형식·화질·해상도를 읽을 설정 묶음(캡처 종류별 「이미지 파일 저장 시」).
+    pub output_profile: OutputProfile,
 }
 
 /// 결과 섬 [판서로]가 정지 프레임을 쥐고 있는 시간(B §2.3·§5 — M3 대기 메모리). 지나면 프레임만 놓고,
@@ -2047,11 +2049,24 @@ impl InkService {
         self.ports.overlay.thumbnail(tw, th, px).unwrap_or(fallback)
     }
 
-    pub(crate) fn save_opts_for_scale(&self, source_scale: f64, scale_known: bool, spans_mixed_dpi: bool, has_alpha: bool) -> SaveImageOpts {
+    /// 묶음의 형식·화질·해상도(직접 설정이 꺼졌거나 빈 항목은 「파일·저장」 값).
+    pub(crate) fn output_choice(&self, profile: OutputProfile) -> OutputChoice {
+        OutputChoice::resolve(profile, |k| self.settings.str(k), |k| self.settings.bool(k))
+    }
+
+    pub(crate) fn save_opts_for_scale(
+        &self,
+        profile: OutputProfile,
+        source_scale: f64,
+        scale_known: bool,
+        spans_mixed_dpi: bool,
+        has_alpha: bool,
+    ) -> SaveImageOpts {
+        let choice = self.output_choice(profile);
         SaveImageOpts {
-            format: ImageFormat::from_str_lossy(self.settings.str("output.format")).unwrap_or_default(),
-            quality: ImageQuality::from_str_lossy(self.settings.str("output.quality")).unwrap_or_default(),
-            scale_mode: ScaleMode::from_str_lossy(self.settings.str("output.scaleMode")).unwrap_or_default(),
+            format: choice.format,
+            quality: choice.quality,
+            scale_mode: choice.scale_mode,
             date_subfolder: self.settings.bool("output.dateSubfolder"),
             source_scale,
             scale_known,
@@ -2067,7 +2082,7 @@ impl InkService {
     }
 
     pub(crate) fn current_save_opts(&self, last: &LastCapture, ov: Option<&SaveImageOverride>) -> SaveImageOpts {
-        let base = self.save_opts_for_scale(last.source_scale, last.scale_known, last.spans_mixed_dpi, last.has_alpha);
+        let base = self.save_opts_for_scale(last.output_profile, last.source_scale, last.scale_known, last.spans_mixed_dpi, last.has_alpha);
         let mut opts = match ov {
             Some(o) => base.with_override(o),
             None => base,
@@ -2110,16 +2125,12 @@ impl InkService {
         can_draw: bool,
     ) -> CaptureToastEvent {
         let draw_key = can_draw.then(|| self.settings.shortcut("draw").trim().to_string()).filter(|k| !k.is_empty());
-        let format = last
-            .saved_format
-            .map(|f| f.as_str().to_string())
-            .or_else(|| Some(self.settings.str("output.format").to_string()));
-        let quality = last
-            .saved_quality
-            .map(|q| q.as_str().to_string())
-            .or_else(|| Some(self.settings.str("output.quality").to_string()));
+        // 아직 저장 전이면 이 결과의 묶음(F1·빠른 캡처·기본)이 정한 값을 보여 준다
+        let choice = self.output_choice(last.output_profile);
+        let format = Some(last.saved_format.unwrap_or(choice.format).as_str().to_string());
+        let quality = Some(last.saved_quality.unwrap_or(choice.quality).as_str().to_string());
         let can_scale_1x = last.scale_known && !last.spans_mixed_dpi && last.source_scale > 1.01;
-        let selected = last.saved_scale_mode.map(|mode| mode.as_str()).unwrap_or_else(|| self.settings.str("output.scaleMode"));
+        let selected = last.saved_scale_mode.unwrap_or(choice.scale_mode).as_str();
         let scale_mode = if selected == "logical1x" && !can_scale_1x { "native" } else { selected };
         CaptureToastEvent {
             id: 0,
@@ -2409,6 +2420,9 @@ impl InkService {
             scale_known,
             spans_mixed_dpi,
             attribution,
+            // 빠른 캡처 결과만 빠른 캡처 묶음. F1 화면의 빠른 저장(Ctrl+Alt+S)은 폴더만 빠른 캡처 것을 쓰고
+            // 형식·화질·해상도는 누른 키(F1) 쪽을 따른다.
+            output_profile: OutputProfile::for_capture(quick_policy && source != CaptureToastSource::Region),
         };
         let thumb_url = self.remember_prepared_capture(&capture, previews);
         capture.thumb_url = Some(thumb_url);
@@ -2685,6 +2699,7 @@ impl InkService {
             hex: None,
             source: CaptureToastSource::Pin,
             target_folder: self.resolve_capture_folder(false),
+            output_profile: OutputProfile::Default,
             saved_path: None,
             saved_name: None,
             saved_bytes: None,
@@ -3758,6 +3773,7 @@ impl InkService {
                         scale_known: ticket.opts.scale_known,
                         spans_mixed_dpi: ticket.opts.spans_mixed_dpi,
                         attribution: ticket.attribution,
+                        output_profile: OutputProfile::Default,
                     };
                     self.cap.handoff = None;
                     self.cap.last = Some(pin_last.clone());
@@ -4172,7 +4188,7 @@ impl InkService {
         let target = crate::draw::DrawSaveTarget {
             folder: folder.to_string(),
             stem,
-            opts: self.save_opts_for_scale(1.0, false, false, false),
+            opts: self.save_opts_for_scale(OutputProfile::Default, 1.0, false, false, false),
             date_dir,
             seq: None,
         };
