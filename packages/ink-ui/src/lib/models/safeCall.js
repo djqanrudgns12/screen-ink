@@ -116,6 +116,14 @@ export function createOptimisticSettingUpdater(opts) {
   const seqByPath = new Map();
   /** @type {Map<string, { hadPrev: boolean, value: any, count: number }>} */
   const inFlightByPath = new Map();
+  /**
+   * 경로별 가장 최근 요청 번호. 서버 스냅샷(`markSynced`)이 와도 지우지 않는다.
+   * 되돌리기는 세대(`stateEpoch`)로 막지만, 실패 알림은 "같은 설정에 더 새로운 요청이 없었는가"로만 판단한다.
+   * 백엔드는 실패를 되돌린 뒤 상태를 먼저 방송하므로, 세대만 보면 실패 문구가 거의 늘 사라진다.
+   */
+  let requestSeq = 0;
+  /** @type {Map<string, number>} */
+  const latestRequestByPath = new Map();
 
   function markSynced() {
     stateEpoch += 1;
@@ -126,6 +134,7 @@ export function createOptimisticSettingUpdater(opts) {
   function dispose() {
     disposed = true;
     markSynced();
+    latestRequestByPath.clear();
   }
 
   /**
@@ -151,6 +160,8 @@ export function createOptimisticSettingUpdater(opts) {
     const epoch = stateEpoch;
     const seq = (seqByPath.get(path) ?? 0) + 1;
     seqByPath.set(path, seq);
+    const requestId = ++requestSeq;
+    latestRequestByPath.set(path, requestId);
     opts.onClearError?.();
     opts.setSettings({ ...cur, [path]: value });
 
@@ -170,6 +181,7 @@ export function createOptimisticSettingUpdater(opts) {
       /** @type {{ ok?: unknown }} */ (r.value).ok === false;
 
     if (r.ok && !logicalFail) {
+      if (latestRequestByPath.get(path) === requestId) latestRequestByPath.delete(path);
       if (!disposed && stateEpoch === epoch) {
         const entry = inFlightByPath.get(path);
         if (entry) {
@@ -197,6 +209,9 @@ export function createOptimisticSettingUpdater(opts) {
     }
     if (disposed) return false;
 
+    const isLatestRequest = latestRequestByPath.get(path) === requestId;
+    if (isLatestRequest) latestRequestByPath.delete(path);
+
     if (stateEpoch === epoch) {
       const entry = inFlightByPath.get(path);
       if (entry) entry.count -= 1;
@@ -215,6 +230,9 @@ export function createOptimisticSettingUpdater(opts) {
       } else if (entry && entry.count <= 0) {
         inFlightByPath.delete(path);
       }
+    } else if (isLatestRequest) {
+      // 서버 스냅샷이 이미 실제 값을 알려 줬다 → 값은 그대로 두고 실패 사실만 알린다.
+      opts.onError(errorMessage || opts.getFallbackMessage());
     }
     return false;
   }
