@@ -1,6 +1,6 @@
 // 단축키 PDF 파일명 생성 및 저장(Tauri savePdf 우선, 없으면 브라우저 Blob 내려받기)
 import { normalizeLang } from '../i18n/core.js';
-import { localDateStamp } from './layoutModel.js';
+import { localDateStamp } from './dateStamp.js';
 
 /**
  * 날짜와 언어에 따른 제안 PDF 파일명을 반환한다.

@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import fontkit from '@pdf-lib/fontkit';
 import { PDFDocument, PDFName } from 'pdf-lib';
 import defaults from '../../../../../docs/shortcuts/defaults-v1.json' with { type: 'json' };
@@ -9,11 +12,14 @@ import {
   buildShortcutSheetPdf,
   exportShortcutSheetPdf,
   extractTextFragments,
+  loadPdfAppIcon,
   loadPdfFonts,
   suggestedShortcutPdfName,
   localDateStamp,
 } from './index.js';
-import { assertTrueTypeBytes } from './fonts.js';
+import { assertTrueTypeBytes, isPngBytes } from './fonts.js';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
 
 function withTimeout(promise, ms = 15000, label = 'async op') {
   let timer;
@@ -57,7 +63,7 @@ function buildShortcutsFromDefaults(osKey, overrides = {}) {
   return out;
 }
 
-test('PDF용 내장 글꼴 5종이 모두 TrueType(TTF)이며 fontkit TTFFont로 열린다', async () => {
+test('PDF용 내장 글꼴 5종이 모두 TrueType(TTF)이며 fontkit TTFFont로 열리고 공식 아이콘 PNG가 로드된다', async () => {
   const fonts = await withTimeout(loadPdfFonts(), 15000, 'loadPdfFonts');
   const entries = Object.entries(fonts);
   assert.equal(entries.length, 5);
@@ -67,9 +73,13 @@ test('PDF용 내장 글꼴 5종이 모두 TrueType(TTF)이며 fontkit TTFFont로
     assert.equal(fk.constructor.name, 'TTFFont', `${role}가 WOFF2 등 비TTF로 열림: ${fk.constructor.name}`);
     assert.ok(fk.loca, `${role}에 loca 테이블이 없음`);
   }
+
+  const iconBytes = await withTimeout(loadPdfAppIcon(), 15000, 'loadPdfAppIcon');
+  assert.ok(iconBytes instanceof Uint8Array);
+  assert.equal(isPngBytes(iconBytes), true, '공식 앱 아이콘이 유효한 PNG 시그니처가 아님');
 });
 
-test('PDF 바이트 헤더(%PDF-), A4 가로 크기, 글꼴 임베딩을 검증한다', async () => {
+test('PDF 바이트 헤더(%PDF-), A4 가로 크기, 글꼴 5종 및 공식 아이콘 PNG 임베딩을 검증한다', async () => {
   const shortcuts = buildShortcutsFromDefaults('mac', {
     record: 'Option+R',
     board: 'Option+B',
@@ -81,8 +91,8 @@ test('PDF 바이트 헤더(%PDF-), A4 가로 크기, 글꼴 임베딩을 검증�
       shortcuts,
       lang: 'ko',
       os: 'macos',
-      date: '2026-11-27',
-      version: '0.1.0',
+      date: '2026-12-15',
+      version: '2.0.10',
     }),
     15000,
     'buildShortcutSheetPdf(mac/ko)',
@@ -99,14 +109,18 @@ test('PDF 바이트 헤더(%PDF-), A4 가로 크기, 글꼴 임베딩을 검증�
   assert.ok(Math.abs(width - PAGE_SIZES.A4.width) < 0.5, `A4 가로 폭 불일치: ${width}`);
   assert.ok(Math.abs(height - PAGE_SIZES.A4.height) < 0.5, `A4 가로 높이 불일치: ${height}`);
 
-  // 임베딩된 글꼴(FontFile2)이 5종 이상 들어 있는지 확인
   let fontFileCount = 0;
+  let imageCount = 0;
   for (const [, obj] of doc.context.enumerateIndirectObjects()) {
     if (obj?.dict?.get?.(PDFName.of('FontFile2'))) {
       fontFileCount += 1;
     }
+    if (obj?.dict?.get?.(PDFName.of('Subtype')) === PDFName.of('Image')) {
+      imageCount += 1;
+    }
   }
   assert.ok(fontFileCount >= 5, `임베딩된 TTF 글꼴 수 부족: ${fontFileCount}`);
+  assert.ok(imageCount >= 1, '공식 앱 아이콘 PNG Image XObject가 임베딩되지 않음');
 });
 
 test('영어 + 미국 지역이면 Letter 가로 용지를 사용한다', async () => {
@@ -117,8 +131,8 @@ test('영어 + 미국 지역이면 Letter 가로 용지를 사용한다', async 
       lang: 'en',
       os: 'windows',
       region: 'US',
-      date: '2026-11-27',
-      version: '0.1.0',
+      date: '2026-12-15',
+      version: '2.0.10',
     }),
     15000,
     'buildShortcutSheetPdf(win/en/US)',
@@ -131,7 +145,7 @@ test('영어 + 미국 지역이면 Letter 가로 용지를 사용한다', async 
   assert.ok(Math.abs(height - PAGE_SIZES.LETTER.height) < 0.5);
 });
 
-test('레이아웃 모델: 현재 값 반영·비운 칸 제외·OS 분리·영어 판 한글 0건 검증', () => {
+test('레이아웃 모델: 현재 값 반영·비운 칸 제외·OS 분리·영어 판 한글 0건·신규 통합 기능 검증', () => {
   const macShortcuts = buildShortcutsFromDefaults('mac', {
     record: 'Option+R',
     delay: '',
@@ -147,8 +161,8 @@ test('레이아웃 모델: 현재 값 반영·비운 칸 제외·OS 분리·영�
       shortcuts: macShortcuts,
       lang,
       os: 'macos',
-      date: '2026-11-27',
-      version: '0.1.0',
+      date: '2026-12-15',
+      version: '2.0.10',
     });
     const frags = extractTextFragments(model);
     const joined = frags.join('\n');
@@ -158,10 +172,20 @@ test('레이아웃 모델: 현재 값 반영·비운 칸 제외·OS 분리·영�
     assert.equal(recordHero?.modified, true);
 
     // 비운 칸(delay) 제외
-    const delayRow = model.pages[0].columns[0]
-      .flatMap((sec) => sec.rows ?? [])
-      .find((r) => r.id === 'delay');
-    assert.equal(delayRow, undefined);
+    const rail01 = model.rail.find((s) => s.id === 'rail-capture');
+    assert.equal(rail01?.minorChips.some((c) => c.id === 'delay'), false);
+
+    // macOS에서 topmost(창 맨 위) 제외
+    const rail03 = model.rail.find((s) => s.id === 'rail-window');
+    assert.equal(rail03?.rows.some((r) => r.id === 'topmost'), false);
+
+    // 좌측 6대 핵심 및 타이머·보관함·스티커(d-element) 정식 통합 확인
+    const starIds = model.rail.flatMap((s) => s.rows).filter((r) => r.tier === 'star').map((r) => r.id);
+    assert.deepEqual(starIds, ['region', 'window', 'draw', 'zoom', 'clipboardVault', 'pin']);
+    assert.equal(model.rail.flatMap((s) => s.rows).some((r) => r.id === 'timer'), true);
+    const paletteCell = model.matrix.find((c) => c.id === 'drawPalette');
+    assert.equal(paletteCell?.shapes?.length, 6);
+    assert.equal(paletteCell?.shapes?.some((sh) => sh.id === 'd-element'), true);
 
     // 맥 판에 Ctrl / Alt / Win 문자열 없음
     assert.equal(/\b(Ctrl|Alt|Win)\b/.test(joined), false, `macOS(${lang})에 Windows 키 남음:\n${joined}`);
@@ -176,8 +200,8 @@ test('레이아웃 모델: 현재 값 반영·비운 칸 제외·OS 분리·영�
       shortcuts: winShortcuts,
       lang,
       os: 'windows',
-      date: '2026-11-27',
-      version: '0.1.0',
+      date: '2026-12-15',
+      version: '2.0.10',
     });
     const frags = extractTextFragments(model);
     const joined = frags.join('\n');
@@ -209,24 +233,24 @@ test('항목이 많아 넘치면 묶음 중간에서 자르지 않고 2쪽으로
     shortcuts: [...base, ...extras],
     lang: 'ko',
     os: 'macos',
-    date: '2026-11-27',
-    version: '0.1.0',
+    date: '2026-12-15',
+    version: '2.0.10',
   });
 
   assert.equal(model.pages.length, 2);
-  const page1Ids = new Set(model.pages[0].columns.flat().map((s) => s.id));
+  assert.equal(model.pages[0].kind, 'main');
+  assert.equal(model.pages[1].kind, 'extra');
   const page2Ids = new Set(model.pages[1].columns.flat().map((s) => s.id));
-  for (const id of page2Ids) {
-    assert.equal(page1Ids.has(id), false, `묶음 ${id}가 1쪽과 2쪽에 나뉘어선 안 됨`);
-  }
+  assert.equal(page2Ids.has('custom-extra-a'), true);
+  assert.equal(page2Ids.has('custom-extra-b'), true);
 
   const bytes = await withTimeout(
     buildShortcutSheetPdf({
       shortcuts: [...base, ...extras],
       lang: 'ko',
       os: 'macos',
-      date: '2026-11-27',
-      version: '0.1.0',
+      date: '2026-12-15',
+      version: '2.0.10',
     }),
     15000,
     'buildShortcutSheetPdf(2pages)',
@@ -236,8 +260,8 @@ test('항목이 많아 넘치면 묶음 중간에서 자르지 않고 2쪽으로
 });
 
 test('제안 파일명은 언어와 날짜 규칙을 따른다', () => {
-  assert.equal(suggestedShortcutPdfName('ko', '2026-11-27'), '슉쇽-단축키-2026-11-27.pdf');
-  assert.equal(suggestedShortcutPdfName('en', '2026-11-27'), 'shookshok-shortcuts-2026-11-27.pdf');
+  assert.equal(suggestedShortcutPdfName('ko', '2026-12-15'), '슉쇽-단축키-2026-12-15.pdf');
+  assert.equal(suggestedShortcutPdfName('en', '2026-12-15'), 'shookshok-shortcuts-2026-12-15.pdf');
 });
 
 test('exportShortcutSheetPdf는 client.savePdf에 PDF 바이트와 언어별 파일명을 전달한다', async () => {
@@ -254,21 +278,27 @@ test('exportShortcutSheetPdf는 client.savePdf에 PDF 바이트와 언어별 파
       shortcuts,
       lang: 'en',
       os: 'windows',
-      date: '2026-11-27',
-      version: '0.1.0',
+      date: '2026-12-15',
+      version: '2.0.10',
     }),
     15000,
     'exportShortcutSheetPdf',
   );
-  assert.deepEqual(res, { ok: true, name: 'shookshok-shortcuts-2026-11-27.pdf' });
+  assert.deepEqual(res, { ok: true, name: 'shookshok-shortcuts-2026-12-15.pdf' });
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].name, 'shookshok-shortcuts-2026-11-27.pdf');
+  assert.equal(calls[0].name, 'shookshok-shortcuts-2026-12-15.pdf');
   assert.ok(calls[0].bytes instanceof Uint8Array);
   assert.equal(new TextDecoder().decode(calls[0].bytes.subarray(0, 5)), '%PDF-');
 });
 
+test('download.js는 번들 예산 격리를 위해 layoutModel.js를 정적 import하지 않는다', () => {
+  const src = readFileSync(join(HERE, 'download.js'), 'utf8');
+  assert.equal(src.includes('./layoutModel.js'), false, 'download.js가 layoutModel.js를 정적 import하면 설정·섬 번들이 커짐');
+  assert.equal(src.includes('./dateStamp.js'), true);
+  assert.equal(src.includes("import('./renderPdf.js')"), true);
+});
+
 test('PDF 날짜는 이 컴퓨터 시간대의 오늘(세계 표준시 아님)', () => {
-  // 지역 시각 2026-11-28 00:30 — 한국이라면 세계 표준시로는 아직 11-27
   assert.equal(localDateStamp(new Date(2026, 10, 28, 0, 30)), '2026-11-28');
   assert.equal(localDateStamp(new Date(2026, 0, 5, 23, 59)), '2026-01-05');
 });
@@ -278,13 +308,13 @@ test('기본 8개 조합({win,mac}×{ko,en}×{A4,US Letter}) 모두 1쪽에 수�
     const osKey = os === 'macos' ? 'mac' : 'win';
     const shortcuts = buildShortcutsFromDefaults(osKey);
     for (const lang of /** @type {const} */ (['ko', 'en'])) {
-      for (const region of lang === 'en' ? ['KR', 'US'] : ['KR', 'US']) {
+      for (const region of ['KR', 'US']) {
         const model = buildShortcutSheetModel({
           shortcuts,
           lang,
           os,
-          date: '2026-11-30',
-          version: '0.1.0',
+          date: '2026-12-15',
+          version: '2.0.10',
           region,
         });
         assert.equal(model.pages.length, 1, `${os}/${lang}/${region} 기본 1쪽 수납 실패`);
@@ -294,32 +324,36 @@ test('기본 8개 조합({win,mac}×{ko,en}×{A4,US Letter}) 모두 1쪽에 수�
     }
   }
 
-  // 신규 10종 커스터마이징(c-pin·d-line·d-color-white·d-style·d-toolbar 등) 반영 및 2바이트 PDF 생성 확인
+  // 신규 통합 슬롯(c-pin·d-line·d-element·d-color-white·d-style·d-toolbar) 커스터마이징 반영 확인
   const customWin = buildShortcutsFromDefaults('win', {
     'c-pin': 'Alt+P',
     'd-line': 'L',
+    'd-element': 'F8',
     'd-style': 'Ctrl+I',
-    'd-toolbar': 'F8',
-    'd-color-white': 'Shift+W',
+    'd-toolbar': 'F9',
+    'd-color-white': 'Shift+K',
   });
   const model = buildShortcutSheetModel({
     shortcuts: customWin,
     lang: 'ko',
     os: 'windows',
-    date: '2026-11-30',
-    version: '0.1.0',
+    date: '2026-12-15',
+    version: '2.0.10',
   });
   assert.equal(model.pages.length, 1);
-  const drawSec = model.pages[0].columns[1].find((s) => s.id === 'whileDrawing');
-  assert.ok(drawSec);
-  assert.equal(drawSec.colors.length, 8);
-  assert.equal(drawSec.shapes.length, 5);
-  assert.deepEqual(drawSec.colors.find((c) => c.id === 'd-color-white')?.tokens, ['Shift', 'W']);
-  assert.equal(drawSec.shapes.find((sh) => sh.id === 'd-line')?.modified, true);
-  assert.equal(model.pages[0].columns[0][0].rows.some((r) => r.id === 'c-pin' && r.modified), true);
+  const paletteCell = model.matrix.find((c) => c.id === 'drawPalette');
+  assert.ok(paletteCell);
+  assert.equal(paletteCell.colors.length, 8);
+  assert.equal(paletteCell.shapes.length, 6);
+  assert.deepEqual(paletteCell.colors.find((c) => c.id === 'd-color-white')?.tokens, ['Shift', 'K']);
+  assert.equal(paletteCell.shapes.find((sh) => sh.id === 'd-line')?.modified, true);
+  assert.equal(paletteCell.shapes.find((sh) => sh.id === 'd-element')?.modified, true);
+
+  const captureCell = model.matrix.find((c) => c.id === 'captureScreen');
+  assert.equal(captureCell?.rows.some((r) => r.id === 'c-pin' && r.modified), true);
 
   const bytes = await withTimeout(
-    buildShortcutSheetPdf({ shortcuts: customWin, lang: 'ko', os: 'windows', date: '2026-11-30', version: '0.1.0' }),
+    buildShortcutSheetPdf({ shortcuts: customWin, lang: 'ko', os: 'windows', date: '2026-12-15', version: '2.0.10' }),
     15000,
     'buildShortcutSheetPdf(custom-unified)',
   );
@@ -327,14 +361,14 @@ test('기본 8개 조합({win,mac}×{ko,en}×{A4,US Letter}) 모두 1쪽에 수�
   assert.equal(doc.getPageCount(), 1);
 });
 
-test('macOS에서 표준 기능 키가 확정되면 PDF 하단 fn 주의 팁을 일반 팁으로 바꾼다', () => {
+test('macOS에서 표준 기능 키가 확정되면 PDF 팁에서 fn 주의 안내를 일반 팁으로 바꾼다', () => {
   const macShortcuts = buildShortcutsFromDefaults('mac');
   const unconfirmed = buildShortcutSheetModel({
     shortcuts: macShortcuts,
     lang: 'ko',
     os: 'macos',
-    date: '2026-11-30',
-    version: '1.0.0',
+    date: '2026-12-15',
+    version: '2.0.10',
     fkeyStandardConfirmed: false,
   });
   assert.ok(unconfirmed.pages[0].tip?.includes('fn과 함께'), unconfirmed.pages[0].tip);
@@ -343,8 +377,8 @@ test('macOS에서 표준 기능 키가 확정되면 PDF 하단 fn 주의 팁을 
     shortcuts: macShortcuts,
     lang: 'ko',
     os: 'macos',
-    date: '2026-11-30',
-    version: '1.0.0',
+    date: '2026-12-15',
+    version: '2.0.10',
     fkeyStandardConfirmed: true,
   });
   assert.equal(confirmed.pages[0].tip?.includes('fn과 함께'), false, confirmed.pages[0].tip);
