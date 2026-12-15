@@ -27,7 +27,7 @@ function defaultSettingsFor(platform, lang = 'ko') {
   const isMac = platform === 'macos';
   return {
     'capture.fixedWidth': 640, 'capture.fixedHeight': 480,
-    'capture.result': 'copy', 'capture.quickMode': 'screen', 'capture.quickResult': 'copy', 'capture.quickFolder': '', 'capture.toastDuration': '5s',
+    'capture.result': 'copy', 'capture.quickMode': 'screen', 'capture.quickResult': 'copy', 'capture.quickFolder': '', 'capture.outputCustom': false, 'capture.format': '', 'capture.quality': '', 'capture.scaleMode': '', 'capture.quickOutputCustom': false, 'capture.quickFormat': '', 'capture.quickQuality': '', 'capture.quickScaleMode': '', 'capture.toastDuration': '5s',
     'capture.evidence': false, 'capture.cursor': false, 'capture.sound': false, 'capture.element': true, 'capture.magnet': true, 'capture.singleSurface': true, 'capture.predictPreview': false,
     'capture.historyMax': 20, 'capture.excluded': [{ exe: isMac ? 'Example Recorder' : 'example-recorder.exe', mode: 'exclude', auto: false }],
     'output.folder': isMac ? '~/Pictures/Shookshok' : 'C:\\Users\\…\\Pictures\\Shookshok', 'output.template': 'Shookshok_{yyyy}-{MM}-{dd}_{n}',
@@ -859,6 +859,29 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     if (isQuick && settings['capture.quickFolder']) return settings['capture.quickFolder'];
     return settings['output.folder'];
   };
+  /**
+   * Rust `OutputChoice::resolve`(`crates/ink-domain/src/output.rs`)와 같은 규칙: 빠른 캡처 출처는 빠른 캡처 묶음,
+   * 핀은 파일·저장 탭 값, 그 밖(영역 캡처·지연·스크롤 등)은 영역 묶음. 직접 설정이 꺼졌거나 빈 항목은 파일·저장 탭 값.
+   * @param {string} source
+   */
+  const outputFor = (source) => {
+    const base = {
+      format: String(settings['output.format'] || 'png'),
+      quality: String(settings['output.quality'] || 'balanced'),
+      scaleMode: String(settings['output.scaleMode'] || 'native'),
+    };
+    if (source === 'pin') return base;
+    const quick = source === 'quickScreen' || source === 'activeWindow' || source === 'windowPick';
+    const [customKey, formatKey, qualityKey, scaleKey] = quick
+      ? ['capture.quickOutputCustom', 'capture.quickFormat', 'capture.quickQuality', 'capture.quickScaleMode']
+      : ['capture.outputCustom', 'capture.format', 'capture.quality', 'capture.scaleMode'];
+    if (settings[customKey] !== true) return base;
+    return {
+      format: String(settings[formatKey] || base.format),
+      quality: String(settings[qualityKey] || base.quality),
+      scaleMode: String(settings[scaleKey] || base.scaleMode),
+    };
+  };
   const joinFolder = (folder, name) => (folder.endsWith('/') || folder.endsWith('\\') ? `${folder}${name}` : `${folder}${isMac ? '/' : '\\'}${name}`);
   /**
    * Rust `SaveImageOpts::target_size`(`crates/ink-domain/src/output.rs`)와 동일한 출력 해상도 계산.
@@ -912,9 +935,10 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   }) => {
     const duration = settings['capture.toastDuration'] || '5s';
     if (duration === 'off') return;
-    const fmt = format ?? String(settings['output.format'] || 'png');
-    const qual = quality ?? String(settings['output.quality'] || 'balanced');
-    const scale = scaleMode ?? String(settings['output.scaleMode'] || 'native');
+    const out = outputFor(source);
+    const fmt = format ?? out.format;
+    const qual = quality ?? out.quality;
+    const scale = scaleMode ?? out.scaleMode;
     const targetFolder = targetFolderOverride ?? resolveTargetFolder(source);
     lastRawToastSize = { w: rect.w, h: rect.h };
     const outSize =
@@ -2004,9 +2028,10 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         const finishedSession = mode.session;
         const source = mode.kind === 'window' ? 'windowPick' : 'region';
         const ov = input.type === 'saveWith' ? (input.opts ?? {}) : {};
-        const fmt = ov.format ?? String(settings['output.format'] || 'png');
-        const qual = ov.quality ?? String(settings['output.quality'] || 'balanced');
-        const scale = ov.scaleMode ?? String(settings['output.scaleMode'] || 'native');
+        const out = outputFor(source);
+        const fmt = ov.format ?? out.format;
+        const qual = ov.quality ?? out.quality;
+        const scale = ov.scaleMode ?? out.scaleMode;
         discarded = null;
         rememberCapture(r);
         endCaptureQuiet();
@@ -2283,9 +2308,10 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       if (toastId != null && lastToast && Number(lastToast.id) !== Number(toastId)) return;
       const rect = lastRawToastSize ?? { w: lastToast?.width ?? 1920, h: lastToast?.height ?? 1080 };
       const source = lastToast?.source ?? 'quickScreen';
-      const fmt = opts?.format ?? String(settings['output.format'] || 'png');
-      const qual = opts?.quality ?? String(settings['output.quality'] || 'balanced');
-      const scale = opts?.scaleMode ?? String(settings['output.scaleMode'] || 'native');
+      const out = outputFor(source);
+      const fmt = opts?.format ?? out.format;
+      const qual = opts?.quality ?? out.quality;
+      const scale = opts?.scaleMode ?? out.scaleMode;
       if (saveAs) {
         emit({ type: 'captureToastDialog', open: true });
         try {
@@ -3210,7 +3236,8 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           const rect = lastRawToastSize ?? { w: lastToast?.width ?? 1920, h: lastToast?.height ?? 1080 };
           const source = lastToast?.source ?? 'quickScreen';
           const oneOffFolder = isMac ? '~/Desktop' : 'D:\\Temp';
-          const fmt = String(settings['output.format'] || 'png');
+          const out = outputFor(source);
+          const fmt = out.format;
           const savedName = `직접지정_090507.${fmt}`;
           emitCaptureToast({
             kind: 'save',
@@ -3223,8 +3250,8 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
             savedPath: joinFolder(oneOffFolder, savedName),
             targetFolderOverride: oneOffFolder,
             format: fmt,
-            quality: String(settings['output.quality'] || 'balanced'),
-            scaleMode: String(settings['output.scaleMode'] || 'native'),
+            quality: out.quality,
+            scaleMode: out.scaleMode,
             canScale1x: lastToast?.canScale1x ?? true,
           });
         } finally {
