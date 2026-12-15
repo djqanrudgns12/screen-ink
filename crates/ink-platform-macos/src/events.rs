@@ -95,6 +95,8 @@ pub fn listen(cb: impl Fn(SystemEvent) + Send + Sync + 'static) -> bool {
         )
     };
     std::mem::forget(space_token);
+    // 우리가 내린 덮개(정지 화면·확대·오버레이)가 다른 경로로 화면에 오르면 바로 내린다.
+    crate::cover::watch();
     // 잠금·해제·테마는 분산 알림(문서화된 이름은 없지만 오래 쓰여 온 시스템 알림)
     let dist = NSDistributedNotificationCenter::defaultCenter();
     observe(&dist, &NSString::from_str("com.apple.screenIsLocked"), SystemEvent::Lock);

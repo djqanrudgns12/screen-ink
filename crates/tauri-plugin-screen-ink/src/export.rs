@@ -297,20 +297,12 @@ pub(crate) fn today() -> String {
 }
 
 pub(crate) async fn export_settings<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-    use tauri_plugin_dialog::DialogExt;
+    use crate::file_dialog::{ask, Ask, Pick};
     let name = format!("{APP_DIR}-settings-{}.json", today());
-    let dialog = app
-        .dialog()
-        .file()
-        .add_filter(tr(app, "plugin.settings.fileFilter"), &["json"])
-        .set_file_name(&name);
-    let Some(picked) = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
-        .await
-        .map_err(|e| e.to_string())?
-    else {
+    let req = Ask::new(Pick::Save(name)).filter(tr(app, "plugin.settings.fileFilter"), &["json"]);
+    let Some(path) = ask(app, req).await? else {
         return Ok(());
     };
-    let path = picked.into_path().map_err(|e| e.to_string())?;
     let body = serde_json::to_string_pretty(&app.state::<Ink>().lock().export_file()).map_err(|e| e.to_string())?;
     let ok = tauri::async_runtime::spawn_blocking(move || ink_store::write_bytes_atomic(&path, body.as_bytes()).is_ok())
         .await
@@ -331,29 +323,21 @@ pub(crate) async fn export_settings<R: Runtime>(app: &AppHandle<R>) -> Result<()
 }
 
 pub(crate) async fn pick_output_folder<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-    use tauri_plugin_dialog::DialogExt;
-    let dialog = app.dialog().file();
-    let Some(picked) = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_folder())
-        .await
-        .map_err(|e| e.to_string())?
-    else {
+    use crate::file_dialog::{ask, Ask, Pick};
+    let Some(picked) = ask(app, Ask::new(Pick::Folder)).await? else {
         return Ok(());
     };
-    let path = picked.into_path().map_err(|e| e.to_string())?.to_string_lossy().into_owned();
+    let path = picked.to_string_lossy().into_owned();
     let _ = crate::commands::settings::update_setting_async(app, "output.folder".into(), Value::String(path)).await;
     Ok(())
 }
 
 pub(crate) async fn pick_quick_folder<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-    use tauri_plugin_dialog::DialogExt;
-    let dialog = app.dialog().file();
-    let Some(picked) = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_folder())
-        .await
-        .map_err(|e| e.to_string())?
-    else {
+    use crate::file_dialog::{ask, Ask, Pick};
+    let Some(picked) = ask(app, Ask::new(Pick::Folder)).await? else {
         return Ok(());
     };
-    let path = picked.into_path().map_err(|e| e.to_string())?.to_string_lossy().into_owned();
+    let path = picked.to_string_lossy().into_owned();
     let _ = crate::commands::settings::update_setting_async(app, "capture.quickFolder".into(), Value::String(path)).await;
     Ok(())
 }
@@ -653,62 +637,38 @@ pub(crate) async fn run_toolbar_save_as<R: Runtime>(app: AppHandle<R>, req: ink_
 }
 
 /// 이미지 '다른 이름으로 저장' 대화상자 → 고른 경로(취소 = `None`). 작업 스레드에서 막고 기다린다.
-/// 맥은 부모 창 없이 `runModal`로 띄운다: 대화상자 플러그인의 비동기 경로는 부모가 없으면 앱의 첫 창에 시트로 붙이는데,
-/// 그 창이 숨은 오버레이면 패널이 화면에 나오지 않은 채 결과만 기다렸다.
+/// 맥은 부모 창 없이 `runModal`로 띄운다(`file_dialog` — 숨은 오버레이에 시트로 붙지 않게).
+/// Windows는 고른 형식을 첫 거르개로 두고, 맥·그 밖은 이미지 거르개 하나.
 pub(crate) async fn pick_image_save_path<R: Runtime>(
     app: &AppHandle<R>,
     file_name: &str,
     format: ink_domain::output::ImageFormat,
     start_dir: Option<std::path::PathBuf>,
 ) -> Result<Option<String>, String> {
-    #[cfg(target_os = "macos")]
+    use crate::file_dialog::{ask, Ask, Pick};
+    let mut req = Ask::new(Pick::Save(file_name.to_string())).dir(start_dir);
+    #[cfg(windows)]
     {
-        let _ = (app, format);
-        let name = file_name.to_string();
-        let picked = tauri::async_runtime::spawn_blocking(move || {
-            let mut dialog = rfd::FileDialog::new().set_file_name(&name).add_filter("Image", &["png", "jpg", "jpeg", "webp"]);
-            if let Some(dir) = start_dir {
-                dialog = dialog.set_directory(dir);
-            }
-            dialog.save_file()
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-        Ok(picked.map(|p| p.to_string_lossy().into_owned()))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        #[cfg(windows)]
         use ink_domain::output::ImageFormat;
-        use tauri_plugin_dialog::DialogExt;
-        let mut dialog = app.dialog().file().set_file_name(file_name);
-        #[cfg(windows)]
-        {
-            let ordered = match format {
-                ImageFormat::Png => [("PNG", &["png"][..]), ("JPEG", &["jpg", "jpeg"]), ("WebP", &["webp"])],
-                ImageFormat::Jpg => [("JPEG", &["jpg", "jpeg"][..]), ("PNG", &["png"]), ("WebP", &["webp"])],
-                ImageFormat::Webp => [("WebP", &["webp"][..]), ("PNG", &["png"]), ("JPEG", &["jpg", "jpeg"])],
-            };
-            for (label, exts) in ordered {
-                dialog = dialog.add_filter(label, exts);
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = format;
-            dialog = dialog.add_filter("Image", &["png", "jpg", "jpeg", "webp"]);
-        }
-        if let Some(dir) = start_dir {
-            dialog = dialog.set_directory(dir);
-        }
-        let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
-            .await
-            .map_err(|e| e.to_string())?;
-        match picked {
-            None => Ok(None),
-            Some(p) => p.into_path().map(|p| Some(p.to_string_lossy().into_owned())).map_err(|e| e.to_string()),
+        const PNG: (&str, &[&str]) = ("PNG", &["png"]);
+        const JPEG: (&str, &[&str]) = ("JPEG", &["jpg", "jpeg"]);
+        const WEBP: (&str, &[&str]) = ("WebP", &["webp"]);
+        let ordered = match format {
+            ImageFormat::Png => [PNG, JPEG, WEBP],
+            ImageFormat::Jpg => [JPEG, PNG, WEBP],
+            ImageFormat::Webp => [WEBP, PNG, JPEG],
+        };
+        for (label, exts) in ordered {
+            req = req.filter(label, exts);
         }
     }
+    #[cfg(not(windows))]
+    {
+        let _ = format;
+        req = req.filter("Image", &["png", "jpg", "jpeg", "webp"]);
+    }
+    let picked = ask(app, req).await?;
+    Ok(picked.map(|p| p.to_string_lossy().into_owned()))
 }
 
 /// 시작 폴더를 정하고 OS 저장 대화상자를 연다. 고르면 그 경로에 쓰고 `complete_image_save`로 돌려준 뒤 `Ok(true)`,

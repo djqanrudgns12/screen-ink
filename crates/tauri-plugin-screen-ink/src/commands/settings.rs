@@ -388,16 +388,12 @@ fn read_json_file(path: &std::path::Path, lang: Lang) -> Result<Value, String> {
 /// 가져오기 1단계: 파일 고르기 → 무엇이 바뀌는지(시트). 저장은 하지 않는다.
 #[tauri::command]
 pub async fn preview_import<R: Runtime>(app: AppHandle<R>) -> Result<ImportPick, String> {
-    use tauri_plugin_dialog::DialogExt;
+    use crate::file_dialog::{ask, Ask, Pick};
     let lang = lang_of(&app);
-    let dialog = app.dialog().file().add_filter(tr_for(lang, "plugin.settings.fileFilter"), &["json"]);
-    let Some(picked) = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_file())
-        .await
-        .map_err(|e| e.to_string())?
-    else {
+    let req = Ask::new(Pick::File).filter(tr_for(lang, "plugin.settings.fileFilter"), &["json"]);
+    let Some(path) = ask(&app, req).await? else {
         return Ok(ImportPick { cancelled: true, path: None, preview: None });
     };
-    let path = picked.into_path().map_err(|e| e.to_string())?;
     let path_for_read = path.clone();
     let read_res = tauri::async_runtime::spawn_blocking(move || read_json_file(&path_for_read, lang))
         .await
