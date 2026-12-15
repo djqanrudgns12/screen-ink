@@ -122,7 +122,7 @@ test('createOptimisticSettingUpdater는 reject 및 논리 실패 시 직전 값�
   assert.equal(logs.length, 2);
 });
 
-test('createOptimisticSettingUpdater는 연속 변경 실패 시 최초 확인값으로 복원하고 markSynced 이후 오래된 실패는 무시한다', async () => {
+test('createOptimisticSettingUpdater는 연속 변경 실패 시 최초 확인값으로 복원하고 markSynced 이후 실패는 값을 덮지 않되 최신 요청이면 알린다', async () => {
   const logs = [];
   const errors = [];
   let settings = { 'draw.color': 'R' };
@@ -166,15 +166,61 @@ test('createOptimisticSettingUpdater는 연속 변경 실패 시 최초 확인�
   assert.equal(settings['draw.color'], 'R');
   assert.deepEqual(errors, ['second fail']);
 
-  // 대기 중 서버 스냅샷이 도착(markSynced)하면 뒤늦은 실패가 최신 값을 덮지 않는다
+  // 대기 중 서버 스냅샷이 도착(markSynced)하면 뒤늦은 실패가 최신 값을 덮지 않는다.
+  // 백엔드는 실패를 되돌린 뒤 상태를 먼저 방송하므로, 이 요청이 그 설정의 최신 요청이면 실패 문구는 보여야 한다.
   const p3 = updater.set('draw.color', 'Y');
   settings = { 'draw.color': 'K' };
   updater.markSynced();
   pending[2].reject(new Error('stale fail'));
   await p3;
   assert.equal(settings['draw.color'], 'K');
-  assert.equal(errors.length, 1);
+  assert.deepEqual(errors, ['second fail', 'stale fail']);
   assert.equal(logs.length, 3);
+
+  // 같은 설정에 더 새로운 요청이 있으면 옛 요청의 실패는 알리지도 되돌리지도 않는다
+  const p4 = updater.set('draw.color', 'P');
+  updater.markSynced();
+  const p5 = updater.set('draw.color', 'Q');
+  pending[3].reject(new Error('superseded fail'));
+  await p4;
+  assert.deepEqual(errors, ['second fail', 'stale fail']);
+  assert.equal(settings['draw.color'], 'Q');
+  pending[4].resolve({ ok: true });
+  await p5;
+  assert.equal(settings['draw.color'], 'Q');
+  assert.deepEqual(errors, ['second fail', 'stale fail']);
+});
+
+test('createOptimisticSettingUpdater는 실패를 되돌린 상태 방송이 응답보다 먼저 와도 오류 문구를 보인다', async () => {
+  const errors = [];
+  let settings = { 'general.autostart': false };
+  /** @type {(v: any) => void} */
+  let resolveUpdate = () => {};
+  const updater = createOptimisticSettingUpdater({
+    getClient: () => ({
+      updateSetting: () => new Promise((resolve) => { resolveUpdate = resolve; }),
+      uiLog() {},
+    }),
+    labelPrefix: 'general',
+    getSettings: () => settings,
+    setSettings: (next) => {
+      settings = next;
+    },
+    isReadonly: () => false,
+    getFallbackMessage: () => '저장 실패',
+    onError: (msg) => errors.push(msg),
+    onClearError: () => {},
+  });
+
+  const p = updater.set('general.autostart', true);
+  assert.equal(settings['general.autostart'], true);
+  // 백엔드: 쓰기 실패 → 되돌린 상태 방송(설정 화면이 받아 markSynced) → 응답 { ok: false }
+  settings = { 'general.autostart': false };
+  updater.markSynced();
+  resolveUpdate({ ok: false, error: '디스크에 쓸 수 없어요' });
+  assert.equal(await p, false);
+  assert.equal(settings['general.autostart'], false);
+  assert.deepEqual(errors, ['디스크에 쓸 수 없어요']);
 });
 
 test('createOptimisticSettingUpdater는 readonly일 때 updateSetting을 호출하지 않는다', async () => {
