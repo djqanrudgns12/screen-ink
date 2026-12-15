@@ -383,3 +383,30 @@ test('macOS에서 표준 기능 키가 확정되면 PDF 팁에서 fn 주의 안�
   });
   assert.equal(confirmed.pages[0].tip?.includes('fn과 함께'), false, confirmed.pages[0].tip);
 });
+
+test('핀 원본 복귀는 0 키로, macOS 캡처 1px 크기 조절은 ⌃(Control)+방향키로 표기한다', () => {
+  for (const lang of /** @type {const} */ (['ko', 'en'])) {
+    const macModel = buildShortcutSheetModel({
+      shortcuts: buildShortcutsFromDefaults('mac'),
+      lang,
+      os: 'macos',
+      date: '2026-12-15',
+      version: '2.0.10',
+    });
+    const screenPin = macModel.matrix.find((c) => c.id === 'screenPin');
+    const pinSizeRow = screenPin?.rows.find((r) => r.id === 'p-size');
+    assert.ok(pinSizeRow, `${lang} screenPin p-size 행 누락`);
+    assert.equal(pinSizeRow.tokens.includes('0'), true, `${lang} p-size는 0 키를 포함해야 함`);
+    assert.equal(
+      pinSizeRow.tokens.some((tok) => tok === '더블클릭' || tok === 'Dbl-click'),
+      false,
+      `${lang} p-size에 더블클릭이 들어가면 안 됨`,
+    );
+
+    const captureScreen = macModel.matrix.find((c) => c.id === 'captureScreen');
+    const pxRow = captureScreen?.rows.find((r) => r.id === 'c-1px');
+    assert.ok(pxRow, `${lang} captureScreen c-1px 행 누락`);
+    assert.equal(pxRow.tokens.includes('⌃'), true, `${lang} macOS c-1px는 ⌃를 사용해야 함`);
+    assert.equal(pxRow.tokens.includes('⌘'), false, `${lang} macOS c-1px에 ⌘가 들어가면 안 됨`);
+  }
+});

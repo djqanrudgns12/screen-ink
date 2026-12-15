@@ -470,7 +470,6 @@ export function buildShortcutSheetModel({
   const leftClickTok = tr('pdf.key.leftClick');
   const rightClickTok = tr('pdf.key.rightClick');
   const cornerDragTok = tr('pdf.key.cornerDrag');
-  const doubleClickTok = tr('pdf.key.doubleClick');
   const orSep = tr('pdf.or');
 
   // 비운 칸과 macOS 비지원(windowsOnly) 슬롯 제거
@@ -579,7 +578,7 @@ export function buildShortcutSheetModel({
     buildStaticRow(
       'c-1px',
       tr('pdf.row.pixelMoveGrow'),
-      [{ tokens: [arrowsTok], mute: true }, { tokens: [modCtrl, arrowsTok] }],
+      [{ tokens: [arrowsTok], mute: true }, { tokens: [modMode, arrowsTok] }],
       'minor',
       '/',
     ),
@@ -701,7 +700,7 @@ export function buildShortcutSheetModel({
     buildStaticRow(
       'p-size',
       tr('pdf.row.pinSizeOrigin'),
-      [{ tokens: [cornerDragTok], mute: true }, { tokens: [doubleClickTok], mute: true }],
+      [{ tokens: [cornerDragTok], mute: true }, { tokens: ['0'] }],
       'star',
       '/',
     ),
