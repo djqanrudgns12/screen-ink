@@ -410,3 +410,26 @@ test('핀 원본 복귀는 0 키로, macOS 캡처 1px 크기 조절은 ⌃(Contr
     assert.equal(pxRow.tokens.includes('⌘'), false, `${lang} macOS c-1px에 ⌘가 들어가면 안 됨`);
   }
 });
+
+test('절 머리말·소제목의 키는 실제 단축키를 따른다(맞춤 타이머 키가 기본 Ctrl+3으로 찍히던 결함)', () => {
+  const sections = (shortcuts) => {
+    const model = buildShortcutSheetModel({ shortcuts, lang: 'ko', os: 'windows', date: '2026-12-16', version: '2.1.5' });
+    const found = new Map();
+    const walk = (o) => {
+      if (!o || typeof o !== 'object') return;
+      if (o.num && o.ctx !== undefined && !found.has(o.num)) found.set(o.num, o);
+      for (const v of Object.values(o)) walk(v);
+    };
+    walk(model);
+    return found;
+  };
+  const base = sections(buildShortcutsFromDefaults('win'));
+  assert.equal(base.get('05').ctx, 'Ctrl+1 · Ctrl+4');
+  assert.equal(base.get('08').ctx, 'Ctrl+3 · Alt+2');
+  assert.match(base.get('08').subgroups[0].title, /\(Ctrl\+3\)$/);
+
+  const custom = sections(buildShortcutsFromDefaults('win', { timer: 'Ctrl+Alt+5', pin: '' }));
+  assert.equal(custom.get('08').ctx, 'Ctrl+Alt+5 · Alt+2');
+  assert.match(custom.get('08').subgroups[0].title, /\(Ctrl\+Alt\+5\)$/);
+  assert.equal(custom.get('09').ctx, '', '키를 비운 칸은 머리말에 키를 쓰지 않는다');
+});

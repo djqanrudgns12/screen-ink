@@ -441,7 +441,7 @@ export function buildShortcutSheetModel({
   lang = 'ko',
   os = 'windows',
   date,
-  version = '2.0.10',
+  version = '2.1.5',
   region,
   fkeyStandardConfirmed = false,
 } = {}) {
@@ -451,7 +451,7 @@ export function buildShortcutSheetModel({
   const tr = (key, params) => translate(l, key, params, osKey);
 
   const dateStr = date || localDateStamp();
-  const verRaw = String(version || '2.0.10').trim();
+  const verRaw = String(version || '2.1.5').trim();
   const verStr = verRaw.startsWith('v') ? verRaw : `v${verRaw}`;
   const osLabel = tr(isMac ? 'pdf.os.mac' : 'pdf.os.win');
   const useLetter = l === 'en' && isUsRegion(region);
@@ -479,6 +479,16 @@ export function buildShortcutSheetModel({
     return true;
   });
   const byId = new Map(active.map((s) => [s.id, s]));
+  // 절 머리말·소제목의 키도 실제 단축키를 따른다(맞춤 키를 쓰면 기본 키가 찍히던 결함). 키가 비어 있으면 뺀다.
+  const slotKey = (id) => {
+    const s = byId.get(id);
+    return s ? comboToTokens(s.combo, osKey).join('+') : '';
+  };
+  const slotKeys = (...ids) => ids.map(slotKey).filter(Boolean).join(' · ');
+  const withSlotKey = (title, id) => {
+    const k = slotKey(id);
+    return k ? `${title} (${k})` : title;
+  };
 
   // ── 좌측 핵심 기둥 (01~03) ──
   const rail01 = {
@@ -730,7 +740,7 @@ export function buildShortcutSheetModel({
       id: 'drawTools',
       icon: 'pen',
       title: tr('pdf.sec.05'),
-      ctx: `${modMode}+1 · ${modMode}+4`,
+      ctx: slotKeys('draw', 'board'),
       kind: 'rows',
       rows: cell05Rows,
     },
@@ -753,7 +763,7 @@ export function buildShortcutSheetModel({
       id: 'liveZoom',
       icon: 'zoom',
       title: tr('pdf.sec.07'),
-      ctx: `${modMode}+2`,
+      ctx: slotKeys('zoom'),
       kind: 'rows',
       rows: cell07Rows,
       note: tr('pdf.row.zoomNote'),
@@ -763,15 +773,15 @@ export function buildShortcutSheetModel({
       id: 'timerVault',
       icon: 'timer',
       title: tr('pdf.sec.08'),
-      ctx: `${modMode}+3 · ${modAlt}+2`,
+      ctx: slotKeys('timer', 'clipboardVault'),
       kind: 'subgroups',
       subgroups: [
         {
-          title: `${tr('pdf.sub.timer')} (${modMode}+3)`,
+          title: withSlotKey(tr('pdf.sub.timer'), 'timer'),
           rows: cell08TimerRows,
         },
         {
-          title: `${tr('pdf.sub.vault')} (${modAlt}+2)`,
+          title: withSlotKey(tr('pdf.sub.vault'), 'clipboardVault'),
           rows: cell08VaultRows,
         },
       ],
@@ -781,7 +791,7 @@ export function buildShortcutSheetModel({
       id: 'screenPin',
       icon: 'pin',
       title: tr('pdf.sec.09'),
-      ctx: `${modAlt}+3`,
+      ctx: slotKeys('pin'),
       kind: 'rows',
       rows: cell09Rows,
       tipLabel: tr('pdf.tipLabel'),
