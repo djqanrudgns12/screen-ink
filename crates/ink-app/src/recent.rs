@@ -1,4 +1,8 @@
 //! 트레이의 최근 캡처. 픽셀과 작은 미리보기는 무손실 압축 상태로 앱 메모리에만 보관하고 필요할 때만 복원한다.
+//!
+//! 전체 픽셀 압축은 화면 복귀를 기다리게 하지 않는다. 등록할 때는 결과 원본(`LastCapture.bgra`)을
+//! 복사 없이 가리키고, 작업 스레드가 압축을 마치면 압축본으로 바꿔 끼운다. 압축 이득이 없는 그림은
+//! 공유 원본을 그대로 가리켜 같은 픽셀을 두 벌 들지 않는다.
 use crate::capture::LastCapture;
 use crate::ports::Frame;
 use crate::service::InkService;
@@ -6,7 +10,7 @@ use crate::state::RecentCaptureView;
 use ink_domain::geometry::PhysRect;
 use ink_domain::image::{self, FrameRef};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 const LIMIT: usize = 5;
@@ -21,14 +25,16 @@ const HASH_BITS: u32 = 13;
 const HASH_SIZE: usize = 1 << HASH_BITS;
 const MAX_MATCH_OFFSET_PX: usize = u16::MAX as usize;
 
-/// 순수 Rust 고속 무손실 BGRA 픽셀 버퍼(4바이트 픽셀 런 + 해시 매치 블록 코덱, 비압축 크기 이상이면 Raw 폴백).
+/// 순수 Rust 고속 무손실 BGRA 픽셀 버퍼(4바이트 픽셀 런 + 해시 매치 블록 코덱).
+/// 압축 이득이 없으면 원본을 복사하지 않고 공유 원본(`Shared`)을 그대로 가리킨다.
+/// 복제(`clone`)는 어느 경우든 참조 개수만 올린다.
 #[derive(Clone, Debug)]
 pub(crate) enum CompressedPixels {
     Empty,
-    Raw(Box<[u8]>),
+    Shared(Arc<Vec<u8>>),
     BgraLz {
         raw_len: usize,
-        data: Box<[u8]>,
+        data: Arc<[u8]>,
     },
 }
 
@@ -84,16 +90,14 @@ fn flush_literals(out: &mut Vec<u8>, src: &[u8], lit_start: usize, lit_end: usiz
     }
 }
 
-pub(crate) fn compress_bgra(src: &[u8]) -> CompressedPixels {
-    if src.is_empty() {
-        return CompressedPixels::Empty;
-    }
-    if (src.len() & 3) != 0 {
-        return CompressedPixels::Raw(src.into());
+/// 압축본(`원본 길이`, `압축 바이트`). 이득이 없거나 형식이 맞지 않으면 `None`(원본은 복사하지 않는다).
+fn encode_bgra_lz(src: &[u8]) -> Option<(usize, Box<[u8]>)> {
+    if src.is_empty() || (src.len() & 3) != 0 {
+        return None;
     }
     let n = src.len() / 4;
     if n < 3 {
-        return CompressedPixels::Raw(src.into());
+        return None;
     }
 
     let mut out = Vec::with_capacity((src.len() / 8).clamp(64, 1 << 20));
@@ -110,7 +114,7 @@ pub(crate) fn compress_bgra(src: &[u8]) -> CompressedPixels {
         if run >= 3 {
             flush_literals(&mut out, src, lit_start, i);
             if out.len() + 16 >= src.len() {
-                return CompressedPixels::Raw(src.into());
+                return None;
             }
             push_token_len(&mut out, KIND_RLE, run - 2);
             out.extend_from_slice(&p0.to_le_bytes());
@@ -143,7 +147,7 @@ pub(crate) fn compress_bgra(src: &[u8]) -> CompressedPixels {
                 }
                 flush_literals(&mut out, src, lit_start, i);
                 if out.len() + 16 >= src.len() {
-                    return CompressedPixels::Raw(src.into());
+                    return None;
                 }
                 let offset_px = (i - cand) as u16;
                 push_token_len(&mut out, KIND_MATCH, mlen - 2);
@@ -161,29 +165,29 @@ pub(crate) fn compress_bgra(src: &[u8]) -> CompressedPixels {
         i += 1;
         // 비압축 무작위 노이즈 조기 탈출: 이미 출력 + 미플러시 리터럴이 원본 이상이면 즉시 Raw 폴백
         if (i - lit_start) >= 4096 && out.len() + (i - lit_start) * 4 + 1 >= src.len() {
-            return CompressedPixels::Raw(src.into());
+            return None;
         }
     }
 
     flush_literals(&mut out, src, lit_start, n);
     if out.len() >= src.len() {
-        return CompressedPixels::Raw(src.into());
+        return None;
     }
     out.shrink_to_fit();
-    CompressedPixels::BgraLz {
-        raw_len: src.len(),
-        data: out.into_boxed_slice(),
-    }
+    Some((src.len(), out.into_boxed_slice()))
 }
 
+/// 시험·작은 그림용: 빌린 슬라이스를 압축한다(이득이 없으면 사본 하나를 공유 원본으로 둔다).
+#[cfg(test)]
+pub(crate) fn compress_bgra(src: &[u8]) -> CompressedPixels {
+    CompressedPixels::compress_shared(Arc::new(src.to_vec()))
+}
+
+
+
+#[cfg(test)]
 pub(crate) fn decompress_bgra(compressed: &CompressedPixels) -> Vec<u8> {
-    match compressed {
-        CompressedPixels::Empty => Vec::new(),
-        CompressedPixels::Raw(raw) => raw.to_vec(),
-        CompressedPixels::BgraLz { raw_len, data } => {
-            decode_bgra_lz(*raw_len, data).expect("lossless BGRA block must decode cleanly")
-        }
-    }
+    compressed.to_arc_vec().as_ref().clone()
 }
 
 fn decode_bgra_lz(raw_len: usize, data: &[u8]) -> Option<Vec<u8>> {
@@ -253,17 +257,92 @@ fn decode_bgra_lz(raw_len: usize, data: &[u8]) -> Option<Vec<u8>> {
 }
 
 impl CompressedPixels {
+    /// 공유 원본을 압축한다. 이득이 없으면 복사 없이 원본을 그대로 가리킨다.
+    pub(crate) fn compress_shared(src: Arc<Vec<u8>>) -> Self {
+        if src.is_empty() {
+            return CompressedPixels::Empty;
+        }
+        match encode_bgra_lz(&src) {
+            Some((raw_len, data)) => CompressedPixels::BgraLz { raw_len, data: data.into() },
+            None => CompressedPixels::Shared(src),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn byte_len(&self) -> usize {
         match self {
             CompressedPixels::Empty => 0,
-            CompressedPixels::Raw(raw) => raw.len(),
+            CompressedPixels::Shared(raw) => raw.len(),
             CompressedPixels::BgraLz { data, .. } => data.len(),
         }
     }
 
+    /// 픽셀을 돌려준다. 공유 원본이면 복사 없이 같은 버퍼를 준다.
     pub(crate) fn to_arc_vec(&self) -> Arc<Vec<u8>> {
-        Arc::new(decompress_bgra(self))
+        match self {
+            CompressedPixels::Empty => Arc::new(Vec::new()),
+            CompressedPixels::Shared(raw) => raw.clone(),
+            CompressedPixels::BgraLz { raw_len, data } => Arc::new(
+                decode_bgra_lz(*raw_len, data).expect("lossless BGRA block must decode cleanly"),
+            ),
+        }
+    }
+}
+
+/// 최근 캡처의 전체 픽셀 칸. 처음엔 공유 원본을 가리키고, [`CompactJob`]이 압축을 마치면 압축본으로 바뀐다.
+#[derive(Clone)]
+pub(crate) struct RecentPixels(Arc<Mutex<CompressedPixels>>);
+
+impl RecentPixels {
+    /// 원본을 복사 없이 담고, 나중에 압축본으로 바꿔 끼울 작업을 함께 돌려준다.
+    pub(crate) fn deferred(src: Arc<Vec<u8>>) -> (Self, CompactJob) {
+        let slot = Arc::new(Mutex::new(if src.is_empty() {
+            CompressedPixels::Empty
+        } else {
+            CompressedPixels::Shared(src.clone())
+        }));
+        let job = CompactJob { slot: Arc::downgrade(&slot), src };
+        (Self(slot), job)
+    }
+
+    /// 지금 들고 있는 픽셀 표현(복제는 참조 개수만 올린다).
+    pub(crate) fn current(&self) -> CompressedPixels {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// 최근 캡처 전체 픽셀 압축 작업. 화면 복귀 경로 밖(작업 스레드)에서 돈다.
+pub(crate) struct CompactJob {
+    slot: Weak<Mutex<CompressedPixels>>,
+    src: Arc<Vec<u8>>,
+}
+
+impl CompactJob {
+    /// 압축해 칸을 바꿔 끼운다. 그사이 항목이 밀려났거나 이득이 없으면 아무것도 바꾸지 않는다.
+    pub(crate) fn run(self) {
+        if self.slot.strong_count() == 0 {
+            return;
+        }
+        let compressed = CompressedPixels::compress_shared(self.src.clone());
+        if !matches!(compressed, CompressedPixels::BgraLz { .. }) {
+            return;
+        }
+        if let Some(slot) = self.slot.upgrade() {
+            let mut cur = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(&*cur, CompressedPixels::Shared(p) if Arc::ptr_eq(p, &self.src)) {
+                *cur = compressed;
+            }
+        }
+    }
+
+    /// 작업 스레드에서 돌린다. 스레드를 못 띄우면 공유 원본을 그대로 두므로 결과는 같고 메모리만 덜 준다.
+    pub(crate) fn spawn(self) {
+        if let Err(e) = std::thread::Builder::new()
+            .name("ink-recent-compact".into())
+            .spawn(move || self.run())
+        {
+            log::warn!("recent capture compaction thread failed to start: {e}");
+        }
     }
 }
 
@@ -273,7 +352,7 @@ pub(crate) struct RecentCapture {
     expires_ms: u64,
     width: u32,
     height: u32,
-    pixels: CompressedPixels,
+    pixels: RecentPixels,
 }
 
 struct RecentThumb {
@@ -312,7 +391,7 @@ impl RecentThumbStore {
             let entry = entries.iter().find(|image| image.id == id && now < image.expires)?;
             (entry.w, entry.h, entry.pixels.clone())
         };
-        let raw = decompress_bgra(&compressed);
+        let raw = compressed.to_arc_vec();
         Some(ink_domain::bmp::encode(w, h, &raw))
     }
 }
@@ -321,7 +400,7 @@ impl RecentCapture {
     /// 판서 바탕은 모니터 크기다. 선택한 그림만 비율을 유지해 가운데 놓는다.
     pub(crate) fn draw_frame(&self, monitor_id: u32, bounds: PhysRect) -> (Frame, PhysRect) {
         let (mw, mh) = (bounds.w as u32, bounds.h as u32);
-        let restored = self.pixels.to_arc_vec();
+        let restored = self.pixels.current().to_arc_vec();
         if (self.width, self.height) == (mw, mh) {
             return (Frame { monitor_id, width: mw, height: mh, bgra: restored }, bounds);
         }
@@ -382,8 +461,10 @@ impl InkService {
     fn remember_thumbnail(&mut self, capture: &LastCapture, (w, h, px): Thumbnail) -> String {
         let now = self.clock_ms();
         let captured_at = self.ports.clock.unix();
-        let compressed_full = compress_bgra(&capture.bgra);
-        let compressed_thumb = compress_bgra(&px);
+        // 전체 픽셀은 화면 복귀 뒤 작업 스레드가 압축한다(여기서는 원본을 복사 없이 가리키기만 한다).
+        let (full_pixels, compact) = RecentPixels::deferred(capture.bgra.clone());
+        let px = Arc::new(px);
+        let compressed_thumb = CompressedPixels::compress_shared(px.clone());
         let recent = &mut self.cap.recent;
         recent.seq += 1;
         let id = recent.seq;
@@ -395,7 +476,7 @@ impl InkService {
             expires_ms,
             width: capture.w,
             height: capture.h,
-            pixels: compressed_full,
+            pixels: full_pixels,
         });
         recent.entries.truncate(LIMIT);
         recent.thumbs.put(RecentThumb {
@@ -407,9 +488,10 @@ impl InkService {
         });
         let active_ids: Vec<u64> = self.cap.recent.entries.iter().map(|e| e.view.id).collect();
         self.cap.recent.thumbs.retain_ids(&active_ids);
-        self.ports.overlay.put_recent_thumbnail(id, w, h, Arc::new(px));
+        self.ports.overlay.put_recent_thumbnail(id, w, h, px);
         self.ports.overlay.retain_recent_thumbnails(&active_ids);
         self.release_unlisted_result();
+        compact.spawn();
         thumb_url
     }
 
@@ -561,12 +643,77 @@ mod tests {
             noise.extend_from_slice(&(z as u32).to_le_bytes());
         }
         let comp_noise = compress_bgra(&noise);
-        assert_eq!(comp_noise.byte_len(), noise.len(), "무작위 노이즈는 부풀림 없이 Raw 폴백");
+        assert_eq!(comp_noise.byte_len(), noise.len(), "무작위 노이즈는 부풀림 없이 원본을 그대로 가리킨다");
         assert_eq!(decompress_bgra(&comp_noise), noise);
 
         // 3) 빈 슬라이스 및 비정렬 길이 방어 검증
         assert!(decompress_bgra(&compress_bgra(&[])).is_empty());
         assert_eq!(decompress_bgra(&compress_bgra(&[1, 2, 3, 4, 5])), vec![1, 2, 3, 4, 5]);
+    }
+
+    fn noise_bgra(pixels: usize) -> Vec<u8> {
+        let mut state = 0x0BAD_5EED_1234_5678u64;
+        let mut out = Vec::with_capacity(pixels * 4);
+        for _ in 0..pixels {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            out.extend_from_slice(&(z as u32).to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn 지연_압축_칸은_등록_때_원본을_복사하지_않고_작업이_끝나면_압축본으로_바꾼_뒤_원본을_놓는다() {
+        let src = Arc::new([30u8, 60, 90, 255].repeat(400 * 300));
+        let (pixels, job) = RecentPixels::deferred(src.clone());
+
+        // 등록 직후(화면 복귀 전): 압축하지 않고 같은 버퍼를 가리킨다
+        match pixels.current() {
+            CompressedPixels::Shared(p) => assert!(Arc::ptr_eq(&p, &src), "원본을 복사하면 안 된다"),
+            other => panic!("등록 때는 공유 원본이어야 한다: {other:?}"),
+        }
+        assert!(Arc::ptr_eq(&pixels.current().to_arc_vec(), &src), "압축 전 복원도 복사 0");
+
+        job.run();
+        let after = pixels.current();
+        assert!(matches!(after, CompressedPixels::BgraLz { .. }), "작업이 끝나면 압축본");
+        assert!(after.byte_len() * 100 < src.len());
+        assert_eq!(after.to_arc_vec().as_slice(), src.as_slice(), "무손실");
+        drop(after);
+        assert_eq!(Arc::strong_count(&src), 1, "압축 뒤에는 최근 캡처가 원본을 붙잡지 않는다");
+    }
+
+    #[test]
+    fn 압축_이득이_없는_그림은_두_벌을_만들지_않고_공유_원본을_그대로_가리킨다() {
+        let src = Arc::new(noise_bgra(256 * 256));
+        let direct = CompressedPixels::compress_shared(src.clone());
+        assert!(matches!(&direct, CompressedPixels::Shared(p) if Arc::ptr_eq(p, &src)));
+
+        let (pixels, job) = RecentPixels::deferred(src.clone());
+        job.run();
+        assert!(matches!(pixels.current(), CompressedPixels::Shared(p) if Arc::ptr_eq(&p, &src)));
+    }
+
+    #[test]
+    fn 밀려난_최근_캡처의_압축_작업은_건너뛰고_원본을_놓는다() {
+        let src = Arc::new([1u8, 2, 3, 255].repeat(128 * 128));
+        let (pixels, job) = RecentPixels::deferred(src.clone());
+        drop(pixels);
+        job.run();
+        assert_eq!(Arc::strong_count(&src), 1);
+    }
+
+    #[test]
+    fn 작업_스레드에서_돈_압축도_같은_칸을_바꿔_끼운다() {
+        let src = Arc::new([200u8, 10, 10, 255].repeat(320 * 200));
+        let (pixels, job) = RecentPixels::deferred(src.clone());
+        let handle = std::thread::spawn(move || job.run());
+        handle.join().expect("압축 작업 스레드");
+        assert!(matches!(pixels.current(), CompressedPixels::BgraLz { .. }));
+        assert_eq!(pixels.current().to_arc_vec().as_slice(), src.as_slice());
     }
 
     #[test]
