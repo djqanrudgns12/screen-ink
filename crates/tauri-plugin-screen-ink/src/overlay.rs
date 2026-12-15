@@ -758,6 +758,10 @@ mod windows_webview {
 
 const VAULT_ASSET_CACHE_CONTROL: &str = "private, max-age=300";
 
+/// 핀 그림은 캐시에 남기지 않는다. 주소·ETag가 핀 번호와 세대로만 정해져, 앱을 다시 켜거나
+/// 같은 번호가 다시 열리면 다른 그림과 겹칠 수 있다(이전 캡처가 보이는 사고 방지).
+const PIN_IMAGE_CACHE_CONTROL: &str = "no-store";
+
 fn build_vault_asset_response(mime: &'static str, bytes: Vec<u8>) -> Option<Response<Vec<u8>>> {
     Response::builder()
         .header("Content-Type", mime)
@@ -799,11 +803,11 @@ fn serve_pin_image_response(
         {
             let etag = format!("\"pin-{id}-r{rev}\"");
             if etag_matches(req, &etag) {
-                return not_modified_pin_response(&etag, VAULT_ASSET_CACHE_CONTROL);
+                return not_modified_pin_response(&etag, PIN_IMAGE_CACHE_CONTROL);
             }
             return Response::builder()
                 .header("Content-Type", content_type)
-                .header("Cache-Control", VAULT_ASSET_CACHE_CONTROL)
+                .header("Cache-Control", PIN_IMAGE_CACHE_CONTROL)
                 .header("ETag", etag)
                 .header("Access-Control-Allow-Origin", "*")
                 .body(bytes.as_slice().to_vec())
@@ -812,7 +816,7 @@ fn serve_pin_image_response(
     }
     let etag = format!("\"pin-{id}-orig\"");
     if etag_matches(req, &etag) {
-        return not_modified_pin_response(&etag, "no-cache");
+        return not_modified_pin_response(&etag, PIN_IMAGE_CACHE_CONTROL);
     }
     if img.has_alpha {
         let arc = img
@@ -825,7 +829,7 @@ fn serve_pin_image_response(
             .as_ref()?;
         return Response::builder()
             .header("Content-Type", "image/png")
-            .header("Cache-Control", "no-cache")
+            .header("Cache-Control", PIN_IMAGE_CACHE_CONTROL)
             .header("ETag", etag)
             .header("Access-Control-Allow-Origin", "*")
             .body(arc.as_slice().to_vec())
@@ -833,7 +837,7 @@ fn serve_pin_image_response(
     }
     Response::builder()
         .header("Content-Type", "image/bmp")
-        .header("Cache-Control", "no-cache")
+        .header("Cache-Control", PIN_IMAGE_CACHE_CONTROL)
         .header("ETag", etag)
         .header("Access-Control-Allow-Origin", "*")
         .body(ink_domain::bmp::encode(img.w, img.h, &img.bgra))
@@ -1912,6 +1916,11 @@ mod tests {
             .expect("etag header")
             .to_string();
         assert_eq!(etag, "\"pin-42-orig\"");
+        assert_eq!(
+            resp1.headers().get("cache-control").and_then(|v| v.to_str().ok()),
+            Some("no-store"),
+            "핀 그림은 재실행·같은 번호 재사용 때 겹치지 않게 캐시하지 않는다"
+        );
 
         let req2 = Request::builder()
             .uri("http://ink.localhost/pin/42")

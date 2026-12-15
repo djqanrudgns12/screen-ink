@@ -374,6 +374,11 @@
     }
   }
 
+  /** 응답이 늦게 와도 요청을 보낸 그 토스트가 아직 떠 있을 때만 결과를 반영한다(새 캡처 토스트 보호). */
+  function isSameToast(/** @type {number | undefined} */ tid) {
+    return current != null && (current.id ?? undefined) === tid;
+  }
+
   function handleAction(action) {
     const tid = current?.id ?? undefined;
     if (action === 'capture.toDraw' || action === 'capture.openLastSaved') {
@@ -385,7 +390,7 @@
         },
         {
           onSuccess: () => {
-            dismiss(false);
+            if (isSameToast(tid)) dismiss(false);
           },
           onResync: (s) => {
             syncLang(s);
@@ -405,7 +410,7 @@
         },
         {
           onRollback: () => {
-            clearSavingState();
+            if (isSameToast(tid)) clearSavingState();
           },
           onResync: (s) => {
             syncLang(s);
@@ -435,10 +440,12 @@
     const tid = current.id;
     if (typeof client.saveLastWith === 'function') {
       void client.saveLastWith(tid, opts, false).catch(() => {
-        clearSavingState();
+        if (isSameToast(tid)) clearSavingState();
       });
     } else {
-      void client.run('capture.saveLast', tid)?.catch?.(() => clearSavingState());
+      void client.run('capture.saveLast', tid)?.catch?.(() => {
+        if (isSameToast(tid)) clearSavingState();
+      });
     }
   }
 
@@ -449,10 +456,12 @@
     const tid = current.id;
     if (typeof client.saveLastWith === 'function') {
       void client.saveLastWith(tid, opts, true).catch(() => {
-        clearSavingState();
+        if (isSameToast(tid)) clearSavingState();
       });
     } else {
-      void client.run('capture.saveLastAs', tid)?.catch?.(() => clearSavingState());
+      void client.run('capture.saveLastAs', tid)?.catch?.(() => {
+        if (isSameToast(tid)) clearSavingState();
+      });
     }
   }
 

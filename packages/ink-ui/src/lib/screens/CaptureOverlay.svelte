@@ -9,7 +9,7 @@
   import Magnifier from '../components/Magnifier.svelte';
   import SelectionFrame from '../components/SelectionFrame.svelte';
   import { setLang, syncLang, t } from '../i18n/index.svelte.js';
-  import { createSyncSignal, fireAndLog } from '../models/command.js';
+  import { fireAndLog } from '../models/command.js';
   import { formatComboReadable } from '../models/shortcutDisplay.js';
   import { summarizeCaptureAnnotations, trackUi } from '../models/telemetryUi.js';
   import {
@@ -370,13 +370,17 @@
     return Math.max(0, Math.round(ms * 10) / 10);
   }
 
-  const annotSync = createSyncSignal({
-    getClient: () => client,
-    label: 'capture.annotations',
-    send: (/** @type {{ session: number, monitorId: number, count: number, snapshot?: any }} */ p) => {
-      return client.captureAnnotations(p.session, p.monitorId, p.count, p.snapshot);
-    },
-  });
+  // 주석 개수·스냅샷은 앞 응답을 기다리지 않고 부른 순서대로 바로 보낸다.
+  // 결과 명령(고정·복사·저장)이 같은 IPC 순서로 뒤따르므로, 대기열에 묶어 두면 명령이 먼저 닿아
+  // Rust가 주석(모자이크) 없이 원본을 낼 수 있다.
+  /** @param {{ session: number, monitorId: number, count: number, snapshot?: any }} p */
+  function sendAnnotations(p) {
+    fireAndLog(client, 'capture.annotations', () =>
+      p.snapshot !== undefined
+        ? client.captureAnnotations(p.session, p.monitorId, p.count, p.snapshot)
+        : client.captureAnnotations(p.session, p.monitorId, p.count),
+    );
+  }
 
   function flushSyncMetrics(session = activeSession, mon = monitor) {
     if (session === null || !mon || metricsReportedSession === session) return;
@@ -816,7 +820,7 @@
       annotReported = effectiveCount;
       annotReportedDocRev = docRev;
       if (monitor && activeSession === a.session && typeof client.captureAnnotations === 'function') {
-        void annotSync.send(`${a.session}:${monitor.id}`, {
+        sendAnnotations({
           session: a.session,
           monitorId: monitor.id,
           count: effectiveCount,
@@ -983,13 +987,11 @@
     if (!a) return;
     a.off();
     if (report && annotReported > 0 && monitor && activeSession === a.session && typeof client.captureAnnotations === 'function') {
-      void annotSync.send(`${a.session}:${monitor.id}`, {
+      sendAnnotations({
         session: a.session,
         monitorId: monitor.id,
         count: 0,
       });
-    } else if (!report && monitor) {
-      annotSync.clear(`${a.session}:${monitor.id}`);
     }
     annot = null;
     annotTool = null;
@@ -1399,7 +1401,7 @@
     if (!items.length) {
       annotReported = 0;
       if (typeof client.captureAnnotations === 'function') {
-        void annotSync.send(`${a.session}:${mon.id}`, {
+        sendAnnotations({
           session: a.session,
           monitorId: mon.id,
           count: 0,
@@ -1767,7 +1769,6 @@
       channelOff?.();
       off();
       clearOverlay();
-      annotSync.dispose();
       clearAfterimage();
       clearFontFallbackNotice();
       clearCcbyNotice();
