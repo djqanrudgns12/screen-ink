@@ -1,26 +1,57 @@
-// 내 단축키 PDF(시안 4 책상 옆 한 장) 순수 레이아웃 모델 — 두 OS·두 언어 동일 구조, 묶음 비분할 2쪽 넘침 지원
+// 내 단축키 PDF(Swiss Editorial Pro) 순수 레이아웃 모델 — 두 OS·두 언어 동일 구조, 묶음 비분할 2쪽 넘침 지원
 import defaults from '../../../../../docs/shortcuts/defaults-v1.json' with { type: 'json' };
 import { normalizeLang, normalizeOs, translate } from '../i18n/core.js';
 import { hasGlobalFKeys } from '../models/fkeyVerify.js';
 import { SLOT_I18N_KEYS } from '../models/shortcutLabels.js';
+import { localDateStamp } from './dateStamp.js';
+
+export { localDateStamp };
 
 export const PAGE_SIZES = {
   A4: { name: 'A4', width: 841.89, height: 595.28 },
   LETTER: { name: 'LETTER', width: 792, height: 612 },
 };
 
-const HERO_DEFS = [
-  { id: 'region', icon: 'region' },
-  { id: 'window', icon: 'window' },
-  { id: 'record', icon: 'record' },
-  { id: 'draw', icon: 'draw' },
-  { id: 'zoom', icon: 'zoom' },
-  { id: 'board', icon: 'board' },
-];
-
-const HERO_IDS = new Set(HERO_DEFS.map((h) => h.id));
-const GLOBAL_EXTRA_ORDER = ['last', 'active', 'delay', 'restore', 'pause', 'topmost', 'pin', 'pinToggle'];
-const LATER_EXTRA_ORDER = ['timer'];
+/** PDF 전용 단순·통일 라벨 매핑(없으면 앱 공용 SLOT_I18N_KEYS로 폴백). */
+const PDF_SLOT_I18N_KEYS = {
+  region: 'pdf.slot.region',
+  window: 'pdf.slot.window',
+  record: 'pdf.slot.record',
+  draw: 'pdf.slot.draw',
+  zoom: 'pdf.slot.zoom',
+  timer: 'pdf.slot.timer',
+  board: 'pdf.slot.board',
+  last: 'pdf.slot.last',
+  active: 'pdf.slot.active',
+  delay: 'pdf.slot.delay',
+  restore: 'pdf.slot.restore',
+  pause: 'pdf.slot.pause',
+  clipboardVault: 'pdf.slot.clipboardVault',
+  pin: 'pdf.slot.pin',
+  topmost: 'pdf.slot.topmost',
+  pinToggle: 'pdf.slot.pinToggle',
+  'c-copy': 'pdf.slot.cCopy',
+  'c-pin': 'pdf.slot.cPin',
+  'c-save': 'pdf.slot.cSave',
+  'c-saveAs': 'pdf.slot.cSaveAs',
+  'c-quick': 'pdf.slot.cQuick',
+  'c-full': 'pdf.slot.cFull',
+  'c-cancel': 'pdf.slot.cCancel',
+  'c-detect': 'pdf.slot.cDetect',
+  'd-line': 'pdf.slot.dLine',
+  'd-rect': 'pdf.slot.dRect',
+  'd-ellipse': 'pdf.slot.dEllipse',
+  'd-arrow': 'pdf.slot.dArrow',
+  'd-mosaic': 'pdf.slot.dMosaic',
+  'd-element': 'pdf.slot.dElement',
+  'd-text': 'pdf.slot.dText',
+  'd-select': 'pdf.slot.dSelect',
+  'd-board-picker': 'pdf.slot.dBoardPicker',
+  'd-spot': 'pdf.slot.dSpot',
+  'd-exit': 'pdf.slot.dExit',
+  'd-restore': 'pdf.slot.dRestore',
+  'z-exit': 'pdf.slot.zExit',
+};
 
 const DRAW_COLOR_DEFS = [
   { id: 'd-red', key: 'pdf.color.red', hex: '#E5484D' },
@@ -29,49 +60,91 @@ const DRAW_COLOR_DEFS = [
   { id: 'd-orange', key: 'pdf.color.orange', hex: '#F97316' },
   { id: 'd-blue', key: 'pdf.color.blue', hex: '#2F6FED' },
   { id: 'd-lime', key: 'pdf.color.lime', hex: '#84CC16' },
-  { id: 'd-color-white', key: 'pdf.color.white', hex: '#FFFFFF' },
-  { id: 'd-color-black', key: 'pdf.color.black', hex: '#1A1A1A' },
+  { id: 'd-color-white', key: 'pdf.color.white', hex: '#FFFFFF', hasBorder: true },
+  { id: 'd-color-black', key: 'pdf.color.black', hex: '#18181B' },
 ];
 
 const DRAW_SHAPE_DEFS = [
-  { id: 'd-line', key: 'draw.tool.line' },
-  { id: 'd-rect', key: 'draw.tool.rect' },
-  { id: 'd-ellipse', key: 'draw.tool.ellipse' },
-  { id: 'd-arrow', key: 'draw.tool.arrow' },
-  { id: 'd-mosaic', key: 'capture.tool.mosaic' },
+  { id: 'd-line', shapeIcon: 'line' },
+  { id: 'd-rect', shapeIcon: 'rect' },
+  { id: 'd-ellipse', shapeIcon: 'circle' },
+  { id: 'd-arrow', shapeIcon: 'arrow' },
+  { id: 'd-mosaic', shapeIcon: 'mosaic' },
+  { id: 'd-element', shapeIcon: 'element' },
 ];
 
-const DRAW_LEFT_ORDER = [
+const STANDARD_RAIL_IDS = [
+  'region',
+  'window',
+  'record',
+  'last',
+  'active',
+  'delay',
+  'draw',
+  'zoom',
+  'timer',
+  'board',
+  'restore',
+  'clipboardVault',
+  'pin',
+  'topmost',
+  'pinToggle',
+  'pause',
+];
+
+const STANDARD_CAPTURE_IDS = [
+  'c-copy',
+  'c-pin',
+  'c-save',
+  'c-saveAs',
+  'c-quick',
+  'c-full',
+  'c-cancel',
+  'c-detect',
+  'c-last',
+  'c-prev',
+  'c-next',
+  'c-cursor',
+  'c-color',
+];
+
+const STANDARD_DRAW_IDS = [
+  ...DRAW_COLOR_DEFS.map((c) => c.id),
+  ...DRAW_SHAPE_DEFS.map((s) => s.id),
   'd-pen',
   'd-marker',
-  'd-text',
-  'd-select',
   'd-eraser',
   'd-clear',
+  'd-undo',
+  'd-redo',
+  'd-white',
+  'd-black',
+  'd-text',
+  'd-select',
+  'd-copy',
+  'd-save',
+  'd-board-picker',
   'd-spot',
   'd-check',
   'd-number',
-  'd-white',
-  'd-black',
-  'd-board-picker',
+  'd-exit',
   'd-style',
-];
-
-const DRAW_RIGHT_ORDER = [
-  'd-undo',
-  'd-redo',
-  'd-copy',
-  'd-save',
-  'd-restore',
-  'd-center',
+  'd-toolbar',
   'd-zin',
   'd-zout',
   'd-wup',
   'd-wdown',
+  'd-restore',
+  'd-center',
   'd-help',
-  'd-exit',
-  'd-toolbar',
 ];
+
+const STANDARD_USED_IDS = new Set([
+  ...STANDARD_RAIL_IDS,
+  ...STANDARD_CAPTURE_IDS,
+  ...STANDARD_DRAW_IDS,
+  'z-exit',
+]);
 
 const MAC_KEY_MAP = {
   ctrl: '⌃',
@@ -133,16 +206,6 @@ const WIN_KEY_MAP = {
  * 미국 지역 여부 판별 (영어 + 미국 지역이면 Letter 용지 사용).
  * @param {string | undefined} region
  */
-/**
- * 이 컴퓨터 시간대의 오늘 날짜 `YYYY-MM-DD`(파일 이름·PDF 아래 줄). `toISOString()`은 세계 표준시라
- * 한국 아침 9시 전에는 어제 날짜가 된다(2026-11-28 맥 실기에서 발견).
- * @param {Date} [now]
- */
-export function localDateStamp(now = new Date()) {
-  const p = (/** @type {number} */ n) => String(n).padStart(2, '0');
-  return `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
-}
-
 export function isUsRegion(region) {
   if (!region) return false;
   const s = String(region).trim().toUpperCase();
@@ -201,64 +264,168 @@ export function comboToTokens(combo, osKey) {
     .filter(Boolean);
 }
 
-function slotLabel(row, lang, osKey) {
-  const key = SLOT_I18N_KEYS[row.id];
-  if (key) return translate(lang, key, undefined, osKey);
+function pdfSlotLabel(row, lang, osKey) {
+  const pdfKey = PDF_SLOT_I18N_KEYS[row.id];
+  if (pdfKey) return translate(lang, pdfKey, undefined, osKey);
+  const appKey = SLOT_I18N_KEYS[row.id];
+  if (appKey) return translate(lang, appKey, undefined, osKey);
   return row.label || row.id;
 }
 
-function buildShortcutRow(row, lang, osKey) {
+function slotPart(row, lang, osKey) {
+  const tokens = comboToTokens(row.combo, osKey);
   return {
     id: row.id,
-    label: slotLabel(row, lang, osKey),
-    tokens: comboToTokens(row.combo, osKey),
+    label: pdfSlotLabel(row, lang, osKey),
+    tokens,
     modified: isShortcutModified(row, osKey),
+    mute: false,
   };
 }
 
-/**
- * 묶음 하나의 대략적인 세로 높이(pt)를 계산한다 (묶음 중간에서 자르지 않고 2쪽 넘침 판정용).
- * @param {object} sec
- */
-function estimateSectionHeight(sec) {
-  const headerH = 18;
-  if (sec.kind === 'drawGrid') {
-    const colorRows = sec.colors?.length > 6 ? 2 : sec.colors?.length > 0 ? 1 : 0;
-    const stripH = colorRows > 1 ? 56 : colorRows === 1 ? 35 : 0;
-    const shapeH = sec.shapes?.length > 0 ? 31 : 0;
-    const maxRows = Math.max(sec.leftRows.length, sec.rightRows.length);
-    return headerH + stripH + shapeH + maxRows * 15.6 + (sec.extraRows?.length ?? 0) * 15.6 + 8;
-  }
-  return headerH + (sec.rows?.length ?? 0) * 15.6 + 8;
+function buildSingleSlotRow(id, tier, byId, lang, osKey) {
+  const s = byId.get(id);
+  if (!s) return null;
+  const p = slotPart(s, lang, osKey);
+  return {
+    id: s.id,
+    tier,
+    label: p.label,
+    groups: [p],
+    separator: '/',
+    modified: p.modified,
+    tokens: p.tokens,
+  };
 }
 
-/**
- * 3열 묶음들을 가용 높이에 맞춰 1쪽과 2쪽으로 나눈다. 묶음 내부는 절대 자르지 않는다.
- */
-function paginateColumns(colSectionsList, availableHeight) {
-  const page1Cols = [[], [], []];
-  const page2Cols = [[], [], []];
-  let hasPage2 = false;
+function compactPairParts(a, b) {
+  if (
+    a.tokens.length === 2 &&
+    b.tokens.length === 2 &&
+    a.tokens[0] === b.tokens[0] &&
+    !a.mute &&
+    !b.mute &&
+    a.modified === b.modified
+  ) {
+    return [
+      {
+        id: `${a.id}+${b.id}`,
+        tokens: [a.tokens[0], a.tokens[1], b.tokens[1]],
+        modified: a.modified,
+        mute: false,
+      },
+    ];
+  }
+  return [a, b];
+}
 
-  for (let colIdx = 0; colIdx < 3; colIdx += 1) {
+function buildSlotPairRow(label, ids, tier, separator, byId, lang, osKey, compactSameMod = false) {
+  const parts = [];
+  for (const id of ids) {
+    const s = byId.get(id);
+    if (s) parts.push(slotPart(s, lang, osKey));
+  }
+  if (parts.length === 0) return null;
+  const groups = compactSameMod && parts.length === 2 ? compactPairParts(parts[0], parts[1]) : parts;
+  return {
+    id: ids.join('+'),
+    tier,
+    label,
+    groups,
+    separator,
+    modified: parts.some((p) => p.modified),
+    tokens: groups.flatMap((g) => g.tokens),
+  };
+}
+
+function buildStaticRow(id, label, groups, tier = 'std', separator = '/') {
+  const normalizedGroups = groups.map((g) => ({
+    tokens: g.tokens ?? [],
+    modified: Boolean(g.modified),
+    mute: Boolean(g.mute),
+    prefix: g.prefix || '',
+  }));
+  return {
+    id,
+    tier,
+    label,
+    groups: normalizedGroups,
+    separator,
+    modified: normalizedGroups.some((g) => g.modified),
+    tokens: normalizedGroups.flatMap((g) => g.tokens),
+  };
+}
+
+function estimateExtraSectionHeight(sec) {
+  return 22 + (sec.rows?.length ?? 0) * 18 + 10;
+}
+
+function paginateExtraColumns(sections, availableHeight) {
+  const cols = [[], [], []];
+  const heights = [0, 0, 0];
+  for (const sec of sections) {
+    const h = estimateExtraSectionHeight(sec);
+    let minIdx = 0;
+    if (heights[1] < heights[minIdx]) minIdx = 1;
+    if (heights[2] < heights[minIdx]) minIdx = 2;
+    cols[minIdx].push(sec);
+    heights[minIdx] += h;
+  }
+  // 단일 페이지에 3열 균등 배치 (추가 묶음은 묶음 중간 분할 금지)
+  const pages = [];
+  const curCols = [[], [], []];
+  let hasOverflow = false;
+  for (let c = 0; c < 3; c += 1) {
     let used = 0;
-    for (const sec of colSectionsList[colIdx]) {
-      const h = estimateSectionHeight(sec);
-      if (page1Cols[colIdx].length > 0 && used + h > availableHeight) {
-        page2Cols[colIdx].push(sec);
-        hasPage2 = true;
+    for (const sec of cols[c]) {
+      const h = estimateExtraSectionHeight(sec);
+      if (curCols[c].length > 0 && used + h > availableHeight) {
+        hasOverflow = true;
+        break;
+      }
+      curCols[c].push(sec);
+      used += h;
+    }
+  }
+  if (!hasOverflow) {
+    pages.push(cols);
+    return pages;
+  }
+  // 넘치면 묶음 단위로 2번째 추가 쪽으로 분배
+  const overflowCols = [[], [], []];
+  const baseCols = [[], [], []];
+  for (let c = 0; c < 3; c += 1) {
+    let used = 0;
+    for (const sec of cols[c]) {
+      const h = estimateExtraSectionHeight(sec);
+      if (baseCols[c].length > 0 && used + h > availableHeight) {
+        overflowCols[c].push(sec);
       } else {
-        page1Cols[colIdx].push(sec);
+        baseCols[c].push(sec);
         used += h;
       }
     }
   }
+  pages.push(baseCols);
+  if (overflowCols.some((c) => c.length > 0)) {
+    pages.push(overflowCols);
+  }
+  return pages;
+}
 
-  return { page1Cols, page2Cols, hasPage2 };
+function formatCheatKeyText(byId, osKey) {
+  const row = byId.get('d-help');
+  if (row) {
+    const toks = comboToTokens(row.combo, osKey);
+    if (toks.length > 0) {
+      return osKey === 'mac' ? toks.join('') : toks.join('+');
+    }
+  }
+  return osKey === 'mac' ? '⇧/' : 'Shift+/';
 }
 
 /**
- * `InkState.shortcuts`에서 시안 4(책상 옆 한 장) PDF 레이아웃 모델을 만든다.
+ * `InkState.shortcuts`에서 Swiss Editorial Pro (시안 B+) PDF 레이아웃 모델을 만든다.
  * @param {{
  *   shortcuts?: Array<{ id: string, scope?: string, group?: string, label?: string, combo?: string, modified?: boolean, windowsOnly?: boolean, later?: boolean }>,
  *   lang?: string,
@@ -280,83 +447,194 @@ export function buildShortcutSheetModel({
 } = {}) {
   const l = normalizeLang(lang);
   const osKey = normalizeOs(os);
+  const isMac = osKey === 'mac';
   const tr = (key, params) => translate(l, key, params, osKey);
 
   const dateStr = date || localDateStamp();
   const verRaw = String(version || '2.0.10').trim();
   const verStr = verRaw.startsWith('v') ? verRaw : `v${verRaw}`;
-  const osLabel = tr(osKey === 'mac' ? 'pdf.os.mac' : 'pdf.os.win');
+  const osLabel = tr(isMac ? 'pdf.os.mac' : 'pdf.os.win');
   const useLetter = l === 'en' && isUsRegion(region);
   const pageSize = useLetter ? PAGE_SIZES.LETTER : PAGE_SIZES.A4;
+
+  const modCtrl = isMac ? '⌘' : 'Ctrl';
+  const modAlt = isMac ? '⌥' : 'Alt';
+  const modShift = isMac ? '⇧' : 'Shift';
+  const modMode = isMac ? '⌃' : 'Ctrl';
+  const modTab = isMac ? '⇥' : 'Tab';
+
+  const dragTok = tr('pdf.key.drag');
+  const wheelTok = tr('pdf.key.wheel');
+  const arrowsTok = tr('pdf.key.arrows');
+  const holdTimeTok = tr('pdf.key.holdTime');
+  const leftClickTok = tr('pdf.key.leftClick');
+  const rightClickTok = tr('pdf.key.rightClick');
+  const cornerDragTok = tr('pdf.key.cornerDrag');
+  const orSep = tr('pdf.or');
 
   // 비운 칸과 macOS 비지원(windowsOnly) 슬롯 제거
   const active = (shortcuts || []).filter((s) => {
     if (!s || !s.combo || !String(s.combo).trim()) return false;
-    if (osKey === 'mac' && (s.windowsOnly || defaults.slots?.[s.id]?.mac === null)) return false;
+    if (isMac && (s.windowsOnly || defaults.slots?.[s.id]?.mac === null)) return false;
     return true;
   });
   const byId = new Map(active.map((s) => [s.id, s]));
 
-  // 상단 6개 큰 타일
-  const hero = HERO_DEFS.map((def) => {
-    const row = byId.get(def.id);
-    if (!row) return null;
-    return {
-      id: def.id,
-      icon: def.icon,
-      title: slotLabel(row, l, osKey),
-      tokens: comboToTokens(row.combo, osKey),
-      modified: isShortcutModified(row, osKey),
-    };
-  }).filter(Boolean);
+  // ── 좌측 핵심 기둥 (01~03) ──
+  const rail01 = {
+    num: '01',
+    id: 'rail-capture',
+    icon: 'capture',
+    title: tr('pdf.sec.01'),
+    formula: 'F1 – F3',
+    rows: [
+      buildSingleSlotRow('region', 'star', byId, l, osKey),
+      buildSingleSlotRow('window', 'star', byId, l, osKey),
+      buildSingleSlotRow('record', 'std', byId, l, osKey),
+    ].filter(Boolean),
+    minorChips: ['last', 'active', 'delay']
+      .map((id) => buildSingleSlotRow(id, 'minor', byId, l, osKey))
+      .filter(Boolean),
+  };
 
-  // 1열: 찍은 뒤 + 언제든
-  const usedCaptureIds = new Set();
-  const captureRows = [];
-  for (const s of active) {
-    if (s.scope === 'capture' || s.group === 'capture-mode') {
-      captureRows.push(buildShortcutRow(s, l, osKey));
-      usedCaptureIds.add(s.id);
-    }
-  }
+  const rail02 = {
+    num: '02',
+    id: 'rail-tools',
+    icon: 'tools',
+    title: tr('pdf.sec.02'),
+    formula: isMac ? '⌃ + 1–4' : 'Ctrl + 1–4',
+    rows: [
+      buildSingleSlotRow('draw', 'star', byId, l, osKey),
+      buildSingleSlotRow('zoom', 'star', byId, l, osKey),
+      buildSingleSlotRow('timer', 'std', byId, l, osKey),
+      buildSingleSlotRow('board', 'std', byId, l, osKey),
+    ].filter(Boolean),
+    minorChips: ['restore']
+      .map((id) => buildSingleSlotRow(id, 'minor', byId, l, osKey))
+      .filter(Boolean),
+  };
 
-  const anytimeRows = [];
-  const usedGlobalIds = new Set([...HERO_IDS, ...LATER_EXTRA_ORDER]);
-  for (const id of GLOBAL_EXTRA_ORDER) {
-    const s = byId.get(id);
-    if (s) {
-      anytimeRows.push(buildShortcutRow(s, l, osKey));
-      usedGlobalIds.add(id);
-    }
-  }
-  for (const s of active) {
-    if ((s.scope === 'global' || !s.scope) && !usedGlobalIds.has(s.id) && !s.later) {
-      anytimeRows.push(buildShortcutRow(s, l, osKey));
-      usedGlobalIds.add(s.id);
-    }
-  }
+  const rail03 = {
+    num: '03',
+    id: 'rail-window',
+    icon: 'window',
+    title: tr('pdf.sec.03'),
+    formula: isMac ? '⌥ + 2–4' : 'Alt + 1–4',
+    rows: [
+      buildSingleSlotRow('clipboardVault', 'star', byId, l, osKey),
+      buildSingleSlotRow('pin', 'star', byId, l, osKey),
+      buildSingleSlotRow('topmost', 'std', byId, l, osKey),
+      buildSingleSlotRow('pinToggle', 'std', byId, l, osKey),
+    ].filter(Boolean),
+    minorChips: ['pause']
+      .map((id) => buildSingleSlotRow(id, 'minor', byId, l, osKey))
+      .filter(Boolean),
+  };
 
-  const col0Sections = [];
-  if (captureRows.length > 0) {
-    col0Sections.push({
-      id: 'afterCapture',
-      title: tr('pdf.section.afterCapture'),
-      tag: tr('pdf.section.afterCaptureTag'),
-      kind: 'rows',
-      rows: captureRows,
+  const railSections = [rail01, rail02, rail03].filter(
+    (s) => s.rows.length > 0 || s.minorChips.length > 0,
+  );
+
+  // 호환용 hero 리스트(핵심 6개 + 주요 전역 키)
+  const hero = [...rail01.rows, ...rail02.rows, ...rail03.rows].map((r) => ({
+    id: r.id,
+    title: r.label,
+    tokens: r.tokens,
+    modified: r.modified,
+    tier: r.tier,
+  }));
+
+  // ── 우측 3×2 매트릭스 (04~09) ──
+  // 04 캡처 화면
+  const capLastPrevRow = buildSlotPairRow(
+    tr('pdf.row.lastAndPrev'),
+    ['c-last', 'c-prev', 'c-next'],
+    'minor',
+    '·',
+    byId,
+    l,
+    osKey,
+  );
+  const capCursorColorRow = buildSlotPairRow(
+    tr('pdf.row.cursorColor'),
+    ['c-cursor', 'c-color'],
+    'minor',
+    '/',
+    byId,
+    l,
+    osKey,
+  );
+  const cell04Rows = [
+    buildSingleSlotRow('c-copy', 'star', byId, l, osKey),
+    buildSingleSlotRow('c-pin', 'star', byId, l, osKey),
+    buildSingleSlotRow('c-save', 'star', byId, l, osKey),
+    buildSingleSlotRow('c-saveAs', 'std', byId, l, osKey),
+    buildSingleSlotRow('c-quick', 'std', byId, l, osKey),
+    buildSingleSlotRow('c-full', 'std', byId, l, osKey),
+    buildSingleSlotRow('c-cancel', 'std', byId, l, osKey),
+    buildSingleSlotRow('c-detect', 'minor', byId, l, osKey),
+    capLastPrevRow,
+    buildStaticRow('c-wheel-resize', tr('pdf.row.resize'), [{ tokens: [wheelTok], mute: true }], 'minor'),
+    buildStaticRow(
+      'c-1px',
+      tr('pdf.row.pixelMoveGrow'),
+      [{ tokens: [arrowsTok], mute: true }, { tokens: [modMode, arrowsTok] }],
+      'minor',
+      '/',
+    ),
+    buildStaticRow('c-alt-snap', tr('pdf.row.pauseSnap'), [{ tokens: [modAlt] }], 'minor'),
+    capCursorColorRow,
+  ].filter(Boolean);
+
+  // 05 그리기 도구 · 편집
+  const zParts = ['d-zin', 'd-zout'].map((id) => byId.get(id)).filter(Boolean).map((s) => slotPart(s, l, osKey));
+  const wParts = ['d-wup', 'd-wdown'].map((id) => byId.get(id)).filter(Boolean).map((s) => slotPart(s, l, osKey));
+  const zwGroups = [];
+  if (zParts.length === 2 && zParts[0].tokens.length === 1 && zParts[1].tokens.length === 1 && zParts[0].modified === zParts[1].modified) {
+    zwGroups.push({
+      tokens: [zParts[0].tokens[0], zParts[1].tokens[0]],
+      modified: zParts[0].modified,
+      mute: false,
     });
+  } else {
+    zwGroups.push(...zParts);
   }
-  if (anytimeRows.length > 0) {
-    col0Sections.push({
-      id: 'anytime',
-      title: tr('pdf.section.anytime'),
-      tag: tr('pdf.section.anytimeTag'),
-      kind: 'rows',
-      rows: anytimeRows,
-    });
+  if (wParts.length === 2) {
+    zwGroups.push(...compactPairParts(wParts[0], wParts[1]));
+  } else {
+    zwGroups.push(...wParts);
   }
+  const zoomWidthRow =
+    zwGroups.length > 0
+      ? {
+          id: 'd-zin+d-zout+d-wup+d-wdown',
+          tier: 'minor',
+          label: tr('pdf.row.zoomWidth'),
+          groups: zwGroups,
+          separator: '/',
+          modified: zwGroups.some((g) => g.modified),
+          tokens: zwGroups.flatMap((g) => g.tokens),
+        }
+      : null;
 
-  // 2열: 그리는 중 (색 6종 스트립 + 2소열)
+  const cell05Rows = [
+    buildSlotPairRow(tr('pdf.row.penMarker'), ['d-pen', 'd-marker'], 'star', '/', byId, l, osKey),
+    buildSlotPairRow(tr('pdf.row.eraserClear'), ['d-eraser', 'd-clear'], 'star', '/', byId, l, osKey),
+    buildSlotPairRow(tr('pdf.row.undoRedo'), ['d-undo', 'd-redo'], 'star', '/', byId, l, osKey),
+    buildSlotPairRow(tr('pdf.row.whiteBlackBoard'), ['d-white', 'd-black'], 'star', '/', byId, l, osKey),
+    buildSlotPairRow(tr('pdf.row.textSelect'), ['d-text', 'd-select'], 'std', '/', byId, l, osKey),
+    buildSlotPairRow(tr('pdf.row.copySave'), ['d-copy', 'd-save'], 'std', '/', byId, l, osKey),
+    buildSingleSlotRow('d-board-picker', 'std', byId, l, osKey),
+    buildSingleSlotRow('d-spot', 'std', byId, l, osKey),
+    buildSlotPairRow(tr('pdf.row.checkNumber'), ['d-check', 'd-number'], 'std', '/', byId, l, osKey),
+    buildSingleSlotRow('d-exit', 'std', byId, l, osKey),
+    buildSlotPairRow(tr('pdf.row.styleToolbar'), ['d-style', 'd-toolbar'], 'minor', '/', byId, l, osKey),
+    zoomWidthRow,
+    buildSingleSlotRow('d-restore', 'minor', byId, l, osKey),
+    buildSlotPairRow(tr('pdf.row.centerHelp'), ['d-center', 'd-help'], 'minor', '/', byId, l, osKey),
+  ].filter(Boolean);
+
+  // 06 색 · 도형 · 제스처
   const drawColors = DRAW_COLOR_DEFS.map((c) => {
     const s = byId.get(c.id);
     if (!s) return null;
@@ -364,212 +642,217 @@ export function buildShortcutSheetModel({
       id: c.id,
       name: tr(c.key),
       hex: c.hex,
+      hasBorder: Boolean(c.hasBorder),
       tokens: comboToTokens(s.combo, osKey),
       modified: isShortcutModified(s, osKey),
     };
   }).filter(Boolean);
 
-  const usedDrawIds = new Set(DRAW_COLOR_DEFS.map((c) => c.id));
   const drawShapes = DRAW_SHAPE_DEFS.map((sh) => {
     const s = byId.get(sh.id);
     if (!s) return null;
-    usedDrawIds.add(sh.id);
     return {
       id: sh.id,
-      label: tr(sh.key),
+      label: pdfSlotLabel(s, l, osKey),
+      shapeIcon: sh.shapeIcon,
       tokens: comboToTokens(s.combo, osKey),
       modified: isShortcutModified(s, osKey),
     };
   }).filter(Boolean);
 
-  const drawLeft = DRAW_LEFT_ORDER.map((id) => {
-    const s = byId.get(id);
-    if (!s) return null;
-    usedDrawIds.add(id);
-    return buildShortcutRow(s, l, osKey);
-  }).filter(Boolean);
+  const cell06Gestures = [
+    buildStaticRow('g-line', tr('pdf.row.dragLine'), [{ tokens: [modShift, dragTok] }], 'star'),
+    buildStaticRow('g-rect', tr('pdf.row.dragRect'), [{ tokens: [modCtrl, dragTok] }], 'star'),
+    buildStaticRow('g-hold', tr('pdf.row.dragHoldShape'), [{ tokens: [holdTimeTok], mute: true }], 'star'),
+    buildStaticRow('g-arrow', tr('pdf.row.dragArrow'), [{ tokens: [modCtrl, modShift, dragTok] }], 'std'),
+    buildStaticRow('g-circle', tr('pdf.row.dragCircle'), [{ tokens: [modTab, dragTok] }], 'std'),
+    buildStaticRow(
+      'g-dash-wheel',
+      tr('pdf.row.dragDashWheel'),
+      [{ tokens: ['+', modAlt] }, { tokens: [wheelTok], mute: true }],
+      'minor',
+      '/',
+    ),
+  ];
 
-  const drawRight = DRAW_RIGHT_ORDER.map((id) => {
-    const s = byId.get(id);
-    if (!s) return null;
-    usedDrawIds.add(id);
-    return buildShortcutRow(s, l, osKey);
-  }).filter(Boolean);
+  // 07 실시간 확대
+  const cell07Rows = [
+    buildStaticRow('z-wheel', tr('pdf.row.zoomLevel'), [{ tokens: [wheelTok], mute: true }], 'star'),
+    buildStaticRow('z-lclick', tr('pdf.row.zoomClickLock'), [{ tokens: [leftClickTok], mute: true }], 'star'),
+    buildStaticRow('z-rclick', tr('pdf.row.zoomRightReturn'), [{ tokens: [rightClickTok], mute: true }], 'star'),
+    buildStaticRow('z-scroll', tr('pdf.row.scrollBelow'), [{ tokens: [modShift, wheelTok] }], 'std'),
+    buildSingleSlotRow('z-exit', 'std', byId, l, osKey),
+  ].filter(Boolean);
 
-  const customDrawRows = [];
-  for (const s of active) {
-    if ((s.scope === 'draw' || s.group === 'draw-mode') && !usedDrawIds.has(s.id)) {
-      customDrawRows.push(buildShortcutRow(s, l, osKey));
-      usedDrawIds.add(s.id);
-    }
-  }
+  // 08 타이머 · 보관함
+  const cell08TimerRows = [
+    buildStaticRow('t-space', tr('pdf.row.timerStartPause'), [{ tokens: ['Space'] }], 'star'),
+    buildStaticRow('t-tr', tr('pdf.row.timerTimeReset'), [{ tokens: ['T'] }, { tokens: ['R'] }], 'std', '/'),
+    buildStaticRow('t-wf11', tr('pdf.row.timerWidgetFull'), [{ tokens: ['W'] }, { tokens: ['F11'] }], 'minor', '/'),
+  ];
+  const cell08VaultRows = [
+    buildStaticRow('v-copy', tr('pdf.row.vaultQuickCopy'), [{ tokens: ['1–8'] }, { tokens: [isMac ? '↩' : 'Enter'] }], 'star', ` ${orSep} `),
+    buildStaticRow('v-ctx', tr('pdf.row.vaultContext'), [{ tokens: [rightClickTok], mute: true }], 'std'),
+  ];
 
-  const col1Sections = [];
-  if (drawColors.length > 0 || drawShapes.length > 0 || drawLeft.length > 0 || drawRight.length > 0) {
-    col1Sections.push({
-      id: 'whileDrawing',
-      title: tr('pdf.section.whileDrawing'),
-      tag: tr('pdf.section.whileDrawingTag'),
-      kind: 'drawGrid',
+  // 09 화면 고정 (핀)
+  const cell09Rows = [
+    buildStaticRow(
+      'p-size',
+      tr('pdf.row.pinSizeOrigin'),
+      [{ tokens: [cornerDragTok], mute: true }, { tokens: ['0'] }],
+      'star',
+      '/',
+    ),
+    buildStaticRow('p-opacity', tr('pdf.row.pinOpacity'), [{ tokens: [modCtrl, wheelTok] }], 'star'),
+    buildStaticRow('p-edit', tr('pdf.row.pinEditText'), [{ tokens: [modCtrl, 'E'] }], 'std'),
+    buildSingleSlotRow('pinToggle', 'std', byId, l, osKey),
+  ].filter(Boolean);
+
+  const cheatKeyText = formatCheatKeyText(byId, osKey);
+  const tipText =
+    isMac && !fkeyStandardConfirmed && hasGlobalFKeys(active)
+      ? tr('pdf.tip~mac', { cheatKey: cheatKeyText })
+      : tr('pdf.tipStandard', { cheatKey: cheatKeyText });
+
+  const matrixCells = [
+    {
+      num: '04',
+      id: 'captureScreen',
+      icon: 'frame',
+      title: tr('pdf.sec.04'),
+      ctx: tr('pdf.sec.04Ctx'),
+      kind: 'rows',
+      rows: cell04Rows,
+    },
+    {
+      num: '05',
+      id: 'drawTools',
+      icon: 'pen',
+      title: tr('pdf.sec.05'),
+      ctx: `${modMode}+1 · ${modMode}+4`,
+      kind: 'rows',
+      rows: cell05Rows,
+    },
+    {
+      num: '06',
+      id: 'drawPalette',
+      icon: 'palette',
+      title: tr('pdf.sec.06'),
+      ctx: tr('pdf.sec.06Ctx'),
+      kind: 'palette',
+      subColors: tr('pdf.sub.colors'),
+      subShapes: tr('pdf.sub.shapes'),
+      subDrag: tr('pdf.sub.drag'),
       colors: drawColors,
       shapes: drawShapes,
-      leftRows: drawLeft,
-      rightRows: drawRight,
-    });
-  }
-  if (customDrawRows.length > 0) {
-    col1Sections.push({
-      id: 'whileDrawingExtra',
-      title: `${tr('pdf.section.whileDrawing')} · ${tr('pdf.section.continued')}`,
-      tag: tr('pdf.section.whileDrawingTag'),
-      kind: 'rows',
-      rows: customDrawRows,
-    });
-  }
-
-  // 3열: 끌어서 그리기 + 확대 · 세밀하게
-  const modCtrl = osKey === 'mac' ? '⌘' : 'Ctrl';
-  const modAlt = osKey === 'mac' ? '⌥' : 'Alt';
-  const modShift = osKey === 'mac' ? '⇧' : 'Shift';
-  const dragTok = tr('pdf.key.drag');
-  const wheelTok = tr('pdf.key.wheel');
-  const arrowsTok = tr('pdf.key.arrows');
-
-  const dragRows = [
-    { label: tr('shortcuts.cheat.gesture.straightLine'), tokens: [modShift, dragTok] },
-    { label: tr('shortcuts.cheat.gesture.rectangle'), tokens: [modCtrl, dragTok] },
-    { label: tr('shortcuts.cheat.gesture.arrow'), tokens: [modCtrl, modShift, dragTok] },
-    { label: tr('shortcuts.cheat.gesture.circle'), tokens: [osKey === 'mac' ? '⇥' : 'Tab', dragTok] },
-    { label: tr('shortcuts.cheat.gesture.dashed'), keyPrefix: '+', tokens: [modAlt] },
-    { label: tr('shortcuts.cheat.gesture.holdShape'), note: tr('shortcuts.cheat.gesture.holdTime') },
+      rows: cell06Gestures,
+    },
     {
-      label: tr('pdf.row.zoomWidth'),
-      keyGroups: [[wheelTok], [modCtrl, wheelTok]],
-      separator: tr('shortcuts.cheat.or'),
+      num: '07',
+      id: 'liveZoom',
+      icon: 'zoom',
+      title: tr('pdf.sec.07'),
+      ctx: `${modMode}+2`,
+      kind: 'rows',
+      rows: cell07Rows,
+      note: tr('pdf.row.zoomNote'),
+    },
+    {
+      num: '08',
+      id: 'timerVault',
+      icon: 'timer',
+      title: tr('pdf.sec.08'),
+      ctx: `${modMode}+3 · ${modAlt}+2`,
+      kind: 'subgroups',
+      subgroups: [
+        {
+          title: `${tr('pdf.sub.timer')} (${modMode}+3)`,
+          rows: cell08TimerRows,
+        },
+        {
+          title: `${tr('pdf.sub.vault')} (${modAlt}+2)`,
+          rows: cell08VaultRows,
+        },
+      ],
+    },
+    {
+      num: '09',
+      id: 'screenPin',
+      icon: 'pin',
+      title: tr('pdf.sec.09'),
+      ctx: `${modAlt}+3`,
+      kind: 'rows',
+      rows: cell09Rows,
+      tipLabel: tr('pdf.tipLabel'),
+      tip: tipText,
     },
   ];
 
-  const zoomExit = byId.get('z-exit');
-  const zoomFineRows = [
-    ...(zoomExit ? [buildShortcutRow(zoomExit, l, osKey)] : []),
-    { label: tr('pdf.row.zoomLevel'), tokens: [wheelTok] },
-    { label: tr('pdf.row.scrollBelow'), tokens: [modShift, wheelTok] },
-    { label: tr('pdf.row.zoomClickLock'), tokens: [tr('pdf.key.leftClick')] },
-    { label: tr('pdf.row.zoomRightReturn'), tokens: [tr('pdf.key.rightClick')] },
-    { label: tr('pdf.row.followCursor'), note: tr('shortcuts.cheat.note.cursorMove') },
-    { label: tr('pdf.row.resize'), tokens: [wheelTok] },
-    { label: tr('pdf.row.move1px'), tokens: [arrowsTok] },
-    { label: tr('pdf.row.grow1px'), tokens: [modCtrl, arrowsTok] },
-  ];
-
-  // 표준 묶음에 속하지 않는 사용자 정의/추가 묶음이 있으면 해당 열에 섹션으로 추가
-  const customSections = new Map();
+  // 추가(미지정 기본 슬롯에 키를 부여했거나 사용자 정의 묶음) 슬롯 모으기 → 2쪽 비분할 넘침
+  const extraGroups = new Map();
   for (const s of active) {
-    if (
-      HERO_IDS.has(s.id) ||
-      usedCaptureIds.has(s.id) ||
-      usedGlobalIds.has(s.id) ||
-      usedDrawIds.has(s.id) ||
-      s.id === 'z-exit'
-    ) {
-      continue;
-    }
+    if (STANDARD_USED_IDS.has(s.id)) continue;
     const gId = s.group || 'custom';
-    if (!customSections.has(gId)) {
-      customSections.set(gId, {
+    if (!extraGroups.has(gId)) {
+      extraGroups.set(gId, {
         id: `custom-${gId}`,
-        title: s.groupTitle || gId,
+        title: s.groupTitle || tr('pdf.section.continued'),
         tag: tr('pdf.section.continued'),
-        kind: 'rows',
         rows: [],
       });
     }
-    customSections.get(gId).rows.push(buildShortcutRow(s, l, osKey));
+    const r = buildSingleSlotRow(s.id, 'std', byId, l, osKey);
+    if (r) extraGroups.get(gId).rows.push(r);
   }
+  const extraSections = [...extraGroups.values()].filter((g) => g.rows.length > 0);
+  const extraPageColsList =
+    extraSections.length > 0
+      ? paginateExtraColumns(extraSections, pageSize.height - 96)
+      : [];
 
-  const col2Sections = [
-    {
-      id: 'dragDraw',
-      title: tr('pdf.section.dragDraw'),
-      tag: tr('pdf.section.dragDrawTag'),
-      kind: 'rows',
-      rows: dragRows,
-    },
-    {
-      id: 'zoomFine',
-      title: tr('pdf.section.zoomFine'),
-      tag: tr('pdf.section.zoomFineTag'),
-      kind: 'rows',
-      rows: zoomFineRows,
-    },
-  ];
-
-  // 추가 묶음을 높이가 가장 낮은 열 순으로 분배
-  const allCols = [col0Sections, col1Sections, col2Sections];
-  for (const extraSec of customSections.values()) {
-    const heights = allCols.map((secs) => secs.reduce((sum, sec) => sum + estimateSectionHeight(sec), 0));
-    let minIdx = 0;
-    if (heights[1] < heights[minIdx]) minIdx = 1;
-    if (heights[2] < heights[minIdx]) minIdx = 2;
-    allCols[minIdx].push(extraSec);
-  }
-
-  // 본문 1쪽 가용 높이 계산 (여백·헤더·키가이드·히어로·푸터 제외)
-  const topReserved = 22 + 34 + 18 + (hero.length > 0 ? 64 : 0) + 18;
-  const bottomReserved = 36;
-  const availableColHeight = pageSize.height - topReserved - bottomReserved;
-
-  const { page1Cols, page2Cols, hasPage2 } = paginateColumns(allCols, availableColHeight);
-
-  // 하단 보조 기능 목록 (pin, pinToggle, timer 등 비어 있지 않은 후속/보조 항목)
-  const footerExtras = LATER_EXTRA_ORDER.map((id) => byId.get(id))
-    .filter(Boolean)
-    .map((s) => {
-      const toks = comboToTokens(s.combo, osKey);
-      const comboText = osKey === 'mac' ? toks.join('') : toks.join('+');
-      return `${slotLabel(s, l, osKey)} ${comboText}`;
-    });
-  const footerLeft =
-    footerExtras.length > 0 ? `${tr('pdf.footer.extra')}: ${footerExtras.join(' · ')}` : '';
-  const metaLine = `${osLabel} · ${dateStr} · ${verStr}`;
-
-  const tipText = fkeyStandardConfirmed || !hasGlobalFKeys(active) ? tr('pdf.tipStandard') : tr('pdf.tip');
+  const metaLine = `${osLabel.toUpperCase()} · ${dateStr} · ${verStr}`;
   const pages = [
     {
       pageNumber: 1,
-      showHero: hero.length > 0,
-      columns: page1Cols,
-      tip: hasPage2 ? null : tipText,
-    },
-  ];
-  if (hasPage2) {
-    pages.push({
-      pageNumber: 2,
-      showHero: false,
-      columns: page2Cols,
+      kind: 'main',
+      rail: railSections,
+      matrix: matrixCells,
       tip: tipText,
-    });
-  }
+    },
+    ...extraPageColsList.map((cols, idx) => ({
+      pageNumber: idx + 2,
+      kind: 'extra',
+      columns: cols,
+      tip: tipText,
+    })),
+  ];
 
   return {
     lang: l,
     os: osKey,
     pageSize,
     header: {
+      eyebrow: `${tr('pdf.eyebrow')} ${verStr}`,
       title: tr('pdf.title'),
+      subtitle: tr('pdf.subtitle'),
       badge: tr('pdf.badge'),
+      legendStar: tr('pdf.legend.star'),
       legendCustom: tr('pdf.legend.custom'),
       meta: metaLine,
+      osDateLine: `${osLabel} · ${dateStr} · ${verStr}`,
     },
     keyGuide: {
       label: tr('pdf.legend.keysLabel'),
       text: tr('pdf.legend.keys'),
+      showInRail: isMac,
     },
-    heroHeading: tr('pdf.hero.heading'),
     hero,
+    rail: railSections,
+    matrix: matrixCells,
     footer: {
-      left: footerLeft,
-      right: `${tr('pdf.title')} · ${metaLine}`,
+      left: '',
+      right: `${tr('pdf.title')} · ${dateStr} · ${verStr}`,
       pagePattern: (p, total) => tr('pdf.footer.page', { page: p, total }),
     },
     pages,
@@ -586,60 +869,65 @@ export function extractTextFragments(model) {
   const push = (v) => {
     if (typeof v === 'string' && v.trim()) out.push(v);
   };
+  const pushRow = (r) => {
+    push(r.label);
+    for (const g of r.groups ?? []) {
+      if (g.prefix) push(g.prefix);
+      for (const tok of g.tokens ?? []) push(tok);
+    }
+  };
 
+  push(model.header.eyebrow);
   push(model.header.title);
-  push(model.header.badge);
+  push(model.header.subtitle);
+  push(model.header.legendStar);
   push(model.header.legendCustom);
   push(model.header.meta);
-  push(model.keyGuide.label);
-  push(model.keyGuide.text);
-  push(model.heroHeading);
-
-  for (const h of model.hero) {
-    push(h.title);
-    for (const tok of h.tokens) push(tok);
-  }
+  if (model.keyGuide.showInRail) push(model.keyGuide.text);
 
   for (const page of model.pages) {
-    for (const col of page.columns) {
-      for (const sec of col) {
+    if (page.kind === 'main') {
+      for (const sec of page.rail) {
+        push(sec.num);
         push(sec.title);
-        push(sec.tag);
-        if (sec.kind === 'drawGrid') {
-          for (const c of sec.colors) {
-            push(c.name);
-            for (const tok of c.tokens) push(tok);
-          }
-          for (const sh of sec.shapes ?? []) {
-            push(sh.label);
-            for (const tok of sh.tokens ?? []) push(tok);
-          }
-          for (const r of [...sec.leftRows, ...sec.rightRows]) {
-            push(r.label);
-            for (const tok of r.tokens ?? []) push(tok);
-          }
-        } else {
-          for (const r of sec.rows ?? []) {
-            push(r.label);
-            if (r.keyPrefix) push(r.keyPrefix);
-            if (r.note) push(r.note);
-            if (r.separator) push(r.separator);
-            for (const tok of r.tokens ?? []) push(tok);
-            for (const grp of r.keyGroups ?? []) {
-              for (const tok of grp) push(tok);
-            }
-          }
+        push(sec.formula);
+        for (const r of sec.rows) pushRow(r);
+        for (const chip of sec.minorChips ?? []) pushRow(chip);
+      }
+      for (const cell of page.matrix) {
+        push(cell.num);
+        push(cell.title);
+        push(cell.ctx);
+        for (const c of cell.colors ?? []) {
+          push(c.name);
+          for (const tok of c.tokens) push(tok);
+        }
+        for (const sh of cell.shapes ?? []) {
+          push(sh.label);
+          for (const tok of sh.tokens) push(tok);
+        }
+        for (const r of cell.rows ?? []) pushRow(r);
+        for (const sg of cell.subgroups ?? []) {
+          push(sg.title);
+          for (const r of sg.rows) pushRow(r);
+        }
+        if (cell.note) push(cell.note);
+        if (cell.tip) push(cell.tip);
+      }
+    } else {
+      for (const col of page.columns ?? []) {
+        for (const sec of col) {
+          push(sec.title);
+          push(sec.tag);
+          for (const r of sec.rows ?? []) pushRow(r);
         }
       }
     }
-    if (page.tip) push(page.tip);
     if (model.pages.length > 1) {
       push(model.footer.pagePattern(page.pageNumber, model.pages.length));
     }
   }
 
-  if (model.footer.left) push(model.footer.left);
   push(model.footer.right);
-
   return out;
 }

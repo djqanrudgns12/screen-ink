@@ -14,6 +14,8 @@ pub mod capture;
 #[cfg(target_os = "macos")]
 pub mod clipboard;
 #[cfg(target_os = "macos")]
+pub mod cover;
+#[cfg(target_os = "macos")]
 pub mod cursor;
 #[cfg(target_os = "macos")]
 pub mod display;

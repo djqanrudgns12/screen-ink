@@ -963,6 +963,8 @@ pub fn ensure_overlays<R: Runtime>(app: &AppHandle<R>, layout: &MonitorLayout) {
                         // 맥: 프리웜 show() 전에 Role::Overlay 및 모니터 배치를 적용해 일반 창/타 Space 노출을 막는다.
                         #[cfg(target_os = "macos")]
                         if let Ok(ns) = w.ns_window() {
+                            // 화면을 덮는 창 — 우리가 올리지 않았는데 떠 있으면 내린다(`cover`).
+                            ink_platform_macos::cover::register_named(&l, ns, "overlay");
                             ink_platform_macos::window::configure(ns, ink_platform_macos::window::Role::Overlay);
                             let _ = ink_platform_macos::window::place(ns, &space, m.bounds);
                         }
@@ -1026,6 +1028,7 @@ pub fn ensure_overlays<R: Runtime>(app: &AppHandle<R>, layout: &MonitorLayout) {
             #[cfg(target_os = "macos")]
             if let Ok(ns) = w.ns_window() {
                 ink_platform_macos::window::order_out(ns);
+                ink_platform_macos::cover::forget(ns);
             }
             let _ = w.destroy();
         }
@@ -1628,6 +1631,9 @@ pub(crate) fn show_raw<R: Runtime>(w: &tauri::WebviewWindow<R>, show: bool) -> t
             ink_platform_macos::window::order_front(ns);
             return Ok(());
         }
+    } else {
+        // 숨기기는 작업 스레드에서도 온다 — 메인 스레드에 창을 묻지 않고 이름으로 의도만 적는다(덮개 창만 해당).
+        ink_platform_macos::cover::set_intent_named(w.label(), false);
     }
     #[cfg(not(windows))]
     {

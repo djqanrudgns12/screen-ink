@@ -619,27 +619,18 @@ mod report {
         }
     }
 
-    /// 저장 대화상자 → 고른 경로(취소 = `None`). 맥은 이미지 '다른 이름으로 저장'처럼 부모 창 없이 runModal로 띄운다.
+    fn filter_exts(ext: &str) -> &'static [&'static str] {
+        match ext {
+            "xlsx" => &["xlsx"],
+            "csv" => &["csv"],
+            _ => &["json"],
+        }
+    }
+
+    /// 저장 대화상자 → 고른 경로(취소 = `None`). 맥은 부모 창 없이 runModal로 띄운다(`file_dialog`).
     async fn pick_path<R: Runtime>(app: &AppHandle<R>, file_name: String, ext: &'static str) -> Result<Option<PathBuf>, String> {
-        let label = filter_label(ext);
-        #[cfg(target_os = "macos")]
-        {
-            let _ = app;
-            tauri::async_runtime::spawn_blocking(move || {
-                rfd::FileDialog::new().set_file_name(&file_name).add_filter(label, &[ext]).save_file()
-            })
-            .await
-            .map_err(|e| e.to_string())
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            use tauri_plugin_dialog::DialogExt;
-            let dialog = app.dialog().file().add_filter(label, &[ext]).set_file_name(&file_name);
-            let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
-                .await
-                .map_err(|e| e.to_string())?;
-            picked.map(|p| p.into_path().map_err(|e| e.to_string())).transpose()
-        }
+        use crate::file_dialog::{ask, Ask, Pick};
+        ask(app, Ask::new(Pick::Save(file_name)).filter(filter_label(ext), filter_exts(ext))).await
     }
 
     pub(super) async fn save_with_dialog<R: Runtime>(
