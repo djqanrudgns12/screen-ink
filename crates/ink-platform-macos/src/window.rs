@@ -382,6 +382,7 @@ pub fn order_out(ns_window: *mut c_void) {
         return;
     }
     let Some(w) = window(ns_window) else { return };
+    crate::cover::set_intent(ns_window, false);
     crate::guard::objc_guard("window::order_out", || {
         // SAFETY: NSWindow 공개 메서드(메인 스레드).
         unsafe {
@@ -470,6 +471,8 @@ pub fn order_front(ns_window: *mut c_void) {
         return;
     }
     let Some(w) = window(ns_window) else { return };
+    // 덮개 창이면 올리기 전에 의도부터 적는다(화면에 오르는 순간의 덮개 감시가 내리지 않게).
+    crate::cover::set_intent(ns_window, true);
     #[cfg(debug_assertions)]
     crate::space_join::qa_drop_from_active_space(ns_window);
     let shown = crate::guard::objc_guard("window::order_front", || {

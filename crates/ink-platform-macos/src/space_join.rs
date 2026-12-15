@@ -3,7 +3,7 @@
 //! `CanJoinAllSpaces` 창도 창 서버의 Space 소속 목록에서 어떤 Space가 빠지는 때가 있다(오래 켜 둔 뒤 다른 앱의 전체 화면
 //! Space·바탕화면을 오갈 때, 계기는 미확정). 그 Space에서는 `orderFrontRegardless`를 해도 창이 "보임"인데 화면에 없고,
 //! 웹뷰는 보이지 않는 페이지로 여겨 그리기(rAF)를 멈춘다 → 캡처 화면이 준비 신호를 못 보내 3초 뒤 닫힌다(2026-12-12
-//! 맥북·맥미니 실기 `on space false … rejoined false`).
+//! 맥 실기 두 대 `on space false … rejoined false`).
 //!
 //! 되살리기(2026-12-12 시험 창 실험): Space 정책을 **빈 값으로 바꿔 창 서버에 한 번 보낸 뒤**(`CATransaction::flush`)
 //! 원래 정책으로 되돌리면 창 서버가 이 창을 모든 Space에 다시 넣는다. 떠 있는 채로 해도 되고(깜빡임 없음) 멀쩡한 창에 해도
@@ -151,8 +151,14 @@ const LATE_CHECK_NS: i64 = 150_000_000;
 
 fn repair_now(ns_window: *mut c_void, when: &str) -> Option<PanelState> {
     let state = panel_state(ns_window)?;
-    if !state.visible || state.on_active_space {
-        return None;
+    // 우리가 내린 덮개(정지 화면·확대·오버레이)가 떠 있으면 다시 끼우지 않고 내린다 — 다시 끼우면 어느 Space로 가도 덮는다.
+    match crate::cover::decide(ns_window, state.visible, state.on_active_space) {
+        crate::cover::Verdict::Keep => return None,
+        crate::cover::Verdict::OrderOut => {
+            crate::cover::hide_if_stale(ns_window, &format!("space check{when}"));
+            return None;
+        }
+        crate::cover::Verdict::Restick => {}
     }
     if !restick(ns_window) {
         return None;
@@ -164,6 +170,7 @@ fn repair_now(ns_window: *mut c_void, when: &str) -> Option<PanelState> {
 /// Space가 바뀐 직후(`events::listen`이 부른다): 지금 떠 있는 우리 모든 Space 창 가운데 지금 Space에 없는 창을 다시 끼운다.
 /// 핀·판서·확대·녹화 테두리처럼 켜 둔 채 Space를 넘기는 창은 다시 올리지 않으므로 여기서만 되살아난다.
 /// 숨은 창·모든 Space 창이 아닌 창·시스템 창(메뉴 막대·메뉴)은 건드리지 않는다. 정상이면 창마다 상태 읽기뿐이다.
+/// 우리가 내린 덮개가 떠 있으면 다시 끼우지 않고 내린다(`cover`).
 /// 알림 직후와 [`LATE_CHECK_NS`] 뒤에 한 번씩 본다(전환 애니메이션 중에는 소속 판정이 늦게 바뀔 수 있다).
 pub fn sweep_after_space_change() {
     sweep(" after space change");
@@ -185,7 +192,7 @@ fn sweep(when: &str) {
     }
 }
 
-/// 우리가 만든 창만: Tauri 창(`Tao…`)과 정지 화면·확대 패널(`NSPanel`). 메뉴 막대·메뉴·도움말 풍선 같은 시스템 창은 뺀다.
+/// 우리가 만든 창만: Tauri 창(`Tao…`)과 정지 화면·확대 패널(`NSPanel`). 메뉴 막대·메뉴·도움말 풍선·저장 대화상자 같은 시스템 창은 뺀다.
 fn is_our_panel(w: &objc2_app_kit::NSWindow) -> bool {
     let name = w.class().name().to_string_lossy();
     if name.contains("StatusBar") || name.contains("Menu") || name.contains("ToolTip") || name.contains("Tooltip") {
@@ -194,9 +201,11 @@ fn is_our_panel(w: &objc2_app_kit::NSWindow) -> bool {
     if name.starts_with("Tao") {
         return true;
     }
+    // 저장·열기 대화상자(`NSSavePanel`도 `NSPanel`)는 시스템 창이라 손대지 않는다.
     // SAFETY: NSObject 공개 메서드(메인 스레드 — 부른 쪽이 확인).
-    let is_panel: Bool = unsafe { msg_send![w, isKindOfClass: objc2::class!(NSPanel)] };
-    is_panel.as_bool()
+    let (is_panel, is_file_panel): (Bool, Bool) =
+        unsafe { (msg_send![w, isKindOfClass: objc2::class!(NSPanel)], msg_send![w, isKindOfClass: objc2::class!(NSSavePanel)]) };
+    is_panel.as_bool() && !is_file_panel.as_bool()
 }
 
 /// 메인 큐 밖으로 보내지 않는 창 참조(지연 점검 동안 창을 붙잡아 둔다).
