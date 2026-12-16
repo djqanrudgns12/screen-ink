@@ -1578,7 +1578,7 @@
   "general.checkup.micChecking": "확인 중 · 마이크 권한 상태를 불러오는 중",
   "general.checkup.micLabel": "마이크",
   "general.checkup.micOff": "꺼짐 · 운영체제 개인정보 › 마이크에서 허용 필요",
-  "general.checkup.micOff~mac": "꺼짐 · 시스템 설정 › 마이크에서 ShookShok 허용 필요",
+  "general.checkup.micOff~mac": "꺼짐 · 시스템 설정 › 마이크에서 Shookshok 허용 필요",
   "general.checkup.micOff~win": "꺼짐 · Windows 설정 › 개인 정보 › 마이크에서 허용 필요",
   "general.checkup.micOk": "켜짐 · 녹화에 마이크 음성 포함 가능",
   "general.checkup.micRequestBtn": "허용 요청",

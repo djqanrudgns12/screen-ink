@@ -110,7 +110,7 @@ function writeReviewSheet(pakBuckets) {
     }).join('\n');
     sections.push(`<section><h2>${pakName} (${(pakBuckets.get(pakName) || []).length} items · sample ${list.length})</h2><div class="grid">${cards}</div></section>`);
   }
-  const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>ShookShok Elements 2-Background Review</title>
+  const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>Shookshok Elements 2-Background Review</title>
 <style>
   body { font-family: system-ui, sans-serif; margin: 24px; background: #f1f5f9; color: #0f172a; }
   h2 { margin: 28px 0 12px; }
@@ -123,7 +123,7 @@ function writeReviewSheet(pakBuckets) {
   .bg img { max-width: 54px; max-height: 54px; object-fit: contain; }
   .meta b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .meta span { color: #64748b; font-size: 10px; }
-</style></head><body><h1>ShookShok Elements Library Quality Sheet</h1>${sections.join('\n')}</body></html>`;
+</style></head><body><h1>Shookshok Elements Library Quality Sheet</h1>${sections.join('\n')}</body></html>`;
   fs.writeFileSync(REVIEW_HTML_PATH, html, 'utf8');
 }
 

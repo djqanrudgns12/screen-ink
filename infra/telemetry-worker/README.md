@@ -1,4 +1,4 @@
-# ShookShok Telemetry Proxy (`telemetry.ssamuniverse.com`)
+# Shookshok Telemetry Proxy (`telemetry.ssamuniverse.com`)
 
 PostHog 프로젝트 쓰기 토큰(`POSTHOG_PROJECT_TOKEN`)을 클라이언트 바이너리에 넣지 않고, 원본 IP·User-Agent·Cookie·Referer 등 HTTP 메타데이터를 0바이트 수준으로 폐기한 뒤 화이트리스트된 익명 이벤트만 PostHog `/batch/`로 전달하는 프로덕션 단독 Cloudflare Worker입니다.
 

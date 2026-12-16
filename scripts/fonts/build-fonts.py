@@ -58,7 +58,7 @@ def collect_target_codepoints(
     app_name: str,
 ) -> set[int]:
     """부분 집합에 넣을 유니코드 코드포인트 집합을 모은다."""
-    texts: list[str] = [app_name, "ShookShok", EXTRA_SYMBOLS]
+    texts: list[str] = [app_name, "Shookshok", EXTRA_SYMBOLS]
 
     for json_path in (ko_json_path, en_json_path):
         if json_path and json_path.exists():

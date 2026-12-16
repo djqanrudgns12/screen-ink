@@ -149,7 +149,7 @@ function writeReviewSheet(reviewSamples) {
       .join('\n');
     sections.push(`<section><h2>${title} (${list.length}개 · 미리보기 ${Math.min(60, list.length)}개)</h2><div class="grid">${cards}</div></section>`);
   }
-  const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>ShookShok Elements Phase A Quality Sheet</title>
+  const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>Shookshok Elements Phase A Quality Sheet</title>
 <style>
   body { font-family: system-ui, sans-serif; margin: 24px; background: #f1f5f9; color: #0f172a; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
@@ -161,7 +161,7 @@ function writeReviewSheet(reviewSamples) {
   .bg img { max-width: 54px; max-height: 54px; object-fit: contain; }
   .meta b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .meta span { color: #64748b; font-size: 10px; }
-</style></head><body><h1>ShookShok Phase A 요소 검수 시트</h1>${sections.join('\n')}</body></html>`;
+</style></head><body><h1>Shookshok Phase A 요소 검수 시트</h1>${sections.join('\n')}</body></html>`;
   fs.writeFileSync(REVIEW_HTML_PATH, html, 'utf8');
 }
 

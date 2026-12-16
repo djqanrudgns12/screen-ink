@@ -1,4 +1,4 @@
-/* 슉쇽(ShookShok) 랜딩 — 최신 릴리스 내려받기 링크를 채널(Windows 설치본·휴대용·macOS)마다 고른다.
+/* 슉쇽(Shookshok) 랜딩 — 최신 릴리스 내려받기 링크를 채널(Windows 설치본·휴대용·macOS)마다 고른다.
  * 브라우저에서는 `window.ShookshokReleaseLinks`, node 시험(scripts/site-release-links.test.mjs)에서는 같은 파일을 읽는다.
  *
  * - 채널마다 "그 파일이 실제로 들어 있는 가장 높은 판"을 고른다(Windows 전용·Store 전용 판이 최신이어도 맞는 파일을 가리킨다).

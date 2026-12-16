@@ -1,6 +1,6 @@
 # Architecture Overview
 
-`screen-ink` (ShookShok) follows a layered Clean Architecture split across Rust workspace crates, Svelte 5 UI packages, and a minimal telemetry proxy worker.
+`screen-ink` (Shookshok) follows a layered Clean Architecture split across Rust workspace crates, Svelte 5 UI packages, and a minimal telemetry proxy worker.
 
 ## 1. Rust Workspace (`crates/`)
 

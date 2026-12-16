@@ -82,7 +82,7 @@ export function resolvePreviewStatus(entry, previewRes, diffList, shortcuts) {
   const reason = previewRes?.reason || '';
   const owner = previewRes?.owner || '';
 
-  const isSelfOrEmptyOwner = !owner || owner === '슉쇽' || owner === 'ShookShok';
+  const isSelfOrEmptyOwner = !owner || owner === '슉쇽' || owner === 'Shookshok' || owner === 'ShookShok';
   if (status === 'conflict' && isSelfOrEmptyOwner) {
     const holder = (shortcuts ?? []).find((s) => s.id !== entry.id && s.combo === entry.after);
     if (holder) {

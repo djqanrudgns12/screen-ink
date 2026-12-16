@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="docs/brand/official/Shookshok-icon-256.png" width="96" height="96" alt="슉쇽 ShookShok 아이콘" />
+<img src="docs/brand/official/Shookshok-icon-256.png" width="96" height="96" alt="슉쇽 Shookshok 아이콘" />
 
-<h1>슉쇽 ShookShok</h1>
+<h1>슉쇽 Shookshok</h1>
 
 <p><strong>슉, 그리고. 쇽, 찍는다.</strong> — 단축키 하나로 화면 판서·스마트 캡처·8배 확대·녹화</p>
 
@@ -104,7 +104,7 @@
 
 ## English Summary
 
-**ShookShok** — draw on any screen (`Ctrl+1`), zoom up to 8× (`Ctrl+2`), smart capture (`F1`) and record MP4 (`F3`), each with one key. Free & open source for Windows and macOS, made by two elementary school teachers. → [shookshok.link/en](https://shookshok.link/en/)
+**Shookshok** — draw on any screen (`Ctrl+1`), zoom up to 8× (`Ctrl+2`), smart capture (`F1`) and record MP4 (`F3`), each with one key. Free & open source for Windows and macOS, made by two elementary school teachers. → [shookshok.link/en](https://shookshok.link/en/)
 
 ## 전체 단축키 · 개발 · 문서
 

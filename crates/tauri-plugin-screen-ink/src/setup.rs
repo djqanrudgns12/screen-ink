@@ -942,7 +942,7 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     }
     service.set_telemetry(telemetry.clone());
     app.manage(telemetry);
-    log::info!("ShookShok ready: {} hotkey(s) not registered", failed);
+    log::info!("Shookshok ready: {} hotkey(s) not registered", failed);
     app.manage(overlay::CaptureChannels::default());
     app.manage(overlay::LastOutsideCursor::default());
     app.manage(std::sync::Arc::new(crate::elements::ElementBlobStore::default()));
@@ -962,10 +962,10 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
         let h = handle.clone();
         if let Err(e) = handle.run_on_main_thread(move || {
             if let Err(e) = finish_setup(&h, initial, wizard_decision, started, autostart_launch) {
-                log::error!("ShookShok setup failed: {e}");
+                log::error!("Shookshok setup failed: {e}");
             }
         }) {
-            log::error!("ShookShok setup could not be scheduled: {e}");
+            log::error!("Shookshok setup could not be scheduled: {e}");
         }
     });
     Ok(())

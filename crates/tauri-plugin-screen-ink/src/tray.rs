@@ -286,9 +286,9 @@ mod tooltip_tests {
     #[test]
     fn 새_버전이_있으면_툴팁_첫_줄에_보인다() {
         assert_eq!(with_update_line(Lang::Ko, "슉쇽".into(), Some("2.0.6")), "새 버전 2.0.6\n슉쇽");
-        assert_eq!(with_update_line(Lang::En, "ShookShok".into(), Some("2.0.6")), "New version 2.0.6\nShookShok");
+        assert_eq!(with_update_line(Lang::En, "Shookshok".into(), Some("2.0.6")), "New version 2.0.6\nShookshok");
         assert_eq!(with_update_line(Lang::Ko, "슉쇽 · 단축키 꺼짐".into(), None), "슉쇽 · 단축키 꺼짐");
         assert_eq!(with_update_line(Lang::Ko, "슉쇽".into(), Some("  ")), "새 버전 있음\n슉쇽");
-        assert_eq!(with_update_line(Lang::En, "ShookShok".into(), Some("")), "Update available\nShookShok");
+        assert_eq!(with_update_line(Lang::En, "Shookshok".into(), Some("")), "Update available\nShookshok");
     }
 }

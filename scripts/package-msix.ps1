@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  슉쇽 (ShookShok) Windows MSIX 포장 파이프라인(D2 · 11-distribution §5·§6·§7).
+  슉쇽 (Shookshok) Windows MSIX 포장 파이프라인(D2 · 11-distribution §5·§6·§7).
 
 .DESCRIPTION
   1. `npm run tauri -w @screen-ink/app -- build --no-bundle`로 release exe를 빌드하거나(-SkipBuild로 기존 exe 재사용)

@@ -140,7 +140,7 @@ export function generateWinExeFeed({
     resolvedNotes = [`!슉쇽 v${version} 업데이트`];
   }
   if (!resolvedNotesEn) {
-    resolvedNotesEn = [`!ShookShok v${version} update`];
+    resolvedNotesEn = [`!Shookshok v${version} update`];
   }
 
   const nsisBytes = fs.readFileSync(nsisPath);

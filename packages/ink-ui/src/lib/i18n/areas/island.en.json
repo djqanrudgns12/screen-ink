@@ -251,7 +251,7 @@
   "island.onboarding.legacyNudgeDetail": "Open to view the quick setup guide",
   "island.onboarding.autostartDeferred": "Started silently at login",
   "island.onboarding.autostartDeferredDetail": "Open the first-run guide anytime",
-  "island.desktopShortcut.created": "Added a ShookShok shortcut to your desktop",
+  "island.desktopShortcut.created": "Added a Shookshok shortcut to your desktop",
   "island.desktopShortcut.detail": "Turn it off in Settings › General",
   "island.desktopShortcut.remove": "Remove",
   "island.windowKeyNotice.title": "Quick capture default is now {new}",
@@ -282,6 +282,6 @@
   "island.vault.pinLimitReached": "Up to {max} items can be pinned",
   "island.vault.preservedAfterUpdate": "Preserved {n} vault items after update",
   "island.vault.savedFile": "Saved clipboard image",
-  "island.launch.running": "ShookShok is running",
-  "island.launch.running~win": "ShookShok is running · Open it from the icon under ^ on the taskbar"
+  "island.launch.running": "Shookshok is running",
+  "island.launch.running~win": "Shookshok is running · Open it from the icon under ^ on the taskbar"
 }

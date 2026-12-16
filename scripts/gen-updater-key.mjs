@@ -1,5 +1,5 @@
 /**
- * 슉쇽(ShookShok) 전용 minisign 업데이터 키쌍(K1 현재 · K2 예비)을 생성하거나 기존 공개키를 읽는다.
+ * 슉쇽(Shookshok) 전용 minisign 업데이터 키쌍(K1 현재 · K2 예비)을 생성하거나 기존 공개키를 읽는다.
  * - 개인키 파일은 저장소 밖에만 기록하고, stdout에는 오직 공개키(base64)와 keyId만 출력한다.
  * - 기본 저장 경로: ~/.tauri (`SHOOKSHOK_KEY_BACKUP_DIR` 지정 시 추가 오프라인 백업 동기화)
  */

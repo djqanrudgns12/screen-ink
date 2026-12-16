@@ -347,8 +347,8 @@ fn 비동기_오픈실패_롤백_임시fit승격_멱등hide_all_리플로우_및
     assert!(s.commit_clipboard_pin(
         t,
         ClipboardPinRead::Text {
-            full: "Hello ShookShok".into(),
-            display: "Hello ShookShok".into(),
+            full: "Hello Shookshok".into(),
+            display: "Hello Shookshok".into(),
             truncated_lines: 0,
             truncated_chars: false,
         }

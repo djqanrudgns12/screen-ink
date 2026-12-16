@@ -1,6 +1,6 @@
-# 슉쇽(ShookShok) 개인정보 처리방침
+# 슉쇽(Shookshok) 개인정보 처리방침
 
-- **앱 이름**: 슉쇽 (영문: ShookShok)
+- **앱 이름**: 슉쇽 (영문: Shookshok)
 - **패키지 식별자**: `com.ssamuniverse.shookshok`
 - **게시자**: 찰떡쌤 (Microsoft Store 게시자 계정)
 - **개발자**: 찰떡쌤 · 스파크쌤

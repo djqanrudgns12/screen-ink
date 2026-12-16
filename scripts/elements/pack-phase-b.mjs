@@ -292,7 +292,7 @@ function writeReviewHtml(sections) {
     });
     parts.push(`<section><h2>${title} (${items.length})</h2><div class="grid">${cards.join('')}</div></section>`);
   }
-  const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>ShookShok Phase B 검수 시트</title><style>body{font-family:system-ui,sans-serif;margin:20px;background:#f8fafc;color:#0f172a}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}.card{border:1px solid #cbd5e1;border-radius:8px;padding:8px;background:#fff}.bgs{display:flex;gap:6px}.bg{flex:1;height:70px;display:flex;align-items:center;justify-content:center;border-radius:6px}.bg.light{background:#fff;border:1px solid #e2e8f0}.bg.dark{background:#1e3a2f}.bg img{max-width:58px;max-height:58px;object-fit:contain}.meta{margin-top:6px;font-size:11px}.meta b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}</style></head><body><h1>ShookShok Phase B 2-배경 검수 시트</h1>${parts.join('\n')}</body></html>`;
+  const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>Shookshok Phase B 검수 시트</title><style>body{font-family:system-ui,sans-serif;margin:20px;background:#f8fafc;color:#0f172a}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}.card{border:1px solid #cbd5e1;border-radius:8px;padding:8px;background:#fff}.bgs{display:flex;gap:6px}.bg{flex:1;height:70px;display:flex;align-items:center;justify-content:center;border-radius:6px}.bg.light{background:#fff;border:1px solid #e2e8f0}.bg.dark{background:#1e3a2f}.bg img{max-width:58px;max-height:58px;object-fit:contain}.meta{margin-top:6px;font-size:11px}.meta b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}</style></head><body><h1>Shookshok Phase B 2-배경 검수 시트</h1>${parts.join('\n')}</body></html>`;
   fs.writeFileSync(path.join(REVIEW_DIR, 'phase-b-sheet.html'), html, 'utf8');
 }
 
@@ -465,7 +465,7 @@ async function main() {
       ['Humaaans', allPick('humaaans', 8)],
       ['Gravity & Pajamas Illustrations', [...pick('gravity-illustrations', 4), ...pick('pajamas-illustrations', 4)]],
       ['Matita Sketch Icons', allPick('matita-icons', 8)],
-      ['ShookShok Hand-Drawn Brushes (Markers / Arrows / Frames)', allPick('shookshok-handdrawn', 12)],
+      ['Shookshok Hand-Drawn Brushes (Markers / Arrows / Frames)', allPick('shookshok-handdrawn', 12)],
     ]);
 
     await renderContactSheetPng(path.join(REVIEW_DIR, 'sheet-graphics.png'), 'Phase B Graphics 2-Background Sheet', [
@@ -486,7 +486,7 @@ async function main() {
       ['Open Peeps Full', pick('open-peeps-full', 36)],
       ['Open Doodles', pick('open-doodles', 32)],
       ['Humaaans', pick('humaaans', 36)],
-      ['ShookShok Hand-Drawn', pick('shookshok-handdrawn', 56)],
+      ['Shookshok Hand-Drawn', pick('shookshok-handdrawn', 56)],
       ['Matita Icons', pick('matita-icons', 24)],
       ['Withicons', [...pick('withicons-clay', 12), ...pick('withicons-kawaii', 12), ...pick('withicons-pastel', 12)]],
     ]);
