@@ -26,7 +26,7 @@
   "error.settings.maxChars": "Must be {max} characters or fewer",
   "error.settings.maxItems": "Up to {max} items allowed",
   "error.settings.newerVersion": "Read-only: from newer v{version}",
-  "error.settings.notSettings": "Not a ShookShok settings file",
+  "error.settings.notSettings": "Not a Shookshok settings file",
   "error.settings.range": "Choose a value between {lo} and {hi}",
   "error.settings.readOnlyDir": "Can't write to settings folder",
   "error.settings.shortcutFallback": "Couldn't read {id} · using default",

@@ -16,7 +16,7 @@ use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{FOLDERID_Desktop, IShellLinkW, SHGetKnownFolderPath, SHParseDisplayName, ShellLink, KF_FLAG_DEFAULT};
 
 /// 바탕화면에 만드는 파일 이름. NSIS판(`Shookshok.lnk`)과 겹치지 않게 시작 메뉴 표시 이름을 쓴다.
-pub const SHORTCUT_FILE_NAME: &str = "슉쇽 (ShookShok).lnk";
+pub const SHORTCUT_FILE_NAME: &str = "슉쇽 (Shookshok).lnk";
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()

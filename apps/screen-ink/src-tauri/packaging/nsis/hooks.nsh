@@ -1,4 +1,4 @@
-; ShookShok NSIS uninstaller hooks (Tauri 2.10.1+ template verified)
+; Shookshok NSIS uninstaller hooks (Tauri 2.10.1+ template verified)
 ; Upgrades ($UpdateMode = 1) leave everything intact.
 ; Every other uninstall (Windows Settings, Control Panel, uninstall.exe, "uninstall first" from a newer setup):
 ;   - always removes regenerable data: WebView2 cache, logs, update state ($LOCALAPPDATA\${BUNDLEID})

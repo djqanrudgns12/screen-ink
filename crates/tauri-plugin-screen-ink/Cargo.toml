@@ -43,6 +43,8 @@ sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 ink-platform-windows.workspace = true
+# 자동 실행 플러그인이 쓰는 것과 같은 판. 플러그인이 열어 두지 않은 '현재 사용자만' 등록 방식을 쓰려고 직접 부른다.
+auto-launch = "0.6"
 winreg = "0.56"
 webview2-com = "0.39"
 windows-core = "0.62"

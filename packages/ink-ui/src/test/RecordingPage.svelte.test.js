@@ -66,6 +66,44 @@ test('RecordingPage는 microphone이 denied일 때 권한 배너를 표시하고
   expect(container.querySelector('.ink-mic-perm-note')).toBeNull();
 });
 
+test('RecordingPage는 마이크 허용 요청 뒤 권한을 다시 읽어 OS에서 켠 순간 안내 줄을 지우고, 허용되면 그만 읽는다', async () => {
+  const { client, runCalls, emitMic } = createRecordingClient('notDetermined');
+  const { container } = renderWithClient(RecordingPage, { client });
+  await flushClientState();
+  vi.useFakeTimers();
+  try {
+    container.querySelector('.ink-mic-perm-note button')?.click();
+    expect(runCalls).toContain('perm.microphone');
+    vi.advanceTimersByTime(1500);
+    expect(runCalls.filter((a) => a === 'perm.refresh')).toHaveLength(1);
+
+    emitMic('granted');
+    vi.advanceTimersByTime(1500);
+    const afterGrant = runCalls.filter((a) => a === 'perm.refresh').length;
+    vi.advanceTimersByTime(6000);
+    expect(runCalls.filter((a) => a === 'perm.refresh')).toHaveLength(afterGrant);
+  } finally {
+    vi.useRealTimers();
+  }
+  await flushClientState();
+  expect(container.querySelector('.ink-mic-perm-note')).toBeNull();
+});
+
+test('RecordingPage는 권한이 없을 때만 창 포커스 복귀에 권한을 다시 읽는다', async () => {
+  const denied = createRecordingClient('denied');
+  renderWithClient(RecordingPage, { client: denied.client });
+  await flushClientState();
+  window.dispatchEvent(new Event('focus'));
+  expect(denied.runCalls).toContain('perm.refresh');
+
+  const granted = createRecordingClient('granted');
+  renderWithClient(RecordingPage, { client: granted.client });
+  await flushClientState();
+  const before = granted.runCalls.filter((a) => a === 'perm.refresh').length;
+  window.dispatchEvent(new Event('focus'));
+  expect(granted.runCalls.filter((a) => a === 'perm.refresh')).toHaveLength(before);
+});
+
 test('RecordingPage는 microphone이 notDetermined일 때 배너를 표시하고 unsupported일 때는 표시하지 않는다', async () => {
   const askHarness = createRecordingClient('notDetermined');
   const askView = renderWithClient(RecordingPage, { client: askHarness.client });

@@ -71,7 +71,7 @@ export function feedXml(pages) {
     .map((p) => `    <item>\n      <title>${esc(p.title)}</title>\n      <link>${esc(p.loc)}</link>\n      <guid isPermaLink="true">${esc(p.loc)}</guid>\n      <description>${esc(p.description)}</description>\n      <pubDate>${new Date(p.published).toUTCString()}</pubDate>\n    </item>`)
     .join('\n');
   const latest = pages.reduce((m, p) => (p.modified > m ? p.modified : m), '');
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">\n  <channel>\n    <title>슉쇽 ShookShok — 화면 판서·캡처·확대 안내</title>\n    <link>${ORIGIN}/</link>\n    <atom:link href="${ORIGIN}/feed.xml" rel="self" type="application/rss+xml"/>\n    <description>무료 화면 판서·캡처·확대·녹화 프로그램 슉쇽의 사용 안내와 소식.</description>\n    <language>ko</language>\n    <lastBuildDate>${new Date(latest || Date.now()).toUTCString()}</lastBuildDate>\n${items}\n  </channel>\n</rss>\n`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">\n  <channel>\n    <title>슉쇽 Shookshok — 화면 판서·캡처·확대 안내</title>\n    <link>${ORIGIN}/</link>\n    <atom:link href="${ORIGIN}/feed.xml" rel="self" type="application/rss+xml"/>\n    <description>무료 화면 판서·캡처·확대·녹화 프로그램 슉쇽의 사용 안내와 소식.</description>\n    <language>ko</language>\n    <lastBuildDate>${new Date(latest || Date.now()).toUTCString()}</lastBuildDate>\n${items}\n  </channel>\n</rss>\n`;
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

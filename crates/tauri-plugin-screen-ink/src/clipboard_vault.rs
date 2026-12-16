@@ -1841,27 +1841,14 @@ pub(crate) fn run_action<R: Runtime>(app: &AppHandle<R>, id: &str, action: &str)
             }
             let (w, h, bgra, has_alpha, _) = decode_entry_bgra(&store, &entry)?;
             let default_name = format!("clipboard-{}.png", entry.id);
-            let picked: Option<PathBuf> = {
-                #[cfg(target_os = "macos")]
-                {
-                    rfd::FileDialog::new()
-                        .set_file_name(&default_name)
-                        .add_filter("PNG Image", &["png"])
-                        .add_filter("WebP Image", &["webp"])
-                        .save_file()
-                }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    use tauri_plugin_dialog::DialogExt;
-                    app.dialog()
-                        .file()
-                        .set_file_name(&default_name)
-                        .add_filter("PNG Image", &["png"])
-                        .add_filter("WebP Image", &["webp"])
-                        .blocking_save_file()
-                        .and_then(|p| p.into_path().ok())
-                }
-            };
+            // 공용 대화상자로 연다 — 맥은 앱을 먼저 활성화하고 닫은 뒤 덮개를 정리한다(숨은 패널에 붙지 않게).
+            // 이 함수는 `spawn_blocking` 작업 스레드에서 돌아 비동기 대화상자를 여기서 기다려도 된다.
+            let picked = tauri::async_runtime::block_on(crate::file_dialog::ask(
+                app,
+                crate::file_dialog::Ask::new(crate::file_dialog::Pick::Save(default_name))
+                    .filter("PNG Image", &["png"])
+                    .filter("WebP Image", &["webp"]),
+            ))?;
             let Some(path) = picked else {
                 return Ok(());
             };
@@ -1905,6 +1892,12 @@ pub(crate) fn open_settings<R: Runtime>(app: &AppHandle<R>) {
     crate::settings_window::open_settings_tab(app, "clipboard");
 }
 
+/// MSIX(패키지) 실행에서 앱 데이터 경로를 탐색기로 열 수 있는 실제 경로로 바꾼다. 파일·폴더 모두 받는다.
+///
+/// 패키지 앱이 처음 만든 `%APPDATA%`·`%LOCALAPPDATA%` 아래 파일은 패키지 전용 위치
+/// (`%LOCALAPPDATA%\Packages\<PFN>\LocalCache\{Roaming,Local}\…`)에 쌓이고, 앱 안에서만 원래 경로로 보인다.
+/// 탐색기는 패키지 밖이라 원래 경로를 그대로 열어, Store판만 깐 PC에서는 빈 폴더가, 직접 설치본과 함께 깐 PC에서는
+/// 직접 설치본의 파일이 열린다. 전용 위치에 실제로 있을 때만 그쪽을 돌려주고, 아니면 받은 경로 그대로다.
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub(crate) fn resolve_openable_storage_dir_for_os(
     root: &Path,
@@ -1920,7 +1913,7 @@ pub(crate) fn resolve_openable_storage_dir_for_os(
     else {
         return root.to_path_buf();
     };
-    let rel = roaming_app_data
+    let roaming_rel = roaming_app_data
         .and_then(|roaming| root.strip_prefix(roaming).ok())
         .map(Path::to_path_buf)
         .or_else(|| {
@@ -1933,24 +1926,25 @@ pub(crate) fn resolve_openable_storage_dir_for_os(
             let tail: PathBuf = comps[pos + 1..].iter().collect();
             (!tail.as_os_str().is_empty()).then_some(tail)
         });
-    let Some(rel) = rel else {
-        return root.to_path_buf();
+    let packages = local.join("Packages");
+    let (kind, rel) = match roaming_rel {
+        Some(rel) => ("Roaming", rel),
+        None => match root.strip_prefix(local) {
+            // 이미 패키지 전용 위치(`Local\Packages\…`)를 가리키면 그대로 둔다.
+            Ok(rel) if !root.starts_with(&packages) && !rel.as_os_str().is_empty() => ("Local", rel.to_path_buf()),
+            _ => return root.to_path_buf(),
+        },
     };
-    let vfs_dir = local
-        .join("Packages")
-        .join(pfn)
-        .join("LocalCache")
-        .join("Roaming")
-        .join(rel);
-    if vfs_dir.exists() {
-        vfs_dir
+    let vfs = packages.join(pfn).join("LocalCache").join(kind).join(rel);
+    if vfs.exists() {
+        vfs
     } else {
         root.to_path_buf()
     }
 }
 
-pub(crate) fn resolve_openable_storage_dir(root: &Path) -> PathBuf {
-    let _ = std::fs::create_dir_all(root);
+/// [`resolve_openable_storage_dir_for_os`]를 지금 실행에 맞춰 부른다(만들지 않음 — 파일 경로도 그대로 받는다).
+pub(crate) fn resolve_openable_path(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         let packaged = ink_platform_windows::package::is_packaged();
@@ -1958,7 +1952,7 @@ pub(crate) fn resolve_openable_storage_dir(root: &Path) -> PathBuf {
         let roaming = std::env::var_os("APPDATA").map(PathBuf::from);
         let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
         resolve_openable_storage_dir_for_os(
-            root,
+            path,
             packaged,
             pfn.as_deref(),
             roaming.as_deref(),
@@ -1967,8 +1961,13 @@ pub(crate) fn resolve_openable_storage_dir(root: &Path) -> PathBuf {
     }
     #[cfg(not(windows))]
     {
-        root.to_path_buf()
+        path.to_path_buf()
     }
+}
+
+pub(crate) fn resolve_openable_storage_dir(root: &Path) -> PathBuf {
+    let _ = std::fs::create_dir_all(root);
+    resolve_openable_path(root)
 }
 
 #[cfg(test)]
@@ -2474,6 +2473,36 @@ mod tests {
         assert_eq!(
             resolve_openable_storage_dir_for_os(&root, false, Some(pfn), Some(&roaming), Some(&local)),
             root
+        );
+
+        // 4) 설정 파일처럼 파일 경로도 같은 규칙으로 바꾼다.
+        let settings = roaming.join("Shookshok").join("settings.json");
+        let vfs_settings = local.join("Packages").join(pfn).join("LocalCache").join("Roaming").join("Shookshok").join("settings.json");
+        assert_eq!(
+            resolve_openable_storage_dir_for_os(&settings, true, Some(pfn), Some(&roaming), Some(&local)),
+            settings
+        );
+        std::fs::write(&vfs_settings, b"{}").unwrap();
+        assert_eq!(
+            resolve_openable_storage_dir_for_os(&settings, true, Some(pfn), Some(&roaming), Some(&local)),
+            vfs_settings
+        );
+
+        // 5) 로그처럼 `%LOCALAPPDATA%` 아래 경로는 LocalCache\Local로 바꾸고, 이미 패키지 위치면 그대로 둔다.
+        let logs = local.join("com.ssamuniverse.shookshok").join("logs");
+        let vfs_logs = local.join("Packages").join(pfn).join("LocalCache").join("Local").join("com.ssamuniverse.shookshok").join("logs");
+        assert_eq!(
+            resolve_openable_storage_dir_for_os(&logs, true, Some(pfn), Some(&roaming), Some(&local)),
+            logs
+        );
+        std::fs::create_dir_all(&vfs_logs).unwrap();
+        assert_eq!(
+            resolve_openable_storage_dir_for_os(&logs, true, Some(pfn), Some(&roaming), Some(&local)),
+            vfs_logs
+        );
+        assert_eq!(
+            resolve_openable_storage_dir_for_os(&vfs_logs, true, Some(pfn), Some(&roaming), Some(&local)),
+            vfs_logs
         );
 
         let _ = std::fs::remove_dir_all(&base);

@@ -1347,7 +1347,7 @@ mod tests {
         assert_eq!(validate_for("draw.width", &json!(99), Platform::Win, Lang::En).unwrap_err().message(Lang::En), "Choose a value between 1 and 30");
         let (_, w_en) = Settings::from_data_for(&json!("bad"), Platform::Win, Lang::En);
         assert_eq!(w_en, vec!["Invalid settings · started with defaults"]);
-        assert_eq!(LoadError::NotSettings.message(Lang::En), "Not a ShookShok settings file");
+        assert_eq!(LoadError::NotSettings.message(Lang::En), "Not a Shookshok settings file");
         assert_eq!(LoadError::NewerSchema(4).message(Lang::En), "Read-only: from newer v4");
     }
 

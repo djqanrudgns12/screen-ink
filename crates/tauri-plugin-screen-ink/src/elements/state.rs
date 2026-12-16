@@ -372,7 +372,7 @@ impl ElementService {
     pub fn notices_text(&self) -> String {
         let p = self.resources_dir.join("THIRD-PARTY-NOTICES.txt");
         std::fs::read_to_string(&p).unwrap_or_else(|_| {
-            "ShookShok Third-Party Notices file is unavailable in this development workspace.\n"
+            "Shookshok Third-Party Notices file is unavailable in this development workspace.\n"
                 .to_string()
         })
     }

@@ -1,4 +1,4 @@
-// ShookShok 오리지널 시그니처 팩 (~85종) 생성기.
+// Shookshok 오리지널 시그니처 팩 (~85종) 생성기.
 // - 수채화/파스텔 장식, 마스킹테이프/리본/압정, 형광 브러시 강조선, 마스코트 스티커(SVG)
 // - 한국어 수업 도장 25종(내장 폰트 + Resvg + cwebp로 256x256 투명 WebP 래스터화, SVG <text> 0건)
 import { execFileSync } from 'node:child_process';

@@ -5,7 +5,7 @@
 - 템플릿·설정: `apps/screen-ink/src-tauri/packaging/msix/`
   - `AppxManifest.template.xml`: 스토어판(`store`)·직접 배포판(`direct`) 공용 매니페스트 템플릿 (`runFullTrust`, `windows.startupTask`, `uap11` WGC 기능, 녹화용 `microphone` 장치 기능 선언 포함).
   - `shookshok.appinstaller.template.xml`: 직접 배포판 2021 스키마 `.appinstaller` 템플릿 (`https://shookshok.link/shookshok.appinstaller`).
-  - `msix.config.json`: 앱 표시 이름(`슉쇽 (ShookShok)`), Identity Name(`com.ssamuniverse.shookshok`, 스토어판은 `-PackageName` / `vars.STORE_PACKAGE_NAME`으로 Partner Center 예약값 덮어쓰기 가능), 게시자 표시 이름(`찰떡쌤` — Partner Center 게시자 표시 이름과 글자까지 같아야 Store 제출 검증을 통과한다. 공동 개발자 표기는 앱 정보 화면·LICENSE와 Store 목록의 개발자(Developed by) 칸에 둔다), `StartupTask` ID(`ShookshokStartup`), 산출물 접두어(`shookshok`), 실행 파일 후보(`shookshok.exe`·`screen-ink.exe`), `.appinstaller` 주소 단일 원본.
+  - `msix.config.json`: 앱 표시 이름(`슉쇽 (Shookshok)`), Identity Name(`com.ssamuniverse.shookshok`, 스토어판은 `-PackageName` / `vars.STORE_PACKAGE_NAME`으로 Partner Center 예약값 덮어쓰기 가능), 게시자 표시 이름(`찰떡쌤` — Partner Center 게시자 표시 이름과 글자까지 같아야 Store 제출 검증을 통과한다. 공동 개발자 표기는 앱 정보 화면·LICENSE와 Store 목록의 개발자(Developed by) 칸에 둔다), `StartupTask` ID(`ShookshokStartup`), 산출물 접두어(`shookshok`), 실행 파일 후보(`shookshok.exe`·`screen-ink.exe`), `.appinstaller` 주소 단일 원본.
 - 아이콘: `apps/screen-ink/src-tauri/icons/`의 기존 PNG(`StoreLogo.png`, `Square44x44Logo.png`, `Square71x71Logo.png`, `Square150x150Logo.png`)를 스테이징 폴더로 **읽어서 복사만** 한다.
   - 작업표시줄·시작 메뉴용 판 없는 변형 `Square44x44Logo.targetsize-{16,24,32,48,256}_altform-{unplated,lightunplated}.png`는 `icon.ico`의 같은 크기 PNG 프레임을 그대로 꺼내 만든다(NSIS판 exe 아이콘과 같은 픽셀).
   - 이 변형은 `makepri`로 만든 `resources.pri`가 있어야 Windows가 고른다. 둘 중 하나라도 빠지면 작업표시줄 아이콘 뒤에 `BackgroundColor`(#141416) 사각 판이 깔린다. `-Verify`가 파일과 PRI 후보를 함께 확인한다.
@@ -82,7 +82,7 @@ Remove-Item Env:MSIX_TEST_CERT_PW
 | `Shookshok.portable` · `screen-ink.portable` | 있으면 `exe_dir\data` 사용 | **무시**(설치 폴더 읽기 전용) | **무시**(설치 폴더 읽기 전용) |
 | 설정·로그 저장 위치 | 포터블(`data`) 또는 `%APPDATA%`·`%LOCALAPPDATA%` | 패키지 가상화 경로(제거 시 함께 정리) | 패키지 가상화 경로(제거 시 함께 정리) |
 | 업데이트 경로 | `win-exe` 인앱 업데이터 (`latest-win-exe.json`, `exe-updater` 피처) | `StoreContext` (외부 업데이터 0바이트) | `.appinstaller` + `PackageManager` |
-| 바탕화면 바로가기 | NSIS 설치 프로그램이 `Shookshok.lnk` 생성 | 마법사 첫 장에서 `슉쇽 (ShookShok).lnk`를 제안(기본 켜짐)·설정 › 일반 스위치 | 스토어판과 같음 |
+| 바탕화면 바로가기 | NSIS 설치 프로그램이 `Shookshok.lnk` 생성 | 마법사 첫 장에서 `슉쇽 (Shookshok).lnk`를 제안(기본 켜짐)·설정 › 일반 스위치 | 스토어판과 같음 |
 
 - 바로가기는 `shell:AppsFolder\<AUMID>`를 가리킨다(늘 패키지로 실행). 매니페스트 `desktop7:Shortcut`은 exe를 직접 가리켜 정체성 없이 뜰 수 있고 Windows 10 22H2에서 생기지 않아 쓰지 않는다.
 - 기본은 바탕화면에 있다. 새 설치는 마법사 첫 장에서 켜짐으로 보여 주고 첫 장을 떠날 때(다음·나중에·닫기·Alt+F4) 적용한다. 마법사를 이미 마친 사용자는 다음 실행에 한 번 만들고 안내([지우기])한다. 패키지 LocalAppData `desktop-shortcut.offered`로 한 번 다룬 것을 기억해, 끄거나 지운 뒤에는 되살리지 않는다(쓸 수 없으면 자동 생성 안 함, 제거 때 함께 지워짐).

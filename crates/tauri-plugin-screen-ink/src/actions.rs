@@ -854,13 +854,14 @@ pub async fn run<R: Runtime>(
                 let store = store.inner().clone();
                 let _ = tauri::async_runtime::spawn_blocking(move || store.flush_bounded()).await;
             }
-            reveal_path(std::path::Path::new(&path));
+            // Store판(MSIX)은 설정 파일이 패키지 전용 위치에 있을 수 있다 — 탐색기가 여는 실제 경로로 바꾼다.
+            reveal_path(&crate::clipboard_vault::resolve_openable_path(std::path::Path::new(&path)));
         }
         "folder.pick" => pick_output_folder(&app).await?,
         "settings.export" => export_settings(&app).await?,
         "logs.open" => {
             if let Ok(dir) = app.path().app_log_dir() {
-                open_folder(&dir);
+                open_folder(&crate::clipboard_vault::resolve_openable_storage_dir(&dir));
             }
         }
         "capture.history.clear" => {

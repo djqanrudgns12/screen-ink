@@ -27,6 +27,10 @@ use std::collections::HashMap;
 /// 앱 창이 아닌 화면 장식의 소유자.
 const CHROME_OWNERS: [&str; 1] = ["Window Server"];
 const CHROME_BUNDLES: [&str; 1] = ["com.apple.dock"];
+/// 발표·전체 화면 판정에서 빼는 시스템 장식 앱(번들 ID — 소유자 이름은 OS 언어마다 달라 쓰지 않는다).
+/// 알림 센터는 화면 크기의 투명 창(층 23)을 늘 띄워 두어, 빼지 않으면 늘 '발표 중'으로 보여 업데이트 알림이 뜨지 않는다.
+const PRESENTATION_IGNORED_BUNDLES: [&str; 4] =
+    ["com.apple.dock", "com.apple.notificationcenterui", "com.apple.controlcenter", "com.apple.WindowManager"];
 
 fn num(d: &NSDictionary<NSString, AnyObject>, key: &NSString) -> Option<Retained<NSNumber>> {
     d.objectForKey(key).and_then(|o| o.downcast::<NSNumber>().ok())
@@ -163,6 +167,8 @@ pub struct ProbeWindow {
     pub layer: i32,
     pub alpha: f64,
     pub owner: String,
+    /// 소유 앱의 번들 ID(없으면 빈 문자열).
+    pub bundle: String,
     pub bounds: RectF,
 }
 
@@ -176,7 +182,7 @@ pub fn classify_presentation(displays: &[RectF], windows: &[ProbeWindow], own_pi
         if w.pid == own_pid || w.layer < 0 || w.alpha < 0.9 {
             continue;
         }
-        if CHROME_OWNERS.contains(&w.owner.as_str()) || w.owner == "Dock" {
+        if CHROME_OWNERS.contains(&w.owner.as_str()) || w.owner == "Dock" || PRESENTATION_IGNORED_BUNDLES.contains(&w.bundle.as_str()) {
             continue;
         }
         for d in displays {
@@ -226,6 +232,7 @@ pub fn presentation_state() -> PresentationState {
     // SAFETY: CFArray와 NSArray는 무료 다리(toll-free bridged)이고 원소는 CoreGraphics 사전이다.
     let list: &NSArray<NSDictionary<NSString, AnyObject>> = unsafe { &*(&*list as *const CFArray as *const NSArray<NSDictionary<NSString, AnyObject>>) };
     let mut probed = Vec::with_capacity(list.count());
+    let mut apps: HashMap<i32, App> = HashMap::new();
     for d in list.iter() {
         let Some(pid) = num(&d, ns_string!("kCGWindowOwnerPID")).map(|v| v.intValue()) else {
             continue;
@@ -238,11 +245,13 @@ pub fn presentation_state() -> PresentationState {
             .map(|s| s.to_string())
             .unwrap_or_default();
         let Some(rect) = bounds(&d) else { continue };
+        let bundle = apps.entry(pid).or_insert_with(|| app_of(pid, &owner)).bundle.clone();
         probed.push(ProbeWindow {
             pid,
             layer,
             alpha,
             owner,
+            bundle,
             bounds: rect,
         });
     }
@@ -281,13 +290,37 @@ mod foreground_tests {
     }
 
     fn pw(pid: i32, layer: i32, alpha: f64, owner: &str, bounds: RectF) -> ProbeWindow {
+        pwb(pid, layer, alpha, owner, "", bounds)
+    }
+
+    fn pwb(pid: i32, layer: i32, alpha: f64, owner: &str, bundle: &str, bounds: RectF) -> ProbeWindow {
         ProbeWindow {
             pid,
             layer,
             alpha,
             owner: owner.into(),
+            bundle: bundle.into(),
             bounds,
         }
+    }
+
+    #[test]
+    fn 알림_센터_투명_덮개는_os_언어와_상관없이_발표로_보지_않는다() {
+        let displays = [RectF::new(0.0, 0.0, 1920.0, 1080.0), RectF::new(1920.0, 0.0, 1920.0, 1080.0)];
+        // 한국어 macOS: 소유자 이름이 '알림 센터'인 층 23 화면 크기 창이 늘 떠 있다(실측).
+        for owner in ["알림 센터", "Notification Center", "通知センター"] {
+            let overlay = [pwb(500, 23, 1.0, owner, "com.apple.notificationcenterui", RectF::new(0.0, 0.0, 1920.0, 1080.0))];
+            assert_eq!(classify_presentation(&displays, &overlay, 999), PresentationState::Clear, "{owner}");
+        }
+        // 제어 센터·스테이지 매니저도 화면 장식이다.
+        let chrome = [
+            pwb(501, 25, 1.0, "제어 센터", "com.apple.controlcenter", RectF::new(1920.0, 0.0, 1920.0, 1080.0)),
+            pwb(502, 0, 1.0, "WindowManager", "com.apple.WindowManager", RectF::new(0.0, 0.0, 1920.0, 1080.0)),
+        ];
+        assert_eq!(classify_presentation(&displays, &chrome, 999), PresentationState::Clear);
+        // 같은 크기의 일반 앱 전체 화면은 여전히 발표로 본다.
+        let keynote = [pwb(600, 0, 1.0, "Keynote", "com.apple.iWork.Keynote", RectF::new(1920.0, 0.0, 1920.0, 1080.0))];
+        assert_eq!(classify_presentation(&displays, &keynote, 999), PresentationState::Blocked);
     }
 
     #[test]
