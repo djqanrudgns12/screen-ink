@@ -194,6 +194,7 @@ fn make(mtm: MainThreadMarker) -> Panel {
     view.setLayer(Some(&layers.root));
     view.setWantsLayer(true);
     window.setContentView(Some(&view));
+    crate::cover::register(objc2::rc::Retained::as_ptr(&window) as *mut std::ffi::c_void, "freeze");
     Panel { window, layers, screen: None }
 }
 
@@ -232,7 +233,10 @@ pub fn show(monitor: u32, space: &Space, bounds: PhysRect, w: u32, h: u32, bgra:
             // 층 변경을 지금 창 서버로 보낸 뒤 앞으로(첫 그림부터 정지 화면이 보이게)
             CATransaction::flush();
             let flushed = ms(t);
+            crate::cover::set_intent(objc2::rc::Retained::as_ptr(&p.window) as *mut std::ffi::c_void, true);
             p.window.orderFrontRegardless();
+            // 모든 Space 소속에서 빠진 창이면 지금 Space에 다시 끼운다(안 끼우면 정지 화면이 안 보인다)
+            let _ = crate::space_join::repair_after_front(objc2::rc::Retained::as_ptr(&p.window) as *mut std::ffi::c_void);
             log::debug!("freeze monitor {monitor}: frame {framed:.1}, layers {layered:.1}, flush {flushed:.1}, front {:.1} ms", ms(t));
         });
     })
@@ -265,6 +269,7 @@ pub fn hide_all() {
     });
     // 창을 숨기는 동안 AppKit에서 콜백이 들어와도 패널 목록을 빌리고 있지 않다.
     for (window, image) in panels {
+        crate::cover::set_intent(objc2::rc::Retained::as_ptr(&window) as *mut std::ffi::c_void, false);
         window.orderOut(None);
         window.setSharingType(NSWindowSharingType::None);
         // SAFETY: None은 층에 붙은 내용을 비운다.
@@ -279,6 +284,7 @@ pub fn prepare(monitors: &[u32]) {
         panels.retain(|id, p| {
             let keep = monitors.contains(id);
             if !keep {
+                crate::cover::forget(objc2::rc::Retained::as_ptr(&p.window) as *mut std::ffi::c_void);
                 p.window.close();
             }
             keep

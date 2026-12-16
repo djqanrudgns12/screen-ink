@@ -200,7 +200,7 @@ fn find_window(attrs: &Attrs, app: &Cf, cg: RectF) -> Option<Cf> {
         let ix = (r.right().min(cg.right()) - r.x.max(cg.x)).max(0.0);
         let iy = (r.bottom().min(cg.bottom()) - r.y.max(cg.y)).max(0.0);
         let area = ix * iy;
-        if area > 0.0 && best.as_ref().map_or(true, |(a, _)| area > *a) {
+        if area > 0.0 && best.as_ref().is_none_or(|(a, _)| area > *a) {
             best = Some((area, w));
         }
     }

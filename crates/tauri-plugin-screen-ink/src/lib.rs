@@ -8,6 +8,10 @@
 //! 스레드 규칙: 서비스는 메인 스레드에서만 만진다(동기 명령·트레이·단축키 처리). 창을 새로 만드는
 //! 명령(`run`)만 비동기로 두고(Windows WebView2 교착 회피) 서비스 일은 메인 스레드로 넘긴다.
 
+// Windows·맥 밖(리눅스 개발용 대체 경로)에서는 운영체제 전용 기능이 붙지 않아 쓰이지 않는 항목이 생긴다.
+// 출시 대상인 Windows·맥은 CI에서 그대로 -D warnings로 검사한다.
+#![cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code, clippy::needless_return))]
+
 #[cfg(all(feature = "store-build", feature = "exe-updater"))]
 compile_error!("store-build and exe-updater features cannot be enabled together");
 #[cfg(all(feature = "store-build", feature = "qa-harness"))]
@@ -58,6 +62,7 @@ mod desktop_shortcut;
 mod elements;
 mod env_probe;
 mod export;
+mod file_dialog;
 mod island;
 mod notifier;
 mod runtime_sync;
@@ -119,7 +124,7 @@ use std::sync::MutexGuard;
 use std::time::Duration;
 use std::time::Instant;
 use tauri::plugin::{Builder as PluginBuilder, TauriPlugin};
-use tauri::{AppHandle, Manager, RunEvent, Runtime, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, WebviewUrl, WebviewWindowBuilder};
 #[cfg(test)]
 use tauri::{PhysicalPosition, Rect};
 use tauri_plugin_global_shortcut::ShortcutState;
@@ -143,6 +148,27 @@ pub(crate) fn app_window<R: Runtime>(app: &AppHandle<R>, label: impl Into<String
         }
     });
     builder
+}
+
+/// 지정한 창 라벨 조건에 맞는 대상에게만 1회 직렬화로 이벤트를 전달한다(`P-11`).
+pub(crate) fn emit_to_labels<R, S, F>(
+    app: &AppHandle<R>,
+    event: &str,
+    payload: S,
+    match_label: F,
+) -> tauri::Result<()>
+where
+    R: Runtime,
+    S: serde::Serialize + Clone,
+    F: Fn(&str) -> bool,
+{
+    app.emit_filter(event, payload, |target| match target {
+        tauri::EventTarget::Window { label }
+        | tauri::EventTarget::Webview { label }
+        | tauri::EventTarget::WebviewWindow { label }
+        | tauri::EventTarget::AnyLabel { label } => match_label(label.as_str()),
+        _ => false,
+    })
 }
 
 pub const POPOVER: &str = "ink-popover";
@@ -364,6 +390,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
     PluginBuilder::new("screen-ink")
         .invoke_handler(tauri::generate_handler![
             commands::settings::get_state,
+            commands::window_content_ready,
             commands::settings::take_pending_settings_tab,
             commands::settings::get_storage_stats,
             commands::update::get_update_state,

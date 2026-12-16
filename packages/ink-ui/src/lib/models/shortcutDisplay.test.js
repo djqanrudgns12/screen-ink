@@ -68,6 +68,12 @@ test('formats conflict banner for F-key sets, PowerToys single/multiple combos, 
     { lead: 'Snipaste', message: ' is using F1' },
   );
 
+  // 수식키가 붙은 F키만 겹치면 마지막 키(F1)만이 아니라 조합 그대로 보인다(Windows 실기: Ctrl+F1 선점이 'F1 사용 중'으로 읽힘)
+  assert.deepEqual(
+    formatConflictBanner({ count: 1, app: '화면 도구', combos: ['Ctrl+F1'] }),
+    { lead: '화면 도구', message: '에서 Ctrl F1 키 사용 중' },
+  );
+
   // PowerToys Always On Top (Alt+Shift+D) on Windows
   assert.deepEqual(
     formatConflictBanner(

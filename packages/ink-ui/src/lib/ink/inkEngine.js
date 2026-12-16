@@ -57,7 +57,7 @@ import {
 } from './drawKeys.js';
 import { advanceScale, createWheelReader, viewportScaleSnap, wheelTargetScale } from './zoomMotion.js';
 
-import { INK_COLORS, INK_COLOR_CODES } from '../models/palette.js';
+import { INK_COLORS, INK_COLOR_CODES, MARKER_OPACITY } from './inkPalette.js';
 import { translate } from '../i18n/core.js';
 import {
   DEFAULT_BOARD_ID,
@@ -231,9 +231,8 @@ export const INK_SCHEMA_VERSION = 1;
 export const MAX_UNDO = 200;
 export const MAX_UNDO_BYTES = 64 * 1024 * 1024;
 
-/** 판서 펜 색(10 §2 · R2-ANN-1) — palette.js에서 공용 색 표를 읽는다. */
-export { INK_COLORS, INK_COLOR_CODES };
-export const MARKER_OPACITY = 0.38;
+/** 판서 펜 색(10 §2 · R2-ANN-1)·형광펜 투명도 — 공용 팔레트(inkPalette.js)를 그대로 내보낸다. */
+export { INK_COLORS, INK_COLOR_CODES, MARKER_OPACITY };
 export const DEFAULT_FONT_FAMILY = 'IBM Plex Sans KR';
 /** 글자 크기 = 화면 굵기 × 6 (02 §3.7). */
 export const TEXT_SIZE_MUL = 6;
@@ -871,7 +870,7 @@ export class InkEngine {
     /** @type {{ kind: 'append', page: number, item: Item } | { kind: 'full' }} */
     this.lastChange = { kind: 'full' };
     /** 휠 사건 → 칸(마우스 휠 칸 / 트랙패드 소수 칸, Alt+2와 같은 단위). */
-    this.wheelReader = createWheelReader(this.platform);
+    this.wheelReader = createWheelReader(() => this.platform);
     /** Ctrl(맥 Cmd)+휠 굵기: 트랙패드처럼 칸의 소수배로 오는 휠의 누적 칸 수(방향이 바뀌면 버림). */
     this.widthWheelAcc = 0;
     /** 휠이 정한 목표 배율 — 화면 배율이 다가가는 동안만 숫자(Alt+2 `LiveZoomView.target`), 닿으면 null. @type {number | null} */
@@ -900,6 +899,8 @@ export class InkEngine {
     this.listeners = new Set();
     /** F1 복귀 재개로 복원된 경우 늦은 getState({ initial: true })가 색·굵기를 덮어쓰지 않도록 보호한다. */
     this._resumeHydrated = false;
+    /** @type {string | null} */
+    this._shortcutsSig = null;
   }
 
   /** Z-06: 현재 undoStack이 차지하는 추정 바이트 수. */
@@ -981,9 +982,28 @@ export class InkEngine {
    * @param {ReadonlyArray<{ id: string, combo: string }> | null} shortcuts
    */
   setShortcuts(shortcuts) {
+    const nextSig = `${this.platform}|${Array.isArray(shortcuts) ? shortcuts.map((s) => `${s?.id ?? ''}:${s?.combo ?? ''}`).join('\0') : 'null'}`;
+    const nextMap = buildDrawKeymap(shortcuts, this.platform);
+    const prevMap = this.keymap;
+    let mapSame = Boolean(prevMap) && prevMap.size === nextMap.size;
+    if (mapSame && prevMap) {
+      for (const [k, v] of nextMap) {
+        if (prevMap.get(k) !== v) {
+          mapSame = false;
+          break;
+        }
+      }
+    }
+    if (mapSame && this._shortcutsSig === nextSig) {
+      return;
+    }
+    const hadShortcuts = this._shortcutsSig !== null;
+    this._shortcutsSig = nextSig;
     this.shortcuts = shortcuts;
-    this.keymap = buildDrawKeymap(shortcuts, this.platform);
-    if (this.listeners?.size) this.notify();
+    this.keymap = nextMap;
+    if ((!mapSame || !hadShortcuts) && this.listeners?.size) {
+      this.notify();
+    }
   }
 
   /**
@@ -2755,6 +2775,32 @@ export class InkEngine {
 
   /** 포인터 취소 — 그리던 것을 버린다. */
   pointerCancel() {
+    this.cancelGesture();
+    this.notify();
+    return this.takeEffects();
+  }
+
+  /**
+   * 포인터 캡처 상실 — 그리기·지우개 제스처는 마지막 표본까지 확정하고,
+   * 선택 이동·크기 조절·범위 선택 제스처는 취소한다.
+   * @returns {InkEffect[]}
+   */
+  pointerCaptureLost() {
+    const g = this.gesture;
+    if (!g) return this.takeEffects();
+    if (g.kind === 'draw' || g.kind === 'erase') {
+      const live = this.mods;
+      if (g.kind === 'draw' && g.sampleMods) this.mods = { ...g.sampleMods };
+      /** @type {InkEffect[]} */
+      let fx = [];
+      try {
+        fx = this.finishGesture(undefined, { appendLast: false });
+      } finally {
+        this.mods = live;
+      }
+      this.notify();
+      return [...this.takeEffects(), ...fx];
+    }
     this.cancelGesture();
     this.notify();
     return this.takeEffects();

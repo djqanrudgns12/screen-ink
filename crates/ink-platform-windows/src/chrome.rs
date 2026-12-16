@@ -141,11 +141,30 @@ pub fn should_fallback_sleep_after_dwm(dwm_ok: bool, elapsed: std::time::Duratio
     !dwm_ok || elapsed < crate::magnifier::DWM_MIN_WAIT
 }
 
+pub(crate) fn resolve_cached_win11(
+    cache: &std::sync::atomic::AtomicU8,
+    probe: impl FnOnce() -> Result<bool, ()>,
+) -> bool {
+    use std::sync::atomic::Ordering;
+    match cache.load(Ordering::Acquire) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    match probe() {
+        Ok(v) => {
+            cache.store(if v { 2 } else { 1 }, Ordering::Release);
+            v
+        }
+        Err(()) => false,
+    }
+}
+
 #[cfg(windows)]
 mod win {
     use super::*;
     use std::ffi::c_void;
-    use std::sync::OnceLock;
+    use std::sync::atomic::AtomicU8;
     use windows_sys::Win32::Foundation::{BOOL, FALSE, HWND, POINT, RECT, TRUE};
     use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute};
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
@@ -183,8 +202,8 @@ mod win {
     }
 
     pub fn is_win11() -> bool {
-        static CACHE: OnceLock<bool> = OnceLock::new();
-        *CACHE.get_or_init(|| {
+        static CACHE: AtomicU8 = AtomicU8::new(0);
+        resolve_cached_win11(&CACHE, || {
             let key = wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
             let name = wide("CurrentBuildNumber");
             let mut buf = [0u16; 32];
@@ -192,11 +211,11 @@ mod win {
             // SAFETY: 출력 버퍼와 크기를 함께 넘겨 읽기 전용으로 조회한다.
             let rc = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size) };
             if rc != 0 {
-                return false;
+                return Err(());
             }
             let len = (size as usize / 2).min(buf.len());
             let end = buf[..len].iter().position(|&c| c == 0).unwrap_or(len);
-            is_win11_build(&String::from_utf16_lossy(&buf[..end]))
+            Ok(is_win11_build(&String::from_utf16_lossy(&buf[..end])))
         })
     }
 
@@ -458,5 +477,26 @@ mod tests {
     fn 업데이트_창_테두리_색상이_테마별로_구분된다() {
         assert_eq!(update_border_color(false), 0x00DF_D6D2);
         assert_eq!(update_border_color(true), 0x0046_3934);
+    }
+
+    #[test]
+    fn 일시_레지스트리_조회_실패는_캐시되지_않고_다음_시도에서_빌드_판정을_고정한다() {
+        let cache = std::sync::atomic::AtomicU8::new(0);
+        let mut calls = 0usize;
+        assert!(!resolve_cached_win11(&cache, || {
+            calls += 1;
+            Err(())
+        }));
+        assert_eq!(calls, 1);
+        assert!(resolve_cached_win11(&cache, || {
+            calls += 1;
+            Ok(true)
+        }));
+        assert_eq!(calls, 2);
+        assert!(resolve_cached_win11(&cache, || {
+            calls += 1;
+            Ok(false)
+        }));
+        assert_eq!(calls, 2);
     }
 }

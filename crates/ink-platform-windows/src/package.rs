@@ -1005,31 +1005,54 @@ impl AutostartControl for WindowsStartupTaskAutostart {
     }
 }
 
+fn resolve_cached_bool(
+    cache: &std::sync::atomic::AtomicU8,
+    probe: impl FnOnce() -> Result<bool, ()>,
+) -> bool {
+    use std::sync::atomic::Ordering;
+    match cache.load(Ordering::Acquire) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    match probe() {
+        Ok(value) => {
+            cache.store(if value { 2 } else { 1 }, Ordering::Release);
+            value
+        }
+        Err(()) => false,
+    }
+}
+
 /// MSIX 패키지 실행에서 Windows `StartupTask`(`ActivationKind::StartupTask = 1020`)로 기동됐는지 판별한다.
 pub fn is_startup_task_activation() -> bool {
-    static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *CACHED.get_or_init(|| {
+    static CACHED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    resolve_cached_bool(&CACHED, || {
         if !is_packaged() {
-            return false;
+            return Ok(false);
         }
-        let Ok(com) = ComBase::load() else { return false };
-        let Ok(_guard) = com.init_thread() else { return false };
-        let Ok(statics) = com.activation_factory("Windows.ApplicationModel.AppInstance", &IID_IAPP_INSTANCE_STATICS) else {
-            return false;
-        };
+        let com = ComBase::load().map_err(|_| ())?;
+        let _guard = com.init_thread().map_err(|_| ())?;
+        let statics = com
+            .activation_factory("Windows.ApplicationModel.AppInstance", &IID_IAPP_INSTANCE_STATICS)
+            .map_err(|_| ())?;
         let mut args_raw: *mut c_void = null_mut();
         // SAFETY: `statics`는 `IAppInstanceStatics` 포인터다.
         let hr = unsafe { (statics.vtbl::<IAppInstanceStaticsVtbl>().get_activated_event_args)(statics.as_ptr(), &mut args_raw) };
-        let Some(args) = hr.is_ok().then(|| ComPtr::from_raw(args_raw)).flatten() else {
-            return false;
+        if !hr.is_ok() {
+            return Err(());
+        }
+        let Some(args) = ComPtr::from_raw(args_raw) else {
+            return Ok(false);
         };
-        let Ok(ev) = args.query(&IID_IACTIVATED_EVENT_ARGS) else {
-            return false;
-        };
+        let ev = args.query(&IID_IACTIVATED_EVENT_ARGS).map_err(|_| ())?;
         let mut kind: i32 = -1;
         // SAFETY: `ev`는 `IActivatedEventArgs` 포인터다.
         let hr = unsafe { (ev.vtbl::<IActivatedEventArgsVtbl>().kind)(ev.as_ptr(), &mut kind) };
-        hr.is_ok() && kind == ACTIVATION_KIND_STARTUP_TASK
+        if !hr.is_ok() {
+            return Err(());
+        }
+        Ok(kind == ACTIVATION_KIND_STARTUP_TASK)
     })
 }
 
@@ -1189,5 +1212,26 @@ mod tests {
         assert!(is_onboarding_disabled_by_marker(&cfg));
         assert!(!is_startup_task_activation());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn 일시_활성화_조회_실패는_캐시하지_않고_다음_시도에서_성공을_고정한다() {
+        let cache = std::sync::atomic::AtomicU8::new(0);
+        let mut calls = 0usize;
+        assert!(!resolve_cached_bool(&cache, || {
+            calls += 1;
+            Err(())
+        }));
+        assert_eq!(calls, 1);
+        assert!(resolve_cached_bool(&cache, || {
+            calls += 1;
+            Ok(true)
+        }));
+        assert_eq!(calls, 2);
+        assert!(resolve_cached_bool(&cache, || {
+            calls += 1;
+            Ok(false)
+        }));
+        assert_eq!(calls, 2);
     }
 }

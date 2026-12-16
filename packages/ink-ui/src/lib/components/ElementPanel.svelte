@@ -592,6 +592,10 @@
     onpointerenter={() => onHover(true)}
     onpointerleave={() => onHover(false)}
     onpointerdown={stop}
+    onpointermove={(e) => {
+      onHover(true);
+      stop(e);
+    }}
     onpointerup={stop}
     onclick={stop}
     ondblclick={stop}

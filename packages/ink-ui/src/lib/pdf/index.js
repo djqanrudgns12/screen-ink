@@ -1,4 +1,5 @@
-export { loadPdfFonts } from './fonts.js';
+export { loadPdfAppIcon, loadPdfFonts } from './fonts.js';
+export { localDateStamp } from './dateStamp.js';
 export {
   PAGE_SIZES,
   buildShortcutSheetModel,
@@ -6,7 +7,6 @@ export {
   extractTextFragments,
   isShortcutModified,
   isUsRegion,
-  localDateStamp,
 } from './layoutModel.js';
 export { buildShortcutSheetPdf } from './renderPdf.js';
 export { exportShortcutSheetPdf, suggestedShortcutPdfName } from './download.js';

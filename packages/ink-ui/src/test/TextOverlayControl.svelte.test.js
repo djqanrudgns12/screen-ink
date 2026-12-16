@@ -1,6 +1,6 @@
 // TextOverlayControl.svelte 런타임 시험(L2):
 // A-08: 편집기 외관(색상·배지·fontSizeView)·액션 바 좌표 키 계약·avoidRects 회피 검증
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { render } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import TextOverlayControl from '../lib/components/TextOverlayControl.svelte';
@@ -120,4 +120,45 @@ test('A-09: stopKeyPropagation 환경에서도 Tab keyup이 상위로 전파되�
   } finally {
     window.removeEventListener('keyup', onWinKeyUp);
   }
+});
+
+test('액션 바 위에 커서를 둔 채 완료·삭제로 바가 사라지거나 언마운트되면 상호작용 상태를 거둔다', async () => {
+  const engine = createInkEngine({ viewport: { w: 1280, h: 720 } });
+  engine.setTool('text');
+  engine.openText(400, 300);
+  engine.textInput('바 호버');
+  const onInteracting = vi.fn();
+  const props = {
+    engine,
+    editing: engine.editing,
+    selectedText: null,
+    selectionBox: null,
+    view: engine.view,
+    viewport: { w: 1280, h: 720 },
+    background: 'frame',
+    autoInkColor: true,
+    onInteracting,
+  };
+
+  // 1) ✓ 완료로 편집이 닫혀 바가 사라지는 경우 — pointerleave 없이도 false로 돌아온다
+  const first = render(TextOverlayControl, { props });
+  await tick();
+  const bar = /** @type {HTMLElement} */ (first.container.querySelector('.ink-text-bar'));
+  expect(bar).toBeTruthy();
+  bar.dispatchEvent(new PointerEvent('pointerenter', { bubbles: false }));
+  expect(onInteracting).toHaveBeenLastCalledWith(true);
+  await first.rerender({ ...props, editing: null });
+  await tick();
+  expect(first.container.querySelector('.ink-text-bar')).toBeNull();
+  expect(onInteracting).toHaveBeenLastCalledWith(false);
+  first.unmount();
+
+  // 2) 컴포넌트째 언마운트되는 경우
+  onInteracting.mockClear();
+  const second = render(TextOverlayControl, { props: { ...props, editing: engine.editing } });
+  await tick();
+  /** @type {HTMLElement} */ (second.container.querySelector('.ink-text-bar')).dispatchEvent(new PointerEvent('pointerenter', { bubbles: false }));
+  expect(onInteracting).toHaveBeenLastCalledWith(true);
+  second.unmount();
+  expect(onInteracting).toHaveBeenLastCalledWith(false);
 });

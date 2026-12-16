@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import {
   crlfFixCommand,
   crlfPathsFromEol,
+  detectWslAdvisory,
   expectedTauriCliPackage,
   judgeGenerated,
+  judgeLinuxPackages,
   judgeNode,
+  judgeWindowsCrossCheck,
   npmVersionFromUserAgent,
   parseMajor,
   summarize,
@@ -95,4 +98,106 @@ test('judgeGenerated는 작업 트리가 CRLF면 생성물 비교 실패를 오�
   const real = judgeGenerated({ title: 'A', passed: false, fix: 'npm run a', crlfCount: 0 });
   assert.equal(real.level, 'error');
   assert.equal(real.fix, 'npm run a');
+});
+
+test('judgeLinuxPackages는 Tauri 2 필수 패키지와 appindicator 대체 패키지를 점검하고 한 줄 설치 명령을 안내한다', () => {
+  const noPkgCfg = judgeLinuxPackages({ hasPkgConfig: false, hasPkg: () => false });
+  assert.equal(noPkgCfg[0].level, 'error');
+  assert.match(noPkgCfg[0].fix, /sudo apt install -y pkg-config libwebkit2gtk-4\.1-dev/);
+
+  const ayatanaSet = new Set(['webkit2gtk-4.1', 'gtk+-3.0', 'ayatana-appindicator3-0.1', 'librsvg-2.0', 'xdo']);
+  const okAyatana = judgeLinuxPackages({ hasPkgConfig: true, hasPkg: (name) => ayatanaSet.has(name) });
+  assert.equal(okAyatana[0].level, 'ok');
+
+  const legacyIndicatorSet = new Set(['webkit2gtk-4.1', 'gtk+-3.0', 'appindicator3-0.1', 'librsvg-2.0', 'xdo']);
+  const okLegacy = judgeLinuxPackages({ hasPkgConfig: true, hasPkg: (name) => legacyIndicatorSet.has(name) });
+  assert.equal(okLegacy[0].level, 'ok');
+
+  const missingSome = judgeLinuxPackages({
+    hasPkgConfig: true,
+    hasPkg: (name) => name === 'gtk+-3.0' || name === 'librsvg-2.0',
+  });
+  assert.equal(missingSome[0].level, 'error');
+  assert.match(missingSome[0].title, /webkit2gtk-4\.1/);
+  assert.match(missingSome[0].title, /xdo/);
+  assert.match(missingSome[0].fix, /libwebkit2gtk-4\.1-dev/);
+});
+
+test('detectWslAdvisory는 Linux WSL 환경에서만 info 수준 참고를 내고 Windows 네이티브 결과에는 영향을 주지 않는다', () => {
+  assert.deepEqual(
+    detectWslAdvisory({
+      platform: 'win32',
+      env: { WSL_DISTRO_NAME: 'Ubuntu' },
+      procVersion: 'Linux version 5.15.0-microsoft-standard-WSL2',
+      repoRoot: 'C:\\repo',
+    }),
+    [],
+  );
+  assert.deepEqual(
+    detectWslAdvisory({
+      platform: 'linux',
+      env: {},
+      procVersion: 'Linux version 6.8.0-generic (buildd@lcy02)',
+      repoRoot: '/home/dev/repo',
+    }),
+    [],
+  );
+
+  const mnt = detectWslAdvisory({
+    platform: 'linux',
+    env: { WSL_DISTRO_NAME: 'Ubuntu-24.04' },
+    procVersion: '',
+    repoRoot: '/mnt/c/work/project',
+  });
+  assert.equal(mnt.length, 1);
+  assert.equal(mnt[0].level, 'info');
+  assert.match(mnt[0].title, /Windows 드라이브 마운트/);
+  assert.match(mnt[0].detail, /< \/dev\/null/);
+  assert.equal(summarize(mnt).errors, 0);
+  assert.equal(summarize(mnt).warnings, 0);
+
+  const procOnly = detectWslAdvisory({
+    platform: 'linux',
+    env: {},
+    procVersion: 'Linux version 5.15.167.4-microsoft-standard-WSL2',
+    repoRoot: '/home/dev/project',
+  });
+  assert.equal(procOnly.length, 1);
+  assert.equal(procOnly[0].level, 'info');
+  assert.match(procOnly[0].detail, /< \/dev\/null/);
+});
+
+test('judgeWindowsCrossCheck는 대상·cargo-xwin·llvm-rc·clang-cl을 모두 갖춰야 교차 검사 가능(✓)으로 본다', () => {
+  const all = { hasWinTarget: true, hasXwin: true, hasLlvmRc: true, hasClangCl: true };
+  for (const platform of ['darwin', 'linux']) {
+    assert.equal(judgeWindowsCrossCheck({ platform, ...all }).level, 'ok');
+  }
+
+  // 대상·cargo-xwin만 있고 LLVM 도구가 없으면 check-windows.sh가 바로 멈추므로 ✓가 아니다
+  const noLlvmMac = judgeWindowsCrossCheck({ platform: 'darwin', ...all, hasLlvmRc: false, hasClangCl: false });
+  assert.equal(noLlvmMac.level, 'warn');
+  assert.match(noLlvmMac.title, /llvm-rc·clang-cl/);
+  assert.match(noLlvmMac.fix, /brew install llvm/);
+  assert.doesNotMatch(noLlvmMac.fix, /cargo-xwin/);
+
+  const noClangLinux = judgeWindowsCrossCheck({ platform: 'linux', ...all, hasClangCl: false });
+  assert.equal(noClangLinux.level, 'info', 'Linux는 선택 안내로 두어 주의 수를 늘리지 않는다');
+  assert.match(noClangLinux.title, /clang-cl/);
+  assert.doesNotMatch(noClangLinux.title, /llvm-rc/);
+  assert.match(noClangLinux.fix, /sudo apt install -y clang llvm lld/);
+
+  // C 컴파일러를 바꿔 쓰면 그 이름으로 안내한다(check-windows.sh의 CC_x86_64_pc_windows_msvc와 같음)
+  const customCc = judgeWindowsCrossCheck({ platform: 'linux', ...all, hasClangCl: false, cc: 'clang-cl-18' });
+  assert.match(customCc.title, /clang-cl-18/);
+
+  // cargo-xwin·대상이 없으면 설치 순서를 한 줄로
+  const bare = judgeWindowsCrossCheck({ platform: 'darwin', hasWinTarget: false, hasXwin: false, hasLlvmRc: true, hasClangCl: true });
+  assert.equal(bare.level, 'warn');
+  assert.match(bare.title, /건너뛰어요/);
+  assert.match(bare.fix, /^rustup target add x86_64-pc-windows-msvc && cargo install --locked cargo-xwin/);
+
+  // 주의·오류 집계: Linux 미설치는 고칠 것·주의 0을 유지한다
+  const { errors, warnings } = summarize([noClangLinux]);
+  assert.equal(errors, 0);
+  assert.equal(warnings, 0);
 });

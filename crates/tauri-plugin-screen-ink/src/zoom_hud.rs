@@ -265,6 +265,7 @@ mod win {
         last_monitor: Option<PhysRect>,
         hud_monitor: Option<PhysRect>,
         last_probe: Option<Instant>,
+        last_session: Option<u64>,
     }
 
     impl<R: Runtime> HudMagnifier<R> {
@@ -304,6 +305,7 @@ mod win {
                 last_monitor: None,
                 hud_monitor: None,
                 last_probe: None,
+                last_session: None,
             }
         }
 
@@ -474,10 +476,12 @@ mod win {
             if let Err(e) = self.inner.reconfigure_share_compat(monitor, frame, compat) {
                 self.gen.fetch_add(1, Ordering::SeqCst);
                 self.last_monitor = None;
+                self.last_session = None;
                 self.hide_hud();
                 return Err(e);
             }
             self.last_monitor = Some(monitor);
+            self.last_session = Some(frame.session);
             self.sync_hud_affinity(self.inner.hud_share_safe());
             if self.inner.take_zorder_dirty() {
                 self.show_hud(monitor);
@@ -489,6 +493,7 @@ mod win {
             self.inner.set_exclude(self.magnifier_excludes());
             self.inner.start(monitor, source, scale)?;
             self.last_monitor = Some(monitor);
+            self.last_session = None;
             self.sync_hud_affinity(self.inner.hud_share_safe());
             self.show_hud(monitor);
             self.last_probe = Some(Instant::now());
@@ -503,6 +508,7 @@ mod win {
             self.inner.set_exclude(self.magnifier_excludes());
             self.inner.start_frame(monitor, frame)?;
             self.last_monitor = Some(monitor);
+            self.last_session = Some(frame.session);
             self.sync_hud_affinity(self.inner.hud_share_safe());
             self.show_hud(monitor);
             self.last_probe = Some(Instant::now());
@@ -519,6 +525,7 @@ mod win {
 
         fn update_frame(&mut self, frame: MagnifierFrame) -> Result<(), String> {
             self.inner.update_frame(frame)?;
+            self.last_session = Some(frame.session);
             if let (true, Some(m)) = (self.inner.take_zorder_dirty(), self.last_monitor) {
                 self.sync_hud_affinity(self.inner.hud_share_safe());
                 self.show_hud(m);
@@ -541,6 +548,7 @@ mod win {
             self.sync_hud_affinity(false);
             self.inner.stop();
             self.last_monitor = None;
+            self.last_session = None;
         }
 
         fn wait_hidden(&mut self) -> Result<(), String> {
@@ -552,18 +560,31 @@ mod win {
         }
 
         fn pause(&mut self) -> Result<PauseOutcome, String> {
-            self.gen.fetch_add(1, Ordering::SeqCst);
+            let pause_gen = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
+            let paused_session = self.last_session;
             self.hide_hud();
             self.sync_hud_affinity(false);
             let out = self.inner.pause()?;
             if out == PauseOutcome::FrozenBackdrop {
                 let app = self.app.clone();
+                let gen_ref = self.gen.clone();
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    tokio::time::sleep(Duration::from_millis(3000)).await;
+                    if gen_ref.load(Ordering::SeqCst) != pause_gen {
+                        return;
+                    }
                     let h = app.clone();
                     let _ = app.run_on_main_thread(move || {
+                        if gen_ref.load(Ordering::SeqCst) != pause_gen {
+                            return;
+                        }
                         if let Some(ink) = h.try_state::<Ink>() {
-                            ink.lock().hide_paused_zoom_if_stale();
+                            let mut s = ink.lock();
+                            if let Some(zs) = paused_session {
+                                let _ = s.hide_paused_zoom_for_session(zs);
+                            } else {
+                                s.hide_paused_zoom_if_stale();
+                            }
                         }
                     });
                 });
@@ -572,18 +593,31 @@ mod win {
         }
 
         fn pause_snapshot(&mut self) -> (Option<Frame>, Result<PauseOutcome, String>) {
-            self.gen.fetch_add(1, Ordering::SeqCst);
+            let pause_gen = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
+            let paused_session = self.last_session;
             self.hide_hud();
             self.sync_hud_affinity(false);
             let (snap, res) = self.inner.pause_snapshot();
             if matches!(res, Ok(PauseOutcome::FrozenBackdrop)) {
                 let app = self.app.clone();
+                let gen_ref = self.gen.clone();
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    tokio::time::sleep(Duration::from_millis(3000)).await;
+                    if gen_ref.load(Ordering::SeqCst) != pause_gen {
+                        return;
+                    }
                     let h = app.clone();
                     let _ = app.run_on_main_thread(move || {
+                        if gen_ref.load(Ordering::SeqCst) != pause_gen {
+                            return;
+                        }
                         if let Some(ink) = h.try_state::<Ink>() {
-                            ink.lock().hide_paused_zoom_if_stale();
+                            let mut s = ink.lock();
+                            if let Some(zs) = paused_session {
+                                let _ = s.hide_paused_zoom_for_session(zs);
+                            } else {
+                                s.hide_paused_zoom_if_stale();
+                            }
                         }
                     });
                 });
@@ -596,10 +630,12 @@ mod win {
         }
 
         fn resume_frame(&mut self, frame: MagnifierFrame, overlay_hint: Option<isize>) -> Result<(), String> {
+            self.last_session = Some(frame.session);
             self.inner.resume_frame(frame, overlay_hint)
         }
 
         fn finish_resume(&mut self, frame: MagnifierFrame) -> Result<(), String> {
+            self.last_session = Some(frame.session);
             self.inner.set_exclude(self.magnifier_excludes());
             self.inner.finish_resume(frame)?;
             self.sync_hud_affinity(self.inner.hud_share_safe());
@@ -691,6 +727,7 @@ mod mac {
         /// 틱 세대 — 바뀌면 이전 틱 스레드는 스스로 끝난다
         gen: Arc<AtomicU64>,
         last_monitor: Option<PhysRect>,
+        last_session: Option<u64>,
     }
 
     impl<R: Runtime> HudMagnifier<R> {
@@ -716,7 +753,15 @@ mod mac {
                     Err(e) => log::warn!("mac metal pipeline prewarm skipped: {e}"),
                 }
             });
-            HudMagnifier { app: app.clone(), inner, share_compat: true, hud_shown: false, gen: Arc::new(AtomicU64::new(0)), last_monitor: None }
+            HudMagnifier {
+                app: app.clone(),
+                inner,
+                share_compat: true,
+                hud_shown: false,
+                gen: Arc::new(AtomicU64::new(0)),
+                last_monitor: None,
+                last_session: None,
+            }
         }
 
         fn sync_hud_sharing(&self, allow_capture: bool) {
@@ -767,9 +812,10 @@ mod mac {
         }
 
         /// 틱 세대를 넘기고 VSync 링크를 멈춘다(정지·일시 정지).
-        fn stop_ticks(&self) {
-            self.gen.fetch_add(1, Ordering::SeqCst);
+        fn stop_ticks(&self) -> u64 {
+            let next_gen = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
             vsync::stop();
+            next_gen
         }
 
         fn show_hud(&self, monitor: PhysRect) {
@@ -803,6 +849,7 @@ mod mac {
         fn start(&mut self, monitor: PhysRect, source: PhysRect, scale: f64) -> Result<(), String> {
             self.inner.start(monitor, source, scale)?;
             self.last_monitor = Some(monitor);
+            self.last_session = None;
             self.hud_shown = true;
             self.sync_hud_sharing(self.share_compat);
             self.show_hud(monitor);
@@ -813,6 +860,7 @@ mod mac {
         fn start_frame(&mut self, monitor: PhysRect, frame: MagnifierFrame) -> Result<(), String> {
             self.inner.start_frame(monitor, frame)?;
             self.last_monitor = Some(monitor);
+            self.last_session = Some(frame.session);
             self.hud_shown = true;
             self.sync_hud_sharing(self.share_compat);
             self.show_hud(monitor);
@@ -825,6 +873,7 @@ mod mac {
         }
 
         fn update_frame(&mut self, frame: MagnifierFrame) -> Result<(), String> {
+            self.last_session = Some(frame.session);
             self.inner.update_frame(frame)
         }
 
@@ -835,6 +884,7 @@ mod mac {
             self.sync_hud_sharing(false);
             self.inner.stop();
             self.last_monitor = None;
+            self.last_session = None;
         }
 
         fn wait_hidden(&mut self) -> Result<(), String> {
@@ -846,19 +896,32 @@ mod mac {
         }
 
         fn pause(&mut self) -> Result<PauseOutcome, String> {
-            self.stop_ticks();
+            let pause_gen = self.stop_ticks();
+            let paused_session = self.last_session;
             self.hud_shown = false;
             self.hide_hud();
             self.sync_hud_sharing(false);
             let out = self.inner.pause()?;
             if out == PauseOutcome::FrozenBackdrop {
                 let app = self.app.clone();
+                let gen_ref = self.gen.clone();
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    tokio::time::sleep(Duration::from_millis(3000)).await;
+                    if gen_ref.load(Ordering::SeqCst) != pause_gen {
+                        return;
+                    }
                     let h = app.clone();
                     let _ = app.run_on_main_thread(move || {
+                        if gen_ref.load(Ordering::SeqCst) != pause_gen {
+                            return;
+                        }
                         if let Some(ink) = h.try_state::<Ink>() {
-                            ink.lock().hide_paused_zoom_if_stale();
+                            let mut s = ink.lock();
+                            if let Some(zs) = paused_session {
+                                let _ = s.hide_paused_zoom_for_session(zs);
+                            } else {
+                                s.hide_paused_zoom_if_stale();
+                            }
                         }
                     });
                 });
@@ -867,19 +930,32 @@ mod mac {
         }
 
         fn pause_snapshot(&mut self) -> (Option<Frame>, Result<PauseOutcome, String>) {
-            self.stop_ticks();
+            let pause_gen = self.stop_ticks();
+            let paused_session = self.last_session;
             self.hud_shown = false;
             self.hide_hud();
             self.sync_hud_sharing(false);
             let (snap, res) = self.inner.pause_snapshot();
             if matches!(res, Ok(PauseOutcome::FrozenBackdrop)) {
                 let app = self.app.clone();
+                let gen_ref = self.gen.clone();
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    tokio::time::sleep(Duration::from_millis(3000)).await;
+                    if gen_ref.load(Ordering::SeqCst) != pause_gen {
+                        return;
+                    }
                     let h = app.clone();
                     let _ = app.run_on_main_thread(move || {
+                        if gen_ref.load(Ordering::SeqCst) != pause_gen {
+                            return;
+                        }
                         if let Some(ink) = h.try_state::<Ink>() {
-                            ink.lock().hide_paused_zoom_if_stale();
+                            let mut s = ink.lock();
+                            if let Some(zs) = paused_session {
+                                let _ = s.hide_paused_zoom_for_session(zs);
+                            } else {
+                                s.hide_paused_zoom_if_stale();
+                            }
                         }
                     });
                 });
@@ -892,10 +968,12 @@ mod mac {
         }
 
         fn resume_frame(&mut self, frame: MagnifierFrame, overlay_hint: Option<isize>) -> Result<(), String> {
+            self.last_session = Some(frame.session);
             self.inner.resume_frame(frame, overlay_hint)
         }
 
         fn finish_resume(&mut self, frame: MagnifierFrame) -> Result<(), String> {
+            self.last_session = Some(frame.session);
             self.inner.finish_resume(frame)?;
             self.hud_shown = true;
             self.sync_hud_sharing(self.share_compat);

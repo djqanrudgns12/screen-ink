@@ -74,6 +74,13 @@ pub struct RecentCaptureView {
     pub thumb_url: String,
 }
 
+fn serialize_arc_slice<T: Serialize, S: serde::Serializer>(
+    items: &std::sync::Arc<[T]>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    items.as_ref().serialize(serializer)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InkState {
@@ -91,7 +98,8 @@ pub struct InkState {
     pub settings: BTreeMap<String, Value>,
     /// 단조 증가 설정 개정 번호 — 다중 타이머 창 실시간 설정 동기화 및 역전 방지용
     pub settings_revision: u64,
-    pub shortcuts: Vec<ShortcutRow>,
+    #[serde(serialize_with = "serialize_arc_slice")]
+    pub shortcuts: std::sync::Arc<[ShortcutRow]>,
     pub conflicts: ConflictSummary,
     pub version: String,
     /// 더 새 스키마·쓸 수 없는 폴더 — 바꿔도 저장하지 않음

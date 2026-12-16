@@ -526,8 +526,8 @@ test('이동형 업데이트 팝업: 상태 조회 · 설치 진행 이벤트 ·
   assert.equal(initial.revision, 1);
   assert.equal(initial.actionKind, 'install');
   assert.ok(initial.offerId);
-  assert.equal(initial.currentVersion, '2.0.9');
-  assert.equal(initial.nextVersion, '2.0.9');
+  assert.equal(initial.currentVersion, '2.1.5');
+  assert.equal(initial.nextVersion, '2.1.5');
   assert.equal(initial.notes.highlights.length, 2);
 
   const checkFinished = [];
@@ -786,6 +786,43 @@ test('저장 해상도 target_size 규칙(half·max1920·4:1 긴 띠·logical1x)
   assert.deepEqual([toast.kind, toast.morphed, toast.width, toast.height, toast.scaleMode], ['save', true, 320, 240, 'half']);
 });
 
+test('캡처별 「이미지 파일 저장 시」: 영역·빠른 캡처는 각자 직접 설정, 빈 항목·꺼짐은 파일·저장 값', async () => {
+  const c = createFakeClient();
+  const events = [];
+  c.subscribe((e) => events.push(e));
+  const lastToast = () => events.findLast((e) => e.type === 'captureToast').toast;
+  for (const [k, v] of [
+    ['output.format', 'png'],
+    ['output.scaleMode', 'native'],
+    ['capture.quickResult', 'save'],
+    ['capture.quickOutputCustom', true],
+    ['capture.quickFormat', 'webp'],
+    ['capture.outputCustom', true],
+    ['capture.format', 'jpg'],
+  ]) {
+    await c.updateSetting(k, v);
+  }
+
+  // 빠른 캡처(화면 전체): 빠른 캡처 묶음(WebP), 비운 해상도는 파일·저장 값(원본)
+  await c.run('capture.window');
+  let toast = lastToast();
+  assert.deepEqual([toast.kind, toast.source, toast.format, toast.scaleMode], ['save', 'quickScreen', 'webp', 'native']);
+
+  // 영역 캡처 저장: 영역 묶음(JPG)
+  await c.run('capture.region');
+  await c.captureInput({ type: 'move', x: 800, y: 500 });
+  await c.captureInput({ type: 'down', x: 800, y: 500, button: 0 });
+  await c.captureInput({ type: 'up', x: 800, y: 500, button: 0 });
+  await c.captureInput({ type: 'command', name: 'save' });
+  toast = lastToast();
+  assert.deepEqual([toast.source, toast.format], ['region', 'jpg']);
+
+  // 빠른 캡처 묶음을 끄면 파일·저장 값(PNG)
+  await c.updateSetting('capture.quickOutputCustom', false);
+  await c.run('capture.window');
+  assert.equal(lastToast().format, 'png');
+});
+
 test('고정 영역 설정 검증·자유형 최소 안내·스크롤 진행 섬 [완료]/[취소]', async () => {
   const c = createFakeClient();
   const events = [];
@@ -965,3 +1002,143 @@ test('클립보드 보관함 가짜 클라이언트 명령(list·copy·pin·dele
   await c.vaultOpenSettings();
   assert.ok(events.some((e) => e.type === 'settingsTab' && e.tab === 'clipboard'));
 });
+
+test('확대 판서 복귀(returnToZoom) 시 배율뿐 아니라 팬 위치(tx·ty)도 승계한다', async () => {
+  const c = createFakeClient({ frameUrl: 'frame.png' });
+  const seen = [];
+  c.subscribe((e) => seen.push(e));
+
+  await c.run('zoom');
+  await c.zoomInput({ type: 'wheel', dy: -8 }); // 1.2 -> 2.0
+  await c.zoomInput({ type: 'lock' });
+
+  const firstDraw = seen.findLast((e) => e.type === 'draw').draw;
+  assert.equal(firstDraw.zoomLinked, true);
+  assert.deepEqual(firstDraw.initialView, { s: 2, tx: -960, ty: -540 });
+
+  // 판서 중 배율 2.5× 및 팬 이동(tx = -600, ty = -300 -> ox = 240, oy = 120) 후 확대 복귀
+  await c.drawFinish({
+    session: firstDraw.session,
+    action: 'returnToZoom',
+    keep: false,
+    view: { s: 2.5, tx: -600, ty: -300 },
+  });
+
+  assert.equal((await c.getState()).mode.mode, 'liveZoom');
+  const resumedZoom = seen.findLast((e) => e.type === 'zoom').zoom;
+  assert.equal(resumedZoom.scale, 2.5);
+  assert.equal(Math.abs(resumedZoom.viewport.x - 240 / 1920) < 1e-9, true);
+  assert.equal(Math.abs(resumedZoom.viewport.y - 120 / 1080) < 1e-9, true);
+
+  // 다시 확대 판서로 잠그면 복귀한 tx·ty가 그대로 이어진다
+  await c.zoomInput({ type: 'lock' });
+  const secondDraw = seen.findLast((e) => e.type === 'draw').draw;
+  assert.deepEqual(secondDraw.initialView, { s: 2.5, tx: -600, ty: -300 });
+});
+
+test('판서 중 영역 캡처(F1) 완료 및 취소 후 재개 시 drawRestore가 resume 스냅샷을 돌려준다', async () => {
+  const c = createFakeClient({ frameUrl: 'frame.png' });
+  const seen = [];
+  c.subscribe((e) => seen.push(e));
+
+  await c.run('draw');
+  const firstSession = (await c.getState()).mode.session;
+
+  const req1 = c.simulateDrawCapture('region');
+  assert.ok(req1);
+  assert.equal(seen.findLast((e) => e.type === 'drawCaptureRequest')?.seq, req1.seq);
+
+  const resumePayload = {
+    view: { s: 1.8, tx: -320, ty: -180 },
+    tool: 'highlighter',
+    color: 'Y',
+    document: inkDoc(3),
+  };
+  await c.drawCaptureReady(
+    {
+      seq: req1.seq,
+      session: firstSession,
+      ok: true,
+      w: 1920,
+      h: 1080,
+      zoomed: true,
+      board: false,
+      format: 'rgba',
+      resume: resumePayload,
+    },
+    new Uint8Array(16),
+  );
+  assert.equal((await c.getState()).mode.mode, 'capture');
+
+  // 일시 중단된 이전 판서 세션의 언마운트 drawFinish는 보관 판서를 덮어쓰지 않고 무시된다
+  await c.drawFinish({ session: firstSession, keep: false, kept: { document: inkDoc(0) } });
+
+  // 1) 캡처 복사 완료 직후 판서 재개
+  await c.captureInput({ type: 'command', name: 'copy' });
+  assert.equal((await c.getState()).mode.mode, 'draw');
+  const resumedDraw1 = seen.findLast((e) => e.type === 'draw').draw;
+  assert.equal(resumedDraw1.resumeOnOpen, true);
+  assert.deepEqual(resumedDraw1.initialView, { s: 1.8, tx: -320, ty: -180 });
+
+  const restored1 = await c.drawRestore(resumedDraw1.session);
+  assert.equal(restored1.status, 'none');
+  assert.deepEqual(restored1.resume, resumePayload);
+
+  // 한 번 소비한 뒤 재호출하면 일반 보관 복원 경로로 돌아간다
+  const afterConsume = await c.drawRestore(resumedDraw1.session);
+  assert.equal(afterConsume.resume, undefined);
+
+  // 2) 판서 중 다시 캡처 진입 후 취소(capture.cancel)해도 판서로 재개된다
+  const req2 = c.simulateDrawCapture('region');
+  await c.drawCaptureReady(
+    {
+      seq: req2.seq,
+      session: resumedDraw1.session,
+      ok: true,
+      w: 1920,
+      h: 1080,
+      format: 'rgba',
+      resume: resumePayload,
+    },
+    new Uint8Array(16),
+  );
+  assert.equal((await c.getState()).mode.mode, 'capture');
+  await c.run('capture.cancel');
+  assert.equal((await c.getState()).mode.mode, 'draw');
+  const resumedDraw2 = seen.findLast((e) => e.type === 'draw').draw;
+  assert.equal(resumedDraw2.resumeOnOpen, true);
+  const restored2 = await c.drawRestore(resumedDraw2.session);
+  assert.deepEqual(restored2.resume, resumePayload);
+});
+
+test('고배율 모니터(scale: 1.5) 시나리오에서 확대 판서 진입 및 복귀 좌표가 논리·물리 배율에 맞게 변환된다', async () => {
+  const c = createFakeClient({ scale: 1.5, frameUrl: 'frame.png' });
+  const seen = [];
+  c.subscribe((e) => seen.push(e));
+
+  await c.run('zoom');
+  await c.zoomInput({ type: 'wheel', dy: -8 }); // 1.2 -> 2.0 (ox = 480, oy = 270 물리 px)
+  const z0 = seen.findLast((e) => e.type === 'zoom').zoom;
+  assert.equal(z0.monitorScale, 1.5);
+  assert.deepEqual(z0.cursorCss, { x: 640, y: 360 });
+
+  await c.zoomInput({ type: 'lock' });
+  const drawEv = seen.findLast((e) => e.type === 'draw').draw;
+  assert.equal(drawEv.monitor.scale, 1.5);
+  assert.equal(drawEv.layoutFingerprint, '0,0,1920,1080@150');
+  // tx = -(480 / 1.5) * 2 = -640, ty = -(270 / 1.5) * 2 = -360
+  assert.deepEqual(drawEv.initialView, { s: 2, tx: -640, ty: -360 });
+
+  // 논리 좌표 기준으로 팬(tx = -300, ty = -150, s = 2 -> 물리 ox = 225, oy = 112.5) 후 확대 복귀
+  await c.drawFinish({
+    session: drawEv.session,
+    action: 'returnToZoom',
+    keep: false,
+    view: { s: 2, tx: -300, ty: -150 },
+  });
+  const z1 = seen.findLast((e) => e.type === 'zoom').zoom;
+  assert.equal(z1.scale, 2);
+  assert.equal(Math.abs(z1.viewport.x - 225 / 1920) < 1e-9, true);
+  assert.equal(Math.abs(z1.viewport.y - 112.5 / 1080) < 1e-9, true);
+});
+

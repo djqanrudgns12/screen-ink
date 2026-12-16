@@ -2,9 +2,9 @@
 
 use ink_app::ports::SAVE_ERR_PERMISSION;
 use ink_app::{
-    prepare_draw_export, CaptureInput, CaptureToastKind, DrawCaptureKind, DrawCaptureReply, DrawExportMeta, DrawFinish,
-    DrawFinishAction, DrawViewTransform, ExportAction, Frame, HotkeyOutcome, InkService, IslandKind, PauseOutcome,
-    SavedFile, SystemEvent, TelemetryEvent, TelemetrySink, ZoomInput,
+    prepare_draw_export, CaptureInput, CaptureToastKind, ClipboardPinRead, DrawCaptureKind, DrawCaptureReply,
+    DrawExportMeta, DrawFinish, DrawFinishAction, DrawViewTransform, ExportAction, Frame, HotkeyOutcome, InkService,
+    IslandKind, PauseOutcome, SavedFile, SystemEvent, TelemetryEvent, TelemetrySink, ZoomInput,
 };
 use ink_domain::geometry::{Monitor, MonitorLayout, PhysPoint, PhysRect};
 use ink_domain::mode::Mode;
@@ -618,4 +618,147 @@ fn 멀티모니터_live_zoom_중_타모니터_f2는_확대를_건드리지_않�
     assert_eq!(w.magnifier.0.lock().unwrap().starts, starts_before);
     assert_eq!(w.magnifier.0.lock().unwrap().stops, stops_before);
     assert_eq!(w.desk.0.lock().unwrap().images.last().copied(), Some((2880, 1800)));
+}
+
+fn count_events(tele: &TestTelemetry, name: &str) -> usize {
+    tele.0.lock().unwrap().iter().filter(|e| e.name == name).count()
+}
+
+/// 선택 범위를 고르고 주석 한 획을 남긴 뒤 [닫기]로 버린다.
+fn annotate_and_cancel(s: &mut InkService, monitor: u32) {
+    let Mode::Capture { session, .. } = s.mode() else { panic!("캡처 모드가 아님: {:?}", s.mode()) };
+    s.capture_input(CaptureInput::Down { x: 1, y: 1, button: 0 });
+    s.capture_input(CaptureInput::Move { x: 5, y: 4 });
+    s.capture_input(CaptureInput::Up { x: 5, y: 4, button: 0 });
+    let snap = json!({ "monitorId": monitor, "anchor": { "x": 1, "y": 1 }, "document": { "pages": [{ "id": "p1", "items": [{ "id": "i1" }] }] } });
+    s.capture_annotations_with_data(session, monitor, 1, Some(snap));
+    s.capture_input(CaptureInput::Command { name: "cancel".into() });
+}
+
+#[test]
+fn live_zoom_중_f1에서_주석을_버려도_확대로_돌아가고_확대를_끝낼_때_종료_통계가_한_번_나간다() {
+    let w = single_monitor_world(8, 6, 1.0);
+    w.magnifier.0.lock().unwrap().original_frame = Some(frame_solid(0, 8, 6, [15, 25, 35, 255]));
+    let tele = Arc::new(TestTelemetry::default());
+    let mut s = service_with_zoom(&w, Platform::Win);
+    s.set_telemetry(tele.clone());
+
+    assert_eq!(s.on_hotkey("zoom"), HotkeyOutcome::Zoom);
+    assert_eq!(s.on_hotkey("region"), HotkeyOutcome::Captured);
+    annotate_and_cancel(&mut s, 0);
+
+    assert!(matches!(s.mode(), Mode::LiveZoom { .. }), "확대로 돌아가야 한다: {:?}", s.mode());
+    assert!(!s.discarded_capture_held(), "확대 중 캡처는 되살리기용으로 붙들지 않는다");
+    assert_eq!(count_events(&tele, "live_zoom_finished"), 0, "확대 세션은 아직 끝나지 않았다");
+
+    s.zoom_input(ZoomInput::Exit { session: None });
+    for _ in 0..30 {
+        s.tick_zoom_with(DT);
+    }
+    assert_eq!(s.mode(), Mode::Idle);
+    assert_eq!(count_events(&tele, "live_zoom_finished"), 1);
+
+    // 다음 확대 세션도 고아 없이 새로 시작해 끝낼 때 한 번만 더 나간다
+    assert_eq!(s.on_hotkey("zoom"), HotkeyOutcome::Zoom);
+    s.zoom_input(ZoomInput::Exit { session: None });
+    for _ in 0..30 {
+        s.tick_zoom_with(DT);
+    }
+    assert_eq!(count_events(&tele, "live_zoom_finished"), 2);
+}
+
+#[test]
+fn 확대판서_중_f1에서_주석을_버려도_확대판서로_돌아간다() {
+    let w = single_monitor_world(8, 6, 1.0);
+    w.magnifier.0.lock().unwrap().original_frame = Some(frame_solid(0, 8, 6, [11, 22, 33, 255]));
+    w.notifier.0.lock().unwrap().accept_draw_capture = true;
+    let mut s = service_with_zoom(&w, Platform::Win);
+
+    assert_eq!(s.on_hotkey("zoom"), HotkeyOutcome::Zoom);
+    s.zoom_input(ZoomInput::Lock { session: None, cursor: None });
+    let zd_session = match s.mode() {
+        Mode::Draw { session, zoom_linked: true, .. } => session,
+        other => panic!("확대판서 아님: {other:?}"),
+    };
+    assert_eq!(s.on_hotkey("region"), HotkeyOutcome::Captured);
+    let req = w.notifier.0.lock().unwrap().draw_capture_requests.pop().unwrap();
+    let r = encode_reply_bytes(
+        &json!({ "seq": req.seq, "session": zd_session, "ok": true, "w": 8, "h": 6, "zoomed": true, "board": false, "format": "bgra", "resume": { "document": { "pages": [] }, "view": { "s": 1.5, "tx": -1.0, "ty": -1.0 } } }),
+        &solid_bgra(8, 6, [44, 55, 66, 255]),
+    );
+    s.complete_draw_capture(DrawCaptureReply::decode(&r).unwrap());
+    annotate_and_cancel(&mut s, 0);
+
+    let resumed = match s.mode() {
+        Mode::Draw { session, zoom_linked: true, .. } => session,
+        other => panic!("확대판서로 돌아가야 한다: {other:?}"),
+    };
+    assert!(!s.discarded_capture_held());
+    assert!(s.draw_session().unwrap().resume_on_open);
+
+    // 일시 정지해 둔 확대가 살아 있어 우클릭으로 실시간 확대까지 이어진다
+    s.draw_finish(DrawFinish {
+        session: resumed,
+        action: DrawFinishAction::ReturnToZoom,
+        keep: false,
+        kept: None,
+        view: None,
+    });
+    assert!(matches!(s.mode(), Mode::LiveZoom { .. }), "확대로 이어져야 한다: {:?}", s.mode());
+}
+
+#[test]
+fn 유휴_캡처에서_주석을_버려도_기다리던_핀을_드러낸다() {
+    let w = FakeWorld::new();
+    let mut s = service_with_zoom(&w, Platform::Win);
+
+    let HotkeyOutcome::PinFromClipboard(ticket) = s.on_hotkey("pin") else { panic!("클립보드 핀 요청이 아님") };
+    assert!(s.commit_clipboard_pin(
+        ticket,
+        ClipboardPinRead::Text { full: "본문".into(), display: "본문".into(), truncated_lines: 0, truncated_chars: false },
+    ));
+    assert_eq!(w.pins.0.lock().unwrap().visible.get(&1), Some(&false), "실측 전에는 숨김");
+
+    assert_eq!(s.on_hotkey("region"), HotkeyOutcome::Captured);
+    // 캡처 중에 도착한 실측은 표시를 캡처가 끝날 때까지 미룬다
+    s.pin_fit(1, 300.0, 90.0);
+    assert_eq!(w.pins.0.lock().unwrap().visible.get(&1), Some(&false));
+
+    let Mode::Capture { session, .. } = s.mode() else { panic!() };
+    s.capture_input(CaptureInput::Down { x: 100, y: 100, button: 0 });
+    s.capture_input(CaptureInput::Move { x: 400, y: 300 });
+    s.capture_input(CaptureInput::Up { x: 400, y: 300, button: 0 });
+    let snap = json!({ "monitorId": 0, "anchor": { "x": 100, "y": 100 }, "document": { "pages": [{ "id": "p1", "items": [{ "id": "i1" }] }] } });
+    s.capture_annotations_with_data(session, 0, 1, Some(snap));
+    s.capture_input(CaptureInput::Command { name: "cancel".into() });
+
+    assert_eq!(s.mode(), Mode::Idle);
+    assert!(s.discarded_capture_held(), "유휴에서 연 캡처는 되살리기를 붙든다");
+    assert_eq!(w.pins.0.lock().unwrap().visible.get(&1), Some(&true), "캡처가 끝났으니 미룬 핀을 보인다");
+}
+
+#[test]
+fn live_zoom_중_f1_고정_핀은_확대가_끝날_때_드러난다() {
+    let w = single_monitor_world(8, 6, 1.0);
+    w.magnifier.0.lock().unwrap().original_frame = Some(frame_solid(0, 8, 6, [15, 25, 35, 255]));
+    let mut s = service_with_zoom(&w, Platform::Win);
+
+    assert_eq!(s.on_hotkey("zoom"), HotkeyOutcome::Zoom);
+    assert_eq!(s.on_hotkey("region"), HotkeyOutcome::Captured);
+    s.capture_input(CaptureInput::Down { x: 1, y: 1, button: 0 });
+    s.capture_input(CaptureInput::Move { x: 5, y: 4 });
+    s.capture_input(CaptureInput::Up { x: 5, y: 4, button: 0 });
+    s.capture_input(CaptureInput::Command { name: "pin".into() });
+
+    assert!(matches!(s.mode(), Mode::LiveZoom { .. }), "확대로 돌아가야 한다: {:?}", s.mode());
+    assert_eq!(s.pin_count(), 1);
+    let id = *w.pins.0.lock().unwrap().open.keys().next().unwrap();
+    assert_eq!(w.pins.0.lock().unwrap().visible.get(&id), Some(&false), "확대 화면 위로 핀을 바로 띄우지 않는다");
+
+    s.zoom_input(ZoomInput::Exit { session: None });
+    for _ in 0..30 {
+        s.tick_zoom_with(DT);
+    }
+    assert_eq!(s.mode(), Mode::Idle);
+    assert_eq!(w.pins.0.lock().unwrap().visible.get(&id), Some(&true), "확대가 끝나면 미룬 핀을 보인다");
 }

@@ -193,7 +193,7 @@ fn best_cut_in(data: &PrepData, bounds: PhysRect, occluders: &[PhysRect]) -> Opt
                 }
                 let (f_score, b_score) = flank_scores(data, true, y, bounds.x, bounds.right());
                 let q = 0.40 * l_score + 0.25 * j_score + 0.20 * f_score + 0.15 * b_score;
-                if q >= MIN_CUT_QUALITY && best.map_or(true, |b| q > b.quality) {
+                if q >= MIN_CUT_QUALITY && best.is_none_or(|b| q > b.quality) {
                     best = Some(CutCandidate { horizontal: true, coord: y, quality: q });
                 }
             }
@@ -237,7 +237,7 @@ fn best_cut_in(data: &PrepData, bounds: PhysRect, occluders: &[PhysRect]) -> Opt
                 }
                 let (f_score, b_score) = flank_scores(data, false, x, bounds.y, bounds.bottom());
                 let q = 0.40 * l_score + 0.25 * j_score + 0.20 * f_score + 0.15 * b_score;
-                if q >= MIN_CUT_QUALITY && best.map_or(true, |b| q > b.quality) {
+                if q >= MIN_CUT_QUALITY && best.is_none_or(|b| q > b.quality) {
                     best = Some(CutCandidate { horizontal: false, coord: x, quality: q });
                 }
             }

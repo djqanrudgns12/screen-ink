@@ -836,7 +836,18 @@
 
   /** @param {EventTarget | null} target */
   function isUiTarget(target) {
-    return typeof Element === 'function' && target instanceof Element && Boolean(target.closest('.ink-draw-ui, .ink-el-panel, .ink-el-minibar'));
+    return (
+      typeof Element === 'function' &&
+      target instanceof Element &&
+      Boolean(target.closest('.ink-draw-ui, .ink-el-panel, .ink-el-minibar, .ink-board-picker, .ink-text-editor-wrap, .ink-text-bar'))
+    );
+  }
+
+  function leaveCanvasForUi() {
+    ringVisible = false;
+    if (!engine.gesture) {
+      engine.pointerLeave();
+    }
   }
 
   /** @param {ReadonlyArray<import('../ink/inkEngine.js').InkEffect>} effects */
@@ -1037,7 +1048,7 @@
     }
     if (!engine.gesture) updateToolbarProximity(ev.clientX, ev.clientY);
     if (isUiTarget(ev.target) && !engine.gesture) {
-      ringVisible = false;
+      leaveCanvasForUi();
       return;
     }
     const list = typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : [];
@@ -1114,7 +1125,7 @@
     pressing = false;
     pendingDeferredRightClick = false;
     if (engine.gesture) {
-      engine.pointerCancel();
+      emit(engine.pointerCaptureLost());
       schedule();
     }
     if (hasRingPos && !overToolbar && !overPanel && !overBoardPicker && !overSaveMenu && !overTextBar && !eyedropperActive) {
@@ -1134,8 +1145,12 @@
   function handlePointerEnter(ev) {
     if (rootEl) rootRect = rootEl.getBoundingClientRect();
     updateToolbarProximity(ev.clientX, ev.clientY);
+    if (isUiTarget(ev.target) && !engine.gesture) {
+      leaveCanvasForUi();
+      return;
+    }
     moveRing(ev);
-    if (!isUiTarget(ev.target) && !eyedropperActive) ringVisible = true;
+    if (!eyedropperActive) ringVisible = true;
   }
 
   /** @param {MouseEvent} ev */
@@ -1221,6 +1236,8 @@
         },
       ]);
     } else {
+      // 복원 칩은 누르는 순간 사라져 pointerleave가 오지 않는다 — 칩 호버로 켠 상태를 거둔다(커서 링·유휴 감광 복구)
+      overToolbar = false;
       barTick += 1;
       resetToolbarIdle();
     }
@@ -2110,7 +2127,7 @@
     avoidRects={textBarAvoidRects}
     onInteracting={(v) => {
       overTextBar = v;
-      if (v) ringVisible = false;
+      if (v) leaveCanvasForUi();
       resetToolbarIdle();
     }}
   />
@@ -2128,7 +2145,7 @@
       onTextFocusChange={(f) => (elementMiniTextFocused = f)}
       onHover={(v) => {
         overElementBar = v;
-        if (v) ringVisible = false;
+        if (v) leaveCanvasForUi();
         resetToolbarIdle();
       }}
       onCopyAttribution={() => onEffect?.({ type: 'notice', text: t('elements.ccby.copied') })}
@@ -2195,7 +2212,7 @@
         onClose={handleToolbarClose}
         onHover={(v) => {
           overToolbar = v;
-          if (v) ringVisible = false;
+          if (v) leaveCanvasForUi();
           resetToolbarIdle();
         }}
         onStyleAnchorChange={(cx) => (styleAnchorX = cx)}
@@ -2207,8 +2224,12 @@
         <div
           class="ink-draw-panel-wrap ink-draw-ui"
           role="presentation"
+          onpointerenter={() => leaveCanvasForUi()}
           onpointerdown={(e) => e.stopPropagation()}
-          onpointermove={(e) => e.stopPropagation()}
+          onpointermove={(e) => {
+            leaveCanvasForUi();
+            e.stopPropagation();
+          }}
           onpointerup={(e) => e.stopPropagation()}
           ondblclick={(e) => e.stopPropagation()}
           onwheel={(e) => e.stopPropagation()}
@@ -2235,7 +2256,7 @@
             onClose={() => closeSaveMenu({ restoreFocus: true })}
             onHover={(v) => {
               overSaveMenu = v;
-              if (v) ringVisible = false;
+              if (v) leaveCanvasForUi();
               resetToolbarIdle();
             }}
           />
@@ -2246,8 +2267,12 @@
         <div
           class="ink-draw-panel-wrap ink-draw-ui"
           role="presentation"
+          onpointerenter={() => leaveCanvasForUi()}
           onpointerdown={(e) => e.stopPropagation()}
-          onpointermove={(e) => e.stopPropagation()}
+          onpointermove={(e) => {
+            leaveCanvasForUi();
+            e.stopPropagation();
+          }}
           onpointerup={(e) => e.stopPropagation()}
           ondblclick={(e) => e.stopPropagation()}
           onwheel={(e) => e.stopPropagation()}
@@ -2282,7 +2307,7 @@
             onEyedropper={handleEyedropperToggle}
             onHover={(v) => {
               overPanel = v;
-              if (v) ringVisible = false;
+              if (v) leaveCanvasForUi();
               resetToolbarIdle();
             }}
           />
@@ -2295,8 +2320,9 @@
         aria-label={toolbarToggleKey ? `${t('draw.toolbar.show')} (${toolbarToggleKey})` : t('draw.toolbar.show')}
         onpointerenter={() => {
           overToolbar = true;
-          ringVisible = false;
+          leaveCanvasForUi();
         }}
+        onpointermove={() => leaveCanvasForUi()}
         onpointerleave={() => {
           overToolbar = false;
         }}
@@ -2337,7 +2363,7 @@
         onClose={() => closeBoardPicker({ restoreFocus: true })}
         onHover={(v) => {
           overBoardPicker = v;
-          if (v) ringVisible = false;
+          if (v) leaveCanvasForUi();
           resetToolbarIdle();
         }}
       />
@@ -2370,7 +2396,7 @@
       onSearchFocusChange={(f) => (elementSearchFocused = f)}
       onHover={(v) => {
         overElementPanel = v;
-        if (v) ringVisible = false;
+        if (v) leaveCanvasForUi();
         resetToolbarIdle();
       }}
     />

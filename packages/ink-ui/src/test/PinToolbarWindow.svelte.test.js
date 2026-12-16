@@ -125,3 +125,18 @@ test('서식 막대가 파괴될 때 포커스 대여를 해제한다', async ()
 
   expect(focusCalls).toContainEqual([7, false]);
 });
+
+test('핀 툴바는 마운트 전에 놓친 열기와 최신 서식을 구독 완료 후 복구한다', async () => {
+  const client = createFakeClient();
+  const registered = Promise.withResolvers();
+  client.whenEventsReady = () => registered.promise;
+  await client.pinToolbarOpen(7, { mode: 'selection', format: { fontSize: 13 } });
+  await client.pinToolbarSync(7, { format: { fontSize: 27 } });
+  const { container } = renderWithClient(PinToolbarWindow, { client });
+  await flushClientState();
+  expect(container.querySelector('.ink-pb-font-btn')).toBeNull();
+  registered.resolve(true);
+  await flushClientState();
+  expect(container.querySelector('.ink-pb-font-btn')).not.toBeNull();
+  expect(container.querySelector('input[type="text"]')?.value).toBe('27');
+});

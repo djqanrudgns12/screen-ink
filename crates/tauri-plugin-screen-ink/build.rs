@@ -1,5 +1,6 @@
 const COMMANDS: &[&str] = &[
     "get_state",
+    "window_content_ready",
     "take_pending_settings_tab",
     "get_storage_stats",
     "get_update_state",

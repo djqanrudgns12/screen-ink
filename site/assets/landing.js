@@ -12,6 +12,53 @@
   const easeIn = (t) => t * t * t;
   const easeIO = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
   const root = document.documentElement;
+  const LANG = (root.lang || 'ko').toLowerCase().startsWith('en') ? 'en' : 'ko';
+  const COPY = {
+    ko: {
+      shareTitle: '슉쇽(Shookshok)',
+      shareText: '수업·발표 화면 도구 슉쇽 — PC에서 열어 설치하세요.',
+      linkCopied: '링크를 복사했어요',
+      dlLabel: { exe: 'Windows 설치 파일', zip: 'Windows 휴대용', mac: 'macOS(Apple Silicon)' },
+      intelMac: ' · 인텔 Mac 미지원',
+      latestVersion: (v, d) => {
+        const when = d && !isNaN(d) ? ` · ${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.` : '';
+        return `최신 v${v}${when}`;
+      },
+      heroFull: '화면 전체',
+      heroMain: '창 › 발표',
+      nodes: {
+        screen: '화면 전체', main: '창', slide: '슬라이드', title: '제목', earth: '그림',
+        jupiter: '그림', saturn: '그림', info: '카드', orbit: '그림', viewer: '창',
+        photo: '그림', thumbs: '목록', notes: '창', text: '글', dock: '독', play: '아이콘',
+      },
+      swapPairs: ['복사했어요', 'Copied', '화면 확대', 'Zoom', '칠판', 'Board', '단축키', 'Shortcuts'],
+      copyIdle: '복사',
+      copyDone: '복사됨 ✓',
+    },
+    en: {
+      shareTitle: 'Shookshok (슉쇽)',
+      shareText: 'Shookshok — Free draw, zoom & capture tool for PC and Mac.',
+      linkCopied: 'Link copied',
+      dlLabel: { exe: 'Windows installer', zip: 'Windows portable', mac: 'macOS (Apple Silicon)' },
+      intelMac: ' · Intel Mac unsupported',
+      latestVersion: (v, d) => {
+        const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        const when = d && !isNaN(d) ? ` · ${months[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}` : '';
+        return `Latest v${v}${when}`;
+      },
+      heroFull: 'Full screen',
+      heroMain: 'Window › Slide',
+      nodes: {
+        screen: 'Full screen', main: 'Window', slide: 'Slide', title: 'Title', earth: 'Image',
+        jupiter: 'Image', saturn: 'Image', info: 'Card', orbit: 'Image', viewer: 'Window',
+        photo: 'Image', thumbs: 'List', notes: 'Window', text: 'Notes', dock: 'Dock', play: 'Icon',
+      },
+      swapPairs: ['Copied', '복사했어요', 'Zoom', '화면 확대', 'Board', '칠판', 'Shortcuts', '단축키'],
+      copyIdle: 'Copy',
+      copyDone: 'Copied ✓',
+    },
+  };
+  const C = COPY[LANG];
   // 운영체제의 '움직임 줄이기' 설정과 관계없이 모든 모션을 켠다(사용자 요청)
   const reduce = false;
   const IMG_W = 1672;
@@ -48,7 +95,7 @@
     const say = (text) => { if (label) label.textContent = text; };
     if (navigator.share) {
       try {
-        await navigator.share({ title: '슉쇽 ShookShok', text: '수업·발표 화면 도구 슉쇽 — PC에서 열어 설치하세요.', url: SHARE_URL });
+        await navigator.share({ title: C.shareTitle, text: C.shareText, url: SHARE_URL });
         return;
       } catch (e) {
         if (e && e.name === 'AbortError') return; // 사용자가 닫음
@@ -56,11 +103,47 @@
     }
     try {
       await navigator.clipboard.writeText(SHARE_URL);
-      say('링크를 복사했어요');
+      say(C.linkCopied);
     } catch (e) {
       say(SHARE_URL.replace(/^https?:\/\//, '').replace(/\/$/, ''));
     }
   }));
+
+  /* ── 문의 이메일 원클릭 복사 ───────────────────── */
+  $$('[data-copy-email]').forEach((btn) => {
+    let resetTimer = 0;
+    btn.addEventListener('click', async () => {
+      const email = btn.dataset.copyEmail || 'sccoding12@gmail.com';
+      let ok = false;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(email);
+          ok = true;
+        }
+      } catch (e) { ok = false; }
+      if (!ok) {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = email;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          ok = document.execCommand('copy');
+          document.body.removeChild(ta);
+        } catch (e) { ok = false; }
+      }
+      if (!ok) return;
+      clearTimeout(resetTimer);
+      btn.textContent = C.copyDone;
+      btn.classList.add('is-copied');
+      resetTimer = setTimeout(() => {
+        btn.textContent = C.copyIdle;
+        btn.classList.remove('is-copied');
+      }, 1800);
+    });
+  });
 
   /* ── 최신 릴리스: 채널별 직접 받기 링크·판·크기(release-links.js) ─────────── */
   (async () => {
@@ -74,18 +157,17 @@
       ? uaData.getHighEntropyValues(['architecture']).then((v) => v.architecture === 'x86').catch(() => false)
       : Promise.resolve(false);
     const [{ picks }, intel] = await Promise.all([RL.load({ fetch: window.fetch.bind(window), storage }), intelMac]);
-    const LABEL = { exe: 'Windows 설치 파일', zip: 'Windows 휴대용', mac: 'macOS(Apple Silicon)' };
     const detail = (ch) => {
       const p = picks[ch];
       if (!p) return '';
       const size = RL.formatSize(p.size);
-      return `v${p.version}${size ? ` · ${size}` : ''}${ch === 'mac' && intel ? ' · 인텔 Mac 미지원' : ''}`;
+      return `v${p.version}${size ? ` · ${size}` : ''}${ch === 'mac' && intel ? C.intelMac : ''}`;
     };
     $$('[data-dl]').forEach((a) => {
       const ch = a.dataset.dl;
       if (!picks[ch]) return;
       a.href = picks[ch].url;
-      a.title = `${LABEL[ch] || ''} ${detail(ch)}`.trim();
+      a.title = `${C.dlLabel[ch] || ''} ${detail(ch)}`.trim();
     });
     $$('[data-dl-note]').forEach((el) => {
       const text = detail(el.dataset.dlNote);
@@ -97,8 +179,7 @@
     if (top) {
       $$('[data-version]').forEach((el) => { el.textContent = `v${top.version}`; });
       const d = top.date ? new Date(top.date) : null;
-      const when = d && !isNaN(d) ? ` · ${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.` : '';
-      $$('[data-version-long]').forEach((el) => { el.textContent = `최신 v${top.version}${when}`; });
+      $$('[data-version-long]').forEach((el) => { el.textContent = C.latestVersion(top.version, d); });
     }
   })();
 
@@ -300,7 +381,7 @@
       H.state = state;
       setFrame(heroFrame, state === 'full' ? [0, 0, IMG_W, IMG_H] : MAIN);
       heroSize.textContent = state === 'full' ? '1920 × 1080' : sizeText(MAIN);
-      $('.crumb', heroIsland).textContent = state === 'full' ? '화면 전체' : '창 › 발표';
+      $('.crumb', heroIsland).textContent = state === 'full' ? C.heroFull : C.heroMain;
       $('.num', heroIsland).textContent = state === 'full' ? '1920×1080' : sizeText(MAIN).replace(/ /g, '');
     }
     const done = p >= 0.8;
@@ -442,7 +523,7 @@
     });
   }, { rootMargin: '-45% 0px -50% 0px' });
   spyLinks.forEach((a) => { const s = document.getElementById(a.dataset.spy); if (s) spyIO.observe(s); });
-  ['faq', 'download'].forEach((id) => { const s = document.getElementById(id); if (s) spyIO.observe(s); });
+  ['film', 'faq', 'download', 'community'].forEach((id) => { const s = document.getElementById(id); if (s) spyIO.observe(s); });
   whenVisible(hero, (v) => { if (v) spyLinks.forEach((a) => a.classList.remove('is-active')); }, '-50% 0px -50% 0px');
 
   /* 휠을 체험판이 먹는 건 잠깐 머문 뒤에만(페이지 스크롤을 빼앗지 않게) */
@@ -452,6 +533,44 @@
     el.addEventListener('pointerleave', () => { since = 0; });
     return () => since > 0 && performance.now() - since > 650;
   }
+
+  /* ── 소개 영상: 누를 때만 받아 소리와 함께 재생하고, 화면에서 벗어나면 멈춘다 ── */
+  (() => {
+    const wrap = $('[data-film]');
+    if (!wrap) return;
+    const video = $('[data-film-video]', wrap);
+    const play = $('[data-film-play]', wrap);
+    let want = false; // 첫 화면 링크를 눌러 내려오는 중: 칸이 충분히 보이면 바로 재생
+    video.controls = false; // 스크립트가 없으면 기본 재생 막대가 그대로 남는다
+    const start = () => {
+      want = false;
+      wrap.classList.add('is-playing');
+      wrap.classList.remove('is-ended');
+      video.controls = true;
+      const p = video.play();
+      // 브라우저가 소리 있는 재생을 막으면 큰 재생 버튼을 다시 보여 준다
+      if (p && p.catch) p.catch(() => { wrap.classList.remove('is-playing'); video.controls = false; });
+    };
+    play.addEventListener('click', start);
+    video.addEventListener('ended', () => {
+      wrap.classList.remove('is-playing');
+      wrap.classList.add('is-ended');
+      video.controls = false;
+      const text = $('[data-film-text]', play);
+      if (text && play.dataset.again) text.textContent = play.dataset.again;
+      if (play.dataset.againLabel) play.setAttribute('aria-label', play.dataset.againLabel);
+    });
+    new IntersectionObserver(([e]) => {
+      if (!e.isIntersecting) { if (!video.paused) video.pause(); return; }
+      if (want && e.intersectionRatio >= 0.6) start();
+    }, { threshold: [0, 0.6] }).observe(wrap);
+    $$('[data-film-link]').forEach((a) => a.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      want = true;
+      setTimeout(() => { want = false; }, 4000); // 내려가다 다른 데로 가면 나중에 저절로 틀지 않는다
+      wrap.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }));
+  })();
 
   /* ── 01 스마트 캡처 체험판 ─────────────────── */
   (() => {
@@ -469,23 +588,24 @@
     const card = $('[data-cap-card]', stage);
     const thumb = $('[data-cap-thumb]', stage);
     const cardSize = $('[data-cap-card-size]', stage);
+    const N = C.nodes;
     const B = {
-      screen: { r: [0, 0, 1672, 941], n: '화면 전체' },
-      main: { r: [13, 50, 1233, 803], n: '창', p: 'screen' },
-      slide: { r: [14, 97, 1232, 802], n: '슬라이드', p: 'main' },
-      title: { r: [60, 128, 578, 166], n: '제목', p: 'slide' },
-      earth: { r: [425, 433, 512, 519], n: '그림', p: 'slide' },
-      jupiter: { r: [629, 392, 794, 557], n: '그림', p: 'slide' },
-      saturn: { r: [798, 416, 996, 528], n: '그림', p: 'slide' },
-      info: { r: [705, 636, 1202, 771], n: '카드', p: 'slide' },
-      orbit: { r: [721, 652, 945, 756], n: '그림', p: 'info' },
-      viewer: { r: [1260, 52, 1655, 471], n: '창', p: 'screen' },
-      photo: { r: [1262, 97, 1654, 381], n: '그림', p: 'viewer' },
-      thumbs: { r: [1326, 392, 1600, 456], n: '목록', p: 'viewer' },
-      notes: { r: [1260, 494, 1655, 803], n: '창', p: 'screen' },
-      text: { r: [1281, 566, 1636, 757], n: '글', p: 'notes' },
-      dock: { r: [579, 843, 1092, 922], n: '독', p: 'screen' },
-      play: { r: [807, 856, 864, 911], n: '아이콘', p: 'dock' },
+      screen: { r: [0, 0, 1672, 941], n: N.screen },
+      main: { r: [13, 50, 1233, 803], n: N.main, p: 'screen' },
+      slide: { r: [14, 97, 1232, 802], n: N.slide, p: 'main' },
+      title: { r: [60, 128, 578, 166], n: N.title, p: 'slide' },
+      earth: { r: [425, 433, 512, 519], n: N.earth, p: 'slide' },
+      jupiter: { r: [629, 392, 794, 557], n: N.jupiter, p: 'slide' },
+      saturn: { r: [798, 416, 996, 528], n: N.saturn, p: 'slide' },
+      info: { r: [705, 636, 1202, 771], n: N.info, p: 'slide' },
+      orbit: { r: [721, 652, 945, 756], n: N.orbit, p: 'info' },
+      viewer: { r: [1260, 52, 1655, 471], n: N.viewer, p: 'screen' },
+      photo: { r: [1262, 97, 1654, 381], n: N.photo, p: 'viewer' },
+      thumbs: { r: [1326, 392, 1600, 456], n: N.thumbs, p: 'viewer' },
+      notes: { r: [1260, 494, 1655, 803], n: N.notes, p: 'screen' },
+      text: { r: [1281, 566, 1636, 757], n: N.text, p: 'notes' },
+      dock: { r: [579, 843, 1092, 922], n: N.dock, p: 'screen' },
+      play: { r: [807, 856, 864, 911], n: N.play, p: 'dock' },
     };
     const ids = Object.keys(B).sort((a, b) => area(B[a].r) - area(B[b].r));
     function area(r) { return (r[2] - r[0]) * (r[3] - r[1]); }
@@ -493,7 +613,7 @@
     function up(id, n) { let cur = id; for (let i = 0; i < n && B[cur].p; i++) cur = B[cur].p; return cur; }
     function depth(id) { let d = 0; let cur = id; while (B[cur].p) { cur = B[cur].p; d++; } return d; }
     function crumb(id) {
-      if (id === 'screen') return '화면 전체';
+      if (id === 'screen') return N.screen;
       const chain = [];
       for (let cur = id; cur && cur !== 'screen'; cur = B[cur].p) chain.unshift(B[cur].n);
       return chain.slice(-3).join(' › ');
@@ -956,7 +1076,7 @@
 
     const swap = $('[data-swap]');
     if (swap) {
-      const PAIRS = ['복사했어요', 'Copied', '화면 확대', 'Zoom', '칠판', 'Board', '단축키', 'Shortcuts'];
+      const PAIRS = C.swapPairs;
       let i = 0;
       let timer = 0;
       whenVisible(swap, (v) => {
@@ -964,7 +1084,13 @@
         if (!v || reduce) return;
         timer = setInterval(() => {
           swap.classList.add('out');
-          setTimeout(() => { i = (i + 1) % PAIRS.length; swap.textContent = PAIRS[i]; swap.lang = i % 2 ? 'en' : 'ko'; swap.classList.remove('out'); }, 380);
+          setTimeout(() => {
+            i = (i + 1) % PAIRS.length;
+            swap.textContent = PAIRS[i];
+            const isEn = LANG === 'en' ? i % 2 === 0 : i % 2 === 1;
+            swap.lang = isEn ? 'en' : 'ko';
+            swap.classList.remove('out');
+          }, 380);
         }, 2200);
       });
     }

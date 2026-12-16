@@ -12,7 +12,7 @@
   var REPO = 'djqanrudgns12/screen-ink';
   var API_URL = 'https://api.github.com/repos/' + REPO + '/releases?per_page=20';
   var DOWNLOAD_PREFIX = 'https://github.com/' + REPO + '/releases/download/';
-  var STORAGE_KEY = 'shookshok-release-links-v2';
+  var STORAGE_KEY = 'shookshok-release-links-v3';
   var FRESH_MS = 30 * 60 * 1000;
   var STALE_MS = 30 * 24 * 60 * 60 * 1000;
   var TIMEOUT_MS = 4000;

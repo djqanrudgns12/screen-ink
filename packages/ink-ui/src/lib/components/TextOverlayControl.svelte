@@ -1,5 +1,5 @@
 <script>
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { t } from '../i18n/index.svelte.js';
   import { docToView, normalizeEventTimestamp } from '../ink/coords.js';
   import { TEXT_LINE_HEIGHT } from '../ink/inkEngine.js';
@@ -190,6 +190,17 @@
     const vh = Math.max(1, viewport.h || 720);
     return placeTextActionBar(target, { w: barW || 224, h: barH || 36 }, { w: vw, h: vh }, { avoidRects });
   });
+
+  // 액션 바가 사라지면(✓ 완료·삭제·선택 해제) 커서가 위에 있어도 pointerleave가 오지 않는다 — 호버로 잡은 상태를 직접 놓는다.
+  // 편집 상자를 끌고 있는 동안은 끌기가 끝날 때 놓는다.
+  let barShown = $derived(Boolean(barPos));
+  $effect(() => {
+    if (!barShown) return;
+    return () => {
+      if (!untrack(() => draggingEdit)) untrack(() => onInteracting?.(false));
+    };
+  });
+  onDestroy(() => onInteracting?.(false));
 
   let sizePillPos = $derived.by(() => {
     if (resizingFontPx == null || !selectedViewRect) return null;

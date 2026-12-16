@@ -17,6 +17,7 @@
     shouldEmphasizeManualDownload,
     trackDownloadFailureCount,
   } from '../models/updatePopup.js';
+  import { runAction } from '../models/command.js';
   import { attachSelfLayoutReporter } from '../models/selfLayoutReporter.js';
   import { knownVersion, storeDockView } from '../models/updateStore.js';
 
@@ -371,7 +372,18 @@
    */
   function dispatch(action, opts = undefined) {
     if (!client) return;
-    void client.run(action, undefined, opts);
+    void runAction(
+      client,
+      `update.${action}`,
+      () => {
+        return client.run(action, undefined, opts);
+      },
+      {
+        onResync: (s) => {
+          appState = s;
+        },
+      },
+    );
   }
 
   function handleClose() {

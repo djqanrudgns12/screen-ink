@@ -298,8 +298,23 @@ impl VaultManager {
     }
 }
 
+/// 보관함 스냅숏을 받을 창. 트레이 팝오버는 열려 있을 때만(숨은 동안은 깨우지 않고, 열 때 한 번 받는다).
+fn is_vault_event_target(label: &str, popover_open: bool) -> bool {
+    matches!(label, CLIPBOARD | crate::SETTINGS) || (popover_open && label == crate::POPOVER)
+}
+
 fn emit_vault_snapshot<R: Runtime>(app: &AppHandle<R>, snap: &VaultSnapshot) {
-    let _ = app.emit(EVT_VAULT, snap);
+    let popover_open = crate::windows::is_popover_open();
+    let _ = crate::emit_to_labels(app, EVT_VAULT, snap, |label| is_vault_event_target(label, popover_open));
+}
+
+/// 트레이 팝오버를 열기 직전 지금 보관함 상태를 한 번 보낸다(숨은 동안 건너뛴 변경을 따라잡는다).
+/// `Ink::lock()`을 쥔 채 부르지 않는다.
+pub(crate) fn emit_snapshot_to_popover<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(mgr) = app.try_state::<Arc<VaultManager>>() {
+        let snap = mgr.snapshot();
+        let _ = app.emit_to(crate::POPOVER, EVT_VAULT, &snap);
+    }
 }
 
 fn emit_island_msg<R: Runtime>(app: &AppHandle<R>, kind: IslandKind, text: String) {
@@ -1056,7 +1071,7 @@ fn register_recording_exclusion(ns: *mut std::ffi::c_void) {
     }
 }
 
-pub(crate) fn build_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+pub(crate) fn build_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::WebviewWindow<R>> {
     let dark = chrome::is_dark_for_app(app);
     let mut builder = crate::app_window(app, CLIPBOARD, WebviewUrl::App("index.html?view=clipboard".into()))
         .title(crate::tr(app, "plugin.window.clipboard"))
@@ -1066,7 +1081,18 @@ pub(crate) fn build_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> 
         .shadow(true)
         .always_on_top(true)
         .skip_taskbar(true)
-        .visible(false);
+        .visible(false)
+        // 공용 처리(Windows 웹뷰 메모리 추적, `app_window`)를 이 처리기가 대신하므로 그대로 하고,
+        // 첫 호출에 만든 창이면 페이지가 다 뜬 이 때 띄운다.
+        .on_page_load(|window, page| {
+            if matches!(page.event(), tauri::webview::PageLoadEvent::Finished) {
+                #[cfg(windows)]
+                crate::overlay::track_webview_memory(&window);
+                let app = window.app_handle().clone();
+                let a = app.clone();
+                let _ = app.run_on_main_thread(move || show_pending(&a));
+            }
+        });
     #[cfg(target_os = "macos")]
     {
         builder = builder
@@ -1082,6 +1108,7 @@ pub(crate) fn build_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> 
     match builder.build() {
         Ok(win) => {
             chrome::apply_class_a(&win, true, dark);
+            crate::exclude_from_capture(app, CLIPBOARD);
             let h = app.clone();
             win.on_window_event(move |e| match e {
                 WindowEvent::Focused(false) => {
@@ -1107,7 +1134,7 @@ pub(crate) fn build_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> 
                 ink_platform_macos::window::configure(ns, ink_platform_macos::window::Role::Popover);
                 register_recording_exclusion(ns);
             }
-            Ok(())
+            Ok(win)
         }
         Err(e) => {
             log::error!("clipboard vault window build failed: {e}");
@@ -1116,7 +1143,15 @@ pub(crate) fn build_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> 
     }
 }
 
+pub(crate) fn ensure_window<R: Runtime>(app: &AppHandle<R>) -> Option<tauri::WebviewWindow<R>> {
+    if let Some(w) = app.get_webview_window(CLIPBOARD) {
+        return Some(w);
+    }
+    build_window(app).ok()
+}
+
 pub(crate) fn hide_window<R: Runtime>(app: &AppHandle<R>) {
+    FIRST_SHOW_PENDING.store(false, Ordering::SeqCst);
     if let Some(mgr) = app.try_state::<Arc<VaultManager>>() {
         mgr.set_blur_guard(false);
     }
@@ -1186,10 +1221,41 @@ fn place_widget_windows_passes(
     }
 }
 
+/// 첫 호출에 만든 창을 페이지가 다 뜬 뒤 띄울 차례인지.
+static FIRST_SHOW_PENDING: AtomicBool = AtomicBool::new(false);
+/// 페이지 로드 신호가 오지 않을 때 대신 띄우는 시한.
+const FIRST_SHOW_FALLBACK: Duration = Duration::from_millis(1500);
+
+/// 띄울 차례가 남아 있으면 띄운다(페이지 로드 완료·대체 시한 중 먼저 온 쪽 한 번).
+fn show_pending<R: Runtime>(app: &AppHandle<R>) {
+    if !FIRST_SHOW_PENDING.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(w) = app.get_webview_window(CLIPBOARD) {
+        show_widget(app, &w);
+    }
+}
+
 pub(crate) fn toggle_window<R: Runtime>(app: &AppHandle<R>) {
-    let Some(w) = app.get_webview_window(CLIPBOARD) else {
+    // 보관함 창은 첫 사용 때 만든다. 만들자마자 띄우면 Windows에서 첫 호출의 창이 보이지 않고 두 번째 호출에서야
+    // 떴다(실기: 숨은 창은 15 ms에 생겼으나 2.2초 동안 표시되지 않음). 미리 만들어 두던 때처럼 페이지가 다 뜬 뒤 띄운다.
+    let fresh = app.get_webview_window(CLIPBOARD).is_none();
+    if fresh {
+        FIRST_SHOW_PENDING.store(true, Ordering::SeqCst);
+    }
+    let Some(w) = ensure_window(app) else {
+        FIRST_SHOW_PENDING.store(false, Ordering::SeqCst);
         return;
     };
+    if fresh {
+        let h = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(FIRST_SHOW_FALLBACK).await;
+            let a = h.clone();
+            let _ = h.run_on_main_thread(move || show_pending(&a));
+        });
+        return;
+    }
     let visible = w.is_visible().unwrap_or(false);
     #[cfg(target_os = "macos")]
     let on_space = w
@@ -1202,7 +1268,12 @@ pub(crate) fn toggle_window<R: Runtime>(app: &AppHandle<R>) {
         hide_window(app);
         return;
     }
+    show_widget(app, &w);
+}
 
+/// 커서가 있는 모니터에 자리를 잡아 띄우고 포커스를 준다.
+fn show_widget<R: Runtime>(app: &AppHandle<R>, w: &tauri::WebviewWindow<R>) {
+    FIRST_SHOW_PENDING.store(false, Ordering::SeqCst);
     if let Some(mgr) = app.try_state::<Arc<VaultManager>>() {
         mgr.set_blur_guard(false);
         let snap = mgr.snapshot();
@@ -1210,7 +1281,7 @@ pub(crate) fn toggle_window<R: Runtime>(app: &AppHandle<R>) {
     }
 
     let dark = chrome::is_dark_for_app(app);
-    chrome::apply_class_a(&w, true, dark);
+    chrome::apply_class_a(w, true, dark);
 
     #[cfg(target_os = "macos")]
     {
@@ -1273,6 +1344,13 @@ pub(crate) fn toggle_window<R: Runtime>(app: &AppHandle<R>) {
                 let _ = w.set_size(tauri::PhysicalSize::new(rect.w as u32, rect.h as u32));
             }
         }
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = w.center();
         let _ = w.show();
         let _ = w.set_focus();
     }
@@ -1434,6 +1512,11 @@ pub(crate) fn copy_entry<R: Runtime>(app: &AppHandle<R>, id: &str, from_widget: 
         #[cfg(target_os = "macos")]
         {
             ink_platform_macos::clipboard::set_text(&text)?;
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let _ = (app, text);
+            return Err("clipboard write not supported on this platform".into());
         }
     }
 
@@ -1950,6 +2033,47 @@ mod tests {
             0,
             "타임아웃 취소 후 지연 실행된 클로저는 클립보드를 덮어쓰지 않아야 한다"
         );
+    }
+
+    #[test]
+    fn 보관함_스냅숏은_보관함_설정창과_열린_트레이_팝오버에만_보낸다() {
+        assert!(is_vault_event_target(CLIPBOARD, false));
+        assert!(is_vault_event_target(crate::SETTINGS, false));
+        assert!(!is_vault_event_target(crate::POPOVER, false), "숨은 팝오버는 클립보드 변경마다 깨우지 않는다");
+        assert!(is_vault_event_target(crate::POPOVER, true), "열린 팝오버는 미리보기·잠금 배지를 바로 갱신한다");
+        assert!(!is_vault_event_target(crate::ISLAND, true));
+        assert!(!is_vault_event_target("ink-overlay-0", true));
+    }
+
+    #[test]
+    fn 트레이_팝오버를_열기_직전_지금_보관함_상태를_보낸다() {
+        use tauri::Listener;
+
+        let app = tauri::test::mock_app();
+        let dir = std::env::temp_dir().join(format!("shookshok-vault-popover-{}-{}", std::process::id(), now_epoch_ms()));
+        let _ = std::fs::remove_dir_all(&dir);
+        app.manage(Arc::new(VaultManager::new(&dir)));
+        let popover = tauri::WebviewWindowBuilder::new(&app, crate::POPOVER, tauri::WebviewUrl::default())
+            .build()
+            .expect("popover test window");
+        let other = tauri::WebviewWindowBuilder::new(&app, crate::ISLAND, tauri::WebviewUrl::default())
+            .build()
+            .expect("island test window");
+        let (tx, rx) = std::sync::mpsc::channel();
+        popover.listen(EVT_VAULT, move |event| {
+            tx.send(event.payload().to_owned()).unwrap();
+        });
+        let (other_tx, other_rx) = std::sync::mpsc::channel();
+        other.listen(EVT_VAULT, move |event| {
+            other_tx.send(event.payload().to_owned()).unwrap();
+        });
+
+        emit_snapshot_to_popover(app.handle());
+
+        let payload = rx.try_recv().expect("팝오버가 보관함 스냅숏을 받아야 한다");
+        assert!(payload.contains("\"entries\""), "보관함 스냅숏 형식이어야 한다: {payload}");
+        assert!(other_rx.try_recv().is_err(), "다른 창에는 보내지 않는다");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

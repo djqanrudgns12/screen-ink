@@ -11,14 +11,18 @@ pub mod case;
 pub mod draw;
 pub mod live_zoom;
 pub mod lock_guard;
+pub(crate) mod mode_coordinator;
 pub mod package;
 pub mod pending;
 pub mod ports;
+pub mod presentation;
 mod quick;
 mod recent;
 pub mod record;
 pub use record::DeferredRecordEffects;
+pub mod runtime_sync;
 pub mod service;
+pub mod shutdown;
 pub mod state;
 pub mod topmost;
 pub mod update;
@@ -58,6 +62,6 @@ pub use state::{
 pub use live_zoom::{ZoomHandoff, ZoomInput};
 pub use ports::{
     after_ms_bucket, duration_bucket_secs, scale_bucket, strokes_bucket, Magnifier, MagnifierFrame, NoMagnifier, NoopTelemetry, PauseOutcome, TelemetryEvent, TelemetrySink,
-    ZOOM_HIDE_PENDING, ZOOM_UNSUPPORTED,
+    ZoomInputGate, ZOOM_HIDE_PENDING, ZOOM_UNSUPPORTED,
 };
 pub use state::{LiveZoomState, MicStatus};

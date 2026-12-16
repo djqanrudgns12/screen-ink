@@ -3,8 +3,11 @@ use crate::island::{CaptureToastState, IslandDockState, IslandGen};
 use crate::notifier::TauriNotifier;
 use crate::overlay::{FrameStore, OverlayPrewarmGate, TauriOverlayHost};
 use crate::settings_window::{
-    open_settings, open_wizard_window, reconcile_settings_window_on_display_change,
-    reconcile_wizard_window_on_display_change, SettingsTracker, WizardOrigin, WizardRuntimeState,
+    open_settings, open_wizard_window, SettingsTracker, WizardOrigin, WizardRuntimeState,
+};
+#[cfg(any(windows, target_os = "macos"))]
+use crate::settings_window::{
+    reconcile_settings_window_on_display_change, reconcile_wizard_window_on_display_change,
 };
 use crate::tray::{light_taskbar, tooltip, tray_image, TrayClickAction, TrayClickState};
 #[cfg(windows)]
@@ -15,8 +18,10 @@ use crate::windows::{build_static_windows, popover_active_or_just_closed, toggle
 use crate::windows::PopoverAnchorWin;
 #[cfg(target_os = "macos")]
 use crate::windows::PopoverAnchor;
+#[cfg(any(windows, target_os = "macos"))]
+use crate::chrome;
 use crate::{
-    adapters, chrome, overlay, pin_toolbar, pins, surfaces, telemetry, timer, update, zoom_hud,
+    adapters, overlay, pin_toolbar, pins, surfaces, telemetry, timer, update, zoom_hud,
     Ink, APP_DIR, CAPTURE_TOAST, ISLAND, LEGACY_DIR, TRAY_ID,
 };
 use ink_app::ports::PresentationState;
@@ -127,32 +132,172 @@ impl ink_app::ElementSource for NoElements {
     fn clear(&self) {}
 }
 
-/// 화면 어댑터가 없는 곳(Windows·맥 밖) — 캡처는 실패로 알린다.
+#[cfg(any(test, all(not(windows), not(target_os = "macos"))))]
+const SYNTHETIC_DESKTOP_W: i32 = 1920;
+#[cfg(any(test, all(not(windows), not(target_os = "macos"))))]
+const SYNTHETIC_DESKTOP_H: i32 = 1080;
+
+/// 비-Win/Mac 개발 모드 합성 BGRA8 패턴(격자 + 샘플 카드 영역).
+#[cfg(any(test, all(not(windows), not(target_os = "macos"))))]
+fn build_synthetic_bgra_pattern(width: u32, height: u32) -> Vec<u8> {
+    let w = width.max(1) as usize;
+    let h = height.max(1) as usize;
+    let mut bgra = vec![0u8; w * h * 4];
+    let card_x0 = w / 5;
+    let card_x1 = (w * 4) / 5;
+    let card_y0 = h / 5;
+    let card_y1 = (h * 4) / 5;
+
+    for y in 0..h {
+        let gy = ((y * 28) / h.max(1)) as u8;
+        let in_card_y = y >= card_y0 && y < card_y1;
+        let is_major_y = y % 64 == 0;
+        for x in 0..w {
+            let gx = ((x * 24) / w.max(1)) as u8;
+            let in_card = in_card_y && x >= card_x0 && x < card_x1;
+            let on_card_border = in_card
+                && (x == card_x0 || x + 1 == card_x1 || y == card_y0 || y + 1 == card_y1);
+            let (b, g, r) = if on_card_border {
+                (235u8, 165u8, 72u8)
+            } else if in_card {
+                let stripe = ((y - card_y0) / 36) % 2 == 0;
+                if stripe {
+                    (250u8, 248u8, 245u8)
+                } else {
+                    (240u8, 238u8, 233u8)
+                }
+            } else if is_major_y || x % 64 == 0 {
+                (72u8.saturating_add(gx / 2), 62u8.saturating_add(gy / 2), 54u8)
+            } else {
+                (44u8.saturating_add(gx), 38u8.saturating_add(gy), 32u8)
+            };
+            let idx = (y * w + x) * 4;
+            bgra[idx] = b;
+            bgra[idx + 1] = g;
+            bgra[idx + 2] = r;
+            bgra[idx + 3] = 255;
+        }
+    }
+    bgra
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn fake_desktop_enabled() -> bool {
+    match std::env::var("SCREEN_INK_FAKE_DESKTOP").ok().as_deref() {
+        Some("1") => true,
+        Some("0") => false,
+        _ => cfg!(debug_assertions),
+    }
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn synthetic_default_monitor() -> ink_domain::geometry::Monitor {
+    ink_domain::geometry::Monitor {
+        id: 1,
+        bounds: ink_domain::geometry::PhysRect::new(0, 0, SYNTHETIC_DESKTOP_W, SYNTHETIC_DESKTOP_H),
+        work: ink_domain::geometry::PhysRect::new(0, 0, SYNTHETIC_DESKTOP_W, SYNTHETIC_DESKTOP_H - 40),
+        scale: 1.0,
+        primary: true,
+    }
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn cached_default_synthetic_bgra() -> Arc<Vec<u8>> {
+    static DEFAULT_BGRA: std::sync::OnceLock<Arc<Vec<u8>>> = std::sync::OnceLock::new();
+    DEFAULT_BGRA
+        .get_or_init(|| {
+            Arc::new(build_synthetic_bgra_pattern(SYNTHETIC_DESKTOP_W as u32, SYNTHETIC_DESKTOP_H as u32))
+        })
+        .clone()
+}
+
+/// 화면 어댑터가 없는 곳(Windows·맥 밖) — 개발 모드 또는 `SCREEN_INK_FAKE_DESKTOP=1`에서는
+/// 가벼운 합성 데스크톱 프레임/모니터를 돌려 캡처·판서·핀 UI 흐름 전체를 시험할 수 있게 한다.
 #[cfg(all(not(windows), not(target_os = "macos")))]
 struct NullScreen;
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
 impl ScreenSource for NullScreen {
-    fn capture(&mut self, _layout: &ink_domain::geometry::MonitorLayout) -> Result<Vec<ink_app::Frame>, String> {
-        Err("screen capture not implemented on this platform yet".into())
+    fn capture(&mut self, layout: &ink_domain::geometry::MonitorLayout) -> Result<Vec<ink_app::Frame>, String> {
+        if !fake_desktop_enabled() {
+            return Err("screen capture not implemented on this platform yet".into());
+        }
+        let fallback;
+        let monitors: &[ink_domain::geometry::Monitor] = if layout.monitors.is_empty() {
+            fallback = [synthetic_default_monitor()];
+            &fallback
+        } else {
+            &layout.monitors
+        };
+        let mut frames = Vec::with_capacity(monitors.len());
+        for mon in monitors {
+            let w = mon.bounds.w.max(1) as u32;
+            let h = mon.bounds.h.max(1) as u32;
+            let bgra = if w == SYNTHETIC_DESKTOP_W as u32 && h == SYNTHETIC_DESKTOP_H as u32 {
+                cached_default_synthetic_bgra()
+            } else {
+                Arc::new(build_synthetic_bgra_pattern(w, h))
+            };
+            frames.push(ink_app::Frame {
+                monitor_id: mon.id,
+                width: w,
+                height: h,
+                bgra,
+            });
+        }
+        Ok(frames)
     }
 }
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
 impl WindowCatalog for NullScreen {
     fn windows(&self) -> Vec<ink_domain::snapshot::RawWindow> {
-        Vec::new()
+        if !fake_desktop_enabled() {
+            return Vec::new();
+        }
+        vec![ink_domain::snapshot::RawWindow {
+            handle: 1,
+            pid: 0,
+            rect: ink_domain::geometry::PhysRect::new(
+                SYNTHETIC_DESKTOP_W / 5,
+                SYNTHETIC_DESKTOP_H / 5,
+                (SYNTHETIC_DESKTOP_W * 3) / 5,
+                (SYNTHETIC_DESKTOP_H * 3) / 5,
+            ),
+            exe: "synthetic-demo".into(),
+            class: String::new(),
+            visible: true,
+            minimized: false,
+            maximized: false,
+            cloaked: false,
+            hung: false,
+            click_through: false,
+            layered_alpha: None,
+            topmost: false,
+            tool: false,
+        }]
     }
 }
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
 impl MonitorProbe for NullScreen {
     fn layout(&self) -> ink_domain::geometry::MonitorLayout {
-        ink_domain::geometry::MonitorLayout::default()
+        if !fake_desktop_enabled() {
+            return ink_domain::geometry::MonitorLayout::default();
+        }
+        ink_domain::geometry::MonitorLayout {
+            monitors: vec![synthetic_default_monitor()],
+        }
     }
 
     fn cursor(&self) -> ink_domain::geometry::PhysPoint {
-        ink_domain::geometry::PhysPoint::default()
+        if !fake_desktop_enabled() {
+            return ink_domain::geometry::PhysPoint::default();
+        }
+        ink_domain::geometry::PhysPoint {
+            x: SYNTHETIC_DESKTOP_W / 2,
+            y: SYNTHETIC_DESKTOP_H / 2,
+        }
     }
 }
 
@@ -180,7 +325,11 @@ pub(crate) fn qa_capturable() -> bool {
     std::env::var("SCREEN_INK_QA_CAPTURABLE").is_ok_and(|v| v == "1")
 }
 
-const CAPTURE_EXCLUDED_AUX_WINDOWS: &[&str] = &[ISLAND, CAPTURE_TOAST, pin_toolbar::PIN_TOOLBAR, crate::clipboard_vault::CLIPBOARD];
+/// 시작할 때 함께 만들어 두는 보조 창 중 캡처·녹화에 안 찍혀야 하는 창. 창을 다 만든 뒤 한 번 적용한다.
+/// 생성 함수가 창을 만든 직후 스스로 제외하는 창(보관함 `clipboard_vault::build_window`, 핀 서식 막대 `pin_toolbar::build`,
+/// 녹화 테두리 `rec_frame::build_rec_window`, 확대 표시 `zoom_hud::build`)은 두지 않는다 —
+/// 처음 쓸 때 만드는 창은 시작 시점에 없어 여기서는 아무 일도 하지 않는다.
+const STARTUP_CAPTURE_EXCLUDED_WINDOWS: &[&str] = &[ISLAND, CAPTURE_TOAST];
 
 /// 섬·캡처 토스트·핀 툴바 같은 보조 창은 캡처·녹화에 안 찍힌다.
 pub(crate) fn exclude_from_capture<R: Runtime>(app: &AppHandle<R>, label: &str) {
@@ -648,7 +797,7 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
         elements: element_source(app),
         vision: vision_source(app),
         clipboard: Box::new(adapters::TauriClipboard { app: app.clone() }),
-        files: Box::new(adapters::TauriFiles { app: app.clone() }),
+        files: Box::new(adapters::TauriFiles::new(app.clone())),
         clock: Box::new(adapters::SystemClock),
         pins: Box::new(pins::TauriPinHost::new(app.clone(), pin_store)),
     };
@@ -915,6 +1064,9 @@ fn try_build_tray<R: Runtime>(app: &AppHandle<R>, initial: &InkState) -> tauri::
             let now = Instant::now();
             let action = match event {
                 TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Down, .. } => {
+                    // 맥: 우리가 내린 덮개가 화면에 남아 있으면 트레이를 누르는 순간 내린다(빠져나올 길).
+                    #[cfg(target_os = "macos")]
+                    ink_platform_macos::cover::enforce("tray click");
                     app.state::<Mutex<TrayClickState>>().lock().unwrap_or_else(|e| e.into_inner()).on_left_down(now)
                 }
                 TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } => {
@@ -951,8 +1103,8 @@ fn try_build_tray<R: Runtime>(app: &AppHandle<R>, initial: &InkState) -> tauri::
                         saved.pending = target.or(saved.before_click);
                     }
                     let h = app.clone();
-                    let _ = std::thread::Builder::new().name("shookshok-tray-click".into()).spawn(move || {
-                        std::thread::sleep(delay);
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(delay).await;
                         let h_main = h.clone();
                         let _ = h.run_on_main_thread(move || {
                             let click = h_main
@@ -1108,7 +1260,7 @@ fn finish_setup<R: Runtime>(
             }
         }
     }
-    for label in CAPTURE_EXCLUDED_AUX_WINDOWS {
+    for label in STARTUP_CAPTURE_EXCLUDED_WINDOWS {
         exclude_from_capture(app, label);
     }
     listen_system_events(app);
@@ -1167,8 +1319,6 @@ fn finish_setup<R: Runtime>(
             }
         });
     }
-    // 초기 기동 시간(M0)에 영향을 주지 않도록 4초 뒤 첫 Standby 핀 창(id=1)을 백그라운드 사전 예열한다.
-    pins::schedule_prewarm_pin_window(app, &app.state::<pins::PinStore>(), 1, Duration::from_secs(4));
 
     // 계측 줄(05 §9): 창 제목·파일 이름 없이 시간만
     log::info!("launch time {} ms", started.elapsed().as_millis());
@@ -1350,11 +1500,49 @@ mod ticker_tests {
     use super::*;
     use std::sync::Arc;
 
+    /// `src`에서 `signature`로 시작하는 함수 본문(첫 `{`부터 짝이 맞는 `}`까지).
+    fn fn_body<'a>(src: &'a str, signature: &str) -> &'a str {
+        let start = src.find(signature).unwrap_or_else(|| panic!("{signature} 없음"));
+        let open = start + src[start..].find('{').expect("본문 시작");
+        let mut depth = 0usize;
+        for (i, ch) in src[open..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &src[open..=open + i];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("{signature} 본문 끝 없음")
+    }
+
     #[test]
-    fn 보관함_위젯은_시작할_때_네이티브_캡처_제외를_적용한다() {
-        assert!(CAPTURE_EXCLUDED_AUX_WINDOWS.contains(&crate::clipboard_vault::CLIPBOARD));
-        assert!(!CAPTURE_EXCLUDED_AUX_WINDOWS.contains(&crate::SETTINGS));
-        assert!(!CAPTURE_EXCLUDED_AUX_WINDOWS.contains(&crate::POPOVER));
+    fn 캡처_제외는_창을_만드는_자리에서_적용한다() {
+        // 시작 목록에는 시작할 때 이미 있는 창만 둔다(처음 쓸 때 만드는 창은 그 시점에 없어 헛돈다)
+        assert_eq!(STARTUP_CAPTURE_EXCLUDED_WINDOWS, &[ISLAND, CAPTURE_TOAST]);
+        for lazy in [pin_toolbar::PIN_TOOLBAR, crate::clipboard_vault::CLIPBOARD, crate::rec_frame::REC_FRAME, crate::zoom_hud::LABEL] {
+            assert!(!STARTUP_CAPTURE_EXCLUDED_WINDOWS.contains(&lazy), "{lazy}는 생성 함수에서 제외한다");
+        }
+        // 설정창·팝오버는 캡처에 찍힌다(팝오버는 녹화 중에만 따로 뺀다)
+        assert!(!STARTUP_CAPTURE_EXCLUDED_WINDOWS.contains(&crate::SETTINGS));
+        assert!(!STARTUP_CAPTURE_EXCLUDED_WINDOWS.contains(&crate::POPOVER));
+
+        // 나머지는 생성 함수가 창을 만든 직후 스스로 제외한다(처음 쓸 때 만드는 창도 빠짐없이)
+        for (src, signature, call) in [
+            (include_str!("clipboard_vault.rs"), "fn build_window<", "exclude_from_capture(app, CLIPBOARD)"),
+            (include_str!("pin_toolbar.rs"), "pub fn build<", "exclude_from_capture(app, PIN_TOOLBAR)"),
+            (include_str!("rec_frame.rs"), "fn build_rec_window<", "exclude_from_capture(app, label)"),
+            (include_str!("zoom_hud.rs"), "pub fn build<", "exclude_from_capture(app, LABEL)"),
+        ] {
+            let body = fn_body(src, signature);
+            let built = body.find(".build()").unwrap_or_else(|| panic!("{signature}에 창 생성 없음"));
+            let excluded = body.find(call).unwrap_or_else(|| panic!("{signature}가 {call}을 부르지 않는다"));
+            assert!(excluded > built, "{signature}: 창을 만든 뒤에 제외해야 한다");
+        }
     }
 
     #[test]
@@ -1603,5 +1791,19 @@ mod ticker_tests {
         assert_eq!(locked_calls.load(AtomicOrdering::SeqCst), 0, "서비스 잠금을 쥔 채 record_frame을 부르면 안 된다");
         assert_eq!(unlocked_calls.load(AtomicOrdering::SeqCst), 1, "잠금을 놓은 뒤 record_frame이 1회 발행되어야 한다");
         assert_eq!(world.notifier.0.lock().unwrap().record_frames, vec![Some(r1)]);
+    }
+
+    #[test]
+    fn 합성_데스크톱_패턴은_불투명_bgra_격자와_샘플_카드를_생성한다() {
+        assert_eq!((SYNTHETIC_DESKTOP_W, SYNTHETIC_DESKTOP_H), (1920, 1080));
+        let w = 320u32;
+        let h = 180u32;
+        let bytes = build_synthetic_bgra_pattern(w, h);
+        assert_eq!(bytes.len(), (w * h * 4) as usize);
+        assert!(bytes.chunks_exact(4).all(|px| px[3] == 255));
+        let corner = &bytes[0..4];
+        let center_idx = (((h / 2) * w + (w / 2)) * 4) as usize;
+        let center = &bytes[center_idx..center_idx + 4];
+        assert!(center[0] > corner[0] && center[1] > corner[1] && center[2] > corner[2]);
     }
 }

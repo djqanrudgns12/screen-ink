@@ -314,6 +314,9 @@ export function readDrawFrame(session, signal, request) {
   }
   return new Promise((resolve) => {
     let settled = false;
+    let bufferReceived = false;
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    let timer = null;
     activeFrameSessions.add(session);
     /** @param {any} [image] */
     function finish(image = null) {
@@ -323,7 +326,10 @@ export function readDrawFrame(session, signal, request) {
       }
       settled = true;
       activeFrameSessions.delete(session);
-      clearTimeout(timer);
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
       signal.removeEventListener('abort', cancel);
       webview.removeEventListener('sharedbufferreceived', receive);
       resolve(image);
@@ -333,6 +339,11 @@ export function readDrawFrame(session, signal, request) {
     async function receive(event) {
       const meta = event.additionalData;
       if (meta?.session !== session) return;
+      bufferReceived = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
       let buffer;
       try {
         buffer = event.getBuffer?.();
@@ -366,9 +377,19 @@ export function readDrawFrame(session, signal, request) {
         }
       }
     }
-    const timer = setTimeout(cancel, 1000);
     webview.addEventListener('sharedbufferreceived', receive);
     signal.addEventListener('abort', cancel, { once: true });
-    request().catch(cancel);
+    Promise.resolve()
+      .then(() => request())
+      .then(
+        () => {
+          if (!settled && !bufferReceived) {
+            timer = setTimeout(cancel, 1000);
+          }
+        },
+        () => {
+          cancel();
+        },
+      );
   });
 }

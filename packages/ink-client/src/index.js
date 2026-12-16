@@ -590,6 +590,15 @@
  *
  * @typedef {{ ok: boolean, autoPasted: boolean }} VaultCopyResult
  *
+ * @typedef {{ x: number, y: number, width: number, height: number, physX: number, physY: number }} WindowOuterBounds
+ *
+ * @typedef {Object} ObservedWindowHandle
+ * @property {string} label
+ * @property {() => Promise<WindowOuterBounds | null>} readBounds
+ * @property {() => Promise<void>} minimize
+ * @property {() => Promise<void>} close
+ * @property {() => void} dispose
+ *
  * @typedef {Object} InkClient
  * @property {() => Promise<InkState>} getState
  * @property {() => Promise<string | null>} [takePendingSettingsTab]  설정 창 UI 마운트 후 대기 중이던 초기 탭을 가져오고 준비 완료를 알림
@@ -602,6 +611,8 @@
  * @property {(enabled: boolean) => Promise<InkState>} setHotkeysEnabled
  * @property {() => Promise<string[]>} [systemFonts]  이 컴퓨터 글꼴 집 이름(글꼴 고르기 R2-TXT-4) — 화면에만 쓰고 로그에 남기지 않는다
  * @property {() => Promise<Array<{id: string, label: string}>>} [audioInputs]  이 컴퓨터 마이크 장치 목록(설정 › 녹화) — 화면에만 쓰고 로그에 남기지 않는다
+ * @property {(place: string) => Promise<void>} [textFocus]  글 상자 초점 전환 알림(입력기 문맥 정렬)
+ * @property {(handlers?: { signal?: AbortSignal, onResized?: () => void, onMoved?: () => void }) => Promise<ObservedWindowHandle | null>} [observeWindowBounds]  현재 창 위치·크기 변경 구독 및 창 제어 핸들
  * @property {(bytes: Uint8Array, name: string) => Promise<boolean>} [savePdf]  화면이 만든 PDF(내 단축키 한 장)를 저장 대화상자로 저장 — 저장하면 true, 취소 false(R2-PDF). 없는 클라이언트는 Blob 내려받기로 대신
  * @property {(active: boolean) => Promise<void>} [shortcutCapture]  설정 › 단축키 녹화 칸이 키를 받는 동안 전역 키를 조용히 푼다(true)·다시 등록(false). 없는 클라이언트는 그냥 건너뛴다(R2-KEY-REC)
  * @property {(action: InkAction, id?: number, opts?: { offerId?: string, requestId?: string }) => Promise<void>} run
@@ -661,6 +672,7 @@
  * @property {(requestId: string) => Promise<UpdateCheckFinished | null>} [getUpdateCheckResult]  수동 확인 단발 종결 결과 조회
  * @property {(level: string, message: string) => Promise<void>} [uiLog]  화면 진단 로그 기록
  * @property {() => Promise<boolean>} [whenUpdateReady]  업데이트 이벤트 구독 준비 완료 대기
+ * @property {() => Promise<void>} [windowContentReady]  구독이 끝난 핀 툴바·녹화 테두리 창에 최신 내용을 요청
  * @property {() => Promise<boolean>} [whenEventsReady]  현재 창의 네이티브 이벤트 구독 등록 완료 대기
  * @property {() => Promise<{windowLabel: string, excludeRequested: boolean, excludeEffective: boolean, audioOwner: string | null, platform: string}>} [timerReady]  타이머 창 준비 완료 및 표시
  * @property {(exclude: boolean) => Promise<{requested: boolean, effective: boolean}>} [timerSetCaptureExclude]  타이머 창 캡처·녹화 제외 전환

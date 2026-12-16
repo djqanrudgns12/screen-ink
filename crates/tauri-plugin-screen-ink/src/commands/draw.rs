@@ -100,39 +100,23 @@ fn extract_save_pdf_request(request: &tauri::ipc::Request<'_>) -> Result<(Vec<u8
 /// 화면이 만든 PDF(내 단축키 한 장, R2-PDF)를 저장 대화상자로 받아 쓴다. 이름은 화면이 정하고(경로 글자는 지움),
 /// 기본 위치는 저장 폴더. 저장하면 섬 + [열기]. 취소하면 아무 일도 없다.
 /// `InvokeBody::Raw`(+ `x-ink-name` 퍼센트 인코딩 헤더)와 기존 `InvokeBody::Json`(`{ bytes, name }`)을 모두 지원한다.
+/// 대화상자는 `file_dialog`로 연다 — 맥은 부모 없는 runModal(숨은 패널에 시트로 붙어 저장 뒤 앱이 먹통처럼 보이던 경로를 피한다),
+/// Windows는 부른 창(판서 단축키 표·설정)이 보이면 그 위에 모달로.
 #[tauri::command]
-pub async fn save_pdf<R: Runtime>(app: AppHandle<R>, request: tauri::ipc::Request<'_>) -> Result<bool, String> {
-    use tauri_plugin_dialog::DialogExt;
+pub async fn save_pdf<R: Runtime>(app: AppHandle<R>, window: tauri::WebviewWindow<R>, request: tauri::ipc::Request<'_>) -> Result<bool, String> {
+    use crate::file_dialog::{ask, Ask, Pick};
     let (bytes, name) = extract_save_pdf_request(&request)?;
     if !bytes.starts_with(b"%PDF-") {
         return Err("not a pdf".into());
     }
-    let safe = sanitize_pdf_name(&name);
-    let mut dialog = app.dialog().file().add_filter(tr(&app, "file.pdf.filter"), &["pdf"]).set_file_name(&safe);
-    if let Some(dir) = output_folder(&app) {
-        let _ = std::fs::create_dir_all(&dir);
-        dialog = dialog.set_directory(dir);
+    let dir = output_folder(&app);
+    if let Some(dir) = &dir {
+        let _ = std::fs::create_dir_all(dir);
     }
-    #[cfg(target_os = "macos")]
-    {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        if app
-            .run_on_main_thread(move || {
-                ink_platform_macos::window::activate_app();
-                let _ = tx.send(());
-            })
-            .is_ok()
-        {
-            let _ = rx.await;
-        }
-    }
-    let Some(picked) = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
-        .await
-        .map_err(|e| e.to_string())?
-    else {
+    let req = Ask::new(Pick::Save(sanitize_pdf_name(&name))).filter(tr(&app, "file.pdf.filter"), &["pdf"]).dir(dir).parent(&window);
+    let Some(path) = ask(&app, req).await? else {
         return Ok(false);
     };
-    let path = picked.into_path().map_err(|e| e.to_string())?;
     let path_for_write = path.clone();
     let ok = tauri::async_runtime::spawn_blocking(move || ink_store::write_bytes_atomic(&path_for_write, &bytes).is_ok())
         .await
@@ -241,13 +225,13 @@ pub async fn draw_export<R: Runtime>(app: AppHandle<R>, request: tauri::ipc::Req
         return Err("draw_export expects raw bytes".into());
     };
     let byte_len = bytes.len();
-    let px = bytes.clone();
 
     let ticket = match on_main_thread(&app, move |h| h.state::<Ink>().lock().begin_draw_export(meta, byte_len)).await {
         Ok(Ok(t)) => t,
         Ok(Err(failed)) => return Ok(failed),
         Err(e) => return report_draw_export_failure(&app, None, meta.action, format!("main thread: {e}")).await,
     };
+    let px = bytes.to_vec();
 
     if meta.action == ink_app::ExportAction::SaveAs {
         return crate::export::run_draw_save_as_with_xmp(app, ticket, px, xmp_attribution).await;
@@ -275,16 +259,54 @@ pub async fn draw_export<R: Runtime>(app: AppHandle<R>, request: tauri::ipc::Req
     finish_export(app, ticket, worker_res).await
 }
 
+/// `body.clone()`(4K 기준 33MB 중복 복사) 없이 헤더를 제자리에서 검증하고 픽셀 슬라이스만 단일 소유 버퍼로 분리한다.
+fn prepare_draw_capture_reply(body: &[u8]) -> Result<(ink_app::DrawCaptureReplyHeader, Vec<u8>, bool), String> {
+    let len: [u8; 4] = body
+        .get(..4)
+        .and_then(|b| b.try_into().ok())
+        .ok_or("draw capture body too short")?;
+    let n = u32::from_le_bytes(len) as usize;
+    if n > ink_app::draw::MAX_DRAW_CAPTURE_META {
+        return Err("draw capture meta too large".into());
+    }
+    let head = body.get(4..4 + n).ok_or("draw capture meta cut short")?;
+    let header: ink_app::DrawCaptureReplyHeader =
+        serde_json::from_slice(head).map_err(|e| format!("draw capture meta: {e}"))?;
+    let pixels = &body[4 + n..];
+    let mut needs_swizzle = false;
+    if header.ok {
+        let expected = (header.w as usize)
+            .checked_mul(header.h as usize)
+            .and_then(|p| p.checked_mul(4))
+            .ok_or_else(|| "draw capture dimensions overflow".to_string())?;
+        if expected == 0 || pixels.len() != expected {
+            return Err("draw capture size mismatch".into());
+        }
+        needs_swizzle = !header
+            .format
+            .as_deref()
+            .is_some_and(|f| f.eq_ignore_ascii_case("bgra"));
+    }
+    Ok((header, pixels.to_vec(), needs_swizzle))
+}
+
 /// 판서·확대판서·칠판 중 `F1`/`F2` 합성 캡처 응답 — `[머리 길이 u32 LE][머리 JSON][RGBA|BGRA]` 원본 바이트.
 #[tauri::command]
 pub async fn draw_capture_ready<R: Runtime>(app: AppHandle<R>, request: tauri::ipc::Request<'_>) -> Result<(), String> {
     let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
         return Err("draw capture reply must be sent as raw bytes".into());
     };
-    let raw = body.clone();
-    let reply = tauri::async_runtime::spawn_blocking(move || ink_app::DrawCaptureReply::decode(&raw))
+    let (header, mut px, needs_swizzle) = prepare_draw_capture_reply(body)?;
+    let reply = if needs_swizzle {
+        tauri::async_runtime::spawn_blocking(move || {
+            ink_app::draw::rgba_to_bgra(&mut px);
+            ink_app::DrawCaptureReply { header, bgra: px }
+        })
         .await
-        .map_err(|e| format!("draw capture decode failed: {e}"))??;
+        .map_err(|e| format!("draw capture decode failed: {e}"))?
+    } else {
+        ink_app::DrawCaptureReply { header, bgra: px }
+    };
     on_main_thread(&app, move |h| h.state::<Ink>().lock().complete_draw_capture(reply)).await
 }
 
@@ -331,6 +353,34 @@ pub fn draw_pen_metrics(ink: State<'_, Ink>, sample: ink_app::PenSample) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 단일_복사_캡처_응답_해석은_코어_decode와_동일한_결과를_돌려준다() {
+        let meta = br#"{"seq":3,"session":9,"ok":true,"w":2,"h":1}"#;
+        let rgba = [10u8, 20, 30, 255, 40, 50, 60, 128];
+        let mut wire = Vec::new();
+        wire.extend_from_slice(&(meta.len() as u32).to_le_bytes());
+        wire.extend_from_slice(meta);
+        wire.extend_from_slice(&rgba);
+
+        let expected = ink_app::DrawCaptureReply::decode(&wire).expect("core decode");
+        let (header, mut px, swizzle) = prepare_draw_capture_reply(&wire).expect("single copy decode");
+        assert!(swizzle);
+        ink_app::draw::rgba_to_bgra(&mut px);
+        assert_eq!(ink_app::DrawCaptureReply { header, bgra: px }, expected);
+
+        let bgra_meta = br#"{"seq":4,"session":9,"ok":true,"w":1,"h":1,"format":"bgra"}"#;
+        let mut wire_bgra = Vec::new();
+        wire_bgra.extend_from_slice(&(bgra_meta.len() as u32).to_le_bytes());
+        wire_bgra.extend_from_slice(bgra_meta);
+        wire_bgra.extend_from_slice(&[99, 88, 77, 255]);
+        let (h2, px2, swizzle2) = prepare_draw_capture_reply(&wire_bgra).expect("bgra decode");
+        assert!(!swizzle2);
+        assert_eq!(
+            ink_app::DrawCaptureReply { header: h2, bgra: px2 },
+            ink_app::DrawCaptureReply::decode(&wire_bgra).unwrap()
+        );
+    }
 
     #[test]
     fn 퍼센트_인코딩된_한글_파일명을_복원하고_위험_문자를_제거한다() {

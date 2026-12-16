@@ -27,7 +27,7 @@ function defaultSettingsFor(platform, lang = 'ko') {
   const isMac = platform === 'macos';
   return {
     'capture.fixedWidth': 640, 'capture.fixedHeight': 480,
-    'capture.result': 'copy', 'capture.quickMode': 'screen', 'capture.quickResult': 'copy', 'capture.quickFolder': '', 'capture.toastDuration': '5s',
+    'capture.result': 'copy', 'capture.quickMode': 'screen', 'capture.quickResult': 'copy', 'capture.quickFolder': '', 'capture.outputCustom': false, 'capture.format': '', 'capture.quality': '', 'capture.scaleMode': '', 'capture.quickOutputCustom': false, 'capture.quickFormat': '', 'capture.quickQuality': '', 'capture.quickScaleMode': '', 'capture.toastDuration': '5s',
     'capture.evidence': false, 'capture.cursor': false, 'capture.sound': false, 'capture.element': true, 'capture.magnet': true, 'capture.singleSurface': true, 'capture.predictPreview': false,
     'capture.historyMax': 20, 'capture.excluded': [{ exe: isMac ? 'Example Recorder' : 'example-recorder.exe', mode: 'exclude', auto: false }],
     'output.folder': isMac ? '~/Pictures/Shookshok' : 'C:\\Users\\…\\Pictures\\Shookshok', 'output.template': 'Shookshok_{yyyy}-{MM}-{dd}_{n}',
@@ -315,13 +315,15 @@ const inkItems = (doc) => {
 };
 
 /**
- * @param {{platform?: 'windows'|'macos', snipasteRunning?: boolean, frameUrl?: string, fakeMonitors?: number, channel?: 'unpackaged'|'msix-store'|'msix-direct', autostartNotice?: string, permissions?: {screen?: boolean, accessibility?: boolean, screenRevoked?: boolean, accessibilityRevoked?: boolean}, keyboard?: Partial<import('./index.js').KeyboardState>, windowKeyNotice?: import('./index.js').WindowKeyNotice | null, defaultsNotice?: import('./index.js').DefaultsNotice | null, lang?: 'ko'|'en', screenNeedsRelaunch?: boolean, nowMs?: () => number}} [opts]
+ * @param {{platform?: 'windows'|'macos', snipasteRunning?: boolean, frameUrl?: string, fakeMonitors?: number, scale?: number, channel?: 'unpackaged'|'msix-store'|'msix-direct', autostartNotice?: string, permissions?: {screen?: boolean, accessibility?: boolean, screenRevoked?: boolean, accessibilityRevoked?: boolean}, keyboard?: Partial<import('./index.js').KeyboardState>, windowKeyNotice?: import('./index.js').WindowKeyNotice | null, defaultsNotice?: import('./index.js').DefaultsNotice | null, lang?: 'ko'|'en', screenNeedsRelaunch?: boolean, nowMs?: () => number}} [opts]
  *   frameUrl = 미리보기에서 오버레이 바탕으로 쓸 정지 이미지(없으면 오버레이가 빈 바탕)
  */
-export function createFakeClient({ platform = 'windows', snipasteRunning = true, frameUrl = undefined, fakeMonitors = Number(new URLSearchParams(globalThis.location?.search).get('fakeMonitors')), channel = 'unpackaged', autostartNotice = undefined, permissions = undefined, keyboard = undefined, windowKeyNotice = null, defaultsNotice = null, pendingSettingsTab = null, lang = 'ko', screenNeedsRelaunch = false, adminStatsDemo = false, nowMs = () => performance.now() } = {}) {
+export function createFakeClient({ platform = 'windows', snipasteRunning = true, frameUrl = undefined, fakeMonitors = Number(new URLSearchParams(globalThis.location?.search).get('fakeMonitors')), scale = 1, channel = 'unpackaged', autostartNotice = undefined, permissions = undefined, keyboard = undefined, windowKeyNotice = null, defaultsNotice = null, pendingSettingsTab = null, lang = 'ko', screenNeedsRelaunch = false, adminStatsDemo = false, nowMs = () => performance.now() } = {}) {
   let pendingTab = pendingSettingsTab;
+  const primaryScale = Number.isFinite(scale) && Number(scale) > 0 ? Number(scale) : 1;
   const screenBounds = { x: 0, y: 0, w: 1920, h: 1080 };
-  const captureMonitors = [{ id: 0, bounds: screenBounds, work: { ...screenBounds, h: 1040 }, scale: 1, primary: true, frameUrl }];
+  const primaryFingerprint = `0,0,${screenBounds.w},${screenBounds.h}@${Math.round(primaryScale * 100)}`;
+  const captureMonitors = [{ id: 0, bounds: screenBounds, work: { ...screenBounds, h: 1040 }, scale: primaryScale, primary: true, frameUrl }];
   if (fakeMonitors === 2) {
     const bounds = { x: 1920, y: 0, w: 2880, h: 1800 };
     captureMonitors.push({ id: 1, bounds, work: { ...bounds, h: 1728 }, scale: 1.5, primary: false, frameUrl });
@@ -552,6 +554,8 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   let shortcutCapturing = false;
   let mode = { mode: 'idle' };
   let sessionSeq = 0;
+  /** @type {any} */
+  let toolbarPayload = null;
   /** @type {any} 가짜 고르기 상태(세션마다 새로) */
   let capture = null;
   const clearCaptureInput = () => {
@@ -676,10 +680,21 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   let latestCopySeq = 0;
   const reservedExports = new Map();
   let saveSeq = 0;
-  /** 실시간 확대 흉내(Alt+2): 배율만 쥐고 1920×1080 가운데를 비춘다 */
+  /** 실시간 확대 흉내(Alt+2): 배율·뷰포트 원점(물리 px)을 함께 유지한다 */
   let zoomScale = 0;
+  let zoomOrigin = { ox: 0, oy: 0 };
   let zoomLocked = false;
-  let suspendedZoomScale = 0;
+  /** @type {{ scale: number, ox: number, oy: number } | null} */
+  let suspendedZoom = null;
+  let drawCaptureSeq = 0;
+  /** @type {{ seq: number, session: number, monitorId: number, kind: 'region'|'quickScreen' } | null} */
+  let pendingDrawCapture = null;
+  /** @type {{ session: any, resume: any, view: { s: number, tx: number, ty: number }, look: any } | null} */
+  let suspendedDraw = null;
+  /** @type {{ session: number, resume: any } | null} */
+  let pendingResume = null;
+  /** @type {Set<number>} */
+  const suspendedDrawSessions = new Set();
   /** 이어받기 흉내(3e-handoff): 결과 섬 [판서로]가 쓸 방금 고른 범위(다음 모드 진입이면 버림) */
   let lastRange = null;
   /** 다음 판서 진입의 시작 보기(확대 → 판서 · [판서로]) */
@@ -784,7 +799,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       platform, theme: settings['general.theme'], hotkeysEnabled, pinnedCount: 2, pins: pins.size, hiddenPins, recording: { active: false, elapsedMs: 0, micSupported: isMac },
       recentCaptures: recent.filter((entry) => Date.now() - entry.at < recentTtl)
         .map(({ id, at, thumbUrl }) => ({ id, capturedAt: Math.floor(at / 1000), thumbUrl })),
-      settings: { ...settings }, settingsRevision, shortcuts: r, version: '2.0.9',
+      settings: { ...settings }, settingsRevision, shortcuts: r, version: '2.1.5',
       conflicts: { count: bad.length, app: owners.length === 1 && owners[0] !== '슉쇽' ? owners[0] : undefined, combos: bad.map((x) => x.combo) },
       readonly: false,
       location: {
@@ -844,6 +859,29 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     if (isQuick && settings['capture.quickFolder']) return settings['capture.quickFolder'];
     return settings['output.folder'];
   };
+  /**
+   * Rust `OutputChoice::resolve`(`crates/ink-domain/src/output.rs`)와 같은 규칙: 빠른 캡처 출처는 빠른 캡처 묶음,
+   * 핀은 파일·저장 탭 값, 그 밖(영역 캡처·지연·스크롤 등)은 영역 묶음. 직접 설정이 꺼졌거나 빈 항목은 파일·저장 탭 값.
+   * @param {string} source
+   */
+  const outputFor = (source) => {
+    const base = {
+      format: String(settings['output.format'] || 'png'),
+      quality: String(settings['output.quality'] || 'balanced'),
+      scaleMode: String(settings['output.scaleMode'] || 'native'),
+    };
+    if (source === 'pin') return base;
+    const quick = source === 'quickScreen' || source === 'activeWindow' || source === 'windowPick';
+    const [customKey, formatKey, qualityKey, scaleKey] = quick
+      ? ['capture.quickOutputCustom', 'capture.quickFormat', 'capture.quickQuality', 'capture.quickScaleMode']
+      : ['capture.outputCustom', 'capture.format', 'capture.quality', 'capture.scaleMode'];
+    if (settings[customKey] !== true) return base;
+    return {
+      format: String(settings[formatKey] || base.format),
+      quality: String(settings[qualityKey] || base.quality),
+      scaleMode: String(settings[scaleKey] || base.scaleMode),
+    };
+  };
   const joinFolder = (folder, name) => (folder.endsWith('/') || folder.endsWith('\\') ? `${folder}${name}` : `${folder}${isMac ? '/' : '\\'}${name}`);
   /**
    * Rust `SaveImageOpts::target_size`(`crates/ink-domain/src/output.rs`)와 동일한 출력 해상도 계산.
@@ -897,9 +935,10 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   }) => {
     const duration = settings['capture.toastDuration'] || '5s';
     if (duration === 'off') return;
-    const fmt = format ?? String(settings['output.format'] || 'png');
-    const qual = quality ?? String(settings['output.quality'] || 'balanced');
-    const scale = scaleMode ?? String(settings['output.scaleMode'] || 'native');
+    const out = outputFor(source);
+    const fmt = format ?? out.format;
+    const qual = quality ?? out.quality;
+    const scale = scaleMode ?? out.scaleMode;
     const targetFolder = targetFolderOverride ?? resolveTargetFolder(source);
     lastRawToastSize = { w: rect.w, h: rect.h };
     const outSize =
@@ -945,16 +984,16 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   /** @type {import('./index.js').UpdateState} */
   let updateState = {
     revision: 1,
-    offerId: `fake:1:2.0.9:${defaultUpdateChannel}`,
+    offerId: `fake:1:2.1.5:${defaultUpdateChannel}`,
     actionKind: defaultUpdateChannel === 'win-portable' ? 'downloadPortable' : 'install',
     status: 'available',
     channel: defaultUpdateChannel,
-    currentVersion: '2.0.9',
-    nextVersion: '2.0.9',
+    currentVersion: '2.1.5',
+    nextVersion: '2.1.5',
     releaseDate: '2026-12-04',
     sizeBytes: defaultTotalBytes,
     signatureState: 'trusted',
-    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v2.0.9',
+    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v2.1.5',
     notes: {
       highlights: [
         '클립보드 보관함: 최근 복사한 글과 그림을 한곳에서 바로 다시 써요',
@@ -1170,17 +1209,88 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     };
   };
   const keptIsland = () => ({ kind: 'result', text: combos.restore ? `판서를 보관했어요 · ${combos.restore}` : '판서를 보관했어요' });
+  const keptCompatOf = (stored, mon = { id: 0, bounds: screenBounds, scale: primaryScale }) => {
+    if (!stored) return 'none';
+    if (stored.monitorId !== (mon?.id ?? 0)) return 'differentMonitor';
+    if (
+      stored.physW !== (mon?.bounds?.w ?? screenBounds.w) ||
+      stored.physH !== (mon?.bounds?.h ?? screenBounds.h) ||
+      Math.abs(Number(stored.scale || 1) - Number(mon?.scale || primaryScale)) > 1e-4
+    ) {
+      return 'rescaled';
+    }
+    return 'same';
+  };
   /** 보관 규칙: keep && 설정 draw.keep && 항목 ≥ 1. 설정이 꺼져 있으면 있던 것도 지운다. */
   const keepInk = (session, keep, payload) => {
     if (!settings['draw.keep']) { kept = null; return false; }
     if (!keep || inkItems(payload?.document) < 1) return false;
-    kept = { monitorId: 0, layoutFingerprint: '0,0,1920,1080@100', physW: 1920, physH: 1080, scale: 1, board: Boolean(session?.board), document: payload.document };
+    const mon = session?.monitor ?? { id: 0, bounds: screenBounds, scale: primaryScale };
+    const fp = session?.layoutFingerprint ?? primaryFingerprint;
+    kept = {
+      monitorId: mon.id ?? 0,
+      layoutFingerprint: fp,
+      physW: mon.bounds?.w ?? screenBounds.w,
+      physH: mon.bounds?.h ?? screenBounds.h,
+      scale: mon.scale ?? primaryScale,
+      board: Boolean(session?.board),
+      document: payload.document,
+    };
+    return true;
+  };
+  const discardSuspendedDrawIfAny = () => {
+    pendingDrawCapture = null;
+    pendingResume = null;
+    if (!suspendedDraw) return;
+    const sus = suspendedDraw;
+    suspendedDraw = null;
+    const doc = sus.resume?.document;
+    if (settings['draw.keep'] && inkItems(doc) >= 1) {
+      keepInk(sus.session, true, { document: doc });
+    }
+  };
+  const resumeSuspendedDrawIfAny = () => {
+    if (!suspendedDraw) return false;
+    const sus = suspendedDraw;
+    suspendedDraw = null;
+    if (!settings['draw.keep']) kept = null;
+    sessionSeq += 1;
+    const mon = {
+      ...(sus.session.monitor ?? { id: 0, bounds: screenBounds, work: { ...screenBounds, h: 1040 }, primary: true }),
+      scale: primaryScale,
+    };
+    drawSession = {
+      ...sus.session,
+      session: sessionSeq,
+      monitor: mon,
+      layoutFingerprint: primaryFingerprint,
+      initialView: sus.view,
+      restoreOnOpen: false,
+      resumeOnOpen: sus.resume != null,
+      hasKept: Boolean(kept),
+      keptCompatible: keptCompatOf(kept, mon),
+    };
+    pendingResume = sus.resume != null ? { session: sessionSeq, resume: structuredClone(sus.resume) } : null;
+    look = { ...sus.look };
+    mode = {
+      mode: 'draw',
+      session: sessionSeq,
+      board: Boolean(sus.session.board),
+      ...(sus.session.zoomLinked ? { zoomLinked: true } : {}),
+      monitorId: mon.id ?? 0,
+      startedMs: Date.now(),
+    };
+    emit({ type: 'draw', draw: drawSession });
+    changed();
+    island(drawIslandEvent());
     return true;
   };
   /** Rust가 먼저 끝냄(같은 키·다른 모드·잠금) — 늦은 drawFinish 한 번을 받는다. */
   const endDraw = (quiet) => {
+    pendingDrawCapture = null;
+    pendingResume = null;
     if (mode.mode !== 'draw') return;
-    ended = { session: mode.session, board: mode.board, quiet };
+    ended = { session: mode.session, board: mode.board, quiet, monitor: drawSession?.monitor, layoutFingerprint: drawSession?.layoutFingerprint };
     mode = { mode: 'idle' };
     drawSession = null;
     changed();
@@ -1188,12 +1298,38 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   };
   // ── 실시간 확대 흉내(진짜 계산은 Rust ink-domain::zoom) ──
   // 한 칸 = 0.1× 격자(1.0×~8.0×) — Rust `wheel_target`. 미리보기는 부드러운 전환 없이 목표로 바로 간다
+  const normZero = (v) => (Object.is(v, -0) || v === 0 ? 0 : v);
+  const clampZoomOrigin = (ox, oy, s) => {
+    const sc = Math.min(8, Math.max(1, Number.isFinite(s) ? Number(s) : 1));
+    const maxOx = Math.max(0, screenBounds.w - screenBounds.w / sc);
+    const maxOy = Math.max(0, screenBounds.h - screenBounds.h / sc);
+    const cx = Number.isFinite(ox) ? Math.min(maxOx, Math.max(0, Number(ox))) : 0;
+    const cy = Number.isFinite(oy) ? Math.min(maxOy, Math.max(0, Number(oy))) : 0;
+    return { ox: normZero(cx), oy: normZero(cy), scale: sc };
+  };
+  const centeredZoomOrigin = (s) => clampZoomOrigin(
+    (screenBounds.w * (1 - 1 / s)) / 2,
+    (screenBounds.h * (1 - 1 / s)) / 2,
+    s,
+  );
   const scaleLabel = (s) => `×${(Math.round(s * 10) / 10).toFixed(1)}`;
   const zoomView = () => ({
-    session: mode.session, monitorId: 0, monitorLabel: '모니터 1', scale: zoomScale, scaleLabel: scaleLabel(zoomScale),
-    viewport: { x: (1 - 1 / zoomScale) / 2, y: (1 - 1 / zoomScale) / 2, w: 1 / zoomScale, h: 1 / zoomScale },
-    cursorCss: { x: 960, y: 540 }, cursorStyle: String(settings['zoom.cursorStyle'] || 'brackets'),
-    showMinimap: Boolean(settings['zoom.minimap']), locked: zoomLocked,
+    session: mode.session,
+    monitorId: 0,
+    monitorLabel: '모니터 1',
+    scale: zoomScale,
+    scaleLabel: scaleLabel(zoomScale),
+    monitorScale: primaryScale,
+    viewport: {
+      x: zoomOrigin.ox / screenBounds.w,
+      y: zoomOrigin.oy / screenBounds.h,
+      w: Math.min(1, 1 / zoomScale),
+      h: Math.min(1, 1 / zoomScale),
+    },
+    cursorCss: { x: screenBounds.w / (2 * primaryScale), y: screenBounds.h / (2 * primaryScale) },
+    cursorStyle: String(settings['zoom.cursorStyle'] || 'brackets'),
+    showMinimap: Boolean(settings['zoom.minimap']),
+    locked: zoomLocked,
   });
   const zoomIsland = () => {
     const noTap = isMac && perms?.accessibility === false;
@@ -1211,10 +1347,11 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     });
   };
   const endZoom = () => {
-    suspendedZoomScale = 0;
+    suspendedZoom = null;
     if (mode.mode !== 'liveZoom') return;
     mode = { mode: 'idle' };
     zoomScale = 0;
+    zoomOrigin = { ox: 0, oy: 0 };
     zoomLocked = false;
     emit({ type: 'zoom', zoom: null });
     island({ kind: 'end', text: '' });
@@ -1222,7 +1359,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   };
   const openZoomDraw = () => {
     if (mode.mode !== 'liveZoom') return;
-    suspendedZoomScale = zoomScale;
+    suspendedZoom = { scale: zoomScale, ox: zoomOrigin.ox, oy: zoomOrigin.oy };
     const view = zoomHandoffView();
     const drawFrameUrl = nextFrameUrl ?? frameUrl;
     nextFrameUrl = null;
@@ -1230,16 +1367,18 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     lastRange = null;
     discarded = null;
     zoomScale = 0;
+    zoomOrigin = { ox: 0, oy: 0 };
     zoomLocked = false;
     emit({ type: 'zoom', zoom: null });
     if (!settings['draw.keep']) kept = null;
     sessionSeq += 1;
-    const bounds = { x: 0, y: 0, w: 1920, h: 1080 };
+    const bounds = { ...screenBounds };
+    const mon = { id: 0, bounds, work: { ...bounds, h: 1040 }, scale: primaryScale, primary: true, ...(drawFrameUrl ? { frameUrl: drawFrameUrl } : {}) };
     drawSession = {
       session: sessionSeq, board: false,
-      monitor: { id: 0, bounds, work: { ...bounds, h: 1040 }, scale: 1, primary: true, ...(drawFrameUrl ? { frameUrl: drawFrameUrl } : {}) },
-      layoutFingerprint: '0,0,1920,1080@100', initialView: view,
-      restoreOnOpen: false, hasKept: Boolean(kept), keptCompatible: kept ? 'same' : 'none', cursor: { x: 960, y: 540 },
+      monitor: mon,
+      layoutFingerprint: primaryFingerprint, initialView: view,
+      restoreOnOpen: false, hasKept: Boolean(kept), keptCompatible: keptCompatOf(kept, mon), cursor: { x: 960, y: 540 },
       zoomLinked: true,
       deferRightClickUp: platform === 'macos' && perms?.accessibility === false,
       boardTemplate: normalizeBoardBg(settings['board.defaultTemplate'] || 'white-dot'),
@@ -1265,12 +1404,15 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     island({ kind: 'end', text: '' });
   };
   const startZoom = () => {
+    discardSuspendedDrawIfAny();
     endZoom();
     discarded = null;
     if (mode.mode === 'capture') endCaptureQuiet();
     sessionSeq += 1;
     mode = { mode: 'liveZoom', session: sessionSeq, monitorId: 0, startedMs: Date.now() };
     zoomScale = Number(settings['zoom.startScale'] ?? 1.2);
+    const centered = centeredZoomOrigin(zoomScale);
+    zoomOrigin = { ox: centered.ox, oy: centered.oy };
     zoomLocked = false;
     changed();
     zoomIsland();
@@ -1288,22 +1430,50 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       next = Math.min(8, Math.max(1, zoomScale - notches * 0.1));
     }
     if (Math.abs(next - zoomScale) < 1e-9) return;
+    const prevScale = zoomScale > 0 ? zoomScale : 1;
+    const centerOx = zoomOrigin.ox + screenBounds.w / (2 * prevScale);
+    const centerOy = zoomOrigin.oy + screenBounds.h / (2 * prevScale);
+    const nextOrigin = clampZoomOrigin(
+      centerOx - screenBounds.w / (2 * next),
+      centerOy - screenBounds.h / (2 * next),
+      next,
+    );
     zoomScale = next;
+    zoomOrigin = { ox: nextOrigin.ox, oy: nextOrigin.oy };
     zoomIsland();
     emit({ type: 'zoom', zoom: zoomView() });
   };
-  // ── 이어받기 흉내(진짜 계산은 Rust ink-domain::zoom::to_draw_transform · fit_rect_view) ──
-  /** 확대 중 판서(5.3): 가운데를 비추던 확대 그대로 */
-  const zoomHandoffView = () => ({ s: zoomScale, tx: -960 * (zoomScale - 1), ty: -540 * (zoomScale - 1) });
-  /** [판서로]: 고른 범위가 1920×1080 화면 88%에 꽉 차게(0.01 내림, 1~8), 가운데로 옮긴 뒤 문서 안에 가둠 */
-  const fitRectView = (r, vw = 1920, vh = 1080) => {
-    const fit = Math.min((0.88 * vw) / r.w, (0.88 * vh) / r.h);
+  // ── 이어받기 흉내(진짜 계산은 Rust ink-domain::zoom::to_draw_transform · from_draw_transform · fit_rect_view) ──
+  /** 확대 중 판서(5.3): 현재 뷰포트(ox, oy, scale)와 모니터 배율을 그대로 판서 변환으로 넘긴다 */
+  const zoomHandoffView = () => ({
+    s: zoomScale,
+    tx: normZero(-(zoomOrigin.ox / primaryScale) * zoomScale),
+    ty: normZero(-(zoomOrigin.oy / primaryScale) * zoomScale),
+  });
+  const fromDrawTransform = (view, fallback) => {
+    const rawS = Number.isFinite(view?.s) ? Number(view.s) : (fallback?.scale ?? 1.2);
+    const s = Math.min(8, Math.max(1, rawS));
+    const rawOx = Number.isFinite(view?.tx)
+      ? (-Number(view.tx) / s) * primaryScale
+      : (fallback?.ox ?? (screenBounds.w * (1 - 1 / s)) / 2);
+    const rawOy = Number.isFinite(view?.ty)
+      ? (-Number(view.ty) / s) * primaryScale
+      : (fallback?.oy ?? (screenBounds.h * (1 - 1 / s)) / 2);
+    return clampZoomOrigin(rawOx, rawOy, s);
+  };
+  /** [판서로]: 고른 범위(물리 px)가 논리 화면 88%에 꽉 차게(0.01 내림, 1~8), 가운데로 옮긴 뒤 문서 안에 가둠 */
+  const fitRectView = (r, vw = screenBounds.w / primaryScale, vh = screenBounds.h / primaryScale) => {
+    const selW = r.w / primaryScale;
+    const selH = r.h / primaryScale;
+    const cx = (r.x - screenBounds.x) / primaryScale + selW / 2;
+    const cy = (r.y - screenBounds.y) / primaryScale + selH / 2;
+    const fit = Math.min((0.88 * vw) / selW, (0.88 * vh) / selH);
     const s = Math.min(8, Math.max(1, Math.floor(fit * 100 + 1e-9) / 100));
     const clampAxis = (t, view, content) => {
       const free = view - content;
       return free <= 0 ? Math.min(0, Math.max(free, t)) : Math.min(free, Math.max(0, t));
     };
-    return { s, tx: clampAxis(vw / 2 - (r.x + r.w / 2) * s, vw, vw * s), ty: clampAxis(vh / 2 - (r.y + r.h / 2) * s, vh, vh * s) };
+    return { s, tx: normZero(clampAxis(vw / 2 - cx * s, vw, vw * s)), ty: normZero(clampAxis(vh / 2 - cy * s, vh, vh * s)) };
   };
   const toDrawButton = () => ({ secondaryButton: { label: '판서로', action: 'capture.toDraw' }, ...(combos.draw ? { secondaryButtonKey: combos.draw } : {}) });
 
@@ -1419,6 +1589,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       return { ok: true, state: state() };
     },
     async resetAll() {
+      discardSuspendedDrawIfAny();
       Object.assign(settings, defaultSettingsFor(platform, 'ko'));
       for (const id of Object.keys(combos)) combos[id] = (isMac ? defaults.slots[id].mac : defaults.slots[id].win) || '';
       if (combos.window !== 'F2') noticeState = null;
@@ -1553,6 +1724,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         rememberCapture(lastRange);
         changed();
         emitCaptureToast({ kind: settings['capture.result'] || 'copy', source: modeKind, rect: lastRange, canDraw: true });
+        resumeSuspendedDrawIfAny();
         return;
       }
       const chainAt = (p) => [
@@ -1848,6 +2020,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           layoutRev: 1,
         });
         changed();
+        resumeSuspendedDrawIfAny();
         return;
       }
       if ((input.type === 'command' && (input.name === 'save' || input.name === 'quickSave')) || input.type === 'saveWith' || input.type === 'saveAs') {
@@ -1855,9 +2028,10 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         const finishedSession = mode.session;
         const source = mode.kind === 'window' ? 'windowPick' : 'region';
         const ov = input.type === 'saveWith' ? (input.opts ?? {}) : {};
-        const fmt = ov.format ?? String(settings['output.format'] || 'png');
-        const qual = ov.quality ?? String(settings['output.quality'] || 'balanced');
-        const scale = ov.scaleMode ?? String(settings['output.scaleMode'] || 'native');
+        const out = outputFor(source);
+        const fmt = ov.format ?? out.format;
+        const qual = ov.quality ?? out.quality;
+        const scale = ov.scaleMode ?? out.scaleMode;
         discarded = null;
         rememberCapture(r);
         endCaptureQuiet();
@@ -1881,6 +2055,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           scaleMode: scale,
           targetFolderOverride,
         });
+        resumeSuspendedDrawIfAny();
         return;
       }
       if ((input.type === 'key' && input.key === 'Enter') || input.type === 'dblclick' || (input.type === 'command' && input.name === 'copy')) {
@@ -1900,6 +2075,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           rect: r,
           hex: lastHex,
         });
+        resumeSuspendedDrawIfAny();
         return;
       }
       emitView(input.alt);
@@ -2072,49 +2248,40 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       sessionSeq += 1;
       const seq = sessionSeq;
       const mode = payload?.mode === 'card' ? 'card' : 'selection';
-      emit({
-        type: 'pinToolbarOpen',
-        payload: {
-          pinId,
-          sessionSeq: seq,
-          mode,
-          themeId: payload?.themeId ?? normalizePinTheme(settings['pin.theme']),
-          format: payload?.format ?? {},
-          canUndo: Boolean(payload?.canUndo),
-          canRedo: Boolean(payload?.canRedo),
-          hasSelection: Boolean(payload?.hasSelection),
-          side: 'below',
-          subDir: 'down',
-          barOffset: { x: 24, y: 24 },
-          subOffset: null,
-          pad: 24,
-        },
-      });
+      toolbarPayload = {
+        pinId,
+        sessionSeq: seq,
+        mode,
+        themeId: payload?.themeId ?? normalizePinTheme(settings['pin.theme']),
+        format: payload?.format ?? {},
+        canUndo: Boolean(payload?.canUndo),
+        canRedo: Boolean(payload?.canRedo),
+        hasSelection: Boolean(payload?.hasSelection),
+        side: 'below',
+        subDir: 'down',
+        barOffset: { x: 24, y: 24 },
+        subOffset: null,
+        pad: 24,
+      };
+      emit({ type: 'pinToolbarOpen', payload: toolbarPayload });
       emit({ type: 'pinToolbarState', sessionSeq: seq, pinId, open: true, mode, focusBorrowed: false, subOpen: false });
       return seq;
     },
     async pinToolbarSync(pinId, payload) {
-      emit({
-        type: 'pinToolbarSync',
-        payload: {
-          pinId,
-          sessionSeq,
-          mode: payload?.mode ?? 'selection',
-          themeId: payload?.themeId ?? normalizePinTheme(settings['pin.theme']),
-          format: payload?.format ?? {},
-          canUndo: Boolean(payload?.canUndo),
-          canRedo: Boolean(payload?.canRedo),
-          hasSelection: Boolean(payload?.hasSelection),
-          closeSub: Boolean(payload?.closeSub),
-          side: 'below',
-          subDir: 'down',
-          barOffset: { x: 24, y: 24 },
-          subOffset: null,
-          pad: 24,
-        },
-      });
+      if (toolbarPayload?.pinId !== pinId) return;
+      toolbarPayload = {
+        ...toolbarPayload,
+        ...payload,
+        closeSub: Boolean(payload?.closeSub),
+      };
+      emit({ type: 'pinToolbarSync', payload: toolbarPayload });
+    },
+    async windowContentReady() {
+      if (toolbarPayload) emit({ type: 'pinToolbarOpen', payload: toolbarPayload });
     },
     async pinToolbarClose(pinId) {
+      if (pinId != null && toolbarPayload?.pinId !== pinId) return;
+      toolbarPayload = null;
       emit({ type: 'pinToolbarHide', sessionSeq });
       if (pinId != null) {
         emit({ type: 'pinToolbarState', sessionSeq, pinId, open: false, mode: 'selection', focusBorrowed: false, subOpen: false });
@@ -2141,9 +2308,10 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       if (toastId != null && lastToast && Number(lastToast.id) !== Number(toastId)) return;
       const rect = lastRawToastSize ?? { w: lastToast?.width ?? 1920, h: lastToast?.height ?? 1080 };
       const source = lastToast?.source ?? 'quickScreen';
-      const fmt = opts?.format ?? String(settings['output.format'] || 'png');
-      const qual = opts?.quality ?? String(settings['output.quality'] || 'balanced');
-      const scale = opts?.scaleMode ?? String(settings['output.scaleMode'] || 'native');
+      const out = outputFor(source);
+      const fmt = opts?.format ?? out.format;
+      const qual = opts?.quality ?? out.quality;
+      const scale = opts?.scaleMode ?? out.scaleMode;
       if (saveAs) {
         emit({ type: 'captureToastDialog', open: true });
         try {
@@ -2279,12 +2447,14 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     },
     async drawFinish(payload, _summary) {
       const { session, action = 'exit', keep = false, kept: data, view } = payload ?? {};
+      if (suspendedDrawSessions.delete(session)) return;
       if (action === 'returnToZoom') {
         if (mode.mode === 'draw' && mode.session === session && drawSession?.zoomLinked) {
-          const nextScale = Number.isFinite(view?.s) ? Math.min(8, Math.max(1, Number(view.s))) : (suspendedZoomScale || 1.2);
-          suspendedZoomScale = 0;
+          const nextVp = fromDrawTransform(view, suspendedZoom);
+          suspendedZoom = null;
           drawSession = null;
-          zoomScale = nextScale;
+          zoomScale = nextVp.scale;
+          zoomOrigin = { ox: nextVp.ox, oy: nextVp.oy };
           zoomLocked = false;
           sessionSeq += 1;
           mode = { mode: 'liveZoom', session: sessionSeq, monitorId: 0, startedMs: Date.now() };
@@ -2296,7 +2466,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       }
       if (mode.mode === 'draw' && mode.session === session) {
         const stored = keepInk(drawSession, keep, data);
-        suspendedZoomScale = 0;
+        suspendedZoom = null;
         mode = { mode: 'idle' };
         drawSession = null;
         changed();
@@ -2312,12 +2482,18 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     },
     async drawRestore(session) {
       if (mode.mode !== 'draw' || mode.session !== session) return { status: 'none' };
+      if (pendingResume && pendingResume.session === session) {
+        const resume = pendingResume.resume;
+        pendingResume = null;
+        drawSession = { ...drawSession, resumeOnOpen: false, restoreOnOpen: false };
+        return { status: 'none', resume };
+      }
       if (!settings['draw.keep']) kept = null;
-      const status = kept ? 'same' : 'none';
+      const status = keptCompatOf(kept, drawSession?.monitor);
       drawSession = { ...drawSession, restoreOnOpen: false };
       // 불러옴·배율·다른 모니터 문구는 엔진(restoreKept)이 drawIsland 안내로 낸다 — Rust처럼 "없음"만
       if (status === 'none') island({ kind: 'info', text: RESTORE_TEXT.none });
-      return status === 'same' ? { status, kept: { ...kept } } : { status };
+      return status === 'same' || status === 'rescaled' ? { status, kept: { ...kept } } : { status };
     },
     async drawExportReserve(action, w, h, session) {
       if (mode.mode !== 'draw' || (session != null && session !== mode.session)) return { ok: false, error: 'not drawing' };
@@ -2353,12 +2529,82 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         return { ok: true };
       }
       saveSeq += 1;
-      const name = `수업_20260304_${saveSeq}.png`;
+      const name = `판서_20260304_${saveSeq}.png`;
       island({ kind: 'result', variant: 'result', text: '저장했어요', detail: name, button: { label: '폴더 열기', action: 'folder.openSaved' } });
       return { ok: true, name };
     },
+    /** 시험용: 판서 중 F1/F2 합성 캡처 요청 발행 */
+    simulateDrawCapture(kind = 'region') {
+      if (mode.mode !== 'draw' || !drawSession) return null;
+      drawCaptureSeq += 1;
+      const req = {
+        seq: drawCaptureSeq,
+        session: mode.session,
+        monitorId: drawSession.monitor?.id ?? 0,
+        kind: kind === 'quickScreen' ? 'quickScreen' : 'region',
+      };
+      pendingDrawCapture = req;
+      emit({ type: 'drawCaptureRequest', ...req });
+      return req;
+    },
     async drawCaptureReady(header, rgba) {
       drawLog.push({ type: 'captureReady', header, bytes: rgba?.byteLength ?? 0 });
+      if (!pendingDrawCapture || !header || header.seq !== pendingDrawCapture.seq || header.session !== pendingDrawCapture.session) {
+        return;
+      }
+      const req = pendingDrawCapture;
+      pendingDrawCapture = null;
+      if (!header.ok || mode.mode !== 'draw' || mode.session !== req.session || !drawSession) return;
+      if (req.kind === 'quickScreen') {
+        const r = { ...(drawSession.monitor?.bounds ?? screenBounds) };
+        lastRange = r;
+        rememberCapture(r);
+        changed();
+        emitCaptureToast({ kind: settings['capture.quickResult'] || 'copy', source: 'quickScreen', rect: r, canDraw: false });
+        return;
+      }
+      const resumeView = header.resume?.view;
+      const view =
+        resumeView && Number.isFinite(resumeView.s) && Number.isFinite(resumeView.tx) && Number.isFinite(resumeView.ty)
+          ? { s: Number(resumeView.s), tx: Number(resumeView.tx), ty: Number(resumeView.ty) }
+          : (drawSession.initialView ?? { s: 1, tx: 0, ty: 0 });
+      suspendedDraw = {
+        session: { ...drawSession },
+        look: { ...look },
+        view,
+        resume: header.resume != null ? structuredClone(header.resume) : null,
+      };
+      suspendedDrawSessions.add(mode.session);
+      drawSession = null;
+      lastRange = null;
+      discarded = null;
+      clearCaptureInput();
+      sessionSeq += 1;
+      annot.session = sessionSeq;
+      annot.tool = null;
+      annot.items = new Map();
+      annot.snapshots = new Map();
+      annot.depths = new Map();
+      annot.undoStack = [];
+      annot.redoStack = [];
+      annot.pending = null;
+      mode = { mode: 'capture', session: sessionSeq, kind: 'region', startedMs: Date.now() };
+      captureEpoch += 1;
+      emit({
+        type: 'overlay',
+        overlay: {
+          session: sessionSeq,
+          kind: 'region',
+          cursor: { x: 760, y: 420 },
+          nativeFrame: false,
+          singleSurface: Boolean(settings['capture.singleSurface']),
+          epoch: captureEpoch,
+          highlight: { x: 480, y: 220, w: 960, h: 560 },
+          monitors: captureMonitors,
+        },
+      });
+      changed();
+      island({ kind: 'mode', mode: 'region', ...captureIslandFor('region') });
     },
     async drawIsland(patch) {
       const p = patch ?? {};
@@ -2379,6 +2625,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     get keptInk() { return kept; },
     /** 시험용: 잠금 같은 시스템 사건 흉내 — Rust처럼 판서를 먼저 끝낸다(늦은 끝으로 보관) */
     simulateLock() {
+      discardSuspendedDrawIfAny();
       cancelDelayQuiet();
       cancelScrollQuiet();
       const hadRecent = recent.length > 0;
@@ -2434,6 +2681,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
             return;
           }
           cancelScrollQuiet();
+          discardSuspendedDrawIfAny();
           if (mode.mode === 'draw') endDraw(true);
           endZoom();
           endCaptureQuiet();
@@ -2469,6 +2717,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           island({ kind: 'info', text: '이전 범위가 없어요' });
           return;
         }
+        discardSuspendedDrawIfAny();
         if (mode.mode === 'draw') endDraw(true);
         endZoom();
         endCaptureQuiet();
@@ -2479,6 +2728,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         return;
       }
       if (action === 'capture.active') {
+        discardSuspendedDrawIfAny();
         if (mode.mode === 'draw') endDraw(true);
         endZoom();
         const r = { x: 240, y: 120, w: 1440, h: 820 };
@@ -2490,6 +2740,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       }
       if (action === 'capture.window' && settings['capture.quickMode'] !== 'pick') {
         if (settings['capture.quickMode'] === 'active') return this.run('capture.active');
+        discardSuspendedDrawIfAny();
         if (mode.mode === 'draw') endDraw(true);
         endZoom();
         const r = { x: 0, y: 0, w: 1920, h: 1080 };
@@ -2749,9 +3000,10 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       if (action === 'zoom') {
         if (mode.mode === 'draw') {
           const wasZoomLinked = Boolean(drawSession?.zoomLinked);
+          discardSuspendedDrawIfAny();
           endDraw(true);
           if (wasZoomLinked) {
-            suspendedZoomScale = 0;
+            suspendedZoom = null;
             return;
           }
         }
@@ -2783,6 +3035,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         nextView = null;
         lastRange = null;
         discarded = null;
+        discardSuspendedDrawIfAny();
         if (mode.mode === 'capture') endCaptureQuiet();
         if (mode.mode === 'draw') endDraw(true);
         endZoom();
@@ -2792,12 +3045,20 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         const autoInk = Boolean(settings['board.autoInkColor'] ?? true);
         const initColor = settings['draw.color'] || 'R';
         sessionSeq += 1;
-        const bounds = { x: 0, y: 0, w: 1920, h: 1080 };
+        const bounds = { ...screenBounds };
+        const mon = {
+          id: 0,
+          bounds,
+          work: { ...bounds, h: 1040 },
+          scale: primaryScale,
+          primary: true,
+          ...(board || !drawFrameUrl ? {} : { frameUrl: drawFrameUrl }),
+        };
         drawSession = {
           session: sessionSeq, board,
-          monitor: { id: 0, bounds, work: { ...bounds, h: 1040 }, scale: 1, primary: true, ...(board || !drawFrameUrl ? {} : { frameUrl: drawFrameUrl }) },
-          layoutFingerprint: '0,0,1920,1080@100', initialView: view ?? { s: 1, tx: 0, ty: 0 },
-          restoreOnOpen: kind === 'restore', hasKept: Boolean(kept), keptCompatible: kept ? 'same' : 'none', cursor: { x: 760, y: 420 },
+          monitor: mon,
+          layoutFingerprint: primaryFingerprint, initialView: view ?? { s: 1, tx: 0, ty: 0 },
+          restoreOnOpen: kind === 'restore', hasKept: Boolean(kept), keptCompatible: keptCompatOf(kept, mon), cursor: { x: 760, y: 420 },
           boardTemplate: boardTpl,
           autoInkColor: autoInk,
           initialDrawColor: initColor,
@@ -2823,6 +3084,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       if (CAPTURE_ACTION[action]) {
         cancelDelayQuiet();
         cancelScrollQuiet();
+        discardSuspendedDrawIfAny();
         if (mode.mode === 'draw') endDraw(true);
         endZoom();
         lastRange = null;
@@ -2868,6 +3130,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         const d = discarded;
         discarded = null;
         if (!d || Date.now() - d.at >= 5000) return;
+        discardSuspendedDrawIfAny();
         if (mode.mode === 'draw') endDraw(true);
         endZoom();
         lastRange = null;
@@ -2923,6 +3186,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
             durationMs: 5000,
           });
         }
+        resumeSuspendedDrawIfAny();
         return;
       }
       if (action === 'diag.openFolder') return;
@@ -2972,7 +3236,8 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           const rect = lastRawToastSize ?? { w: lastToast?.width ?? 1920, h: lastToast?.height ?? 1080 };
           const source = lastToast?.source ?? 'quickScreen';
           const oneOffFolder = isMac ? '~/Desktop' : 'D:\\Temp';
-          const fmt = String(settings['output.format'] || 'png');
+          const out = outputFor(source);
+          const fmt = out.format;
           const savedName = `직접지정_090507.${fmt}`;
           emitCaptureToast({
             kind: 'save',
@@ -2985,8 +3250,8 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
             savedPath: joinFolder(oneOffFolder, savedName),
             targetFolderOverride: oneOffFolder,
             format: fmt,
-            quality: String(settings['output.quality'] || 'balanced'),
-            scaleMode: String(settings['output.scaleMode'] || 'native'),
+            quality: out.quality,
+            scaleMode: out.scaleMode,
             canScale1x: lastToast?.canScale1x ?? true,
           });
         } finally {
@@ -3339,6 +3604,9 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       ].join('\n');
     },
     async elementsTouchIdle() {},
+    async textFocus() {},
+    async observeWindowBounds() { return null; },
+    async whenEventsReady() { return true; },
     subscribe(handler) { subs.add(handler); return () => subs.delete(handler); },
   };
 }

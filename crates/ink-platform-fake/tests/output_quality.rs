@@ -481,3 +481,130 @@ fn v1_new_04_자동_저장_일련번호는_잠금_안에서_파일을_확인하�
     assert_eq!(saved, vec!["shot-1", "shot-5", "shot-6"]);
     assert!(d.exists_checks > 0, "동기 폴백은 그 자리에서 확인한다");
 }
+
+/// 캡처 종류별 「이미지 파일 저장 시」: F1(영역)·빠른 캡처는 각자 직접 설정을 쓰고, 빈 항목·꺼진 묶음·핀은 「파일·저장」 값을 쓴다.
+#[test]
+fn 캡처별_이미지_파일_저장_설정이_f1과_빠른_캡처에_따로_적용된다() {
+    let w = hdpi_world();
+    let mut s = InkService::new(w.ports(), Platform::Win, "test");
+    s.start();
+    for (k, v) in [
+        ("output.format", json!("png")),
+        ("output.quality", json!("compact")),
+        ("output.scaleMode", json!("native")),
+        ("capture.result", json!("save")),
+        ("capture.quickResult", json!("save")),
+        ("capture.outputCustom", json!(true)),
+        ("capture.format", json!("jpg")),
+        ("capture.quality", json!("sharp")),
+        ("capture.quickOutputCustom", json!(true)),
+        ("capture.quickFormat", json!("webp")),
+        ("capture.quickScaleMode", json!("half")),
+    ] {
+        assert!(s.update_setting(k, &v).ok, "{k}");
+    }
+    let drag = |s: &mut InkService| {
+        s.on_hotkey("region");
+        s.capture_input(CaptureInput::Down { x: 100, y: 100, button: 0 });
+        s.capture_input(CaptureInput::Move { x: 500, y: 300 });
+        s.capture_input(CaptureInput::Up { x: 500, y: 300, button: 0 });
+    };
+
+    // 1) F1 영역 저장 = 영역 묶음(JPG·선명), 비운 해상도는 「파일·저장」 값(원본)
+    drag(&mut s);
+    s.capture_input(CaptureInput::Command { name: "save".into() });
+    {
+        let d = w.desk.0.lock().unwrap();
+        assert_eq!(d.saved.len(), 1);
+        let o = &d.saved_opts[0];
+        assert_eq!((o.format, o.quality, o.scale_mode), (ImageFormat::Jpg, ImageQuality::Sharp, ScaleMode::Native));
+        assert_eq!((d.saved[0].2, d.saved[0].3), (400, 200));
+    }
+    let toast = w.last_capture_toast().unwrap();
+    assert_eq!((toast.format.as_deref(), toast.quality.as_deref()), (Some("jpg"), Some("sharp")));
+
+    // 2) 빠른 캡처(화면 전체) = 빠른 캡처 묶음(WebP·50%), 비운 화질은 「파일·저장」 값(가볍게)
+    s.on_hotkey("window");
+    {
+        let d = w.desk.0.lock().unwrap();
+        assert_eq!(d.saved.len(), 2);
+        let o = &d.saved_opts[1];
+        assert_eq!((o.format, o.quality, o.scale_mode), (ImageFormat::Webp, ImageQuality::Compact, ScaleMode::Half));
+        assert_eq!((d.saved[1].2, d.saved[1].3), (1920, 1080));
+    }
+    let toast = w.last_capture_toast().unwrap();
+    assert_eq!((toast.format.as_deref(), toast.scale_mode.as_deref()), (Some("webp"), Some("half")));
+
+    // 3) F1 화면의 빠른 저장(Ctrl+Alt+S)은 폴더만 빠른 캡처 것을 쓰고 형식은 누른 키(F1) 쪽
+    drag(&mut s);
+    s.capture_input(CaptureInput::Key { key: "s".into(), code: "KeyS".into(), ctrl: true, shift: false, alt: true, meta: false });
+    assert_eq!(w.desk.0.lock().unwrap().saved_opts[2].format, ImageFormat::Jpg);
+
+    // 4) 빠른 캡처를 활성 창으로 바꿔도 빠른 캡처 묶음
+    {
+        let mut scr = w.screen.0.lock().unwrap();
+        scr.windows[0].rect = PhysRect::new(100, 100, 800, 600);
+        scr.window_shots.insert(
+            1,
+            Ok(WindowShot {
+                width: 800,
+                height: 600,
+                bgra: vec![120; 800 * 600 * 4],
+                method: "wgc",
+                corner_radius: 0,
+                effective_scale: None,
+            }),
+        );
+    }
+    w.probe.0.lock().unwrap().foreground = Some(1);
+    assert!(s.update_setting("capture.quickMode", &json!("active")).ok);
+    s.on_hotkey("window");
+    assert_eq!(w.desk.0.lock().unwrap().saved_opts[3].format, ImageFormat::Webp);
+
+    // 5) 영역 묶음을 「기본값」으로 돌리면 「파일·저장」 값(PNG), 고른 값은 남아 다시 켜면 돌아온다
+    assert!(s.update_setting("capture.outputCustom", &json!(false)).ok);
+    drag(&mut s);
+    s.capture_input(CaptureInput::Command { name: "save".into() });
+    assert_eq!(w.desk.0.lock().unwrap().saved_opts[4].format, ImageFormat::Png);
+    assert!(s.update_setting("capture.outputCustom", &json!(true)).ok);
+    drag(&mut s);
+    s.capture_input(CaptureInput::Command { name: "save".into() });
+    assert_eq!(w.desk.0.lock().unwrap().saved_opts[5].format, ImageFormat::Jpg);
+}
+
+/// 핀 저장과 클립보드 복사는 캡처별 설정과 무관하다(핀 = 「파일·저장」 값, 복사 = 원본 크기).
+#[test]
+fn 캡처별_이미지_파일_저장_설정은_핀_저장과_복사에_쓰지_않는다() {
+    let w = hdpi_world();
+    let mut s = InkService::new(w.ports(), Platform::Win, "test");
+    s.start();
+    for (k, v) in [
+        ("output.format", json!("png")),
+        ("capture.result", json!("copy")),
+        ("capture.outputCustom", json!(true)),
+        ("capture.format", json!("jpg")),
+        ("capture.scaleMode", json!("half")),
+    ] {
+        assert!(s.update_setting(k, &v).ok, "{k}");
+    }
+    s.on_hotkey("region");
+    s.capture_input(CaptureInput::Down { x: 100, y: 100, button: 0 });
+    s.capture_input(CaptureInput::Move { x: 500, y: 300 });
+    s.capture_input(CaptureInput::Up { x: 500, y: 300, button: 0 });
+    s.capture_input(CaptureInput::Command { name: "copy".into() });
+    {
+        let d = w.desk.0.lock().unwrap();
+        assert!(d.saved.is_empty(), "복사만 하면 파일을 만들지 않는다");
+        assert_eq!(d.images.last().copied(), Some((400, 200)), "복사는 해상도 설정과 무관하게 원본 크기");
+    }
+
+    s.on_hotkey("region");
+    s.capture_input(CaptureInput::Down { x: 100, y: 100, button: 0 });
+    s.capture_input(CaptureInput::Move { x: 500, y: 300 });
+    s.capture_input(CaptureInput::Up { x: 500, y: 300, button: 0 });
+    s.capture_input(CaptureInput::Command { name: "pin".into() });
+    let pin_id = w.pins.0.lock().unwrap().open.keys().next_back().copied().expect("핀이 열려야 한다");
+    s.pin_save(pin_id);
+    let d = w.desk.0.lock().unwrap();
+    assert_eq!(d.saved_opts.last().map(|o| (o.format, o.scale_mode)), Some((ImageFormat::Png, ScaleMode::Native)));
+}

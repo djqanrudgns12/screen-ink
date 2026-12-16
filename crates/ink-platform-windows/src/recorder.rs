@@ -21,7 +21,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 use windows::core::{IInspectable, Interface, GUID, HSTRING};
@@ -83,15 +83,27 @@ pub(crate) fn require_media_foundation() -> Result<(), String> {
     Ok(())
 }
 
+fn ensure_once_ok(
+    started: &Mutex<bool>,
+    init: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let mut guard = started.lock().unwrap_or_else(|e| e.into_inner());
+    if *guard {
+        return Ok(());
+    }
+    init()?;
+    *guard = true;
+    Ok(())
+}
+
 /// MF는 프로세스에 한 번 시작하고 끄지 않는다(시작 비용을 녹화마다 내지 않게).
 fn ensure_mf() -> Result<(), String> {
-    static MF: OnceLock<Result<(), String>> = OnceLock::new();
+    static MF_STARTED: Mutex<bool> = Mutex::new(false);
     require_media_foundation()?;
-    MF.get_or_init(|| {
-        // SAFETY: 프로세스 수명 동안 한 번.
+    ensure_once_ok(&MF_STARTED, || {
+        // SAFETY: 프로세스 수명 동안 성공 시 한 번만 유지한다.
         unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }.map_err(hr("MFStartup"))
     })
-    .clone()
 }
 
 /// 녹화 파일 크기 백그라운드 갱신 주기(메인 스레드 `Ink::lock()` 내부 `fs::metadata` I/O 제거).
@@ -737,7 +749,7 @@ fn record(opts: &RecStartOpts, src: &Source, stop: &AtomicBool, shared: &Shared,
         let changed = timeline.paused_at.is_some() != paused;
         timeline.update(now, paused);
         shared.elapsed_ticks.store(timeline.elapsed(now) as u64, Ordering::Relaxed);
-        if last_size_poll.map_or(true, |t| t.elapsed() >= SIZE_POLL_EVERY) {
+        if last_size_poll.is_none_or(|t| t.elapsed() >= SIZE_POLL_EVERY) {
             let cur_bytes = std::fs::metadata(&opts.temp_path).map(|m| m.len()).unwrap_or(0);
             shared.bytes.store(cur_bytes, Ordering::Relaxed);
             last_size_poll = Some(Instant::now());
@@ -950,7 +962,7 @@ impl Fitter {
         fit: ink_domain::geometry::PhysRect,
     ) {
         let (sx, sy, sw, sh) = src_rect;
-        let need_new = self.staging.as_ref().map_or(true, |(_, w, h, fmt)| *w != sw || *h != sh || *fmt != sd.Format);
+        let need_new = self.staging.as_ref().is_none_or(|(_, w, h, fmt)| *w != sw || *h != sh || *fmt != sd.Format);
         if need_new {
             let desc = D3D11_TEXTURE2D_DESC {
                 Width: sw,
@@ -1520,6 +1532,30 @@ pub fn free_bytes(dir: &Path) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 일시_mf_시작_실패는_캐시되지_않고_다음_호출에서_재시도해_성공을_유지한다() {
+        let started = Mutex::new(false);
+        let mut calls = 0usize;
+        assert!(ensure_once_ok(&started, || {
+            calls += 1;
+            Err("transient mf error".into())
+        })
+        .is_err());
+        assert_eq!(calls, 1);
+        assert!(ensure_once_ok(&started, || {
+            calls += 1;
+            Ok(())
+        })
+        .is_ok());
+        assert_eq!(calls, 2);
+        assert!(ensure_once_ok(&started, || {
+            calls += 1;
+            Err("should not run".into())
+        })
+        .is_ok());
+        assert_eq!(calls, 2);
+    }
 
     #[test]
     fn 도착_시각이_흔들려도_출력_주기를_유지한다() {

@@ -639,6 +639,7 @@ fn make_panel(mtm: MainThreadMarker) -> Panel {
     view.setLayer(Some(&root));
     view.setWantsLayer(true);
     window.setContentView(Some(&view));
+    crate::cover::register(objc2::rc::Retained::as_ptr(&window) as *mut std::ffi::c_void, "magnifier");
     Panel {
         window,
         root,
@@ -650,6 +651,23 @@ fn make_panel(mtm: MainThreadMarker) -> Panel {
 }
 
 impl Panel {
+    fn ns_window(&self) -> *mut std::ffi::c_void {
+        objc2::rc::Retained::as_ptr(&self.window) as *mut std::ffi::c_void
+    }
+
+    /// 화면에 올린다: 의도를 먼저 적고(덮개 감시가 내리지 않게), 모든 Space 소속이 빠졌으면 다시 끼운다.
+    fn show(&self) {
+        crate::cover::set_intent(self.ns_window(), true);
+        self.window.orderFrontRegardless();
+        let _ = crate::space_join::repair_after_front(self.ns_window());
+    }
+
+    /// 화면에서 내린다(그림은 두므로 그대로 다시 올릴 수 있다). 이 뒤에 떠 있으면 덮개 감시가 내린다.
+    fn hide(&self) {
+        crate::cover::set_intent(self.ns_window(), false);
+        self.window.orderOut(None);
+    }
+
     fn apply_sharing(&self) {
         let next = target_panel_capturable();
         if self.capturable.get() != next {
@@ -1248,7 +1266,7 @@ impl ink_app::Magnifier for MacMagnifier {
                 }
                 p.apply_sharing();
                 CATransaction::flush();
-                p.window.orderFrontRegardless();
+                p.show();
             });
         })
         .is_none()
@@ -1381,7 +1399,7 @@ impl ink_app::Magnifier for MacMagnifier {
     fn hide_paused(&mut self) {
         PANEL.with_borrow(|p| {
             if let Some(p) = p.as_ref() {
-                p.window.orderOut(None);
+                p.hide();
             }
         });
         if self.panel_shown {
@@ -1445,7 +1463,7 @@ impl ink_app::Magnifier for MacMagnifier {
                     }
                     p.apply_sharing();
                     CATransaction::flush();
-                    p.window.orderFrontRegardless();
+                    p.show();
                 }
             });
         });
@@ -1480,16 +1498,24 @@ impl ink_app::Magnifier for MacMagnifier {
     fn supports_click_draw(&self) -> bool {
         self.live
             .as_ref()
-            .map_or(true, |l| l.wheel.as_ref().is_some_and(|w| w.is_enabled()))
+            .is_none_or(|l| l.wheel.as_ref().is_some_and(|w| w.is_enabled()))
     }
 
     fn stop(&mut self) {
         self.session.store(0, Ordering::SeqCst);
-        let Some(live) = self.live.take() else { return };
+        let Some(live) = self.live.take() else {
+            // 돌고 있지 않아도 패널이 떠 있으면 내린다(끝낼 때 확대 그림이 화면에 남지 않게).
+            PANEL.with_borrow(|p| {
+                if let Some(p) = p.as_ref() {
+                    p.hide();
+                }
+            });
+            return;
+        };
         self.gen.fetch_add(1, Ordering::SeqCst);
         PANEL.with_borrow_mut(|p| {
             if let Some(p) = p.as_mut() {
-                p.window.orderOut(None);
+                p.hide();
                 p.set_frame(None);
             }
         });

@@ -8,6 +8,7 @@
     computeResumeMs,
     resolveToastDurationMs,
   } from '../models/captureToast.js';
+  import { createSyncSignal, runAction } from '../models/command.js';
   import { createIslandBoundsReporter } from '../models/islandBounds.js';
 
   /**
@@ -93,8 +94,27 @@
     }, 10000);
   }
 
+  const pauseSync = createSyncSignal({
+    getClient: () => client,
+    label: 'captureToast.pause',
+    send: (/** @type {{ action: 'captureToast.pause' | 'captureToast.resume', id: number | string | undefined }} */ p) => {
+      return client.run(p.action, p.id);
+    },
+  });
+
+  const hiddenSync = createSyncSignal({
+    getClient: () => client,
+    label: 'captureToast.hidden',
+    send: (/** @type {number | string | undefined} */ id) => {
+      return client.run('captureToast.hidden', id);
+    },
+  });
+
   function syncPauseToHost(isPaused, id = current?.id) {
-    void client.run(isPaused ? 'captureToast.pause' : 'captureToast.resume', id ?? undefined);
+    void pauseSync.send(String(id ?? 'current'), {
+      action: isPaused ? 'captureToast.pause' : 'captureToast.resume',
+      id: id ?? undefined,
+    });
   }
 
   function syncFocusableToHost(focusable) {
@@ -188,7 +208,7 @@
       totalMs = null;
       remainingMs = null;
       progress = 1;
-      void client.run('captureToast.hidden', closingId ?? undefined);
+      void hiddenSync.send(String(closingId ?? 'current'), closingId ?? undefined);
     };
 
     if (immediate || reducedMotion) {
@@ -225,7 +245,7 @@
       syncPauseToHost(false);
       reportBounds(null);
       if (next?.duration === 'off' && next.id != null) {
-        void client.run('captureToast.hidden', next.id);
+        void hiddenSync.send(String(next.id), next.id);
       }
       return;
     }
@@ -354,20 +374,63 @@
     }
   }
 
+  /** 응답이 늦게 와도 요청을 보낸 그 토스트가 아직 떠 있을 때만 결과를 반영한다(새 캡처 토스트 보호). */
+  function isSameToast(/** @type {number | undefined} */ tid) {
+    return current != null && (current.id ?? undefined) === tid;
+  }
+
   function handleAction(action) {
     const tid = current?.id ?? undefined;
     if (action === 'capture.toDraw' || action === 'capture.openLastSaved') {
-      void client.run(action, tid);
-      dismiss(false);
+      void runAction(
+        client,
+        `captureToast.${action}`,
+        () => {
+          return client.run(action, tid);
+        },
+        {
+          onSuccess: () => {
+            if (isSameToast(tid)) dismiss(false);
+          },
+          onResync: (s) => {
+            syncLang(s);
+          },
+        },
+      );
       return;
     }
     if (action === 'capture.saveLast' || action === 'capture.saveLastAs') {
       if (saving) return;
       armSavingState();
-      void client.run(action, tid)?.catch?.(() => clearSavingState());
+      void runAction(
+        client,
+        `captureToast.${action}`,
+        () => {
+          return client.run(action, tid);
+        },
+        {
+          onRollback: () => {
+            if (isSameToast(tid)) clearSavingState();
+          },
+          onResync: (s) => {
+            syncLang(s);
+          },
+        },
+      );
       return;
     }
-    void client.run(action, tid);
+    void runAction(
+      client,
+      `captureToast.${action}`,
+      () => {
+        return client.run(action, tid);
+      },
+      {
+        onResync: (s) => {
+          syncLang(s);
+        },
+      },
+    );
   }
 
   /** @param {import('@screen-ink/client').SaveImageOverride} opts */
@@ -377,10 +440,12 @@
     const tid = current.id;
     if (typeof client.saveLastWith === 'function') {
       void client.saveLastWith(tid, opts, false).catch(() => {
-        clearSavingState();
+        if (isSameToast(tid)) clearSavingState();
       });
     } else {
-      void client.run('capture.saveLast', tid)?.catch?.(() => clearSavingState());
+      void client.run('capture.saveLast', tid)?.catch?.(() => {
+        if (isSameToast(tid)) clearSavingState();
+      });
     }
   }
 
@@ -391,10 +456,12 @@
     const tid = current.id;
     if (typeof client.saveLastWith === 'function') {
       void client.saveLastWith(tid, opts, true).catch(() => {
-        clearSavingState();
+        if (isSameToast(tid)) clearSavingState();
       });
     } else {
-      void client.run('capture.saveLastAs', tid)?.catch?.(() => clearSavingState());
+      void client.run('capture.saveLastAs', tid)?.catch?.(() => {
+        if (isSameToast(tid)) clearSavingState();
+      });
     }
   }
 
@@ -455,6 +522,8 @@
 
   onDestroy(() => {
     toastDisposed = true;
+    pauseSync.dispose();
+    hiddenSync.dispose();
     stopFrameLoop();
     clearExitTimer();
     clearSavingState();

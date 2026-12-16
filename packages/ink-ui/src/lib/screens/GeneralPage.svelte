@@ -17,7 +17,13 @@
   import { summarizeCheckup } from '../models/onboarding.js';
   import { extractUpdateEnvelope } from '../models/updatePopup.js';
   import { createUpdateCheckController } from '../models/updateCheckController.js';
-  import { fireAndLog, formatErrorMessage, logUiError, safeCall } from '../models/safeCall.js';
+  import {
+    createOptimisticSettingUpdater,
+    fireAndLog,
+    logUiError,
+    runAction as runCommandAction,
+    safeCall,
+  } from '../models/command.js';
   import { t } from '../i18n/index.svelte.js';
 
   /**
@@ -119,6 +125,7 @@
       .then((s) => {
         if (!alive) return;
         state = s;
+        settingUpdater.markSynced();
         refreshPermsInBackground(c);
       })
       .catch((err) => logUiError(c, 'general.getState', err));
@@ -131,8 +138,10 @@
         .catch(() => {});
     }
     const off = c.subscribe((e) => {
-      if (e.type === 'state') state = e.state;
-      else if (e.type === 'update') {
+      if (e.type === 'state') {
+        state = e.state;
+        settingUpdater.markSynced();
+      } else if (e.type === 'update') {
         updateState = extractUpdateEnvelope(e.update).snapshot;
       } else {
         checkCtrl.handleCheckEvent(e);
@@ -145,6 +154,7 @@
   });
 
   onDestroy(() => {
+    settingUpdater.dispose();
     checkCtrl.dispose();
     if (micWatch) {
       clearInterval(micWatch);
@@ -198,28 +208,53 @@
   );
   let importWarnings = $derived(importPreview?.warnings ?? []);
 
+  const settingUpdater = createOptimisticSettingUpdater({
+    getClient: () => client,
+    labelPrefix: 'general',
+    getSettings: () => state?.settings ?? {},
+    setSettings: (next) => {
+      if (state) state = { ...state, settings: next };
+    },
+    isReadonly: () => readonly,
+    getFallbackMessage: () => t('error.store.saveFailed'),
+    onError: (msg) => {
+      actionError = msg;
+    },
+    onClearError: () => {
+      actionError = '';
+    },
+  });
+
   /** 저장이 받아들여졌는지를 돌려준다(나눔 단추가 실패 때 원래 선택으로 되돌리는 데 쓴다). */
   function setSetting(path, value) {
-    if (readonly) return Promise.resolve(false);
-    actionError = '';
-    return safeCall(client, `general.updateSetting:${path}`, () => client.updateSetting(path, value), {
-      fallbackMessage: t('error.store.saveFailed'),
-      onError: (_err, msg) => {
-        actionError = msg;
-      },
-    }).then((r) => {
-      if (r.ok && r.value && r.value.ok === false) {
-        actionError = r.value.error || t('error.store.saveFailed');
-        return false;
-      }
-      return r.ok;
-    });
+    return settingUpdater.set(path, value);
   }
 
   function setDesktopShortcut(enabled) {
     if (!state) return;
+    const prev = state.desktopShortcut;
+    actionError = '';
     state = { ...state, desktopShortcut: enabled };
-    fireAndLog(client, 'general.desktopShortcut', () => client.run('desktopShortcut.set', enabled ? 1 : 0));
+    void runCommandAction(
+      client,
+      'general.desktopShortcut',
+      () => {
+        return client.run('desktopShortcut.set', enabled ? 1 : 0);
+      },
+      {
+        fallbackMessage: t('error.store.saveFailed'),
+        onRollback: () => {
+          if (state) state = { ...state, desktopShortcut: prev };
+        },
+        onError: (msg) => {
+          actionError = msg;
+        },
+        onResync: (s) => {
+          state = s;
+          settingUpdater.markSynced();
+        },
+      },
+    );
   }
 
   async function handleResetAll() {
@@ -743,7 +778,7 @@
             settingId="update.storeManaged"
             label={t('updateUi.versionLabel')}
             subLead={t('update.storeManaged')}
-            subCode={`v${state?.version ?? '2.0.9'}`}
+            subCode={`v${state?.version ?? '2.1.5'}`}
             stackOnNarrow={true}
           />
         {:else}
@@ -763,9 +798,9 @@
             settingId="update.check"
             label={t('updateUi.versionLabel')}
             subLead={hasPendingUpdate
-              ? t('update.available', { v: updateState?.nextVersion || state?.version || '2.0.9' })
+              ? t('update.available', { v: updateState?.nextVersion || state?.version || '2.1.5' })
               : (checkNotice || t('updateUi.checkSub'))}
-            subCode={`v${state?.version ?? '2.0.9'}`}
+            subCode={`v${state?.version ?? '2.1.5'}`}
             stackOnNarrow={true}
           >
             <div class="ink-upd-actions">

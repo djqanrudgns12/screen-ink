@@ -12,6 +12,14 @@ export const SETTING_LABEL_KEYS = {
   'capture.fixedHeight': 'meta.setting.capture.fixedHeight',
   'capture.quickResult': 'meta.setting.capture.quickResult',
   'capture.quickFolder': 'meta.setting.capture.quickFolder',
+  'capture.outputCustom': 'meta.setting.capture.outputCustom',
+  'capture.format': 'meta.setting.capture.format',
+  'capture.quality': 'meta.setting.capture.quality',
+  'capture.scaleMode': 'meta.setting.capture.scaleMode',
+  'capture.quickOutputCustom': 'meta.setting.capture.quickOutputCustom',
+  'capture.quickFormat': 'meta.setting.capture.quickFormat',
+  'capture.quickQuality': 'meta.setting.capture.quickQuality',
+  'capture.quickScaleMode': 'meta.setting.capture.quickScaleMode',
   'capture.toastDuration': 'meta.setting.capture.toastDuration',
   'capture.cursor': 'meta.setting.capture.cursor',
   'capture.sound': 'meta.setting.capture.sound',
@@ -101,6 +109,16 @@ export const SETTING_LABEL_KEYS = {
 export const SETTING_LABELS = Object.fromEntries(
   Object.entries(SETTING_LABEL_KEYS).map(([path, key]) => [path, translate('ko', key)]),
 );
+
+/** 캡처별 「이미지 파일 저장 시」 키 → 같은 값을 쓰는 파일·저장 탭 키 */
+const FILE_SAVE_VALUE_ALIAS = {
+  'capture.format': 'output.format',
+  'capture.quickFormat': 'output.format',
+  'capture.quality': 'output.quality',
+  'capture.quickQuality': 'output.quality',
+  'capture.scaleMode': 'output.scaleMode',
+  'capture.quickScaleMode': 'output.scaleMode',
+};
 
 const VALUE_KEY_MAPS = {
   'capture.result': {
@@ -284,6 +302,11 @@ export function getSettingLabel(path, lang = 'ko') {
  * @returns {string}
  */
 export function formatSettingValue(path, value, lang = 'ko') {
+  if (path === 'capture.outputCustom' || path === 'capture.quickOutputCustom') {
+    return translate(lang, value === true ? 'page.capture.fileSave.custom' : 'page.capture.fileSave.default');
+  }
+  const alias = FILE_SAVE_VALUE_ALIAS[/** @type {keyof typeof FILE_SAVE_VALUE_ALIAS} */ (path)];
+  if (alias) return value ? formatSettingValue(alias, value, lang) : translate(lang, 'meta.value.sameAsDefault');
   if (typeof value === 'boolean') return translate(lang, value ? 'common.on' : 'common.off');
   if (path === 'record.micDevice') return value ? String(value) : translate(lang, 'page.capture.micDefault');
   if (path === 'output.folder') return shortenPath(String(value ?? ''), 22);

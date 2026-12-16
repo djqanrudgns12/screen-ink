@@ -521,7 +521,7 @@ fn flush_settings_layout<R: Runtime>(app: &AppHandle<R>, expected_gen: Option<u6
         return;
     };
     let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
-    if expected_gen.map_or(true, |g| st.generation == g) {
+    if expected_gen.is_none_or(|g| st.generation == g) {
         match outcome {
             WindowLayoutSave::Saved | WindowLayoutSave::Unchanged => {
                 st.last_persisted = Some(candidate);
@@ -712,7 +712,7 @@ pub(crate) fn reconcile_wizard_window_on_display_change<R: Runtime>(app: &AppHan
     let Some(mon) = target else { return };
     let (want_w, want_h, min_w, min_h) = compute_wizard_window_size(mon.work, mon.scale);
     let _ = w.set_min_size(Some(tauri::LogicalSize::new(min_w, min_h)));
-    let need_reposition = read_settings_outer(&w).map_or(true, |(pos, size)| {
+    let need_reposition = read_settings_outer(&w).is_none_or(|(pos, size)| {
         !window_fits_in_work_area(pos.x, pos.y, size.0 as i32, size.1 as i32, mon.work)
     });
     if need_reposition {

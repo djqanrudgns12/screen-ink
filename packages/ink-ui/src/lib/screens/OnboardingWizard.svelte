@@ -36,6 +36,11 @@
     getWizardTimerThumbs,
   } from '../models/wizardAssets.js';
   import { createKeyThrottle, trackUi } from '../models/telemetryUi.js';
+  import {
+    createOptimisticSettingUpdater,
+    createSyncSignal,
+    runAction,
+  } from '../models/command.js';
   import { attachSelfLayoutReporter } from '../models/selfLayoutReporter.js';
   import { locale, syncLang, t } from '../i18n/index.svelte.js';
 
@@ -153,10 +158,57 @@
     ready: 'onboarding.wiz.step.ready',
   };
 
+  const settingUpdater = createOptimisticSettingUpdater({
+    getClient: () => client,
+    labelPrefix: 'wizard',
+    getSettings: () => state?.settings ?? {},
+    setSettings: (next) => {
+      if (state) {
+        state = { ...state, settings: next };
+        syncLang(state);
+      }
+    },
+    isReadonly: () => readonly,
+  });
+
+  const permRefreshSync = createSyncSignal({
+    getClient: () => client,
+    label: 'wizard.permRefresh',
+    send: () => {
+      return client.run('perm.refresh');
+    },
+  });
+
+  function applySyncedState(s) {
+    if (!s) return;
+    state = s;
+    syncLang(s);
+    settingUpdater.markSynced();
+  }
+
+  /**
+   * @param {import('@screen-ink/client').InkAction} action
+   * @param {number | string | undefined} [arg]
+   * @param {Parameters<typeof runAction>[3]} [opts]
+   */
+  function dispatchWizardAction(action, arg = undefined, opts = undefined) {
+    return runAction(
+      client,
+      `wizard.${action}`,
+      () => {
+        return arg !== undefined ? client.run(action, arg) : client.run(action);
+      },
+      {
+        ...opts,
+        onResync: applySyncedState,
+      },
+    );
+  }
+
   function setShortcutCaptureOwned(active) {
     if (active === captureOwned) return;
     captureOwned = active;
-    void client?.shortcutCapture?.(active);
+    void client?.shortcutCapture?.(active)?.catch?.(() => {});
   }
 
   function cancelRecording() {
@@ -194,6 +246,7 @@
       if (!alive || !s) return;
       state = s;
       syncLang(s);
+      settingUpdater.markSynced();
       if (!stepInitialized) {
         step = resolveWizardInitialStep(s, { initialStep, replay });
         externalStepSynced = initialStep;
@@ -267,28 +320,23 @@
   $effect(() => {
     if (platform !== 'macos') return;
     if (permissions != null && permissions.screen && permissions.accessibility) return;
-    void client.run('perm.refresh');
+    void permRefreshSync.send('perm');
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-      void client.run('perm.refresh');
+      void permRefreshSync.send('perm');
     }, 1000);
     return () => clearInterval(timer);
   });
 
   onDestroy(() => {
+    settingUpdater.dispose();
+    permRefreshSync.dispose();
     setShortcutCaptureOwned(false);
   });
 
   function setSetting(path, value) {
     if (readonly || !state) return;
-    state = {
-      ...state,
-      settings: {
-        ...state.settings,
-        [path]: value,
-      },
-    };
-    void client.updateSetting(path, value);
+    void settingUpdater.set(path, value);
   }
 
   function setDesktopShortcut(enabled) {
@@ -298,17 +346,35 @@
       shortcutChoice = true;
       return;
     }
+    const prevOffer = state.desktopShortcutOffer;
+    const prevShortcut = state.desktopShortcut;
+    const prevChoice = shortcutChoice;
     shortcutChoice = enabled;
     state = { ...state, desktopShortcutOffer: false, desktopShortcut: enabled };
-    void client.run('desktopShortcut.set', enabled ? 1 : 0).catch((error) => console.warn('desktopShortcut.set', error));
+    void dispatchWizardAction('desktopShortcut.set', enabled ? 1 : 0, {
+      onRollback: () => {
+        shortcutChoice = prevChoice;
+        if (state) {
+          state = { ...state, desktopShortcutOffer: prevOffer, desktopShortcut: prevShortcut };
+        }
+      },
+    });
   }
 
   /** 첫 장 제안을 적용한다(첫 장을 떠날 때 한 번). 첫 장에서 실제로 보여 준 제안만 — 늦게 도착한 제안은 적용하지 않는다. */
   function applyShortcutChoice() {
     if (!state || !desktopShortcutOffer || step !== 0) return;
     const enabled = shortcutChoice;
+    const prevOffer = state.desktopShortcutOffer;
+    const prevShortcut = state.desktopShortcut;
     state = { ...state, desktopShortcutOffer: false, desktopShortcut: enabled };
-    void client.run('desktopShortcut.set', enabled ? 1 : 0).catch((error) => console.warn('desktopShortcut.set', error));
+    void dispatchWizardAction('desktopShortcut.set', enabled ? 1 : 0, {
+      onRollback: () => {
+        if (state) {
+          state = { ...state, desktopShortcutOffer: prevOffer, desktopShortcut: prevShortcut };
+        }
+      },
+    });
   }
 
   function updatePinTheme(themeId) {
@@ -345,7 +411,7 @@
       if (wizardTelemetryThrottle.shouldTrack(`wizard:${stepId}`)) {
         trackUi(client, 'onboarding_step', { step: stepId });
       }
-      void client.run('wizard.step', clamped);
+      void dispatchWizardAction('wizard.step', clamped);
     }
   }
 
@@ -366,19 +432,22 @@
     if (!replay) {
       trackUi(client, 'onboarding_step', { step: 'completed' });
     }
-    if (replay) {
-      void client.run('wizard.close');
-    } else {
-      void client.run('wizard.complete');
-    }
-    onClose?.();
+    const action = replay ? 'wizard.close' : 'wizard.complete';
+    void dispatchWizardAction(action, undefined, {
+      onSuccess: () => {
+        onClose?.();
+      },
+    });
   }
 
   function handleClose() {
     cancelRecording();
     applyShortcutChoice();
-    void client.run('wizard.close');
-    onClose?.();
+    void dispatchWizardAction('wizard.close', undefined, {
+      onSuccess: () => {
+        onClose?.();
+      },
+    });
   }
 
   function handleOpenSettings() {
@@ -386,7 +455,7 @@
     if (onOpenSettings) {
       onOpenSettings();
     } else {
-      void client.run('wizard.openSettings');
+      void dispatchWizardAction('wizard.openSettings');
     }
   }
 
@@ -1244,14 +1313,14 @@
                           <button
                             type="button"
                             class="wiz-btn is-sm ink-focus"
-                            onclick={() => void client.run('perm.screen')}
+                            onclick={() => void dispatchWizardAction('perm.screen')}
                           >
                             {t('onboarding.wiz.s6.permOpen')}
                           </button>
                           <button
                             type="button"
                             class="wiz-btn is-sm ink-focus"
-                            onclick={() => void client.run('wizard.relaunchForPerm', 5)}
+                            onclick={() => void dispatchWizardAction('wizard.relaunchForPerm', 5)}
                           >
                             {t('onboarding.wiz.s6.permRelaunch')}
                           </button>
@@ -1268,7 +1337,7 @@
                           <button
                             type="button"
                             class="wiz-btn is-sm ink-focus"
-                            onclick={() => void client.run('perm.accessibility')}
+                            onclick={() => void dispatchWizardAction('perm.accessibility')}
                           >
                             {t('onboarding.wiz.s6.permOpen')}
                           </button>
@@ -1299,7 +1368,7 @@
                   <button
                     type="button"
                     class="wiz-btn ink-focus"
-                    onclick={() => void client.run('capture.region')}
+                    onclick={() => void dispatchWizardAction('capture.region')}
                   >
                     <Icon name="play" size={13} />
                     <span>{t('onboarding.wiz.s6.practiceBtn')}</span>
@@ -1316,7 +1385,7 @@
                     <button
                       type="button"
                       class="wiz-btn is-primary ink-focus"
-                      onclick={() => void client.run('capture.region')}
+                      onclick={() => void dispatchWizardAction('capture.region')}
                     >
                       <Icon name="region" size={14} />
                       <span>{t('onboarding.wiz.s6.practiceBtn')}</span>

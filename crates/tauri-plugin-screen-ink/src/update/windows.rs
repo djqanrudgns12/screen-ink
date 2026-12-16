@@ -125,6 +125,10 @@ fn write_inflight<R: Runtime>(app: &AppHandle<R>, journal: Option<&InflightJourn
     super::save_update_record_off_lock(app, UpdateRecord::Inflight(compact))
 }
 
+/// 시작 직후 공존 점검에서 안내까지 기다리는 시간. 시작 안내(2초 뒤, `setup.rs`)처럼 섬 창이 준비된 뒤이고,
+/// Store판의 공존 점검(시작 4초 뒤, `update::schedule`)과 비슷한 때다.
+const COEXISTENCE_NOTICE_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// 앱 시작 시 직전 업데이트 적용 결과(`update.inflight`)와 Store↔NSIS 이중 설치 흔적을 한 번 점검하고
 /// 자동 팝업 억제 대상 버전(2회 이상 적용 실패)을 돌려준다.
 pub(super) fn startup_housekeeping<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
@@ -162,22 +166,13 @@ pub(super) fn startup_housekeeping<R: Runtime>(app: &AppHandle<R>) -> Option<Str
 
     let cur_channel = package::detect_channel();
     if package::detect_opposite_channel_installed(cur_channel) && cur_channel == ink_domain::package::InstallChannel::Unpackaged {
+        // 이 점검은 시작 직후(실기 0.8초)에 돈다. 그때는 섬 창이 아직 사건을 받지 못해 안내가 사라지는데도
+        // '알렸음'이 먼저 기록돼 다시는 뜨지 않았다(실기 재현). 시작 안내처럼 섬 창이 준비된 뒤에 낸다.
         let h = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            let state_ref = h.state::<Ink>();
-            let (already_notified, lang) = {
-                let service = state_ref.lock();
-                (service.settings().bool("update.coexistenceNotified"), service.lang())
-            };
-            if already_notified {
-                return;
-            }
-            let msg = crate::tr_for(lang, "update.coexistenceNotice");
-            let mut service = state_ref.lock();
-            if !service.settings().bool("update.coexistenceNotified") {
-                service.island(IslandEvent::new(IslandKind::Info, msg));
-                service.enqueue_update_record_detached(UpdateRecord::CoexistenceNotified);
-            }
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(COEXISTENCE_NOTICE_DELAY).await;
+            let app = h.clone();
+            let _ = h.run_on_main_thread(move || super::emit_coexistence_notice(&app));
         });
     }
 

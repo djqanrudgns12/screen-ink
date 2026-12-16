@@ -27,9 +27,10 @@
     clipboard: () => import('@screen-ink/ui/screens/ClipboardVaultWindow.svelte'),
     settings: () => import('@screen-ink/ui/screens/SettingsWindow.svelte'),
   };
-  /** 오버레이 예열 시작(ms): 주 모니터는 칠판 2종 + WebGL, 보조 모니터는 칠판 2종만 더 늦게. */
+  /** 주 모니터 오버레이 WebGL2 컨텍스트 유휴 예열 지연(ms). 칠판 대형 비트맵은 실제 진입 시에만 디코딩한다. */
   const PRIMARY_PREWARM_DELAY_MS = 5000;
-  const SECONDARY_PREWARM_DELAY_MS = 10000;
+  /** 판서·칠판 오버레이가 닫힌 뒤 재진입이 없을 때 디코딩된 칠판 비트맵을 해제하는 유휴 시한(ms). */
+  const BOARD_ASSET_IDLE_RELEASE_MS = 60_000;
   const loadCaptureOverlay = () => import('@screen-ink/ui/screens/CaptureOverlay.svelte');
   const loadDrawOverlay = () => import('@screen-ink/ui/screens/DrawOverlay.svelte');
 
@@ -53,13 +54,13 @@
   let pref = $state('system');
   let textScale = $state('normal');
   let platform = $state(/** @type {'windows'|'macos'|undefined} */ (detectInitialPlatform()));
-  let pinActivated = $state(untrack(() => view !== 'pin' || !standby));
-  let activePinId = $state(untrack(() => pinId));
+  let standbyPinActivated = $state(false);
+  /** @type {{ forPinId: number, id: number } | null} */
+  let activatedPinOverride = $state(null);
+  let pinActivated = $derived(view !== 'pin' || !standby || standbyPinActivated);
+  let activePinId = $derived(activatedPinOverride && activatedPinOverride.forPinId === pinId ? activatedPinOverride.id : pinId);
   let systemDark = $state(typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
   let shell = $state(null);
-  // 첫 실행 시트: 창을 열 때 ?first=1, 이미 열린 창이면 이벤트로 다시(일반 > [다시 보기])
-  let showFirstRun = $state(untrack(() => firstRun));
-  let firstRunKey = $state(0);
   let activeWizardStep = $state(untrack(() => wizardStep));
   let activeWizardReplay = $state(untrack(() => wizardReplay));
   let activeWizardReplayNonce = $state(0);
@@ -160,28 +161,17 @@
           cleanups.push(() => clearTimeout(tId));
         }
       }
-      // C1-03·A-11: 오버레이 창마다 유휴 뒤에 기본 칠판 비트맵 2종을 동적 예열한다(창마다 디코드 캐시가 따로라
-      // 보조 모니터도 해 두지 않으면 첫 칠판 진입이 깜빡인다). WebGL2 컨텍스트 예열은 주 모니터만.
+      // 주 모니터 오버레이만 유휴 뒤 WebGL2 컨텍스트를 예열한다. 칠판 대형 비트맵은 실제 칠판 진입 시 로드하고 유휴 시 해제한다.
       // 주 모니터 여부는 Rust가 플랫폼 판정으로 ?primary=로 넘긴다(Windows id는 x좌표 순이라 0번 ≠ 주 모니터).
-      {
-        const primaryMonitor = isPrimaryOverlayMonitor();
+      if (isPrimaryOverlayMonitor()) {
         let idlePrewarmId = 0;
         const prewarm = () => {
           if (!alive) return;
           const runPrewarm = () => {
             if (!alive) return;
-            void Promise.all([
-              import('@screen-ink/ui/ink/boardSurface.js'),
-              import('@screen-ink/ui/ink/boardTemplates.js'),
-              primaryMonitor ? import('@screen-ink/ui/ink/webglBg.js') : null,
-            ])
-              .then(([boardMod, tplMod, webglMod]) => {
+            void import('@screen-ink/ui/ink/webglBg.js')
+              .then((webglMod) => {
                 if (!alive) return;
-                const screenDpr = Math.max(1, window.devicePixelRatio || 1);
-                const physW = Math.max(1, Math.round((window.screen?.width || 1920) * screenDpr));
-                const physH = Math.max(1, Math.round((window.screen?.height || 1080) * screenDpr));
-                boardMod.prewarmBoardAssets(tplMod.DEFAULT_LIGHT_BOARD_ID, { physW, physH });
-                boardMod.prewarmBoardAssets(tplMod.DEFAULT_DARK_BOARD_ID, { physW, physH });
                 webglMod?.prewarmWebglBg();
               })
               .catch((err) => logUiError(client, 'app.prewarm', err));
@@ -192,7 +182,7 @@
             runPrewarm();
           }
         };
-        const prewarmTimer = setTimeout(prewarm, primaryMonitor ? PRIMARY_PREWARM_DELAY_MS : SECONDARY_PREWARM_DELAY_MS);
+        const prewarmTimer = setTimeout(prewarm, PRIMARY_PREWARM_DELAY_MS);
         cleanups.push(() => {
           clearTimeout(prewarmTimer);
           if (idlePrewarmId && typeof cancelIdleCallback === 'function') cancelIdleCallback(idlePrewarmId);
@@ -212,6 +202,30 @@
     return () => {
       alive = false;
       for (const fn of cleanups) fn();
+    };
+  });
+
+  let hadDrawOverlaySession = false;
+  $effect(() => {
+    if (view !== 'overlay') return;
+    if (drawHere) {
+      hadDrawOverlaySession = true;
+      return;
+    }
+    if (!hadDrawOverlaySession) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      hadDrawOverlaySession = false;
+      void import('@screen-ink/ui/ink/boardSurface.js')
+        .then((boardMod) => {
+          // 모듈을 불러오는 사이 판서·칠판이 다시 열렸으면 쓰고 있는 자산을 풀지 않는다
+          if (!cancelled && !drawHere) boardMod.releaseDecodedBoardAssets();
+        })
+        .catch((err) => logUiError(client, 'app.releaseBoardAssets', err));
+    }, BOARD_ASSET_IDLE_RELEASE_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
     };
   });
 
@@ -347,11 +361,6 @@
         })
         .catch(() => {});
     };
-    const unFirst = listen('screen-ink://first-run', () => {
-      if (!alive) return;
-      showFirstRun = true;
-      firstRunKey += 1;
-    }).catch((error) => logUiError(client, 'app.firstRun.listen', error));
     const unResized = win.onResized(syncMax);
     void Promise.resolve(unResized)
       .then(() => {
@@ -360,9 +369,6 @@
       .catch(() => {});
     return () => {
       alive = false;
-      void Promise.resolve(unFirst)
-        .then((f) => f?.())
-        .catch(() => {});
       void Promise.resolve(unResized)
         .then((f) => f?.())
         .catch(() => {});
@@ -525,31 +531,25 @@
 
   // 프리워밍 대기 핀 창(standby=1): PinView 청크는 즉시 예열하되, 활성화 신호 전까지는 마운트하지 않는다.
   $effect(() => {
-    const v = view;
-    const isStandby = standby;
+    if (view !== 'pin' || !standby || standbyPinActivated) return;
+    if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
     const targetPinId = pinId;
-    activePinId = targetPinId;
-    if (v !== 'pin' || !isStandby) {
-      pinActivated = true;
-      return;
-    }
-    if (pinActivated || typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
     let alive = true;
     const un = listen('screen-ink://pin-activate', (e) => {
       if (!alive) return;
       const incoming = e?.payload;
       if (incoming == null || Number(incoming) === Number(targetPinId)) {
         if (incoming != null && Number.isFinite(Number(incoming))) {
-          activePinId = Number(incoming);
+          activatedPinOverride = { forPinId: targetPinId, id: Number(incoming) };
         }
-        pinActivated = true;
+        standbyPinActivated = true;
       }
     });
     void Promise.resolve(un)
       .then(() => {
-        if (!alive || pinActivated || typeof client.pinInfo !== 'function') return;
+        if (!alive || standbyPinActivated || typeof client.pinInfo !== 'function') return;
         return client.pinInfo(targetPinId).then((info) => {
-          if (alive && info) pinActivated = true;
+          if (alive && info) standbyPinActivated = true;
         });
       })
       .catch((err) => logUiError(client, 'app.pinStandby', err));
@@ -561,14 +561,49 @@
     };
   });
 
+  let overlayBoundaryReset = $state(0);
+
+  /**
+   * 오버레이(판서·캡처) 렌더 예외 발생 시 세션을 즉시 정리해 투명 먹통 창이 남지 않게 한다.
+   * @param {unknown} err
+   */
+  function handleOverlayBoundaryError(err) {
+    logUiError(client, 'app.overlayBoundary', err);
+    const activeDraw = drawHere;
+    if (activeDraw) {
+      drawSession = null;
+      if (mode.mode === 'draw') mode = { mode: 'idle' };
+      fireAndLog(client, 'app.overlayBoundary.drawFinish', () => {
+        return client.drawFinish({ session: activeDraw.session, keep: false });
+      });
+    } else {
+      overlayBoundaryReset += 1;
+      if (mode.mode === 'capture') mode = { mode: 'idle' };
+      fireAndLog(client, 'app.overlayBoundary.captureCancel', () => client.run('capture.cancel'));
+    }
+    void client
+      .getState()
+      .then((s) => {
+        if (s?.mode) mode = s.mode;
+      })
+      .catch(() => {});
+  }
+
   // 녹화 범위 꺾쇠(단계 6.4): Rust가 창 안 논리 px로 범위를 알린다
   let recRect = $state(null);
   onMount(() => {
     if (view !== 'recframe') return;
     if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
-    const un = listen('screen-ink://recframe', (e) => (recRect = e.payload));
-    void Promise.resolve(un).catch((err) => logUiError(client, 'app.recframeListen', err));
+    let alive = true;
+    const un = listen('screen-ink://recframe', (e) => {
+      if (alive) recRect = e.payload;
+    });
+    void fireAndLog(client, 'app.recframeListen', async () => {
+      await un;
+      if (alive) await client.windowContentReady?.();
+    });
     return () => {
+      alive = false;
       void Promise.resolve(un)
         .then((f) => f?.())
         .catch(() => {});
@@ -638,12 +673,34 @@
 {:else if view === 'overlay'}
   {#if drawHere}
     {#key drawHere.session}
-      {#if DrawOverlayComp}
-        <DrawOverlayComp {client} {monitorId} session={drawHere} />
-      {/if}
+      <svelte:boundary onerror={handleOverlayBoundaryError}>
+        {#if DrawOverlayComp}
+          <DrawOverlayComp
+            {client}
+            {monitorId}
+            {platform}
+            session={drawHere}
+            onStateSync={(s, sourceSession) => {
+              if (drawHere?.session !== sourceSession) return;
+              if (s?.mode) mode = s.mode;
+              if (s?.mode?.mode !== 'draw') drawSession = null;
+            }}
+          />
+        {/if}
+        {#snippet failed()}
+          <span hidden></span>
+        {/snippet}
+      </svelte:boundary>
     {/key}
   {:else if CaptureOverlayComp}
-    <CaptureOverlayComp {client} {monitorId} />
+    {#key overlayBoundaryReset}
+      <svelte:boundary onerror={handleOverlayBoundaryError}>
+        <CaptureOverlayComp {client} {monitorId} />
+        {#snippet failed()}
+          <span hidden></span>
+        {/snippet}
+      </svelte:boundary>
+    {/key}
   {/if}
 {:else if view === 'pin'}
   {#if ViewComponent && pinActivated}
@@ -697,8 +754,8 @@
     maximized={settingsMaximized}
     onMinimize={handleMinimizeSettings}
     onToggleMaximize={handleToggleSettingsMaximize}
-    firstRun={showFirstRun}
-    firstRunNonce={firstRunKey}
+    {firstRun}
+    firstRunNonce={0}
     initialTab={initialTab}
     onClose={() => fireAndLog(client, 'app.settingsClose', () => client.run('settings.close'))}
   />

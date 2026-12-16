@@ -187,3 +187,19 @@ test('고정 영역 크기 입력 검증(parseFixedSizeInput)이 정수만 허�
   assert.deepEqual(parseFixedSizeInput('abc', 480), { ok: false, value: 480 });
   assert.equal(formatSettingValue('capture.fixedWidth', 640), '640px');
 });
+
+test('캡처별 「이미지 파일 저장 시」 키는 이름과 값을 파일·저장 탭 표시로 보여 준다', () => {
+  assert.equal(formatSettingValue('capture.outputCustom', true), '직접 설정');
+  assert.equal(formatSettingValue('capture.quickOutputCustom', false), '기본값');
+  assert.equal(formatSettingValue('capture.outputCustom', true, 'en'), 'Custom');
+  assert.equal(formatSettingValue('capture.format', 'jpg'), 'JPG');
+  assert.equal(formatSettingValue('capture.quickQuality', 'sharp'), '선명하게');
+  assert.equal(formatSettingValue('capture.scaleMode', 'max1920'), formatSettingValue('output.scaleMode', 'max1920'));
+  assert.equal(formatSettingValue('capture.quickScaleMode', ''), '파일·저장 설정과 같음');
+  assert.equal(formatSettingValue('capture.format', '', 'en'), 'Same as Files & Storage setting');
+
+  const change = describeSettingChange({ path: 'capture.quickFormat', before: '', after: 'webp' }, []);
+  assert.equal(change.label, '빠른 캡처 파일 형식');
+  assert.equal(change.beforeText, '파일·저장 설정과 같음');
+  assert.equal(change.afterText, 'WebP');
+});

@@ -195,9 +195,20 @@ pub fn apply_timer_chrome<R: Runtime>(w: &WebviewWindow<R>, dark: bool) {
     apply_timer_chrome_for_mode(w, dark, false);
 }
 
-/// 테마가 바뀌었을 때 열린/숨은 Class A 창(`ink-settings`, `ink-popover`)과 `ink-update`의 네이티브 프레임·배경을 맞춘다.
+/// 테마를 따라 다시 칠할 Class A 창과 팝오버형 여부. 지연 생성 창(`ink-clipboard`)은 만들어져 있을 때만 맞춘다.
+/// 팝오버형 여부는 창을 만들 때 `apply_class_a`에 준 값과 같아야 한다.
+fn class_a_theme_targets() -> [(&'static str, bool); 4] {
+    [
+        (crate::SETTINGS, false),
+        (crate::WIZARD, false),
+        (crate::POPOVER, true),
+        (crate::clipboard_vault::CLIPBOARD, true),
+    ]
+}
+
+/// 테마가 바뀌었을 때 열린/숨은 Class A 창(`ink-settings`, `ink-popover`, `ink-clipboard`)과 `ink-update`의 네이티브 프레임·배경을 맞춘다.
 pub fn sync_class_a_theme<R: Runtime>(app: &AppHandle<R>, dark: bool) {
-    for (label, is_popover) in [(crate::SETTINGS, false), (crate::WIZARD, false), (crate::POPOVER, true)] {
+    for (label, is_popover) in class_a_theme_targets() {
         let Some(w) = app.get_webview_window(label) else { continue };
         #[cfg(windows)]
         {
@@ -259,6 +270,7 @@ pub fn apply_class_b<R: Runtime>(w: &WebviewWindow<R>, disable_transitions: bool
 
 /// 시스템 복구 사건(`Resume`, `Unlock`, `DisplayChange`, `ThemeChange`) 뒤 모든 Class B 투명 캔버스 창과
 /// 타이머 위젯 창(`ink-timer-*`)의 투명·테두리 차단을 일괄 재적용한다(`R-SYS-6`).
+#[cfg(any(windows, target_os = "macos"))]
 pub fn restore_all_transparent_windows<R: Runtime>(app: &AppHandle<R>) {
     let timer_store = app.try_state::<crate::timer::TimerStore>();
     for (label, w) in app.webview_windows() {
@@ -279,5 +291,30 @@ pub fn restore_all_transparent_windows<R: Runtime>(app: &AppHandle<R>) {
         if is_class_b {
             apply_class_b(&w, true);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 테마_동기화는_지연_생성한_보관함_창도_팝오버형으로_다시_칠한다() {
+        let targets = class_a_theme_targets();
+        assert!(
+            targets.contains(&(crate::clipboard_vault::CLIPBOARD, true)),
+            "보관함 창은 만들 때 팝오버형 Class A로 칠하므로 테마가 바뀌어도 같은 방식으로 맞춘다"
+        );
+        assert!(targets.contains(&(crate::POPOVER, true)));
+        assert!(targets.contains(&(crate::SETTINGS, false)));
+        assert!(targets.contains(&(crate::WIZARD, false)));
+        let mut labels: Vec<_> = targets.iter().map(|(l, _)| *l).collect();
+        labels.sort_unstable();
+        labels.dedup();
+        assert_eq!(labels.len(), targets.len(), "같은 창을 두 번 칠하지 않는다");
+
+        // 아직 만들지 않은 창은 건너뛴다
+        let app = tauri::test::mock_app();
+        sync_class_a_theme(app.handle(), true);
     }
 }
