@@ -94,6 +94,8 @@
   "capture.preview.markerNote": "Translucent",
   "capture.preview.sample": "Aa",
   "capture.preview.scale": "{pct}% of actual",
+  "capture.size.decrease": "Decrease size",
+  "capture.size.increase": "Increase size",
   "capture.size.medium": "Medium",
   "capture.size.slider": "Adjust size",
   "capture.size.thick": "Thick",

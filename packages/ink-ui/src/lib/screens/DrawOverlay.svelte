@@ -477,6 +477,7 @@
   /**
    * 도구 막대·색 굵기 패널 변경을 설정에 저장한다.
    * - 칠판(`background !== 'frame'`) 위에서는 세션 전용 스타일 상태만 갱신하고 `draw.color`/`draw.width`/`tools[].color`/`lastColor`를 오염시키지 않는다.
+   *   글자 크기(`tools.text.size`)만은 화면·칠판 공통으로 마지막 값을 기억한다.
    * @param {import('../models/inkSize.js').AnnotateStyleState} next
    * @param {{ kind: 'color' | 'size', toolId: string, color?: string, size?: number }} meta
    */
@@ -485,9 +486,11 @@
     const onBoard = engine.background !== 'frame';
     if (typeof client?.updateSetting !== 'function') return;
     if (onBoard) {
-      // 칠판에서는 최근 색 팔레트만 기존 annotate.style에 안전 병합(도구별 저장색·lastColor·draw.color 보존)
-      if (lastSyncedStyleRaw && Array.isArray(next?.recentColors)) {
+      // 칠판에서는 최근 색 팔레트와 글자 크기만 기존 annotate.style에 안전 병합(도구별 저장색·lastColor·draw.color 보존)
+      const textSize = meta?.kind === 'size' && meta.toolId === 'text' ? meta.size : undefined;
+      if ((lastSyncedStyleRaw || (stateApplied && textSize)) && Array.isArray(next?.recentColors)) {
         const base = parseAnnotateStyle(lastSyncedStyleRaw);
+        if (textSize) base.tools.text = { ...base.tools.text, size: textSize };
         const merged = serializeAnnotateStyle({ ...base, recentColors: next.recentColors });
         if (merged !== lastSyncedStyleRaw) {
           lastSyncedStyleRaw = merged;
