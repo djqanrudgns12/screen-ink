@@ -1,5 +1,5 @@
 // 시안 B+(Swiss Editorial Pro) 벡터 PDF 생성기 — pdf-lib + @pdf-lib/fontkit, 네트워크 요청 0
-import { PDFDocument, rgb } from 'pdf-lib';
+import { PDFDocument, concatTransformationMatrix, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import { loadPdfAppIcon, loadPdfFonts } from './fonts.js';
 import { buildShortcutSheetModel } from './layoutModel.js';
@@ -9,6 +9,8 @@ const SYMBOL_CHARS = new Set([
   '←', '↑', '→', '↓', '↔', '↕', '↖', '↗', '↘', '↙',
   '●', '○', '✓', '▾', '▸',
 ]);
+
+const MAC_MODIFIERS = new Set(['⌃', '⌥', '⇧', '⌘']);
 
 const MONO_EXTRA = new Set(['↑', '↓', '·', '×', '÷', '–', '—']);
 
@@ -33,7 +35,7 @@ const COLORS = {
   starBar: hex('#E09600'),
   starFill: hex('#E59300'),
   starStroke: hex('#B87000'),
-  // 키캡 (3단계 + 커스텀)
+  // 키캡 (3단계)
   darkCapBg: hex('#1B1C20'),
   stdCapBorder: hex('#2E2E2B'),
   minorCapBg: hex('#FBFBF8'),
@@ -42,9 +44,6 @@ const COLORS = {
   muteCapBg: hex('#ECE9E0'),
   muteCapBorder: hex('#B4B0A4'),
   muteCapText: hex('#3E3D37'),
-  customBg: hex('#FFF2E6'),
-  customBorder: hex('#C84B00'),
-  customText: hex('#B84200'),
   macBarBg: hex('#EAE5DA'),
 };
 
@@ -162,13 +161,15 @@ function drawMixedText(page, text, { x, baselineTopY, size, role, color, fonts, 
   return cx - x;
 }
 
-function wrapText(text, maxWidth, size, role, fonts) {
+/** `firstIndent`는 첫 줄 앞에 이미 놓인 글(이름표)의 폭이다. */
+function wrapText(text, maxWidth, size, role, fonts, firstIndent = 0) {
   const words = String(text ?? '').split(/\s+/).filter(Boolean);
   const lines = [];
   let line = '';
   for (const word of words) {
     const test = line ? `${line} ${word}` : word;
-    if (measureMixedText(test, size, role, fonts) <= maxWidth) {
+    const limit = lines.length === 0 ? maxWidth - firstIndent : maxWidth;
+    if (measureMixedText(test, size, role, fonts) <= limit) {
       line = test;
     } else {
       if (line) lines.push(line);
@@ -177,6 +178,13 @@ function wrapText(text, maxWidth, size, role, fonts) {
   }
   if (line) lines.push(line);
   return lines;
+}
+
+/** 폭에 맞을 때까지 글자를 줄인다(`min`보다 작게는 줄이지 않는다). */
+function fitTextSize(text, maxWidth, size, min, role, fonts) {
+  let s = size;
+  while (s > min && measureMixedText(text, s, role, fonts) > maxWidth) s -= 0.2;
+  return Math.max(min, s);
 }
 
 function roundedRectPath(w, h, r) {
@@ -334,15 +342,7 @@ function drawShapeIcon(page, shapeIcon, { x, topY, size = 8.6, pageH }) {
   }
 }
 
-function resolveKeycapStyle({ tier, mute, modified, inRail }) {
-  if (modified) {
-    return {
-      bg: COLORS.customBg,
-      border: COLORS.customBorder,
-      borderWidth: 0.85,
-      fg: COLORS.customText,
-    };
-  }
+function resolveKeycapStyle({ tier, mute, inRail }) {
   if (inRail && tier === 'star') {
     return {
       bg: COLORS.darkCapBg,
@@ -444,312 +444,564 @@ function drawKeycap(page, { tok, role, x, topY, w, h, size, r, style, fonts, pag
   });
 }
 
-function measureGroupsRight(row, tier, inRail, compact, fonts) {
-  const spec = keycapSpec(tier, inRail, compact);
-  const groups = row.groups ?? [];
+/** 직접 바꾼 키 표시. 키캡 모양은 그대로 두고 오른쪽 위 모서리에 작은 점만 얹는다. */
+function drawModifiedBadge(page, { rightX, topY, pageH }) {
+  page.drawCircle({
+    x: rightX - 0.7,
+    y: pageH - (topY + 0.7),
+    size: 2,
+    color: COLORS.vermilion,
+    borderColor: COLORS.white,
+    borderWidth: 0.6,
+  });
+}
+
+// ── 키 배치 계획: 먼저 재고(plan) 남는 높이를 나눈 뒤 그린다(draw) ──
+// 긴 조합은 보통 키캡 → 작은 키캡 → 여러 줄·한 키캡으로 합치기 순으로 맞춰, 이름을 가리거나 칸을 넘지 않게 한다.
+
+/** 조합을 키캡 하나에 담을 표기로 합친다(Windows `Ctrl+Alt+F1`, macOS `⌃⌥F1`). */
+function joinTokens(tokens) {
+  return tokens.join(tokens.some((t) => MAC_MODIFIERS.has(t)) ? '' : '+');
+}
+
+function measureGroup(group, spec, merged, fonts) {
+  const mute = Boolean(group.mute);
+  const tokens = group.tokens ?? [];
+  const toks = merged && tokens.length > 1 ? [joinTokens(tokens)] : tokens;
+  const caps = toks.map((tok) => measureKeycap(tok, spec, mute, fonts));
+  const w = caps.reduce((sum, c) => sum + c.w, 0) + Math.max(0, caps.length - 1) * spec.gap;
+  return { caps, mute, modified: Boolean(group.modified), w };
+}
+
+/** 묶음들을 폭 안에 줄로 나눈다. 묶음 하나가 폭보다 넓으면 null. */
+function packGroups(groups, avail, sepW) {
+  const lines = [];
+  for (const g of groups) {
+    if (g.w > avail) return null;
+    const cur = lines.at(-1);
+    if (cur && cur.w + sepW + g.w <= avail) {
+      cur.groups.push(g);
+      cur.w += sepW + g.w;
+    } else {
+      lines.push({ groups: [g], w: g.w });
+    }
+  }
+  return lines;
+}
+
+/**
+ * 키 묶음이 들어갈 줄·키캡 크기를 정한다.
+ * @param {{ groups?: any[], separator?: string }} row
+ * @param {{ specOf: (compact: boolean) => any, sepSize: number, avail: number, full: number, fonts: any }} opt
+ *   `avail`은 이름 옆 남는 폭, `full`은 이름 아래 줄을 통째로 쓸 때의 폭.
+ */
+function planKeys(row, { specOf, sepSize, avail, full, fonts }) {
+  const src = (row.groups ?? []).filter((g) => (g.tokens ?? []).length > 0);
   const sep = row.separator || '/';
-  const sepSize = tier === 'minor' ? 6.6 : 7.0;
-  const sepW = groups.length > 1 ? measureMixedText(sep, sepSize, 'body', fonts) + (sep.length > 1 ? 4 : 5) : 0;
-
-  let totalW = 0;
-  const measuredGroups = groups.map((g, idx) => {
-    const mute = Boolean(g.mute);
-    const caps = (g.tokens ?? []).map((tok) => measureKeycap(tok, spec, mute, fonts));
-    const gw = caps.reduce((sum, c) => sum + c.w, 0) + Math.max(0, caps.length - 1) * spec.gap;
-    totalW += gw + (idx > 0 ? sepW : 0);
-    return { caps, mute, modified: Boolean(g.modified) };
-  });
-
-  return { spec, sep, sepSize, sepW, totalW, groups: measuredGroups };
-}
-
-function drawGroupsRight(page, measured, { rightX, rowTopY, rowH, tier, inRail, fonts, pageH }) {
-  const { spec, sep, sepSize, sepW, totalW, groups } = measured;
-  const capTopY = rowTopY + (rowH - spec.h) / 2;
-  let cx = rightX - totalW;
-
-  groups.forEach((grp, gIdx) => {
-    if (gIdx > 0) {
-      const sw = measureMixedText(sep, sepSize, 'body', fonts);
-      drawMixedText(page, sep, {
-        x: cx + (sepW - sw) / 2,
-        baselineTopY: rowTopY + rowH * 0.5 + sepSize * 0.34,
-        size: sepSize,
-        role: 'body',
-        color: COLORS.sub,
-        fonts,
-        pageH,
-      });
-      cx += sepW;
+  const sepW = src.length > 1 ? measureMixedText(sep, sepSize, 'body', fonts) + (sep.length > 1 ? 4 : 5) : 0;
+  const attempt = (spec, merged, width, maxLines, above) => {
+    const lines = packGroups(src.map((g) => measureGroup(g, spec, merged, fonts)), width, sepW);
+    return lines && lines.length <= maxLines ? { lines, spec, sep, sepSize, sepW, above } : null;
+  };
+  const normal = specOf(false);
+  const compact = specOf(true);
+  // 합치기 전에 한 단계 더 촘촘한 키캡을 써 본다 — 한 묶음 안에서 나뉜 키캡과 합친 키캡이 섞이지 않게
+  const dense = { ...compact, size: compact.size * 0.92, padX: Math.max(2, compact.padX - 0.8), gap: 1.2 };
+  const sizes = [
+    [normal, false],
+    [compact, false],
+    [dense, false],
+    [compact, true],
+  ];
+  for (const [spec, merged] of src.length === 1 ? sizes : sizes.slice(0, 3)) {
+    const hit = attempt(spec, merged, avail, 1, false);
+    if (hit) return hit;
+  }
+  for (const above of [false, true]) {
+    for (const [spec, merged] of sizes) {
+      const hit = attempt(spec, merged, above ? full : avail, Infinity, above);
+      if (hit) return hit;
     }
+  }
+  // 마지막 안전망: 그래도 넓으면 글자를 줄여서라도 칸 안에 둔다
+  let spec = { ...compact };
+  while (spec.size > 3) {
+    spec = { ...spec, size: spec.size - 0.2, padX: 2 };
+    const hit = attempt(spec, true, full, Infinity, true);
+    if (hit) return hit;
+  }
+  return { lines: [], spec, sep, sepSize, sepW, above: false };
+}
 
-    const style = resolveKeycapStyle({
-      tier,
-      mute: grp.mute,
-      modified: grp.modified,
-      inRail,
+const KEY_LINE_GAP = 2;
+
+function keyLineStep(keys) {
+  return keys.spec.h + KEY_LINE_GAP;
+}
+
+function drawKeyLines(page, keys, { rightX, centerY, tier, inRail, fonts, pageH }) {
+  const { lines, spec, sep, sepSize, sepW } = keys;
+  const step = keyLineStep(keys);
+  let capTopY = centerY - (lines.length * step - KEY_LINE_GAP) / 2;
+
+  for (const line of lines) {
+    let cx = rightX - line.w;
+    line.groups.forEach((grp, gIdx) => {
+      if (gIdx > 0) {
+        const sw = measureMixedText(sep, sepSize, 'body', fonts);
+        drawMixedText(page, sep, {
+          x: cx + (sepW - sw) / 2,
+          baselineTopY: capTopY + spec.h / 2 + sepSize * 0.34,
+          size: sepSize,
+          role: 'body',
+          color: COLORS.sub,
+          fonts,
+          pageH,
+        });
+        cx += sepW;
+      }
+      const style = resolveKeycapStyle({ tier, mute: grp.mute, inRail });
+      grp.caps.forEach((cap, cIdx) => {
+        drawKeycap(page, {
+          tok: cap.tok,
+          role: cap.role,
+          x: cx,
+          topY: capTopY,
+          w: cap.w,
+          h: spec.h,
+          size: spec.size,
+          r: spec.r,
+          style,
+          fonts,
+          pageH,
+        });
+        cx += cap.w + (cIdx < grp.caps.length - 1 ? spec.gap : 0);
+      });
+      if (grp.modified) drawModifiedBadge(page, { rightX: cx, topY: capTopY, pageH });
     });
+    capTopY += step;
+  }
+}
 
-    grp.caps.forEach((cap, cIdx) => {
-      drawKeycap(page, {
-        tok: cap.tok,
-        role: cap.role,
-        x: cx,
-        topY: capTopY,
-        w: cap.w,
-        h: spec.h,
-        size: spec.size,
-        r: spec.r,
-        style,
+/**
+ * 세로로 쌓는 조각. `n`은 보통 높이, `m`은 줄일 수 있는 최소 높이(같으면 고정)이다.
+ * @typedef {{ n: number, m: number, tier?: string, draw: (page: any, box: { x: number, topY: number, h: number, divider: boolean, pageH: number }) => void }} Block
+ */
+
+function blockHeight(block, scale) {
+  return block.m === block.n ? block.n : Math.max(block.m, block.n * scale);
+}
+
+function blocksHeight(blocks, scale) {
+  return blocks.reduce((sum, b) => sum + blockHeight(b, scale), 0);
+}
+
+/** 조각들을 위에서부터 그리고 끝난 y를 돌려준다. 가름선은 이름 있는 행끼리만, 별표 행 앞뒤에는 넣지 않는다. */
+function drawBlocks(page, blocks, scale, { x, topY, pageH }) {
+  let y = topY;
+  blocks.forEach((b, idx) => {
+    const h = blockHeight(b, scale);
+    const next = blocks[idx + 1];
+    const divider = Boolean(b.tier && next?.tier) && b.tier !== 'star' && next.tier !== 'star';
+    b.draw(page, { x, topY: y, h, divider, pageH });
+    y += h;
+  });
+  return y;
+}
+
+/** `fits(배율)`이 참인 가장 큰 배율. 없으면 null. */
+function largestScale(max, min, fits) {
+  for (let s = max; s >= min - 1e-6; s -= 0.01) {
+    if (fits(s)) return s;
+  }
+  return null;
+}
+
+function rowTheme(tier, inRail) {
+  const isStar = tier === 'star';
+  if (inRail) {
+    return {
+      padL: 5,
+      padR: 4,
+      bleed: 0,
+      barW: 2.4,
+      starSize: 8.6,
+      starW: 11.5,
+      starBg: COLORS.starRailBg,
+      starGap: 2.6,
+      labelSize: isStar ? 9.1 : 8.4,
+      labelRole: 'bodyBold',
+      labelColor: isStar ? COLORS.inkStrong : COLORS.ink2,
+      rowH: isStar ? 22.5 : 18,
+      dividerInset: 4,
+      dividerColor: COLORS.railDivider,
+    };
+  }
+  return {
+    padL: isStar ? 3 : 1,
+    padR: isStar ? 1 : 0,
+    bleed: 2,
+    barW: 2,
+    starSize: 8.2,
+    starW: 10.5,
+    starBg: COLORS.starCellBg,
+    starGap: 1.8,
+    labelSize: isStar ? 8.3 : tier === 'minor' ? 7.5 : 8.0,
+    labelRole: tier === 'minor' ? 'body' : 'bodyBold',
+    labelColor: isStar ? COLORS.inkStrong : tier === 'minor' ? COLORS.minorText : COLORS.ink2,
+    rowH: isStar ? 20 : tier === 'minor' ? 17.2 : 18,
+    dividerInset: 0,
+    dividerColor: COLORS.rowHair,
+  };
+}
+
+/** 이름 + 키 한 행. 키가 이름 옆에 안 들어가면 키를 여러 줄로, 그래도 안 되면 이름 아래로 내린다. */
+function planRow(row, { w, inRail = false, fonts }) {
+  const tier = row.tier || 'std';
+  const isStar = tier === 'star';
+  const th = rowTheme(tier, inRail);
+  const labelOff = th.padL + (isStar ? th.starW : 0);
+  const labelMax = w - labelOff - th.padR;
+  const label = truncateMixedText(row.label, labelMax, th.labelSize, th.labelRole, fonts);
+  const labelW = measureMixedText(label, th.labelSize, th.labelRole, fonts);
+  const keys = planKeys(row, {
+    specOf: (compact) => keycapSpec(tier, inRail, compact),
+    sepSize: tier === 'minor' ? 6.6 : 7.0,
+    avail: labelMax - labelW - 6,
+    full: w - th.padL - th.padR,
+    fonts,
+  });
+  const extraLines = keys.above ? keys.lines.length : Math.max(0, keys.lines.length - 1);
+  const extra = extraLines * keyLineStep(keys);
+  const starGap = isStar ? th.starGap : 0;
+
+  return {
+    tier,
+    n: th.rowH + extra,
+    m: keys.spec.h + extra + (isStar ? starGap + 3 : 2.6),
+    draw(page, { x, topY, h, divider, pageH }) {
+      const boxH = h - starGap;
+      if (isStar) {
+        drawRoundedRect(page, { x: x - th.bleed, topY, w: w + th.bleed * 2, h: boxH, r: 2.4, color: th.starBg, pageH });
+        page.drawRectangle({ x: x - th.bleed, y: pageH - (topY + boxH), width: th.barW, height: boxH, color: COLORS.starBar });
+      }
+      const keysH = keys.lines.length * keyLineStep(keys);
+      const labelCY = keys.above ? topY + (boxH - keysH) / 2 + 0.6 : topY + boxH / 2;
+      if (isStar) {
+        drawStarIcon(page, { x: x + th.padL, topY: labelCY - th.starSize / 2, size: th.starSize, pageH });
+      }
+      drawMixedText(page, label, {
+        x: x + labelOff,
+        baselineTopY: labelCY + th.labelSize * 0.34,
+        size: th.labelSize,
+        role: th.labelRole,
+        color: th.labelColor,
         fonts,
         pageH,
       });
-      cx += cap.w + (cIdx < grp.caps.length - 1 ? spec.gap : 0);
-    });
-  });
+      drawKeyLines(page, keys, {
+        rightX: x + w - th.padR,
+        centerY: keys.above ? topY + boxH - keysH / 2 - 0.6 : topY + boxH / 2,
+        tier,
+        inRail,
+        fonts,
+        pageH,
+      });
+      if (divider) {
+        page.drawLine({
+          start: { x: x + th.dividerInset, y: pageH - (topY + h) },
+          end: { x: x + w - th.dividerInset, y: pageH - (topY + h) },
+          thickness: 0.45,
+          color: th.dividerColor,
+        });
+      }
+    },
+  };
 }
 
-function drawMatrixRow(page, row, { x, topY, w, h, showDivider, fonts, pageH }) {
-  const tier = row.tier || 'std';
-  const isStar = tier === 'star';
-  const mod = Boolean(row.modified);
-
-  if (isStar) {
-    drawRoundedRect(page, {
-      x: x - 2,
-      topY: topY + 0.6,
-      w: w + 4,
-      h: h - 1.2,
-      r: 2.2,
-      color: COLORS.starCellBg,
-      pageH,
-    });
-    page.drawRectangle({
-      x: x - 2,
-      y: pageH - (topY + h - 0.6),
-      width: 2.0,
-      height: h - 1.2,
-      color: COLORS.starBar,
-    });
-  }
-
-  let measured = measureGroupsRight(row, tier, false, false, fonts);
-  const labelSize = isStar ? 8.3 : tier === 'minor' ? 7.5 : 8.0;
-  const labelRole = isStar ? 'bodyBold' : tier === 'minor' ? 'body' : 'bodyBold';
-  const labelColor = isStar ? COLORS.inkStrong : tier === 'minor' ? COLORS.minorText : COLORS.ink2;
-
-  let labelX = x + (isStar ? 3 : 1);
-  if (mod) {
-    page.drawCircle({
-      x: labelX + 2.1,
-      y: pageH - (topY + h / 2),
-      size: 2.1,
-      color: COLORS.vermilion,
-    });
-    labelX += 6.5;
-  }
-  if (isStar) {
-    drawStarIcon(page, {
-      x: labelX,
-      topY: topY + (h - 8.2) / 2,
-      size: 8.2,
-      pageH,
-    });
-    labelX += 10.5;
-  }
-
-  // 라벨 폭이 너무 좁아지면 컴팩트 키캡 규격으로 자동 축소
-  const minLabelNeed = measureMixedText(row.label, labelSize, labelRole, fonts);
-  if (labelX + minLabelNeed + 5 > x + w - measured.totalW) {
-    measured = measureGroupsRight(row, tier, false, true, fonts);
-  }
-
-  const maxLabelW = Math.max(24, x + w - measured.totalW - 5 - labelX);
-  const labelText = truncateMixedText(row.label, maxLabelW, labelSize, labelRole, fonts);
-  drawMixedText(page, labelText, {
-    x: labelX,
-    baselineTopY: topY + h * 0.5 + labelSize * 0.34,
-    size: labelSize,
-    role: labelRole,
-    color: labelColor,
-    fonts,
-    pageH,
-  });
-
-  drawGroupsRight(page, measured, {
-    rightX: x + w - (isStar ? 1 : 0),
-    rowTopY: topY,
-    rowH: h,
-    tier,
-    inRail: false,
-    fonts,
-    pageH,
-  });
-
-  if (showDivider && !isStar) {
-    const lineY = pageH - (topY + h);
-    page.drawLine({
-      start: { x, y: lineY },
-      end: { x: x + w, y: lineY },
-      thickness: 0.45,
-      color: COLORS.rowHair,
-    });
-  }
-}
-
-function drawRailRow(page, row, { x, topY, w, h, showDivider, fonts, pageH }) {
-  const tier = row.tier || 'std';
-  const isStar = tier === 'star';
-  const mod = Boolean(row.modified);
-
-  if (isStar) {
-    drawRoundedRect(page, {
-      x,
-      topY: topY + 0.8,
-      w,
-      h: h - 1.6,
-      r: 2.8,
-      color: COLORS.starRailBg,
-      pageH,
-    });
-    page.drawRectangle({
-      x,
-      y: pageH - (topY + h - 0.8),
-      width: 2.4,
-      height: h - 1.6,
-      color: COLORS.starBar,
-    });
-  }
-
-  let measured = measureGroupsRight(row, tier, true, false, fonts);
-  const labelSize = isStar ? 9.1 : 8.4;
-  const labelRole = 'bodyBold';
-  const labelColor = isStar ? COLORS.inkStrong : COLORS.ink2;
-
-  let labelX = x + 5;
-  if (mod) {
-    page.drawCircle({
-      x: labelX + 2.1,
-      y: pageH - (topY + h / 2),
-      size: 2.1,
-      color: COLORS.vermilion,
-    });
-    labelX += 6.5;
-  }
-  if (isStar) {
-    drawStarIcon(page, {
-      x: labelX,
-      topY: topY + (h - 8.6) / 2,
-      size: 8.6,
-      pageH,
-    });
-    labelX += 11.5;
-  }
-
-  const minNeed = measureMixedText(row.label, labelSize, labelRole, fonts);
-  if (labelX + minNeed + 6 > x + w - measured.totalW) {
-    measured = measureGroupsRight(row, tier, true, true, fonts);
-  }
-
-  const maxLabelW = Math.max(24, x + w - measured.totalW - 6 - labelX);
-  const labelText = truncateMixedText(row.label, maxLabelW, labelSize, labelRole, fonts);
-  drawMixedText(page, labelText, {
-    x: labelX,
-    baselineTopY: topY + h * 0.5 + labelSize * 0.34,
-    size: labelSize,
-    role: labelRole,
-    color: labelColor,
-    fonts,
-    pageH,
-  });
-
-  drawGroupsRight(page, measured, {
-    rightX: x + w - 4,
-    rowTopY: topY,
-    rowH: h,
-    tier,
-    inRail: true,
-    fonts,
-    pageH,
-  });
-
-  if (showDivider && !isStar) {
-    const lineY = pageH - (topY + h);
-    page.drawLine({
-      start: { x: x + 4, y: lineY },
-      end: { x: x + w - 4, y: lineY },
-      thickness: 0.45,
-      color: COLORS.railDivider,
-    });
-  }
-}
-
-function drawMinorChips(page, chips, { x, topY, w, fonts, pageH }) {
-  if (!chips || chips.length === 0) return topY;
-  let cx = x + 3;
-  let cy = topY + 3;
+/** 01~03 아래 작은 보조 키들. 폭을 넘으면 다음 줄로 넘긴다. */
+function planMinorChips(chips, { w, fonts }) {
   const lineH = 15.5;
-  const spec = keycapSpec('minor', true, false);
-  spec.h = 12.0;
-  spec.size = 6.7;
-
+  const labelSize = 7.2;
+  const gapX = 6;
+  const baseSpec = { ...keycapSpec('minor', true, false), h: 12.0, size: 6.7, padX: 2.6 };
+  const placed = [];
+  let cx = 3;
+  let line = 0;
   for (const chip of chips) {
-    const style = resolveKeycapStyle({
-      tier: 'minor',
-      mute: false,
-      modified: Boolean(chip.modified),
-      inRail: true,
+    const labelW = measureMixedText(chip.label, labelSize, 'body', fonts);
+    const keys = planKeys(chip, {
+      specOf: (compact) => (compact ? { ...baseSpec, size: 6.4, padX: 2.4 } : baseSpec),
+      sepSize: 6.6,
+      avail: w - 5 - 3.5 - labelW,
+      full: w - 5 - 3.5 - labelW,
+      fonts,
     });
-    const caps = (chip.tokens ?? []).map((tok) => measureKeycap(tok, spec, false, fonts));
-    const capsW = caps.reduce((s, c) => s + c.w, 0) + Math.max(0, caps.length - 1) * spec.gap;
-    const lblW = measureMixedText(chip.label, 7.2, 'body', fonts);
-    const modDotW = chip.modified ? 6 : 0;
-    const totalChipW = modDotW + capsW + 3.5 + lblW;
-
-    if (cx > x + 4 && cx + totalChipW > x + w - 2) {
-      cx = x + 3;
-      cy += lineH;
+    const keysW = keys.lines[0]?.w ?? 0;
+    const chipW = keysW + 3.5 + labelW;
+    if (cx > 3 && cx + chipW > w - 2) {
+      cx = 3;
+      line += 1;
     }
+    placed.push({ chip, keys, keysW, dx: cx, dy: 4 + line * lineH });
+    cx += chipW + gapX;
+  }
+  const height = 4 + (line + 1) * lineH;
 
-    let kx = cx;
-    if (chip.modified) {
-      page.drawCircle({
-        x: kx + 2,
-        y: pageH - (cy + spec.h / 2),
-        size: 1.8,
-        color: COLORS.vermilion,
+  return {
+    n: height,
+    m: height,
+    draw(page, { x, topY, pageH }) {
+      for (const p of placed) {
+        const centerY = topY + p.dy + baseSpec.h / 2;
+        const rightX = x + p.dx + p.keysW;
+        drawKeyLines(page, p.keys, { rightX, centerY, tier: 'minor', inRail: true, fonts, pageH });
+        drawMixedText(page, p.chip.label, {
+          x: rightX + 3.5,
+          baselineTopY: centerY + labelSize * 0.34,
+          size: labelSize,
+          role: 'body',
+          color: COLORS.minorText,
+          fonts,
+          pageH,
+        });
+      }
+    },
+  };
+}
+
+function planSubTitle(text, { w, fonts }) {
+  const size = fitTextSize(text, w, 7.2, 5.4, 'bodyBold', fonts);
+  return {
+    n: 13,
+    m: 13,
+    draw(page, { x, topY, pageH }) {
+      drawMixedText(page, text, { x, baselineTopY: topY + 8.2, size, role: 'bodyBold', color: COLORS.vermilion, fonts, pageH });
+    },
+  };
+}
+
+function planRule(w) {
+  return {
+    n: 9,
+    m: 7,
+    draw(page, { x, topY, h, pageH }) {
+      const y = pageH - (topY + h * 0.5);
+      page.drawLine({ start: { x, y }, end: { x: x + w, y }, thickness: 0.65, color: COLORS.hair });
+    },
+  };
+}
+
+/**
+ * 색·도형 2열 표. 키가 길어 반 칸에 안 들어가는 항목은 아래에서 한 줄을 통째로 쓴다(이름을 가리지 않게).
+ * @returns {Block[]}
+ */
+function planGrid(items, { w, rowH, iconW, drawIcon, fonts }) {
+  const labelSize = 7.8;
+  const colGap = 10;
+  const colW = (w - colGap) / 2;
+  const specOf = (compact) => ({ size: compact ? 6.6 : 7.0, h: 12.6, minW: 13.0, padX: compact ? 2.5 : 3.0, r: 1.8, gap: 1.5 });
+
+  const planItem = (item, width) => {
+    const labelMax = width - iconW;
+    const label = truncateMixedText(item.label, labelMax, labelSize, 'bodyBold', fonts);
+    const avail = labelMax - measureMixedText(label, labelSize, 'bodyBold', fonts) - 4;
+    const keys = planKeys({ groups: [item] }, { specOf, sepSize: 7, avail, full: avail, fonts });
+    return { item, label, keys, width };
+  };
+  // 키캡이 따로따로 온전히 들어간 항목만 반 칸에 둔다
+  const fitsHalf = (p) => !p.keys.above && p.keys.lines[0]?.groups[0].caps.length === p.item.tokens.length;
+
+  const rows = [];
+  let pair = [];
+  let waiting = [];
+  const flush = () => {
+    if (pair.length > 0) rows.push(pair);
+    rows.push(...waiting);
+    pair = [];
+    waiting = [];
+  };
+  for (const item of items) {
+    const half = planItem(item, colW);
+    if (fitsHalf(half)) pair.push(half);
+    else waiting.push([planItem(item, w)]);
+    if (pair.length !== 1) flush();
+  }
+  flush();
+
+  return rows.map((cells) => ({
+    n: rowH,
+    m: 13.8,
+    draw(page, { x, topY, h, pageH }) {
+      cells.forEach((p, idx) => {
+        const cx = x + idx * (colW + colGap);
+        const centerY = topY + h / 2;
+        drawIcon(page, p.item, { x: cx, centerY, pageH });
+        drawMixedText(page, p.label, {
+          x: cx + iconW,
+          baselineTopY: centerY + labelSize * 0.34,
+          size: labelSize,
+          role: 'bodyBold',
+          color: COLORS.ink,
+          fonts,
+          pageH,
+        });
+        drawKeyLines(page, p.keys, { rightX: cx + p.width, centerY, tier: 'std', inRail: false, fonts, pageH });
       });
-      kx += 5.5;
-    }
-    caps.forEach((cap, idx) => {
-      drawKeycap(page, {
-        tok: cap.tok,
-        role: cap.role,
-        x: kx,
-        topY: cy,
-        w: cap.w,
-        h: spec.h,
-        size: spec.size,
-        r: spec.r,
-        style,
+    },
+  }));
+}
+
+function drawColorDot(page, item, { x, centerY, pageH }) {
+  page.drawCircle({
+    x: x + 3.2,
+    y: pageH - centerY,
+    size: 2.9,
+    color: hex(item.hex),
+    borderColor: item.hasBorder ? hex('#8E8C84') : undefined,
+    borderWidth: item.hasBorder ? 0.55 : 0,
+  });
+}
+
+function drawShapeMark(page, item, { x, centerY, pageH }) {
+  drawShapeIcon(page, item.shapeIcon, { x, topY: centerY - 4.25, size: 8.5, pageH });
+}
+
+/** 칸 맨 아래에 붙는 안내 상자(07 안내·09 TIP). 앞 이름표가 첫 줄에서 차지하는 폭까지 빼고 줄을 나눈다. */
+function planFootBox(cell, { w, fonts }) {
+  const text = cell.tip || cell.note;
+  if (!text) return null;
+  const isTip = Boolean(cell.tip);
+  const size = 7.3;
+  const lineH = 10.2;
+  const padX = 7;
+  const padY = 5.5;
+  const prefixW = isTip ? measureMixedText(cell.tipLabel, 7.2, 'mono', fonts) + 6 : 0;
+  const lines = wrapText(text, w - padX * 2, size, 'body', fonts, prefixW);
+  const boxH = lines.length * lineH + padY * 2;
+
+  return {
+    h: boxH,
+    draw(page, { x, topY, pageH }) {
+      page.drawRectangle({ x, y: pageH - (topY + boxH), width: w, height: boxH, color: COLORS.railBg });
+      if (isTip) {
+        page.drawLine({ start: { x, y: pageH - topY }, end: { x: x + w, y: pageH - topY }, thickness: 1.1, color: COLORS.ink });
+      } else {
+        page.drawRectangle({ x, y: pageH - (topY + boxH), width: 1.8, height: boxH, color: hex('#8C887E') });
+      }
+      const baseline = (idx) => topY + padY + lineH * (idx + 0.5) + size * 0.34;
+      if (isTip) {
+        drawMixedText(page, cell.tipLabel, { x: x + padX, baselineTopY: baseline(0), size: 7.2, role: 'mono', color: COLORS.vermilion, fonts, pageH });
+      }
+      lines.forEach((line, idx) => {
+        drawMixedText(page, line, {
+          x: x + padX + (idx === 0 ? prefixW : 0),
+          baselineTopY: baseline(idx),
+          size,
+          role: 'body',
+          color: isTip ? COLORS.ink2 : COLORS.sub,
+          fonts,
+          pageH,
+        });
+      });
+    },
+  };
+}
+
+const CELL_PAD_X = 10;
+const CELL_PAD_TOP = 11;
+const CELL_PAD_BOTTOM = 10;
+const CELL_HEAD_H = 18.5;
+
+function planMatrixCell(cell, { w, fonts }) {
+  const innerW = w - CELL_PAD_X * 2;
+  const rowsOf = (rows) => (rows ?? []).map((r) => planRow(r, { w: innerW, fonts }));
+  /** @type {Block[]} */
+  let blocks;
+  if (cell.kind === 'palette') {
+    const grid = { w: innerW, fonts };
+    const parts = [
+      [cell.subColors, planGrid(cell.colors.map((c) => ({ ...c, label: c.name })), { ...grid, rowH: 15.5, iconW: 9.5, drawIcon: drawColorDot })],
+      [cell.subShapes, planGrid(cell.shapes, { ...grid, rowH: 15.2, iconW: 12, drawIcon: drawShapeMark })],
+      [cell.subDrag, rowsOf(cell.rows)],
+    ].filter(([, body]) => body.length > 0);
+    blocks = parts.flatMap(([title, body], idx) => [
+      ...(idx > 0 ? [planRule(innerW)] : []),
+      planSubTitle(title, { w: innerW, fonts }),
+      ...body,
+    ]);
+  } else if (cell.kind === 'subgroups') {
+    blocks = cell.subgroups.flatMap((sg, idx) => [
+      ...(idx > 0 ? [{ n: 8, m: 5, draw() {} }] : []),
+      planSubTitle(sg.title, { w: innerW, fonts }),
+      ...rowsOf(sg.rows),
+    ]);
+  } else {
+    blocks = rowsOf(cell.rows);
+  }
+  const foot = planFootBox(cell, { w: innerW, fonts });
+
+  return {
+    need: (scale) =>
+      CELL_PAD_TOP + CELL_HEAD_H + blocksHeight(blocks, scale) + (foot ? foot.h + 8 : 0) + CELL_PAD_BOTTOM,
+    draw(page, { x, topY, h, scale, pageH }) {
+      const innerX = x + CELL_PAD_X;
+      drawCellHeader(page, {
+        icon: cell.icon,
+        num: cell.num,
+        title: cell.title,
+        ctx: cell.ctx,
+        x: innerX,
+        topY: topY + CELL_PAD_TOP,
+        w: innerW,
+        isFormula: false,
         fonts,
         pageH,
       });
-      kx += cap.w + (idx < caps.length - 1 ? spec.gap : 0);
-    });
-    drawMixedText(page, chip.label, {
-      x: kx + 3.5,
-      baselineTopY: cy + spec.h * 0.5 + 7.2 * 0.34,
-      size: 7.2,
-      role: 'body',
-      color: COLORS.minorText,
-      fonts,
-      pageH,
-    });
-    cx += totalChipW + 8;
-  }
+      drawBlocks(page, blocks, scale, { x: innerX, topY: topY + CELL_PAD_TOP + CELL_HEAD_H, pageH });
+      if (foot) foot.draw(page, { x: innerX, topY: topY + h - CELL_PAD_BOTTOM - foot.h, pageH });
+    },
+  };
+}
 
-  return cy + lineH + 2;
+/** 행 높이 배율 범위. 최소로도 안 들어가면 종이 전체 배치를 줄인다(`planMainPage`). */
+const ROW_SCALE_MAX = 1.12;
+const ROW_SCALE_MIN = 0.86;
+
+/** 04~09 여섯 칸의 행 높이 배율과 위·아래 줄 경계를 함께 정한다. 위 줄이 길어지면 아래 줄의 빈 공간을 가져다 쓴다. */
+function planMatrix(cells, { colWidths, frameH, fonts }) {
+  const plans = cells.map((cell, i) => planMatrixCell(cell, { w: colWidths[i % 3], fonts }));
+  const need = (rowIdx, s) => Math.max(0, ...plans.slice(rowIdx * 3, rowIdx * 3 + 3).map((p) => p.need(s)));
+  const fit = largestScale(ROW_SCALE_MAX, ROW_SCALE_MIN, (s) => need(0, s) + need(1, s) <= frameH);
+  const scale = fit ?? ROW_SCALE_MIN;
+  const spare = Math.max(0, frameH - need(0, scale) - need(1, scale));
+  return { plans, scale, topH: need(0, scale) + spare * 0.5, fits: fit !== null };
+}
+
+const SECTION_HEAD_H = 17;
+
+function planRailSection(sec, { w, fonts }) {
+  /** @type {Block[]} */
+  const blocks = sec.rows.map((r) => planRow(r, { w, inRail: true, fonts }));
+  if (sec.minorChips?.length > 0) blocks.push(planMinorChips(sec.minorChips, { w, fonts }));
+  return {
+    need: (scale) => SECTION_HEAD_H + blocksHeight(blocks, scale),
+    draw(page, { x, topY, scale, pageH }) {
+      drawCellHeader(page, {
+        icon: sec.icon,
+        num: sec.num,
+        title: sec.title,
+        ctx: sec.formula,
+        x,
+        topY,
+        w,
+        isFormula: true,
+        fonts,
+        pageH,
+      });
+      return drawBlocks(page, blocks, scale, { x, topY: topY + SECTION_HEAD_H, pageH });
+    },
+  };
 }
 
 function drawCellHeader(page, { icon, num, title, ctx, x, topY, w, isFormula = false, fonts, pageH }) {
@@ -766,12 +1018,14 @@ function drawCellHeader(page, { icon, num, title, ctx, x, topY, w, isFormula = f
     pageH,
   });
 
-  const ctxRole = isFormula ? 'mono' : 'body';
-  const ctxSize = isFormula ? 7.5 : 7.2;
-  const ctxW = ctx ? measureMixedText(ctx, ctxSize, ctxRole, fonts) : 0;
+  // 제목이 먼저다. 오른쪽 보조 글은 남는 폭에 맞춰 줄이고, 그래도 안 들어가면 뺀다(같은 키가 왼쪽 01~03에 있다).
   const titleX = numX + numW + 4;
-  const maxTitleW = Math.max(30, x + w - ctxW - 6 - titleX);
-  const safeTitle = truncateMixedText(title, maxTitleW, 9.5, 'display', fonts);
+  const safeTitle = truncateMixedText(title, x + w - titleX, 9.5, 'display', fonts);
+  const ctxMaxW = x + w - titleX - measureMixedText(safeTitle, 9.5, 'display', fonts) - 8;
+  const ctxRole = isFormula ? 'mono' : 'body';
+  const ctxSize = fitTextSize(ctx, ctxMaxW, isFormula ? 7.5 : 7.2, 6, ctxRole, fonts);
+  const ctxW = measureMixedText(ctx, ctxSize, ctxRole, fonts);
+  const showCtx = Boolean(ctx) && ctxW <= ctxMaxW;
 
   drawMixedText(page, safeTitle, {
     x: titleX,
@@ -783,7 +1037,7 @@ function drawCellHeader(page, { icon, num, title, ctx, x, topY, w, isFormula = f
     pageH,
   });
 
-  if (ctx) {
+  if (showCtx) {
     const cx = x + w - ctxW;
     drawMixedText(page, ctx, {
       x: cx,
@@ -814,11 +1068,29 @@ function drawCellHeader(page, { icon, num, title, ctx, x, topY, w, isFormula = f
       color: COLORS.ink,
     });
   }
-
-  return topY + (isFormula ? 15 : 17.5);
 }
 
-function drawRail(page, model, iconImg, { railX, frameTopY, frameBottomY, railW, fonts, pageH }) {
+const RAIL_PAD_X = 11;
+const RAIL_PAD_TOP = 14;
+const RAIL_ICON = 35;
+const RAIL_MAST_H = RAIL_PAD_TOP + RAIL_ICON + 11 + 13;
+const RAIL_BREAK_MIN = 16;
+const RAIL_BREAK_MAX = 34;
+
+/** 01~03 세 묶음이 머리와 아래 범례 사이에 들어가도록 행 높이와 묶음 사이 간격을 정한다. */
+function planRail(model, { railW, frameH, fonts }) {
+  const footH = model.keyGuide.showInRail ? 49 : 30;
+  const plans = (model.rail ?? []).map((sec) => planRailSection(sec, { w: railW - RAIL_PAD_X * 2, fonts }));
+  const breaks = Math.max(0, plans.length - 1);
+  const availH = frameH - RAIL_MAST_H - footH - 11 - 8;
+  const needAt = (s) => plans.reduce((sum, p) => sum + p.need(s), 0);
+  const fit = largestScale(ROW_SCALE_MAX, ROW_SCALE_MIN, (s) => needAt(s) + breaks * RAIL_BREAK_MIN <= availH);
+  const scale = fit ?? ROW_SCALE_MIN;
+  const gap = breaks > 0 ? Math.min(RAIL_BREAK_MAX, Math.max(RAIL_BREAK_MIN, (availH - needAt(scale)) / breaks)) : 0;
+  return { plans, scale, gap, footH, fits: fit !== null };
+}
+
+function drawRail(page, model, rail, iconImg, { railX, frameTopY, frameBottomY, railW, fonts, pageH }) {
   page.drawRectangle({
     x: railX,
     y: pageH - frameBottomY,
@@ -827,14 +1099,12 @@ function drawRail(page, model, iconImg, { railX, frameTopY, frameBottomY, railW,
     color: COLORS.railBg,
   });
 
-  const padL = 10;
-  const padR = 11;
-  const innerX = railX + padL;
-  const innerW = railW - padL - padR;
+  const innerX = railX + RAIL_PAD_X;
+  const innerW = railW - RAIL_PAD_X * 2;
 
   // 마스트헤드 (공식 앱 아이콘 + 타이틀)
-  let cy = frameTopY + 11;
-  const iconSize = 31;
+  let cy = frameTopY + RAIL_PAD_TOP;
+  const iconSize = RAIL_ICON;
   if (iconImg) {
     page.drawImage(iconImg, {
       x: innerX,
@@ -846,12 +1116,12 @@ function drawRail(page, model, iconImg, { railX, frameTopY, frameBottomY, railW,
     drawFallbackAppIcon(page, { x: innerX, topY: cy, size: iconSize, pageH });
   }
 
-  const tx = innerX + iconSize + 8;
+  const tx = innerX + iconSize + 9;
   const maxTextW = innerX + innerW - tx;
-  drawMixedText(page, truncateMixedText(model.header.eyebrow, maxTextW, 6.8, 'mono', fonts), {
+  drawMixedText(page, truncateMixedText(model.header.eyebrow, maxTextW, 6.4, 'mono', fonts), {
     x: tx,
-    baselineTopY: cy + 6.8,
-    size: 6.8,
+    baselineTopY: cy + 6,
+    size: 6.4,
     role: 'mono',
     color: COLORS.vermilion,
     fonts,
@@ -864,7 +1134,7 @@ function drawRail(page, model, iconImg, { railX, frameTopY, frameBottomY, railW,
   }
   drawMixedText(page, truncateMixedText(model.header.title, maxTextW, titleSize, 'display', fonts), {
     x: tx,
-    baselineTopY: cy + 20.4,
+    baselineTopY: cy + 22.6,
     size: titleSize,
     role: 'display',
     color: COLORS.inkStrong,
@@ -874,7 +1144,7 @@ function drawRail(page, model, iconImg, { railX, frameTopY, frameBottomY, railW,
 
   drawMixedText(page, truncateMixedText(model.header.subtitle, maxTextW, 7.6, 'body', fonts), {
     x: tx,
-    baselineTopY: cy + 31.2,
+    baselineTopY: cy + 34.4,
     size: 7.6,
     role: 'body',
     color: COLORS.sub,
@@ -882,90 +1152,28 @@ function drawRail(page, model, iconImg, { railX, frameTopY, frameBottomY, railW,
     pageH,
   });
 
-  cy += iconSize + 8;
+  cy += iconSize + 11;
   page.drawLine({
     start: { x: innerX, y: pageH - cy },
     end: { x: innerX + innerW, y: pageH - cy },
     thickness: 0.9,
     color: COLORS.railDivider,
   });
-  cy += 11;
+  cy += 13;
 
-  // 하단 범례/메타 예약 높이 계산 및 01~03 섹션 균등 분배
-  const footH = model.keyGuide.showInRail ? 45 : 30;
-  const footTopY = frameBottomY - 9 - footH;
-  const sections = model.rail ?? [];
-
-  const estimateChipsH = (chips) => {
-    if (!chips || chips.length === 0) return 0;
-    const spec = keycapSpec('minor', true, false);
-    spec.h = 12.0;
-    spec.size = 6.7;
-    let cx = 3;
-    let lines = 1;
-    for (const chip of chips) {
-      const caps = (chip.tokens ?? []).map((tok) => measureKeycap(tok, spec, false, fonts));
-      const capsW = caps.reduce((s, c) => s + c.w, 0) + Math.max(0, caps.length - 1) * spec.gap;
-      const lblW = measureMixedText(chip.label, 7.2, 'body', fonts);
-      const wChip = (chip.modified ? 6 : 0) + capsW + 3.5 + lblW;
-      if (cx > 4 && cx + wChip > innerW - 2) {
-        cx = 3;
-        lines += 1;
-      }
-      cx += wChip + 8;
-    }
-    return lines * 15.5 + 3;
-  };
-
-  const contentNeed = sections.reduce((sum, sec) => {
-    const rowsH = sec.rows.reduce((rs, r) => rs + (r.tier === 'star' ? 22.5 : 18.0), 0);
-    return sum + 15 + rowsH + estimateChipsH(sec.minorChips);
-  }, 0);
-  const availRailH = Math.max(contentNeed, footTopY - cy - 6);
-  const gapPerBreak =
-    sections.length > 1 ? Math.min(26, Math.max(12, (availRailH - contentNeed) / (sections.length - 1))) : 0;
-
-  sections.forEach((sec, sIdx) => {
-    cy = drawCellHeader(page, {
-      icon: sec.icon,
-      num: sec.num,
-      title: sec.title,
-      ctx: sec.formula,
-      x: innerX,
-      topY: cy,
-      w: innerW,
-      isFormula: true,
-      fonts,
-      pageH,
-    });
-
-    sec.rows.forEach((r, rIdx) => {
-      const rh = r.tier === 'star' ? 20.5 : 17.5;
-      drawRailRow(page, r, {
-        x: innerX,
-        topY: cy,
-        w: innerW,
-        h: rh,
-        showDivider: rIdx < sec.rows.length - 1 && sec.rows[rIdx + 1]?.tier !== 'star',
-        fonts,
-        pageH,
-      });
-      cy += rh + (r.tier === 'star' ? 2 : 0.5);
-    });
-
-    if (sec.minorChips?.length > 0) {
-      cy = drawMinorChips(page, sec.minorChips, { x: innerX, topY: cy + 1, w: innerW, fonts, pageH });
-    }
-
-    if (sIdx < sections.length - 1) {
-      cy += gapPerBreak * 0.4;
+  const { plans, scale, gap, footH } = rail;
+  const footTopY = frameBottomY - 11 - footH;
+  plans.forEach((plan, idx) => {
+    cy = plan.draw(page, { x: innerX, topY: cy, scale, pageH });
+    if (idx < plans.length - 1) {
+      const lineY = pageH - (cy + gap * 0.45);
       page.drawLine({
-        start: { x: innerX, y: pageH - cy },
-        end: { x: innerX + innerW, y: pageH - cy },
+        start: { x: innerX, y: lineY },
+        end: { x: innerX + innerW, y: lineY },
         thickness: 0.65,
         color: COLORS.railDivider,
       });
-      cy += gapPerBreak * 0.6;
+      cy += gap;
     }
   });
 
@@ -1010,12 +1218,16 @@ function drawRail(page, model, iconImg, { railX, frameTopY, frameBottomY, railW,
 
   const custW = measureMixedText(model.header.legendCustom, 7.4, 'bodyBold', fonts);
   const custTextX = innerX + innerW - custW;
-  page.drawCircle({
-    x: custTextX - 5.5,
-    y: pageH - (fy + 6.8),
-    size: 2.3,
-    color: COLORS.vermilion,
+  const sample = { x: custTextX - 15.5, topY: fy + 2.2, w: 10.5, h: 9.2 };
+  drawRoundedRect(page, {
+    ...sample,
+    r: 1.8,
+    color: COLORS.white,
+    borderColor: COLORS.stdCapBorder,
+    borderWidth: 0.65,
+    pageH,
   });
+  drawModifiedBadge(page, { rightX: sample.x + sample.w, topY: sample.topY, pageH });
   drawMixedText(page, model.header.legendCustom, {
     x: custTextX,
     baselineTopY: fy + 9.4,
@@ -1038,12 +1250,12 @@ function drawRail(page, model, iconImg, { railX, frameTopY, frameBottomY, railW,
       color: COLORS.macBarBg,
       pageH,
     });
-    const gTxt = truncateMixedText(model.keyGuide.text, innerW - 8, 6.7, 'body', fonts);
-    const gw = measureMixedText(gTxt, 6.7, 'body', fonts);
-    drawMixedText(page, gTxt, {
+    const guideSize = fitTextSize(model.keyGuide.text, innerW - 8, 6.7, 5.4, 'body', fonts);
+    const gw = measureMixedText(model.keyGuide.text, guideSize, 'body', fonts);
+    drawMixedText(page, model.keyGuide.text, {
       x: innerX + (innerW - gw) / 2,
       baselineTopY: fy + 8.8,
-      size: 6.7,
+      size: guideSize,
       role: 'body',
       color: COLORS.sub,
       fonts,
@@ -1057,7 +1269,7 @@ function drawRail(page, model, iconImg, { railX, frameTopY, frameBottomY, railW,
   const rightMeta = parts.slice(1).join(' · ');
   drawMixedText(page, leftMeta, {
     x: innerX,
-    baselineTopY: frameBottomY - 11,
+    baselineTopY: frameBottomY - 12,
     size: 7.2,
     role: 'mono',
     color: COLORS.ink,
@@ -1067,7 +1279,7 @@ function drawRail(page, model, iconImg, { railX, frameTopY, frameBottomY, railW,
   const rmW = measureMixedText(rightMeta, 7.2, 'mono', fonts);
   drawMixedText(page, rightMeta, {
     x: innerX + innerW - rmW,
-    baselineTopY: frameBottomY - 11,
+    baselineTopY: frameBottomY - 12,
     size: 7.2,
     role: 'mono',
     color: COLORS.ink,
@@ -1076,333 +1288,14 @@ function drawRail(page, model, iconImg, { railX, frameTopY, frameBottomY, railW,
   });
 }
 
-function drawPaletteCellContent(page, cell, { x, topY, w, fonts, pageH }) {
-  let y = topY;
-  const spec = { size: 7.0, h: 12.6, minW: 13.0, padX: 3.0, r: 1.8, gap: 1.5 };
-
-  // COLOR PALETTE (2열 × 4행)
-  drawMixedText(page, cell.subColors, {
-    x,
-    baselineTopY: y + 7.2,
-    size: 6.8,
-    role: 'mono',
-    color: COLORS.vermilion,
-    fonts,
-    pageH,
-  });
-  y += 11;
-
-  const colGap2 = 10;
-  const colW2 = (w - colGap2) / 2;
-  const colorRowH = 15.5;
-  cell.colors.forEach((c, idx) => {
-    const r = Math.floor(idx / 2);
-    const col = idx % 2;
-    const cx = x + col * (colW2 + colGap2);
-    const ry = y + r * colorRowH;
-
-    page.drawCircle({
-      x: cx + 3.2,
-      y: pageH - (ry + colorRowH / 2),
-      size: 2.9,
-      color: hex(c.hex),
-      borderColor: c.hasBorder ? hex('#8E8C84') : undefined,
-      borderWidth: c.hasBorder ? 0.55 : 0,
-    });
-    drawMixedText(page, c.name, {
-      x: cx + 9,
-      baselineTopY: ry + colorRowH * 0.5 + 7.8 * 0.34,
-      size: 7.8,
-      role: 'bodyBold',
-      color: COLORS.ink,
-      fonts,
-      pageH,
-    });
-
-    const style = resolveKeycapStyle({ tier: 'std', mute: false, modified: Boolean(c.modified), inRail: false });
-    const caps = (c.tokens ?? []).map((tok) => measureKeycap(tok, spec, false, fonts));
-    const totalW = caps.reduce((s, k) => s + k.w, 0) + Math.max(0, caps.length - 1) * spec.gap;
-    let kx = cx + colW2 - totalW;
-    caps.forEach((cap, kIdx) => {
-      drawKeycap(page, {
-        tok: cap.tok,
-        role: cap.role,
-        x: kx,
-        topY: ry + (colorRowH - spec.h) / 2,
-        w: cap.w,
-        h: spec.h,
-        size: spec.size,
-        r: spec.r,
-        style,
-        fonts,
-        pageH,
-      });
-      kx += cap.w + (kIdx < caps.length - 1 ? spec.gap : 0);
-    });
-  });
-
-  y += Math.ceil(cell.colors.length / 2) * colorRowH + 4;
-  page.drawLine({
-    start: { x, y: pageH - y },
-    end: { x: x + w, y: pageH - y },
-    thickness: 0.65,
-    color: COLORS.hair,
-  });
-  y += 6;
-
-  // SHAPES & STICKERS (2열 × 3행 — 색상 그리드와 수직 정렬, 스티커·요소/Stickers 잘림 0)
-  drawMixedText(page, cell.subShapes, {
-    x,
-    baselineTopY: y + 7.2,
-    size: 6.8,
-    role: 'mono',
-    color: COLORS.vermilion,
-    fonts,
-    pageH,
-  });
-  y += 11;
-
-  const shapeRowH = 15.2;
-  cell.shapes.forEach((sh, idx) => {
-    const r = Math.floor(idx / 2);
-    const col = idx % 2;
-    const cx = x + col * (colW2 + colGap2);
-    const ry = y + r * shapeRowH;
-
-    drawShapeIcon(page, sh.shapeIcon, { x: cx, topY: ry + (shapeRowH - 8.5) / 2, size: 8.5, pageH });
-
-    const style = resolveKeycapStyle({ tier: 'std', mute: false, modified: Boolean(sh.modified), inRail: false });
-    const caps = (sh.tokens ?? []).map((tok) => measureKeycap(tok, spec, false, fonts));
-    const totalW = caps.reduce((s, k) => s + k.w, 0) + Math.max(0, caps.length - 1) * spec.gap;
-    const maxLblW = Math.max(20, colW2 - 12 - totalW - 3);
-    const lbl = truncateMixedText(sh.label, maxLblW, 7.8, 'bodyBold', fonts);
-
-    drawMixedText(page, lbl, {
-      x: cx + 11.5,
-      baselineTopY: ry + shapeRowH * 0.5 + 7.8 * 0.34,
-      size: 7.8,
-      role: 'bodyBold',
-      color: COLORS.ink,
-      fonts,
-      pageH,
-    });
-
-    let kx = cx + colW2 - totalW;
-    caps.forEach((cap, kIdx) => {
-      drawKeycap(page, {
-        tok: cap.tok,
-        role: cap.role,
-        x: kx,
-        topY: ry + (shapeRowH - spec.h) / 2,
-        w: cap.w,
-        h: spec.h,
-        size: spec.size,
-        r: spec.r,
-        style,
-        fonts,
-        pageH,
-      });
-      kx += cap.w + (kIdx < caps.length - 1 ? spec.gap : 0);
-    });
-  });
-
-  y += Math.ceil(cell.shapes.length / 2) * shapeRowH + 4;
-  page.drawLine({
-    start: { x, y: pageH - y },
-    end: { x: x + w, y: pageH - y },
-    thickness: 0.65,
-    color: COLORS.hair,
-  });
-  y += 6;
-
-  // INSTANT DRAG
-  drawMixedText(page, cell.subDrag, {
-    x,
-    baselineTopY: y + 7.2,
-    size: 6.8,
-    role: 'bodyBold',
-    color: COLORS.vermilion,
-    fonts,
-    pageH,
-  });
-  y += 11;
-
-  cell.rows.forEach((r, idx) => {
-    const rh = r.tier === 'star' ? 19.5 : 17.5;
-    drawMatrixRow(page, r, {
-      x,
-      topY: y,
-      w,
-      h: rh,
-      showDivider: idx < cell.rows.length - 1 && cell.rows[idx + 1]?.tier !== 'star',
-      fonts,
-      pageH,
-    });
-    y += rh + (r.tier === 'star' ? 1 : 0);
-  });
-}
-
-function drawMatrixCell(page, cell, { x, topY, w, h, fonts, pageH }) {
-  const padX = 9.5;
-  const padTop = 8.5;
-  const innerX = x + padX;
-  const innerW = w - padX * 2;
-  let y = topY + padTop;
-
-  y = drawCellHeader(page, {
-    icon: cell.icon,
-    num: cell.num,
-    title: cell.title,
-    ctx: cell.ctx,
-    x: innerX,
-    topY: y,
-    w: innerW,
-    isFormula: false,
-    fonts,
-    pageH,
-  });
-
-  if (cell.kind === 'palette') {
-    drawPaletteCellContent(page, cell, { x: innerX, topY: y, w: innerW, fonts, pageH });
-    return;
-  }
-
-  if (cell.kind === 'subgroups') {
-    cell.subgroups.forEach((sg, sgIdx) => {
-      drawMixedText(page, sg.title, {
-        x: innerX,
-        baselineTopY: y + 7.4,
-        size: 6.9,
-        role: 'bodyBold',
-        color: COLORS.vermilion,
-        fonts,
-        pageH,
-      });
-      y += 11;
-      sg.rows.forEach((r, rIdx) => {
-        const rh = r.tier === 'star' ? 19.5 : 17.8;
-        drawMatrixRow(page, r, {
-          x: innerX,
-          topY: y,
-          w: innerW,
-          h: rh,
-          showDivider: rIdx < sg.rows.length - 1 && sg.rows[rIdx + 1]?.tier !== 'star',
-          fonts,
-          pageH,
-        });
-        y += rh + (r.tier === 'star' ? 1 : 0);
-      });
-      if (sgIdx < cell.subgroups.length - 1) y += 7;
-    });
-    return;
-  }
-
-  // 일반 rows 셀 (04, 05, 07, 09)
-  const rows = cell.rows ?? [];
-  const bottomLimit = topY + h - 8;
-  const footerBoxReserve = cell.tip ? 42 : cell.note ? 28 : 0;
-  const availForRows = bottomLimit - footerBoxReserve - y;
-  const baseTotal = rows.reduce((sum, r) => sum + (r.tier === 'star' ? 20 : 18), 0);
-  const scaleStep = rows.length > 0 && baseTotal > availForRows ? availForRows / baseTotal : 1;
-
-  rows.forEach((r, idx) => {
-    const baseH = r.tier === 'star' ? 20 : r.tier === 'minor' ? 17.5 : 18.5;
-    const rh = baseH * scaleStep;
-    drawMatrixRow(page, r, {
-      x: innerX,
-      topY: y,
-      w: innerW,
-      h: rh,
-      showDivider: idx < rows.length - 1 && rows[idx + 1]?.tier !== 'star',
-      fonts,
-      pageH,
-    });
-    y += rh + (r.tier === 'star' && scaleStep === 1 ? 1 : 0);
-  });
-
-  if (cell.note) {
-    const lines = wrapText(cell.note, innerW - 14, 7.2, 'body', fonts);
-    const boxH = Math.max(18, lines.length * 9.8 + 8);
-    const noteTopY = bottomLimit - boxH;
-    drawRoundedRect(page, {
-      x: innerX,
-      topY: noteTopY,
-      w: innerW,
-      h: boxH,
-      r: 2.0,
-      color: COLORS.railBg,
-      pageH,
-    });
-    page.drawRectangle({
-      x: innerX,
-      y: pageH - (noteTopY + boxH),
-      width: 1.8,
-      height: boxH,
-      color: hex('#8C887E'),
-    });
-    lines.forEach((line, lIdx) => {
-      drawMixedText(page, line, {
-        x: innerX + 6.5,
-        baselineTopY: noteTopY + 10.8 + lIdx * 9.8,
-        size: 7.2,
-        role: 'body',
-        color: COLORS.sub,
-        fonts,
-        pageH,
-      });
-    });
-  }
-
-  if (cell.tip) {
-    const prefixW = measureMixedText(`${cell.tipLabel}  `, 7.2, 'mono', fonts);
-    const lines = wrapText(cell.tip, innerW - 12, 7.3, 'body', fonts);
-    const boxH = Math.max(24, lines.length * 10 + 10);
-    const tipTopY = bottomLimit - boxH;
-    page.drawRectangle({
-      x: innerX,
-      y: pageH - (tipTopY + boxH),
-      width: innerW,
-      height: boxH,
-      color: COLORS.railBg,
-    });
-    page.drawLine({
-      start: { x: innerX, y: pageH - tipTopY },
-      end: { x: innerX + innerW, y: pageH - tipTopY },
-      thickness: 1.1,
-      color: COLORS.ink,
-    });
-    lines.forEach((line, lIdx) => {
-      let lx = innerX + 6;
-      if (lIdx === 0) {
-        drawMixedText(page, cell.tipLabel, {
-          x: lx,
-          baselineTopY: tipTopY + 11.8,
-          size: 7.2,
-          role: 'mono',
-          color: COLORS.vermilion,
-          fonts,
-          pageH,
-        });
-        lx += prefixW;
-      }
-      drawMixedText(page, line, {
-        x: lIdx === 0 ? lx : innerX + 6,
-        baselineTopY: tipTopY + 11.8 + lIdx * 10,
-        size: 7.3,
-        role: 'body',
-        color: COLORS.ink2,
-        fonts,
-        pageH,
-      });
-    });
-  }
-}
+/** 종이 네 변 여백(pt, 약 10mm) — 가정용 프린터의 인쇄 불가 영역을 피한다. */
+const PAGE_MARGIN = 28;
 
 function drawExtraPage(page, model, pageModel, iconImg, { fonts }) {
   const { width: pageW, height: pageH } = model.pageSize;
-  const marginX = 18;
+  const marginX = PAGE_MARGIN;
   const contentW = pageW - marginX * 2;
-  const topY = 16;
+  const topY = PAGE_MARGIN;
 
   page.drawRectangle({ x: 0, y: 0, width: pageW, height: pageH, color: COLORS.paper });
 
@@ -1449,11 +1342,11 @@ function drawExtraPage(page, model, pageModel, iconImg, { fonts }) {
     let y = gridTopY;
     const cx = marginX + c * (colW + colGap);
     for (const sec of cols[c]) {
-      y = drawCellHeader(page, {
+      drawCellHeader(page, {
         icon: 'tools',
         num: '+',
         title: sec.title,
-        ctx: sec.tag,
+        ctx: sec.tag === sec.title ? '' : sec.tag,
         x: cx,
         topY: y,
         w: colW,
@@ -1461,24 +1354,14 @@ function drawExtraPage(page, model, pageModel, iconImg, { fonts }) {
         fonts,
         pageH,
       });
-      sec.rows.forEach((r, idx) => {
-        drawMatrixRow(page, r, {
-          x: cx,
-          topY: y,
-          w: colW,
-          h: 18.5,
-          showDivider: idx < sec.rows.length - 1,
-          fonts,
-          pageH,
-        });
-        y += 18.5;
-      });
+      const blocks = sec.rows.map((r) => planRow(r, { w: colW, fonts }));
+      y = drawBlocks(page, blocks, 1, { x: cx, topY: y + CELL_HEAD_H, pageH });
       y += 12;
     }
   }
 
   // 하단 푸터
-  const footLineY = pageH - 28;
+  const footLineY = pageH - PAGE_MARGIN - 11;
   page.drawLine({
     start: { x: marginX, y: pageH - footLineY },
     end: { x: marginX + contentW, y: pageH - footLineY },
@@ -1496,6 +1379,29 @@ function drawExtraPage(page, model, pageModel, iconImg, { fonts }) {
     fonts,
     pageH,
   });
+}
+
+/**
+ * 1쪽 전체 배치. 긴 키가 아주 많아 행을 줄여도 안 들어가면, 종이를 조금 크게 잡아 배치한 뒤 통째로 축소해
+ * 글자끼리 겹치거나 틀을 넘는 일 없이 한 장에 담는다(`zoom`은 잡은 종이 크기의 배수).
+ */
+function planMainPage(model, fonts) {
+  let plan;
+  for (let zoom = 1; zoom <= 1.6; zoom += 0.04) {
+    const pageW = model.pageSize.width * zoom;
+    const pageH = model.pageSize.height * zoom;
+    const margin = PAGE_MARGIN * zoom;
+    const contentW = pageW - margin * 2;
+    const frameH = pageH - margin * 2;
+    const railW = contentW * 0.278;
+    const colUnit = (contentW - railW) / (0.95 + 1.07 + 0.98);
+    const colWidths = [colUnit * 0.95, colUnit * 1.07, colUnit * 0.98];
+    const rail = planRail(model, { railW, frameH, fonts });
+    const matrix = planMatrix(model.matrix, { colWidths, frameH, fonts });
+    plan = { zoom, pageW, pageH, margin, contentW, frameH, railW, colWidths, rail, matrix };
+    if (rail.fits && matrix.fits) break;
+  }
+  return plan;
 }
 
 function withTimeout(promise, ms, label) {
@@ -1554,35 +1460,29 @@ export async function buildShortcutSheetPdf(options = {}) {
     }
   }
 
-  const { width: pageW, height: pageH } = model.pageSize;
-  const marginX = 18;
-  const frameTopY = 14;
-  const frameBottomY = pageH - 13;
-  const frameH = frameBottomY - frameTopY;
-  const contentW = pageW - marginX * 2;
-  const railW = contentW * 0.278;
+  const main = planMainPage(model, fonts);
+  const { pageW, pageH, contentW, frameH, railW, colWidths } = main;
+  const marginX = main.margin;
+  const frameTopY = main.margin;
+  const frameBottomY = pageH - main.margin;
   const matrixX = marginX + railW;
-  const matrixW = contentW - railW;
-
-  const colUnit = matrixW / (0.95 + 1.07 + 0.98);
-  const colWidths = [colUnit * 0.95, colUnit * 1.07, colUnit * 0.98];
   const colXs = [matrixX, matrixX + colWidths[0], matrixX + colWidths[0] + colWidths[1]];
-  const topRowH = frameH * 0.605;
-  const botRowH = frameH - topRowH;
 
   for (const pageModel of model.pages) {
-    const page = pdfDoc.addPage([pageW, pageH]);
+    const page = pdfDoc.addPage([model.pageSize.width, model.pageSize.height]);
 
     if (pageModel.kind === 'extra') {
       drawExtraPage(page, model, pageModel, iconImg, { fonts });
       continue;
     }
 
+    if (main.zoom !== 1) page.pushOperators(concatTransformationMatrix(1 / main.zoom, 0, 0, 1 / main.zoom, 0, 0));
+
     // 1) 아이보리 바탕
     page.drawRectangle({ x: 0, y: 0, width: pageW, height: pageH, color: COLORS.paper });
 
     // 2) 좌측 핵심 기둥
-    drawRail(page, model, iconImg, {
+    drawRail(page, model, main.rail, iconImg, {
       railX: marginX,
       frameTopY,
       frameBottomY,
@@ -1592,19 +1492,17 @@ export async function buildShortcutSheetPdf(options = {}) {
     });
 
     // 3) 우측 3×2 매트릭스 셀 6개
-    const cells = pageModel.matrix ?? [];
-    for (let i = 0; i < cells.length; i += 1) {
-      const colIdx = i % 3;
-      const rowIdx = Math.floor(i / 3);
-      drawMatrixCell(page, cells[i], {
-        x: colXs[colIdx],
-        topY: rowIdx === 0 ? frameTopY : frameTopY + topRowH,
-        w: colWidths[colIdx],
-        h: rowIdx === 0 ? topRowH : botRowH,
-        fonts,
+    const { plans, scale, topH } = main.matrix;
+    plans.forEach((plan, i) => {
+      const isTop = i < 3;
+      plan.draw(page, {
+        x: colXs[i % 3],
+        topY: isTop ? frameTopY : frameTopY + topH,
+        h: isTop ? topH : frameH - topH,
+        scale,
         pageH,
       });
-    }
+    });
 
     // 4) 스위스 헤어라인 격자 + 상하단 기준 프레임 + 좌우 분할선
     // 내부 세로 헤어라인 2개
@@ -1617,7 +1515,7 @@ export async function buildShortcutSheetPdf(options = {}) {
       });
     }
     // 내부 가로 헤어라인 1개 (매트릭스 영역만)
-    const midY = pageH - (frameTopY + topRowH);
+    const midY = pageH - (frameTopY + topH);
     page.drawLine({
       start: { x: matrixX, y: midY },
       end: { x: marginX + contentW, y: midY },

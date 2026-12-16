@@ -146,6 +146,9 @@ const STANDARD_USED_IDS = new Set([
   'z-exit',
 ]);
 
+/** 기본 키는 비어 있지만 사용자가 키를 줄 수 있는 캡처 방식 — 2쪽 대신 01 캡처·녹화 칸에 바로 이어 붙인다. */
+const OPTIONAL_CAPTURE_IDS = ['desktop', 'pickWindow', 'fixed', 'freehand', 'scroll', 'repeat'];
+
 const MAC_KEY_MAP = {
   ctrl: '⌃',
   control: '⌃',
@@ -239,7 +242,7 @@ function normalizeComboForCompare(combo, osKey) {
 export function isShortcutModified(row, osKey) {
   if (typeof row?.modified === 'boolean') return row.modified;
   const def = defaults.slots?.[row?.id]?.[osKey];
-  if (!def || !row?.combo) return false;
+  if (typeof def !== 'string' || !row?.combo) return false;
   return normalizeComboForCompare(row.combo, osKey) !== normalizeComboForCompare(def, osKey);
 }
 
@@ -354,6 +357,21 @@ function buildStaticRow(id, label, groups, tier = 'std', separator = '/') {
     modified: normalizedGroups.some((g) => g.modified),
     tokens: normalizedGroups.flatMap((g) => g.tokens),
   };
+}
+
+/**
+ * 묶음 머리말의 키 범위 표기(`Ctrl + 1–4`)를 실제 단축키에서 만든다.
+ * 모두 같은 보조 키 하나 + 숫자일 때만 쓰고, 하나라도 어긋나면 틀린 안내가 되므로 비운다.
+ * @param {string[]} ids
+ */
+function digitRangeFormula(ids, byId, osKey) {
+  const combos = ids.filter((id) => byId.has(id)).map((id) => comboToTokens(byId.get(id).combo, osKey));
+  if (combos.length < 2) return '';
+  const mod = combos[0][0];
+  if (!combos.every((t) => t.length === 2 && t[0] === mod && /^[0-9]$/.test(t[1]))) return '';
+  const digits = combos.map((t) => Number(t[1])).sort((a, b) => a - b);
+  if (!digits.every((d, i) => i === 0 || d === digits[i - 1] + 1)) return '';
+  return `${mod} + ${digits[0]}–${digits.at(-1)}`;
 }
 
 function estimateExtraSectionHeight(sec) {
@@ -496,11 +514,14 @@ export function buildShortcutSheetModel({
     id: 'rail-capture',
     icon: 'capture',
     title: tr('pdf.sec.01'),
-    formula: 'F1 – F3',
+    formula: ['region', 'window', 'record'].every((id) => byId.has(id) && !isShortcutModified(byId.get(id), osKey))
+      ? 'F1 – F3'
+      : '',
     rows: [
       buildSingleSlotRow('region', 'star', byId, l, osKey),
       buildSingleSlotRow('window', 'star', byId, l, osKey),
       buildSingleSlotRow('record', 'std', byId, l, osKey),
+      ...OPTIONAL_CAPTURE_IDS.map((id) => buildSingleSlotRow(id, 'std', byId, l, osKey)),
     ].filter(Boolean),
     minorChips: ['last', 'active', 'delay']
       .map((id) => buildSingleSlotRow(id, 'minor', byId, l, osKey))
@@ -512,7 +533,7 @@ export function buildShortcutSheetModel({
     id: 'rail-tools',
     icon: 'tools',
     title: tr('pdf.sec.02'),
-    formula: isMac ? '⌃ + 1–4' : 'Ctrl + 1–4',
+    formula: digitRangeFormula(['draw', 'zoom', 'timer', 'board'], byId, osKey),
     rows: [
       buildSingleSlotRow('draw', 'star', byId, l, osKey),
       buildSingleSlotRow('zoom', 'star', byId, l, osKey),
@@ -529,7 +550,7 @@ export function buildShortcutSheetModel({
     id: 'rail-window',
     icon: 'window',
     title: tr('pdf.sec.03'),
-    formula: isMac ? '⌥ + 2–4' : 'Alt + 1–4',
+    formula: digitRangeFormula(['clipboardVault', 'pin', 'topmost', 'pinToggle'], byId, osKey),
     rows: [
       buildSingleSlotRow('clipboardVault', 'star', byId, l, osKey),
       buildSingleSlotRow('pin', 'star', byId, l, osKey),
@@ -716,7 +737,6 @@ export function buildShortcutSheetModel({
     ),
     buildStaticRow('p-opacity', tr('pdf.row.pinOpacity'), [{ tokens: [modCtrl, wheelTok] }], 'star'),
     buildStaticRow('p-edit', tr('pdf.row.pinEditText'), [{ tokens: [modCtrl, 'E'] }], 'std'),
-    buildSingleSlotRow('pinToggle', 'std', byId, l, osKey),
   ].filter(Boolean);
 
   const cheatKeyText = formatCheatKeyText(byId, osKey);
@@ -731,7 +751,7 @@ export function buildShortcutSheetModel({
       id: 'captureScreen',
       icon: 'frame',
       title: tr('pdf.sec.04'),
-      ctx: tr('pdf.sec.04Ctx'),
+      ctx: slotKey('region') ? tr('pdf.sec.04Ctx', { key: slotKey('region') }) : '',
       kind: 'rows',
       rows: cell04Rows,
     },
@@ -802,7 +822,7 @@ export function buildShortcutSheetModel({
   // 추가(미지정 기본 슬롯에 키를 부여했거나 사용자 정의 묶음) 슬롯 모으기 → 2쪽 비분할 넘침
   const extraGroups = new Map();
   for (const s of active) {
-    if (STANDARD_USED_IDS.has(s.id)) continue;
+    if (STANDARD_USED_IDS.has(s.id) || OPTIONAL_CAPTURE_IDS.includes(s.id)) continue;
     const gId = s.group || 'custom';
     if (!extraGroups.has(gId)) {
       extraGroups.set(gId, {

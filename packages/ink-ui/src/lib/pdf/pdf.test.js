@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fontkit from '@pdf-lib/fontkit';
-import { PDFDocument, PDFName } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFPage } from 'pdf-lib';
 import defaults from '../../../../../docs/shortcuts/defaults-v1.json' with { type: 'json' };
 import {
   PAGE_SIZES,
@@ -432,4 +432,123 @@ test('절 머리말·소제목의 키는 실제 단축키를 따른다(맞춤 �
   assert.equal(custom.get('08').ctx, 'Ctrl+Alt+5 · Alt+2');
   assert.match(custom.get('08').subgroups[0].title, /\(Ctrl\+Alt\+5\)$/);
   assert.equal(custom.get('09').ctx, '', '키를 비운 칸은 머리말에 키를 쓰지 않는다');
+});
+
+/** 1쪽에 그려진 글자 조각의 실제 자리(종이 좌표)를 모은다. 전체 축소 배율도 반영한다. */
+async function collectTextBoxes(options) {
+  const original = { drawText: PDFPage.prototype.drawText, pushOperators: PDFPage.prototype.pushOperators };
+  const scales = new Map();
+  const boxes = [];
+  PDFPage.prototype.pushOperators = function (...ops) {
+    for (const op of ops) {
+      if (op.name === 'cm') scales.set(this, Number(op.args[0].toString()));
+    }
+    return original.pushOperators.apply(this, ops);
+  };
+  PDFPage.prototype.drawText = function (text, opt) {
+    const k = scales.get(this) ?? 1;
+    const { width, height } = this.getSize();
+    boxes.push({
+      page: this,
+      text,
+      x0: opt.x * k,
+      x1: (opt.x + opt.font.widthOfTextAtSize(text, opt.size)) * k,
+      y0: opt.y * k,
+      y1: (opt.y + opt.size * 0.68) * k,
+      size: opt.size * k,
+      width,
+      height,
+    });
+    return original.drawText.call(this, text, opt);
+  };
+  try {
+    const bytes = await buildShortcutSheetPdf({ date: '2026-12-16', version: '2.1.5', ...options });
+    const doc = await PDFDocument.load(bytes);
+    return { boxes, pageCount: doc.getPageCount() };
+  } finally {
+    Object.assign(PDFPage.prototype, original);
+  }
+}
+
+const LONG_SOME = {
+  region: 'Ctrl+Alt+Shift+F1',
+  record: 'Ctrl+Shift+Backspace',
+  draw: 'Ctrl+Alt+Shift+Space',
+  'd-red': 'Ctrl+Shift+R',
+  'd-rect': 'Ctrl+Alt+Shift+2',
+  'd-undo': 'Ctrl+Alt+Shift+Z',
+  'd-restore': 'Ctrl+Alt+Shift+R',
+  desktop: 'Ctrl+Shift+F5',
+  scroll: 'Ctrl+Shift+F6',
+};
+const ALL_LONG = (combo) => Object.fromEntries(Object.keys(defaults.slots).map((id) => [id, combo]));
+
+test('단축키가 길어져도 글자가 안쪽 여백을 넘거나 서로 겹치지 않고 한 장에 들어간다', async () => {
+  const overridesByCase = {
+    기본: {},
+    '일부만 긴 조합': LONG_SOME,
+    '모두 4키 조합': ALL_LONG('Ctrl+Alt+Shift+F12'),
+    '모두 가장 긴 조합': ALL_LONG('Ctrl+Alt+Shift+Backspace'),
+  };
+  // 종이 여백 28pt + 칸 안쪽 여백. 전체 축소 때 칸 안쪽 여백도 줄어드는 몫을 감안한다.
+  const inset = 28 + 6;
+  for (const os of /** @type {const} */ (['windows', 'macos'])) {
+    for (const [lang, region] of [['ko', 'KR'], ['en', 'KR'], ['en', 'US']]) {
+      for (const [name, overrides] of Object.entries(overridesByCase)) {
+        const where = `${os}/${lang}/${region}/${name}`;
+        const shortcuts = buildShortcutsFromDefaults(os === 'macos' ? 'mac' : 'win', overrides);
+        const { boxes, pageCount } = await withTimeout(collectTextBoxes({ shortcuts, lang, os, region }), 15000, where);
+        assert.equal(pageCount, 1, `${where}: 한 장을 넘음`);
+        assert.ok(boxes.length > 150, `${where}: 글자 조각이 너무 적음(${boxes.length})`);
+        for (const b of boxes) {
+          assert.ok(
+            b.x0 >= inset && b.x1 <= b.width - inset && b.y0 >= inset && b.y1 <= b.height - inset,
+            `${where}: 여백을 넘은 글자 "${b.text}" (${b.x0.toFixed(1)}~${b.x1.toFixed(1)}, ${b.y0.toFixed(1)})`,
+          );
+          assert.ok(b.size >= 4.5, `${where}: 너무 작은 글자 "${b.text}" ${b.size.toFixed(1)}pt`);
+        }
+        for (let i = 0; i < boxes.length; i += 1) {
+          for (let j = i + 1; j < boxes.length; j += 1) {
+            const a = boxes[i];
+            const b = boxes[j];
+            const overlap = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > 0.4 && Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > 0.4;
+            assert.equal(overlap, false, `${where}: 글자 겹침 "${a.text}" ↔ "${b.text}"`);
+          }
+        }
+        assert.equal(boxes.some((b) => b.text.includes('…')), false, `${where}: 이름이 잘림`);
+      }
+    }
+  }
+});
+
+test('키 범위 안내(F1 – F3, Ctrl + 1–4)는 실제 단축키와 맞을 때만 나온다', () => {
+  const formulas = (osKey, overrides) =>
+    buildShortcutSheetModel({
+      shortcuts: buildShortcutsFromDefaults(osKey, overrides),
+      lang: 'ko',
+      os: osKey === 'mac' ? 'macos' : 'windows',
+    }).rail.map((s) => s.formula);
+  assert.deepEqual(formulas('win'), ['F1 – F3', 'Ctrl + 1–4', 'Alt + 1–4']);
+  assert.deepEqual(formulas('mac'), ['F1 – F3', '⌃ + 1–4', '⌥ + 2–4']);
+  assert.deepEqual(formulas('win', { record: 'Ctrl+Shift+R', board: 'Ctrl+Shift+B', pin: 'F9' }), ['', '', '']);
+  assert.deepEqual(formulas('win', { board: '' })[1], 'Ctrl + 1–3');
+  assert.deepEqual(formulas('win', { timer: '' })[1], '', '중간 번호가 비면 범위로 쓰지 않는다');
+});
+
+test('기본 키가 없는 캡처 방식에 키를 주면 2쪽이 아니라 01 캡처 칸에 넣는다', () => {
+  const model = buildShortcutSheetModel({
+    shortcuts: buildShortcutsFromDefaults('win', { desktop: 'Ctrl+Shift+F5', scroll: 'Ctrl+Shift+F6' }),
+    lang: 'ko',
+    os: 'windows',
+  });
+  assert.equal(model.pages.length, 1);
+  const added = model.rail[0].rows.filter((r) => ['desktop', 'scroll'].includes(r.id));
+  assert.equal(added.length, 2);
+  assert.equal(added.every((r) => r.modified), true, '직접 준 키는 "내가 바꾼 키"로 표시한다');
+});
+
+test('고정 항목 숨기기·보이기는 한 번만 나온다', () => {
+  const model = buildShortcutSheetModel({ shortcuts: buildShortcutsFromDefaults('win'), lang: 'ko', os: 'windows' });
+  const label = model.rail.flatMap((s) => s.rows).find((r) => r.id === 'pinToggle').label;
+  assert.equal(extractTextFragments(model).filter((t) => t === label).length, 1);
 });
