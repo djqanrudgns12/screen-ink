@@ -175,6 +175,8 @@
   let toolState = $state('pen');
   /** @type {string | null} */
   let shapeToolState = $state(null);
+  /** 손(팬) 모드가 끝나면 돌아갈 도구 — 손 모드에서 보이고 바뀌는 크기는 이 도구의 것이다. */
+  let prevToolState = $state('pen');
   let widthPx = $state(4);
   let colorCode = $state('R');
   /** @type {import('../ink/inkEngine.js').InkBackground} */
@@ -236,6 +238,11 @@
   let viewportH = $state(720);
   let barTick = $state(0);
   let localStyle = $state(createDefaultAnnotateStyle());
+  /**
+   * 칠판에서 쓰는 도구별 크기(이 세션만 — 화면 판서 저장값을 덮지 않는다). 글자 크기는 칠판에서도 localStyle에 함께 기억한다.
+   * @type {Record<string, number>}
+   */
+  const boardSizes = {};
   /** @type {import('../models/inkSize.js').AnnotateStyleState | null} */
   let appliedExternalStyle = null;
   /** @type {unknown} */
@@ -725,6 +732,7 @@
     if (nextResizingFontPx !== resizingFontPx) resizingFontPx = nextResizingFontPx;
     if (e.view !== viewState) viewState = e.view;
     toolState = e.tool;
+    prevToolState = e.prevTool;
     shapeToolState = e.shapeTool;
     widthPx = e.widthPx;
     colorCode = e.color;
@@ -744,18 +752,63 @@
     setOs(e.platform);
     if (e.lang) setLang(e.lang);
 
-    const uiId = activeDrawToolId(e.tool, e.shapeTool);
-    const pId = panelToolIdForDraw(uiId);
-    const syncedSize = engineWidthToDrawToolSize(pId, e.widthPx);
-    if (e.background === 'frame' && localStyle.tools[pId]?.size !== syncedSize) {
-      untrack(() => {
-        const prevEntry = localStyle.tools[pId] ?? { size: syncedSize };
-        localStyle = {
-          ...localStyle,
-          tools: { ...localStyle.tools, [pId]: { ...prevEntry, size: syncedSize } },
-        };
-      });
+    untrack(keepEngineToolSize);
+  }
+
+  // ── 도구별 크기 기억 ──
+
+  /** 크기를 보여 주고 바꿀 도구(손 모드면 돌아갈 도구). */
+  function sizeUiToolId() {
+    return activeDrawToolId(engine.tool === 'pan' ? engine.prevTool : engine.tool, engine.shapeTool);
+  }
+
+  /** @param {string} pId */
+  function isBoardOnlySize(pId) {
+    return engine.background !== 'frame' && pId !== 'text';
+  }
+
+  /** @param {string} pId @returns {number | undefined} */
+  function savedToolSize(pId) {
+    return (isBoardOnlySize(pId) ? boardSizes[pId] : undefined) ?? localStyle.tools[pId]?.size;
+  }
+
+  /** @param {string} pId @param {number} size */
+  function keepToolSize(pId, size) {
+    if (isBoardOnlySize(pId)) {
+      boardSizes[pId] = size;
+      return;
     }
+    const prev = localStyle.tools[pId];
+    if (prev?.size === size) return;
+    localStyle = { ...localStyle, tools: { ...localStyle.tools, [pId]: { ...prev, size } } };
+  }
+
+  /** 엔진 굵기를 지금 도구의 크기로 기억한다. 고르기·손은 직전 도구의 굵기가 남아 있을 뿐이라 건너뛴다. */
+  function keepEngineToolSize() {
+    if (engine.tool === 'select' || engine.tool === 'pan') return;
+    const pId = panelToolIdForDraw(sizeUiToolId());
+    keepToolSize(pId, engineWidthToDrawToolSize(pId, engine.widthPx));
+  }
+
+  /** 도구를 바꾼 직후, 그 도구에 기억해 둔 크기를 엔진에 되살린다. */
+  function applySavedToolSize() {
+    const pId = panelToolIdForDraw(sizeUiToolId());
+    const size = savedToolSize(pId);
+    if (typeof size !== 'number') return;
+    const w = drawToolSizeToEngineWidth(pId, size);
+    if (w !== engine.widthPx) engine.setWidth(w);
+  }
+
+  /**
+   * 휠·키로 바꾼 글자 크기도 저장한다(패널·[ ] 키는 handlePanelSize가 저장).
+   * @param {string} toolBefore
+   * @param {number} widthBefore
+   */
+  function rememberTextSize(toolBefore, widthBefore) {
+    if (toolBefore !== 'text' || engine.tool !== 'text' || engine.widthPx === widthBefore) return;
+    const size = engineWidthToDrawToolSize('text', engine.widthPx);
+    keepToolSize('text', size);
+    onStyleChange?.($state.snapshot(localStyle), { kind: 'size', toolId: 'text', size });
   }
 
   function resize() {
@@ -1181,6 +1234,8 @@
     if (rootEl) rootRect = rootEl.getBoundingClientRect();
     moveRing(ev);
     if (!overToolbar && !overPanel && !overBoardPicker && !overSaveMenu && !overTextBar && !eyedropperActive) ringVisible = true;
+    const toolBefore = engine.tool;
+    const widthBefore = engine.widthPx;
     emit(
       engine.wheel({
         x: ev.clientX - rootRect.left,
@@ -1194,6 +1249,7 @@
         metaKey: ev.metaKey,
       }),
     );
+    rememberTextSize(toolBefore, widthBefore);
     // 확대는 목표 배율만 정해 두고 rAF(tick)가 부드럽게 따라간다 — needsTick이 닿을 때까지 프레임을 잇는다
     schedule();
   }
@@ -1323,19 +1379,19 @@
         const bracket = matchDrawSizeBracketKey(ev, engine.keymap, engine.platform);
         if (bracket) {
           ev.preventDefault();
-          const pId = panelToolIdForDraw(activeDrawToolId(engine.tool, engine.shapeTool));
+          const pId = panelToolIdForDraw(sizeUiToolId());
           const spec = getToolSizeSpec(pId);
-          const cur =
-            engine.background !== 'frame'
-              ? engineWidthToDrawToolSize(pId, engine.widthPx)
-              : (localStyle.tools[pId]?.size ?? engineWidthToDrawToolSize(pId, engine.widthPx));
+          const cur = savedToolSize(pId) ?? engineWidthToDrawToolSize(pId, engine.widthPx);
           handlePanelSize(stepSize(cur, bracket.dir, spec, { large: bracket.large }));
           resetToolbarIdle();
           return;
         }
       }
     }
+    const toolBefore = engine.tool;
+    const widthBefore = engine.widthPx;
     const r = engine.keyDown(keyInput(ev));
+    rememberTextSize(toolBefore, widthBefore);
     if (r.handled || ev.code === 'Tab') ev.preventDefault();
     /** @type {import('../ink/inkEngine.js').InkEffect[]} */
     const forward = [];
@@ -1349,13 +1405,8 @@
       } else if (fx.type === 'toggleElements') {
         handleElementsToggle();
       } else if (fx.type === 'toolChanged') {
-        const uiId = activeDrawToolId(engine.tool, engine.shapeTool);
-        const pId = panelToolIdForDraw(uiId);
-        const savedSize = localStyle.tools[pId]?.size;
-        if (typeof savedSize === 'number') {
-          engine.setWidth(drawToolSizeToEngineWidth(pId, savedSize));
-          engine.notify();
-        }
+        applySavedToolSize();
+        engine.notify();
       } else {
         forward.push(fx);
       }
@@ -1408,6 +1459,7 @@
       overSaveMenu = false;
       eyedropperActive = false;
       engine.setTool('select');
+      applySavedToolSize();
       engine.notify();
       barTick += 1;
     } else {
@@ -1507,12 +1559,7 @@
     } else if (toolItem.tool) {
       engine.setTool(toolItem.tool);
     }
-    const nextUiId = activeDrawToolId(engine.tool, engine.shapeTool);
-    const pId = panelToolIdForDraw(nextUiId);
-    const savedSize = localStyle.tools[pId]?.size;
-    if (typeof savedSize === 'number') {
-      engine.setWidth(drawToolSizeToEngineWidth(pId, savedSize));
-    }
+    applySavedToolSize();
     engine.notify();
     emit(engine.takeEffects());
     schedule();
@@ -1600,22 +1647,13 @@
 
   /** @param {number} val */
   function handlePanelSize(val) {
-    const uiId = activeDrawToolId(engine.tool, engine.shapeTool);
+    const uiId = sizeUiToolId();
     const pId = panelToolIdForDraw(uiId);
-    const spec = getToolSizeSpec(pId);
-    const clamped = clampToolSize(val, spec);
+    const clamped = clampToolSize(val, getToolSizeSpec(pId));
     engine.setWidth(drawToolSizeToEngineWidth(pId, clamped));
     engine.notify();
-    const prev = localStyle.tools[pId] ?? { size: spec.defaultVal };
-    const onBoard = engine.background !== 'frame';
-    const nextStyle = onBoard
-      ? localStyle
-      : {
-          ...localStyle,
-          tools: { ...localStyle.tools, [pId]: { ...prev, size: clamped } },
-        };
-    if (!onBoard) localStyle = nextStyle;
-    onStyleChange?.(nextStyle, { kind: 'size', toolId: uiId, size: clamped });
+    keepToolSize(pId, clamped);
+    onStyleChange?.($state.snapshot(localStyle), { kind: 'size', toolId: uiId, size: clamped });
     schedule();
     resetToolbarIdle();
   }
@@ -1710,6 +1748,7 @@
     overSaveMenu = false;
     eyedropperActive = false;
     engine.setTool('select');
+    applySavedToolSize();
     engine.notify();
     barTick += 1;
     resetToolbarIdle();
@@ -1892,8 +1931,16 @@
 
   $effect(() => {
     if (styleState && styleState !== appliedExternalStyle) {
+      const first = !appliedExternalStyle;
       appliedExternalStyle = styleState;
       localStyle = styleState;
+      untrack(() => {
+        // 저장값이 오기 전에 글자 도구를 골랐으면 처음 한 번은 저장된 크기로, 그 밖에는 지금 쓰는 굵기를 지킨다
+        if (first && engine.tool === 'text') {
+          applySavedToolSize();
+          engine.notify();
+        } else keepEngineToolSize();
+      });
     }
   });
 
@@ -1965,7 +2012,9 @@
 
   let activeUiTool = $derived(activeDrawToolId(toolState, shapeToolState));
   let toolbarActiveTool = $derived(elementPanelOpen || activeUiTool === 'select' ? 'element' : activeUiTool);
-  let panelToolId = $derived(panelToolIdForDraw(activeUiTool));
+  let panelToolId = $derived(
+    panelToolIdForDraw(toolState === 'pan' ? activeDrawToolId(prevToolState, shapeToolState) : activeUiTool),
+  );
   let panelSpec = $derived(getToolSizeSpec(panelToolId));
   let activeToolSize = $derived(engineWidthToDrawToolSize(panelToolId, widthPx));
   let toolbarColor = $derived(editing ? editing.color : selectedText ? selectedText.color : colorCode);

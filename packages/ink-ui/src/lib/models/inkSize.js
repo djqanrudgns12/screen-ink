@@ -160,6 +160,18 @@ export function stepSize(current, dir, spec, { large = false } = {}) {
 }
 
 /**
+ * 패널 [-] [+] 단추 한 번: 1단위씩 정확히(⇧ = 큰 단계).
+ * @param {number} current
+ * @param {-1 | 1} dir
+ * @param {ToolSizeSpec} spec
+ * @param {{ large?: boolean }} [opts]
+ * @returns {number}
+ */
+export function nudgeSize(current, dir, spec, { large = false } = {}) {
+  return clampToolSize(clampToolSize(current, spec) + dir * (large ? spec.largeStep : 1), spec);
+}
+
+/**
  * 값 숫자 표시(`6 px`, `24 pt`).
  * @param {number} value
  * @param {ToolSizeSpec} spec

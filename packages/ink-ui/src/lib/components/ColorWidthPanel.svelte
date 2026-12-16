@@ -27,6 +27,7 @@
     computePreviewMetrics,
     formatSizeValue,
     getToolSizeSpec,
+    nudgeSize,
     sliderToValue,
     stepSize,
     valueToSlider,
@@ -36,6 +37,7 @@
    * 색·굵기 통합 패널(R2-ANN-1~6 · R2-FIX-11):
    * - 기본 8색(R·Y·G·O·B·L·K·W) + 넓힌 8색 + 내 색(색상 고르기 + 최근 5) + 스포이트
    * - 도구별 범위 로그 슬라이더 + 가늘게·보통·굵게 자석(±8%) + 손잡이 숫자 말풍선 + 상시 숫자
+   * - 숫자 양옆 [-] [+]: 1단위씩(⇧ = 큰 단계), 누르고 있으면 이어서 바뀐다
    * - 실제 배율·확대 반영 미리보기(칸을 넘으면 줄이고 "실제의 n%")
    * - 글자 도구에는 Tidy식 글꼴 단추 + 바로 위에 붙는 팝오버(FontPicker)를 띄운다(R2-TXT-1·2·6)
    * @type {{
@@ -122,6 +124,7 @@
   let destroyed = false;
   onDestroy(() => {
     destroyed = true;
+    stopNudgeHold();
   });
   /** @type {{ family: string, weight: number } | null} */
   let fontPreview = $state(null);
@@ -345,6 +348,52 @@
     onSize(stepSize(size, dir, spec, { large: e.shiftKey }));
   }
 
+  // ── [-] [+] 단추: 한 번 = 1단위, 길게 누르면 이어서 ──
+
+  const NUDGE_HOLD_DELAY_MS = 400;
+  const NUDGE_HOLD_REPEAT_MS = 70;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let nudgeTimer = null;
+  /** 이번 누름에서 이미 이어서 바꿨으면 뒤따르는 click은 한 번 더 세지 않는다. */
+  let nudgeHeld = false;
+
+  function stopNudgeHold() {
+    if (nudgeTimer !== null) clearTimeout(nudgeTimer);
+    nudgeTimer = null;
+  }
+
+  /** @param {-1 | 1} dir @param {boolean} large @returns {boolean} 값이 바뀌었는지 */
+  function nudge(dir, large) {
+    const next = nudgeSize(size, dir, spec, { large });
+    if (next === size) return false;
+    onSize(next);
+    return true;
+  }
+
+  /** @param {PointerEvent} e @param {-1 | 1} dir */
+  function handleNudgeDown(e, dir) {
+    e.stopPropagation();
+    if (e.button !== 0) return;
+    stopNudgeHold();
+    nudgeHeld = false;
+    const large = e.shiftKey;
+    const repeat = () => {
+      nudgeHeld = true;
+      nudgeTimer = nudge(dir, large) ? setTimeout(repeat, NUDGE_HOLD_REPEAT_MS) : null;
+    };
+    nudgeTimer = setTimeout(repeat, NUDGE_HOLD_DELAY_MS);
+  }
+
+  /** @param {MouseEvent} e @param {-1 | 1} dir */
+  function handleNudgeClick(e, dir) {
+    e.stopPropagation();
+    stopNudgeHold();
+    // detail 0 = 키보드(Enter·Space)로 누른 click — 누르고 있기와 상관없이 센다
+    const skip = nudgeHeld && e.detail !== 0;
+    nudgeHeld = false;
+    if (!skip) nudge(dir, e.shiftKey);
+  }
+
   /** @param {Event} e */
   function handleCustomInput(e) {
     const input = /** @type {HTMLInputElement} */ (e.currentTarget);
@@ -352,6 +401,27 @@
     if (hex) onColor(hex, { recordRecent: true });
   }
 </script>
+
+{#snippet nudgeButton(/** @type {-1 | 1} */ dir, /** @type {string} */ label, /** @type {boolean} */ atLimit)}
+  <button
+    type="button"
+    class="ink-cw-nudge-btn"
+    data-nudge={dir > 0 ? 'up' : 'down'}
+    aria-label={label}
+    title={label}
+    disabled={atLimit}
+    onmousedown={(e) => e.preventDefault()}
+    onpointerdown={(e) => handleNudgeDown(e, dir)}
+    onpointerup={stopNudgeHold}
+    onpointerleave={stopNudgeHold}
+    onpointercancel={stopNudgeHold}
+    onclick={(e) => handleNudgeClick(e, dir)}
+  >
+    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <path d={dir > 0 ? 'M2.5 6H9.5M6 2.5V9.5' : 'M2.5 6H9.5'} stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+    </svg>
+  </button>
+{/snippet}
 
 <div
   class="ink-cw-panel"
@@ -537,7 +607,11 @@
   <section class="ink-cw-section" aria-label={t('capture.panel.sizeSection')}>
     <div class="ink-cw-head">
       <span class="ink-cw-label">{t('capture.panel.sizeSection')}</span>
-      <span class="ink-cw-size-value ink-mono" data-testid="size-value">{sizeLabelText}</span>
+      <div class="ink-cw-stepper">
+        {@render nudgeButton(-1, t('capture.size.decrease'), size <= spec.min)}
+        <span class="ink-cw-size-value ink-mono" data-testid="size-value">{sizeLabelText}</span>
+        {@render nudgeButton(1, t('capture.size.increase'), size >= spec.max)}
+      </div>
     </div>
 
     <div class="ink-cw-size-body">
@@ -747,10 +821,44 @@
     color: var(--cw-sub);
   }
 
+  .ink-cw-stepper {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  /* 자릿수가 바뀌어도([9 px] → [120 pt]) 양옆 단추가 움직이지 않게 폭을 잡아 둔다 */
   .ink-cw-size-value {
+    min-width: 6.5ch;
+    text-align: center;
     font-size: 12px;
     font-weight: 600;
     color: var(--cw-fg);
+  }
+
+  .ink-cw-nudge-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 7px;
+    background: var(--cw-soft);
+    color: var(--cw-fg);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color 110ms ease;
+  }
+
+  .ink-cw-nudge-btn:hover:not(:disabled) {
+    background: var(--ink-cw-soft-hover);
+  }
+
+  .ink-cw-nudge-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
   }
 
   .ink-cw-grid {
@@ -856,6 +964,7 @@
 
   .ink-cw-picker-btn:focus-visible,
   .ink-cw-eye-btn:focus-visible,
+  .ink-cw-nudge-btn:focus-visible,
   .ink-cw-recent-dot:focus-visible {
     outline: 2px solid var(--ink-focus-ring);
     outline-offset: 2px;

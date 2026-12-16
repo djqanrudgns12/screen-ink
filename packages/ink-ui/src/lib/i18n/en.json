@@ -1120,6 +1120,8 @@
   "capture.saveOpts.scale.native": "Original size",
   "capture.saveOpts.scaleLabel": "Export resolution",
   "capture.saveOpts.sharp": "Sharp",
+  "capture.size.decrease": "Decrease size",
+  "capture.size.increase": "Increase size",
   "capture.size.medium": "Medium",
   "capture.size.slider": "Adjust size",
   "capture.size.thick": "Thick",

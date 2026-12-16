@@ -94,6 +94,8 @@
   "capture.preview.markerNote": "반투명",
   "capture.preview.sample": "가",
   "capture.preview.scale": "실제의 {pct}%",
+  "capture.size.decrease": "크기 줄이기",
+  "capture.size.increase": "크기 키우기",
   "capture.size.medium": "보통",
   "capture.size.slider": "굵기 조절",
   "capture.size.thick": "굵게",

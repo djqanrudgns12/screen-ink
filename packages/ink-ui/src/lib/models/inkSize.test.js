@@ -9,6 +9,7 @@ import {
   createDefaultAnnotateStyle,
   formatSizeValue,
   getToolSizeSpec,
+  nudgeSize,
   parseAnnotateStyle,
   serializeAnnotateStyle,
   sliderToValue,
@@ -61,6 +62,15 @@ test('작은 단계([·])와 큰 단계(⇧+[·]) 이동이 범위 안에서 단
   assert.ok(s2 > s1);
   assert.equal(stepSize(12, -1, spec), 12);
   assert.equal(stepSize(120, 1, spec, { large: true }), 120);
+});
+
+test('[-] [+] 단추 한 번은 정확히 1단위, ⇧는 큰 단계이고 범위를 넘지 않는다', () => {
+  const spec = TOOL_SIZE_SPECS.text; // 12..120
+  assert.equal(nudgeSize(24, 1, spec), 25);
+  assert.equal(nudgeSize(24, -1, spec), 23);
+  assert.equal(nudgeSize(24, 1, spec, { large: true }), 32);
+  assert.equal(nudgeSize(12, -1, spec), 12);
+  assert.equal(nudgeSize(118, 1, spec, { large: true }), 120);
 });
 
 test('미리보기는 화면 배율과 확대 배율을 곱하고 칸을 넘으면 비율을 계산한다', () => {

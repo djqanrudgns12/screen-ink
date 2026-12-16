@@ -1120,6 +1120,8 @@
   "capture.saveOpts.scale.native": "원본 크기",
   "capture.saveOpts.scaleLabel": "저장 해상도",
   "capture.saveOpts.sharp": "선명",
+  "capture.size.decrease": "크기 줄이기",
+  "capture.size.increase": "크기 키우기",
   "capture.size.medium": "보통",
   "capture.size.slider": "굵기 조절",
   "capture.size.thick": "굵게",
