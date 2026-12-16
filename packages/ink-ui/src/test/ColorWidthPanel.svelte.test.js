@@ -144,3 +144,34 @@ test('[+]를 누르고 있으면 이어서 커지고, 떼면 멈추며 뒤따르
     vi.useRealTimers();
   }
 });
+
+test('[+]를 누르고 있는 사이 창이 포커스를 잃거나 가려지면 이어서 바꾸기를 멈춘다', async () => {
+  vi.useFakeTimers();
+  try {
+    const { getByRole, sizes } = renderSizePanel({ toolId: 'pen', color: 'R', size: 4 });
+    const up = getByRole('button', { name: '크기 키우기' });
+
+    // pointerup 없이 창 포커스를 잃음(다른 창으로 전환)
+    up.dispatchEvent(createPointerEvent('pointerdown', { button: 0, buttons: 1 }));
+    await vi.advanceTimersByTimeAsync(600);
+    const beforeBlur = sizes.length;
+    expect(beforeBlur).toBeGreaterThan(0);
+    window.dispatchEvent(new Event('blur'));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sizes.length).toBe(beforeBlur);
+
+    // pointerup 없이 창이 가려짐
+    up.dispatchEvent(createPointerEvent('pointerdown', { button: 0, buttons: 1 }));
+    await vi.advanceTimersByTimeAsync(600);
+    const beforeHide = sizes.length;
+    expect(beforeHide).toBeGreaterThan(beforeBlur);
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sizes.length).toBe(beforeHide);
+  } finally {
+    // 문서 자체에 덮어 둔 값만 지워 원래(프로토타입) 값으로 돌린다
+    delete (/** @type {any} */ (document)).visibilityState;
+    vi.useRealTimers();
+  }
+});

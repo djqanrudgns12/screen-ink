@@ -357,9 +357,28 @@
   /** 이번 누름에서 이미 이어서 바꿨으면 뒤따르는 click은 한 번 더 세지 않는다. */
   let nudgeHeld = false;
 
+  let nudgeGuarded = false;
+
   function stopNudgeHold() {
     if (nudgeTimer !== null) clearTimeout(nudgeTimer);
     nudgeTimer = null;
+    if (nudgeGuarded) {
+      nudgeGuarded = false;
+      window.removeEventListener('blur', stopNudgeHold);
+      document.removeEventListener('visibilitychange', stopNudgeHoldIfHidden);
+    }
+  }
+
+  function stopNudgeHoldIfHidden() {
+    if (document.visibilityState === 'hidden') stopNudgeHold();
+  }
+
+  /** 누르고 있는 사이 창이 포커스를 잃거나 가려지면 pointerup이 오지 않을 수 있어 반복을 멈춘다. */
+  function guardNudgeHold() {
+    if (nudgeGuarded) return;
+    nudgeGuarded = true;
+    window.addEventListener('blur', stopNudgeHold);
+    document.addEventListener('visibilitychange', stopNudgeHoldIfHidden);
   }
 
   /** @param {-1 | 1} dir @param {boolean} large @returns {boolean} 값이 바뀌었는지 */
@@ -379,9 +398,11 @@
     const large = e.shiftKey;
     const repeat = () => {
       nudgeHeld = true;
-      nudgeTimer = nudge(dir, large) ? setTimeout(repeat, NUDGE_HOLD_REPEAT_MS) : null;
+      if (nudge(dir, large)) nudgeTimer = setTimeout(repeat, NUDGE_HOLD_REPEAT_MS);
+      else stopNudgeHold();
     };
     nudgeTimer = setTimeout(repeat, NUDGE_HOLD_DELAY_MS);
+    guardNudgeHold();
   }
 
   /** @param {MouseEvent} e @param {-1 | 1} dir */
@@ -415,6 +436,7 @@
     onpointerup={stopNudgeHold}
     onpointerleave={stopNudgeHold}
     onpointercancel={stopNudgeHold}
+    onlostpointercapture={stopNudgeHold}
     onclick={(e) => handleNudgeClick(e, dir)}
   >
     <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">

@@ -5,7 +5,7 @@ import { expect, test } from 'vitest';
 import { tick } from 'svelte';
 import { createFakeClient } from '@screen-ink/client/fake';
 import DrawOverlay from '../lib/screens/DrawOverlay.svelte';
-import { parseAnnotateStyle } from '../lib/models/inkSize.js';
+import { createDefaultAnnotateStyle, parseAnnotateStyle, serializeAnnotateStyle } from '../lib/models/inkSize.js';
 import { createPointerEvent, flushClientState } from './helpers.js';
 
 let sessionSeq = 300;
@@ -64,6 +64,26 @@ async function openTextBox(root) {
 async function savedStyle(client) {
   const s = await client.getState();
   return parseAnnotateStyle(s.settings['annotate.style']);
+}
+
+/** 패널이 닫혀 있으면 열고 [굵게]를 누른다(펜 12px · 글자 64pt). @param {HTMLElement} root */
+async function setThick(root) {
+  if (!root.querySelector('.ink-cw-tick-btn')) {
+    /** @type {HTMLButtonElement} */ (root.querySelector('[data-action="style"]')).click();
+    await nextFrame();
+  }
+  /** @type {HTMLButtonElement} */ (root.querySelectorAll('.ink-cw-tick-btn')[2]).click();
+  await nextFrame();
+}
+
+/** Ctrl+휠 한 칸(위 = 굵게). @param {HTMLElement} root */
+async function ctrlWheelUp(root) {
+  const wheel = new WheelEvent('wheel', { deltaY: -120, bubbles: true, cancelable: true });
+  // happy-dom의 WheelEvent는 수정 키를 채우지 않는다
+  Object.defineProperty(wheel, 'ctrlKey', { value: true });
+  Object.defineProperty(wheel, 'wheelDeltaY', { value: 120 });
+  root.dispatchEvent(wheel);
+  await nextFrame();
 }
 
 /** 색·굵기 패널의 [굵게](64pt) 누르기. @param {HTMLElement} root */
@@ -143,4 +163,63 @@ test('칠판에서 바꾼 글자 크기도 기억하되, 칠판 펜 굵기는 �
   expect(shownSize(root)).toBe(4);
   await press('KeyT');
   expect(shownSize(root)).toBe(64);
+});
+
+test('화면 판서에서 K로 칠판에 갔다 오면 칠판 펜 굵기가 화면 쪽으로 새지 않고, 다시 칠판에 가면 이어진다', async () => {
+  const client = createFakeClient();
+  const root = await openDraw(client);
+  expect(shownSize(root)).toBe(4);
+  await press('KeyK');
+  expect(root.dataset.board).toBe('true');
+  await setThick(root);
+  expect(shownSize(root)).toBe(12);
+
+  await press('KeyK');
+  expect(root.dataset.board).toBeUndefined();
+  expect(shownSize(root)).toBe(4);
+  // 화면 판서에서 글자 크기를 저장해도(스타일 전체를 쓴다) 칠판 펜 굵기는 들어가지 않는다
+  await press('KeyT');
+  await setThick(root);
+  expect(shownSize(root)).toBe(64);
+
+  await press('KeyK');
+  expect(shownSize(root)).toBe(64);
+  await press('KeyP');
+  expect(shownSize(root)).toBe(12);
+  await closeDraw();
+
+  const style = await savedStyle(client);
+  expect(style.tools.pen.size).toBe(4);
+  expect(style.tools.text.size).toBe(64);
+  expect((await client.getState()).settings['draw.width']).toBe(4);
+});
+
+test('저장값이 늦게 와도 그 사이 키로 고른 도구는 저장된 크기를 쓰고, 직접 바꾼 크기만 지킨다', async () => {
+  const client = createFakeClient();
+  const root = await openDraw(client); // annotate.style이 비어 있어 아직 받은 저장값이 없다
+  await press('KeyM');
+  expect(shownSize(root)).toBe(16);
+  const stored = createDefaultAnnotateStyle();
+  stored.tools.marker = { ...stored.tools.marker, size: 30 };
+  stored.tools.eraser = { size: 40 };
+  await client.updateSetting('annotate.style', serializeAnnotateStyle(stored));
+  await flushClientState();
+  await nextFrame();
+  expect(shownSize(root)).toBe(30);
+  await closeDraw();
+  expect((await savedStyle(client)).tools.marker.size).toBe(30);
+
+  // 저장값이 오기 전에 휠로 직접 바꾼 크기는 지키고, 다른 도구는 저장값을 쓴다
+  const client2 = createFakeClient();
+  const root2 = await openDraw(client2);
+  await press('KeyM');
+  await ctrlWheelUp(root2);
+  const wheeled = shownSize(root2);
+  expect(wheeled).toBeGreaterThan(16);
+  await client2.updateSetting('annotate.style', serializeAnnotateStyle(stored));
+  await flushClientState();
+  await nextFrame();
+  expect(shownSize(root2)).toBe(wheeled);
+  await press('KeyD'); // 지우개
+  expect(shownSize(root2)).toBe(40);
 });
