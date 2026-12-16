@@ -3559,7 +3559,7 @@ export class InkEngine {
     const tool = /** @type {Record<string, InkTool>} */ (DRAW_TOOL_KEYS)[id];
     if (tool) {
       this.setTool(tool);
-      return [];
+      return [{ type: 'toolChanged' }];
     }
     const shape = /** @type {Record<string, 'line' | 'rect' | 'ellipse' | 'arrow'>} */ (DRAW_SHAPE_KEYS)[id];
     if (shape) {

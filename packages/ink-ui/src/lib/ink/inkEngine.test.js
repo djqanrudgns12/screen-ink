@@ -193,7 +193,7 @@ test('멈춤도형_제안은_새획_Esc_도구바꾸기_4초면_버림', () => {
 
   const c = engine();
   suggestOn(c);
-  assert.deepEqual(key(c, 'KeyM').effects, [END], '도구 바꾸기');
+  assert.deepEqual(key(c, 'KeyM').effects, [END, { type: 'toolChanged' }], '도구 바꾸기');
   assert.equal(c.tool, 'marker');
   unchanged(c);
 
@@ -1300,6 +1300,10 @@ test('통합_판서_단축키_도형1_4_흰검색ShiftWK_스타일I_툴바V_모�
   assert.equal(e.shapeTool, null, '같은 도형 키 재입력 시 자유 펜으로 복귀');
   key(e, 'Digit4');
   assert.equal(e.shapeTool, 'arrow');
+
+  // 도구 키도 도형 키처럼 바뀌었다고 알린다(바깥이 도구별 크기를 되살리는 신호)
+  assert.deepEqual(key(e, 'KeyT').effects, [{ type: 'toolChanged' }]);
+  key(e, 'Digit4');
 
   // repeat 억제
   const repShape = key(e, 'Digit1', { repeat: true });

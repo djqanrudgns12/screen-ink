@@ -175,6 +175,8 @@
   let toolState = $state('pen');
   /** @type {string | null} */
   let shapeToolState = $state(null);
+  /** 손(팬) 모드가 끝나면 돌아갈 도구 — 손 모드에서 보이고 바뀌는 크기는 이 도구의 것이다. */
+  let prevToolState = $state('pen');
   let widthPx = $state(4);
   let colorCode = $state('R');
   /** @type {import('../ink/inkEngine.js').InkBackground} */
@@ -236,8 +238,23 @@
   let viewportH = $state(720);
   let barTick = $state(0);
   let localStyle = $state(createDefaultAnnotateStyle());
+  /**
+   * 칠판에서 쓰는 도구별 크기(이 세션만 — 화면 판서 저장값을 덮지 않는다). 글자 크기는 칠판에서도 localStyle에 함께 기억한다.
+   * @type {Record<string, number>}
+   */
+  const boardSizes = {};
   /** @type {import('../models/inkSize.js').AnnotateStyleState | null} */
   let appliedExternalStyle = null;
+  /**
+   * 저장값(annotate.style)이 처음 오기 전에 사용자가 직접 바꾼 도구 — 그 크기만 저장값보다 앞선다.
+   * @type {Set<string>}
+   */
+  const sizedBeforeStyle = new Set();
+  /**
+   * 지금 엔진 굵기가 속한 바탕 갈래(화면 `frame` · 칠판 `board`). 첫 동기화 때 정한다.
+   * @type {'frame' | 'board' | null}
+   */
+  let sizeDomain = null;
   /** @type {unknown} */
   let lastShortcutsRef = null;
   /** @type {ReturnType<typeof setTimeout> | null} */
@@ -725,6 +742,7 @@
     if (nextResizingFontPx !== resizingFontPx) resizingFontPx = nextResizingFontPx;
     if (e.view !== viewState) viewState = e.view;
     toolState = e.tool;
+    prevToolState = e.prevTool;
     shapeToolState = e.shapeTool;
     widthPx = e.widthPx;
     colorCode = e.color;
@@ -744,18 +762,90 @@
     setOs(e.platform);
     if (e.lang) setLang(e.lang);
 
-    const uiId = activeDrawToolId(e.tool, e.shapeTool);
-    const pId = panelToolIdForDraw(uiId);
-    const syncedSize = engineWidthToDrawToolSize(pId, e.widthPx);
-    if (e.background === 'frame' && localStyle.tools[pId]?.size !== syncedSize) {
-      untrack(() => {
-        const prevEntry = localStyle.tools[pId] ?? { size: syncedSize };
-        localStyle = {
-          ...localStyle,
-          tools: { ...localStyle.tools, [pId]: { ...prevEntry, size: syncedSize } },
-        };
-      });
+    untrack(keepEngineToolSize);
+  }
+
+  // ── 도구별 크기 기억 ──
+
+  /** 크기를 보여 주고 바꿀 도구(손 모드면 돌아갈 도구). */
+  function sizeUiToolId() {
+    return activeDrawToolId(engine.tool === 'pan' ? engine.prevTool : engine.tool, engine.shapeTool);
+  }
+
+  /** @param {string} pId */
+  function isBoardOnlySize(pId) {
+    return engine.background !== 'frame' && pId !== 'text';
+  }
+
+  /** @param {string} pId @returns {number | undefined} */
+  function savedToolSize(pId) {
+    return (isBoardOnlySize(pId) ? boardSizes[pId] : undefined) ?? localStyle.tools[pId]?.size;
+  }
+
+  /** @param {string} pId @param {number} size */
+  function keepToolSize(pId, size) {
+    if (isBoardOnlySize(pId)) {
+      boardSizes[pId] = size;
+      return;
     }
+    const prev = localStyle.tools[pId];
+    if (prev?.size === size) return;
+    localStyle = { ...localStyle, tools: { ...localStyle.tools, [pId]: { ...prev, size } } };
+  }
+
+  /**
+   * 화면 ↔ 칠판으로 바탕 갈래가 바뀌었으면 그 갈래에 기억한 지금 도구의 크기를 되살린다.
+   * 칠판 굵기가 화면 판서 기억(localStyle → annotate.style)으로 새지 않게, 화면 굵기가 칠판으로 새지 않게 한다.
+   * 칠판에 처음 들어갈 때(칠판 기억이 없을 때)는 지금 굵기를 이어 쓰고, 글자 크기는 둘이 같이 쓴다.
+   */
+  function followSizeDomain() {
+    const next = engine.background === 'frame' ? 'frame' : 'board';
+    if (sizeDomain === next) return;
+    const first = sizeDomain === null;
+    sizeDomain = next;
+    if (first) return;
+    const pId = panelToolIdForDraw(sizeUiToolId());
+    const size = next === 'board' && pId !== 'text' ? boardSizes[pId] : localStyle.tools[pId]?.size;
+    if (typeof size !== 'number') return;
+    if (engine.setWidth(drawToolSizeToEngineWidth(pId, size))) engine.notify();
+  }
+
+  /** 엔진 굵기를 지금 도구의 크기로 기억한다. 고르기·손은 직전 도구의 굵기가 남아 있을 뿐이라 건너뛴다. */
+  function keepEngineToolSize() {
+    followSizeDomain();
+    if (engine.tool === 'select' || engine.tool === 'pan') return;
+    const pId = panelToolIdForDraw(sizeUiToolId());
+    keepToolSize(pId, engineWidthToDrawToolSize(pId, engine.widthPx));
+  }
+
+  /** 도구를 바꾼 직후, 그 도구에 기억해 둔 크기를 엔진에 되살린다. */
+  function applySavedToolSize() {
+    const pId = panelToolIdForDraw(sizeUiToolId());
+    const size = savedToolSize(pId);
+    if (typeof size !== 'number') return;
+    const w = drawToolSizeToEngineWidth(pId, size);
+    if (w !== engine.widthPx) engine.setWidth(w);
+  }
+
+  /** 사용자가 이 도구의 크기를 직접 바꿨다(저장값이 오기 전이면 그 값을 지킨다). @param {string} pId */
+  function noteUserSized(pId) {
+    if (!appliedExternalStyle) sizedBeforeStyle.add(pId);
+  }
+
+  /**
+   * 휠·키로 바꾼 크기를 사용자 변경으로 적고, 글자 크기는 저장까지 한다(패널·[ ] 키는 handlePanelSize가 맡는다).
+   * 다른 도구의 크기는 화면 동기화(keepEngineToolSize)가 기억한다.
+   * @param {string} sizeToolBefore 바꾸기 전 sizeUiToolId()
+   * @param {number} widthBefore
+   */
+  function rememberUserSize(sizeToolBefore, widthBefore) {
+    if (engine.tool === 'select' || engine.widthPx === widthBefore || sizeUiToolId() !== sizeToolBefore) return;
+    const pId = panelToolIdForDraw(sizeToolBefore);
+    noteUserSized(pId);
+    if (pId !== 'text') return;
+    const size = engineWidthToDrawToolSize('text', engine.widthPx);
+    keepToolSize('text', size);
+    onStyleChange?.($state.snapshot(localStyle), { kind: 'size', toolId: 'text', size });
   }
 
   function resize() {
@@ -1181,6 +1271,8 @@
     if (rootEl) rootRect = rootEl.getBoundingClientRect();
     moveRing(ev);
     if (!overToolbar && !overPanel && !overBoardPicker && !overSaveMenu && !overTextBar && !eyedropperActive) ringVisible = true;
+    const sizeToolBefore = sizeUiToolId();
+    const widthBefore = engine.widthPx;
     emit(
       engine.wheel({
         x: ev.clientX - rootRect.left,
@@ -1194,6 +1286,7 @@
         metaKey: ev.metaKey,
       }),
     );
+    rememberUserSize(sizeToolBefore, widthBefore);
     // 확대는 목표 배율만 정해 두고 rAF(tick)가 부드럽게 따라간다 — needsTick이 닿을 때까지 프레임을 잇는다
     schedule();
   }
@@ -1323,19 +1416,22 @@
         const bracket = matchDrawSizeBracketKey(ev, engine.keymap, engine.platform);
         if (bracket) {
           ev.preventDefault();
-          const pId = panelToolIdForDraw(activeDrawToolId(engine.tool, engine.shapeTool));
+          const pId = panelToolIdForDraw(sizeUiToolId());
           const spec = getToolSizeSpec(pId);
-          const cur =
-            engine.background !== 'frame'
-              ? engineWidthToDrawToolSize(pId, engine.widthPx)
-              : (localStyle.tools[pId]?.size ?? engineWidthToDrawToolSize(pId, engine.widthPx));
+          const cur = savedToolSize(pId) ?? engineWidthToDrawToolSize(pId, engine.widthPx);
           handlePanelSize(stepSize(cur, bracket.dir, spec, { large: bracket.large }));
           resetToolbarIdle();
           return;
         }
       }
     }
+    // W·K·되돌리기로 바탕 갈래가 바뀔 수 있으니, 바꾸기 전 갈래의 지금 크기를 먼저 기억해 둔다
+    keepEngineToolSize();
+    const sizeToolBefore = sizeUiToolId();
+    const widthBefore = engine.widthPx;
     const r = engine.keyDown(keyInput(ev));
+    rememberUserSize(sizeToolBefore, widthBefore);
+    followSizeDomain();
     if (r.handled || ev.code === 'Tab') ev.preventDefault();
     /** @type {import('../ink/inkEngine.js').InkEffect[]} */
     const forward = [];
@@ -1349,13 +1445,8 @@
       } else if (fx.type === 'toggleElements') {
         handleElementsToggle();
       } else if (fx.type === 'toolChanged') {
-        const uiId = activeDrawToolId(engine.tool, engine.shapeTool);
-        const pId = panelToolIdForDraw(uiId);
-        const savedSize = localStyle.tools[pId]?.size;
-        if (typeof savedSize === 'number') {
-          engine.setWidth(drawToolSizeToEngineWidth(pId, savedSize));
-          engine.notify();
-        }
+        applySavedToolSize();
+        engine.notify();
       } else {
         forward.push(fx);
       }
@@ -1408,6 +1499,7 @@
       overSaveMenu = false;
       eyedropperActive = false;
       engine.setTool('select');
+      applySavedToolSize();
       engine.notify();
       barTick += 1;
     } else {
@@ -1507,12 +1599,7 @@
     } else if (toolItem.tool) {
       engine.setTool(toolItem.tool);
     }
-    const nextUiId = activeDrawToolId(engine.tool, engine.shapeTool);
-    const pId = panelToolIdForDraw(nextUiId);
-    const savedSize = localStyle.tools[pId]?.size;
-    if (typeof savedSize === 'number') {
-      engine.setWidth(drawToolSizeToEngineWidth(pId, savedSize));
-    }
+    applySavedToolSize();
     engine.notify();
     emit(engine.takeEffects());
     schedule();
@@ -1600,22 +1687,14 @@
 
   /** @param {number} val */
   function handlePanelSize(val) {
-    const uiId = activeDrawToolId(engine.tool, engine.shapeTool);
+    const uiId = sizeUiToolId();
     const pId = panelToolIdForDraw(uiId);
-    const spec = getToolSizeSpec(pId);
-    const clamped = clampToolSize(val, spec);
+    const clamped = clampToolSize(val, getToolSizeSpec(pId));
     engine.setWidth(drawToolSizeToEngineWidth(pId, clamped));
     engine.notify();
-    const prev = localStyle.tools[pId] ?? { size: spec.defaultVal };
-    const onBoard = engine.background !== 'frame';
-    const nextStyle = onBoard
-      ? localStyle
-      : {
-          ...localStyle,
-          tools: { ...localStyle.tools, [pId]: { ...prev, size: clamped } },
-        };
-    if (!onBoard) localStyle = nextStyle;
-    onStyleChange?.(nextStyle, { kind: 'size', toolId: uiId, size: clamped });
+    keepToolSize(pId, clamped);
+    noteUserSized(pId);
+    onStyleChange?.($state.snapshot(localStyle), { kind: 'size', toolId: uiId, size: clamped });
     schedule();
     resetToolbarIdle();
   }
@@ -1631,7 +1710,9 @@
   function handleBoardToggle(nextBg, viaKeyboard = false) {
     eyedropperActive = false;
     closeBoardPicker({ restoreFocus: viaKeyboard });
+    keepEngineToolSize();
     engine.setBackground(nextBg);
+    followSizeDomain();
     emit(engine.takeEffects());
     schedule();
     resetToolbarIdle();
@@ -1710,6 +1791,7 @@
     overSaveMenu = false;
     eyedropperActive = false;
     engine.setTool('select');
+    applySavedToolSize();
     engine.notify();
     barTick += 1;
     resetToolbarIdle();
@@ -1891,11 +1973,42 @@
   });
 
   $effect(() => {
-    if (styleState && styleState !== appliedExternalStyle) {
-      appliedExternalStyle = styleState;
-      localStyle = styleState;
-    }
+    const next = styleState;
+    if (next && next !== appliedExternalStyle) untrack(() => adoptStyleState(next));
   });
+
+  /**
+   * 바깥 스타일(저장값)을 받는다. 그 뒤로는 지금 쓰는 굵기를 지키지만, 처음 한 번은 저장값이 늦게 와도
+   * 그 사이 기본값으로 정해진 크기가 저장값을 덮지 않게 한다(사용자가 직접 바꾼 크기만 앞선다).
+   * 펜 굵기는 draw.width가 기준이라 전처럼 지금 굵기를 지킨다.
+   * @param {import('../models/inkSize.js').AnnotateStyleState} next
+   */
+  function adoptStyleState(next) {
+    const first = !appliedExternalStyle;
+    const before = localStyle;
+    appliedExternalStyle = next;
+    localStyle = next;
+    if (!first) {
+      keepEngineToolSize();
+      return;
+    }
+    const pId = panelToolIdForDraw(sizeUiToolId());
+    for (const id of Object.keys(boardSizes)) {
+      if (id !== 'pen' && !sizedBeforeStyle.has(id)) delete boardSizes[id];
+    }
+    for (const id of sizedBeforeStyle) {
+      const size = before.tools[id]?.size;
+      if (id !== pId && typeof size === 'number' && !isBoardOnlySize(id)) keepToolSize(id, size);
+    }
+    const keepCurrent = pId === 'pen' || sizedBeforeStyle.has(pId);
+    sizedBeforeStyle.clear();
+    if (keepCurrent) {
+      keepEngineToolSize();
+    } else {
+      applySavedToolSize();
+      engine.notify();
+    }
+  }
 
   let activeFont = $derived(typeof fontFamily === 'string' && fontFamily.trim() ? fontFamily : DEFAULT_FONT_FAMILY);
   let activeWeight = $derived(normalizeFontWeight(fontWeight));
@@ -1965,7 +2078,9 @@
 
   let activeUiTool = $derived(activeDrawToolId(toolState, shapeToolState));
   let toolbarActiveTool = $derived(elementPanelOpen || activeUiTool === 'select' ? 'element' : activeUiTool);
-  let panelToolId = $derived(panelToolIdForDraw(activeUiTool));
+  let panelToolId = $derived(
+    panelToolIdForDraw(toolState === 'pan' ? activeDrawToolId(prevToolState, shapeToolState) : activeUiTool),
+  );
   let panelSpec = $derived(getToolSizeSpec(panelToolId));
   let activeToolSize = $derived(engineWidthToDrawToolSize(panelToolId, widthPx));
   let toolbarColor = $derived(editing ? editing.color : selectedText ? selectedText.color : colorCode);

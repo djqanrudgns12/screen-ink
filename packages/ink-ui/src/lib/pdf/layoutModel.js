@@ -146,6 +146,9 @@ const STANDARD_USED_IDS = new Set([
   'z-exit',
 ]);
 
+/** 기본 키는 비어 있지만 사용자가 키를 줄 수 있는 캡처 방식 — 2쪽 대신 01 캡처·녹화 칸에 바로 이어 붙인다. */
+const OPTIONAL_CAPTURE_IDS = ['desktop', 'pickWindow', 'fixed', 'freehand', 'scroll', 'repeat'];
+
 const MAC_KEY_MAP = {
   ctrl: '⌃',
   control: '⌃',
@@ -239,7 +242,7 @@ function normalizeComboForCompare(combo, osKey) {
 export function isShortcutModified(row, osKey) {
   if (typeof row?.modified === 'boolean') return row.modified;
   const def = defaults.slots?.[row?.id]?.[osKey];
-  if (!def || !row?.combo) return false;
+  if (typeof def !== 'string' || !row?.combo) return false;
   return normalizeComboForCompare(row.combo, osKey) !== normalizeComboForCompare(def, osKey);
 }
 
@@ -354,6 +357,28 @@ function buildStaticRow(id, label, groups, tier = 'std', separator = '/') {
     modified: normalizedGroups.some((g) => g.modified),
     tokens: normalizedGroups.flatMap((g) => g.tokens),
   };
+}
+
+/**
+ * 묶음 머리말의 키 범위 표기(`F1 – F3`, `Ctrl + 1–4`)를 그 OS의 실제 단축키에서 만든다.
+ * 보조 키가 모두 같고 끝 키가 빈틈없이 이어진 숫자(1–4)나 F키(F1–F3)일 때만 쓴다.
+ * 하나라도 어긋나면(예: Windows 기본 `F1 · Ctrl+F1 · F3`) 틀린 안내가 되므로 비운다.
+ * @param {string[]} ids
+ */
+function keyRangeFormula(ids, byId, osKey) {
+  const combos = ids.filter((id) => byId.has(id)).map((id) => comboToTokens(byId.get(id).combo, osKey));
+  if (combos.length < 2 || combos[0].length === 0) return '';
+  const mods = combos[0].slice(0, -1);
+  if (!combos.every((t) => t.length === mods.length + 1 && mods.every((m, i) => t[i] === m))) return '';
+  const lasts = combos.map((t) => t.at(-1));
+  const isFKey = lasts.every((k) => /^F[1-9][0-9]?$/.test(k));
+  if (!isFKey && !lasts.every((k) => /^[0-9]$/.test(k))) return '';
+  const nums = lasts.map((k) => Number(isFKey ? k.slice(1) : k)).sort((a, b) => a - b);
+  if (!nums.every((d, i) => i === 0 || d === nums[i - 1] + 1)) return '';
+  const prefix = isFKey ? 'F' : '';
+  const range = `${prefix}${nums[0]}–${prefix}${nums.at(-1)}`;
+  if (mods.length > 0) return `${mods.join(' + ')} + ${range}`;
+  return `${prefix}${nums[0]} – ${prefix}${nums.at(-1)}`;
 }
 
 function estimateExtraSectionHeight(sec) {
@@ -496,11 +521,12 @@ export function buildShortcutSheetModel({
     id: 'rail-capture',
     icon: 'capture',
     title: tr('pdf.sec.01'),
-    formula: 'F1 – F3',
+    formula: keyRangeFormula(['region', 'window', 'record'], byId, osKey),
     rows: [
       buildSingleSlotRow('region', 'star', byId, l, osKey),
       buildSingleSlotRow('window', 'star', byId, l, osKey),
       buildSingleSlotRow('record', 'std', byId, l, osKey),
+      ...OPTIONAL_CAPTURE_IDS.map((id) => buildSingleSlotRow(id, 'std', byId, l, osKey)),
     ].filter(Boolean),
     minorChips: ['last', 'active', 'delay']
       .map((id) => buildSingleSlotRow(id, 'minor', byId, l, osKey))
@@ -512,7 +538,7 @@ export function buildShortcutSheetModel({
     id: 'rail-tools',
     icon: 'tools',
     title: tr('pdf.sec.02'),
-    formula: isMac ? '⌃ + 1–4' : 'Ctrl + 1–4',
+    formula: keyRangeFormula(['draw', 'zoom', 'timer', 'board'], byId, osKey),
     rows: [
       buildSingleSlotRow('draw', 'star', byId, l, osKey),
       buildSingleSlotRow('zoom', 'star', byId, l, osKey),
@@ -529,7 +555,7 @@ export function buildShortcutSheetModel({
     id: 'rail-window',
     icon: 'window',
     title: tr('pdf.sec.03'),
-    formula: isMac ? '⌥ + 2–4' : 'Alt + 1–4',
+    formula: keyRangeFormula(['clipboardVault', 'pin', 'topmost', 'pinToggle'], byId, osKey),
     rows: [
       buildSingleSlotRow('clipboardVault', 'star', byId, l, osKey),
       buildSingleSlotRow('pin', 'star', byId, l, osKey),
@@ -716,7 +742,6 @@ export function buildShortcutSheetModel({
     ),
     buildStaticRow('p-opacity', tr('pdf.row.pinOpacity'), [{ tokens: [modCtrl, wheelTok] }], 'star'),
     buildStaticRow('p-edit', tr('pdf.row.pinEditText'), [{ tokens: [modCtrl, 'E'] }], 'std'),
-    buildSingleSlotRow('pinToggle', 'std', byId, l, osKey),
   ].filter(Boolean);
 
   const cheatKeyText = formatCheatKeyText(byId, osKey);
@@ -731,7 +756,7 @@ export function buildShortcutSheetModel({
       id: 'captureScreen',
       icon: 'frame',
       title: tr('pdf.sec.04'),
-      ctx: tr('pdf.sec.04Ctx'),
+      ctx: slotKey('region') ? tr('pdf.sec.04Ctx', { key: slotKey('region') }) : '',
       kind: 'rows',
       rows: cell04Rows,
     },
@@ -802,7 +827,7 @@ export function buildShortcutSheetModel({
   // 추가(미지정 기본 슬롯에 키를 부여했거나 사용자 정의 묶음) 슬롯 모으기 → 2쪽 비분할 넘침
   const extraGroups = new Map();
   for (const s of active) {
-    if (STANDARD_USED_IDS.has(s.id)) continue;
+    if (STANDARD_USED_IDS.has(s.id) || OPTIONAL_CAPTURE_IDS.includes(s.id)) continue;
     const gId = s.group || 'custom';
     if (!extraGroups.has(gId)) {
       extraGroups.set(gId, {
