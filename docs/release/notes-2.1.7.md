@@ -37,6 +37,7 @@
 - **한국어 macOS에서도 업데이트 알림과 시작 안내가 떠요**: 한국어 macOS에서는 알림 센터가 늘 띄워 두는 투명한 시스템 창을 발표 화면으로 잘못 읽어, 새 판 알림을 계속 미루고 처음 설치할 때 시작 마법사도 띄우지 않던 문제를 고쳤습니다. 이전 판에서 알림을 받지 못했다면 설정 「정보」의 「지금 확인」을 누르면 바로 업데이트 창이 열립니다.
 - **단축키 표에서 긴 키가 넘치지 않아요**: 단축키를 길게 바꿔도 키가 이름이나 상자를 침범하지 않도록 키를 먼저 재고 자리를 나눠 그립니다. 「F1 – F3」 같은 범위 표기는 실제 키가 이어질 때만 쓰고, 작은 보조 칸에서도 키가 사라지지 않습니다.
 - **영문 이름을 Shookshok으로 맞췄어요**: 영어 화면·macOS 앱 이름·PDF 정보·누리집에 섞여 있던 영문 표기를 Shookshok 하나로 맞췄습니다. 설치 경로·설정·저장 파일은 그대로라 다시 설정할 것이 없습니다.
+- **그 밖의 수정**: Microsoft Store판에서 설정 위치·로그 폴더를 열면 실제 파일이 있는 곳이 열립니다. 녹화 탭에서 마이크를 허용하면 안내 줄이 바로 사라지고, 클립보드 보관함의 그림 저장 창이 맥에서 화면 뒤에 숨지 않습니다.
 
 ---
 
@@ -57,6 +58,7 @@
 - **Update notices and the welcome guide now show on Korean macOS**: On macOS set to Korean, a transparent system window that Notification Center always keeps open was mistaken for a presentation, so update notices kept waiting and the welcome guide did not open on first install. If an earlier version never told you about this update, open Settings, About and click Check now to open the update window right away.
 - **Long shortcuts fit on the shortcut sheet**: Keys are measured first and given their own space, so long custom shortcuts no longer run into names or boxes. Ranges such as "F1 – F3" appear only when the keys really run in order, and keys no longer vanish from small side chips.
 - **One English name: Shookshok**: The English screens, the macOS app name, PDF details and the website now all spell the name Shookshok. Install locations, settings and saved files stay the same, so there is nothing to set up again.
+- **Other fixes**: In the Microsoft Store version, opening the settings location or the log folder now opens the place where the files actually are. The microphone note on the Recording tab disappears as soon as you allow access, and on Mac the save dialog for clipboard vault images no longer hides behind other windows.
 
 ---
 
