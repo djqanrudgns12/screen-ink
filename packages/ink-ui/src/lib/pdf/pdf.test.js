@@ -489,6 +489,7 @@ test('단축키가 길어져도 글자가 안쪽 여백을 넘거나 서로 겹�
     '일부만 긴 조합': LONG_SOME,
     '모두 4키 조합': ALL_LONG('Ctrl+Alt+Shift+F12'),
     '모두 가장 긴 조합': ALL_LONG('Ctrl+Alt+Shift+Backspace'),
+    '보조 칩만 5키 조합': { last: 'Ctrl+Alt+Shift+Win+ScrollLock', active: 'Ctrl+Alt+Shift+Win+Backspace', delay: 'Ctrl+Alt+Shift+Win+PrintScreen', restore: 'Ctrl+Alt+Shift+Win+Backspace', pause: 'Ctrl+Alt+Shift+Win+ScrollLock' },
   };
   // 종이 여백 28pt + 칸 안쪽 여백. 전체 축소 때 칸 안쪽 여백도 줄어드는 몫을 감안한다.
   const inset = 28 + 6;
@@ -528,8 +529,13 @@ test('키 범위 안내(F1 – F3, Ctrl + 1–4)는 실제 단축키와 맞을 �
       lang: 'ko',
       os: osKey === 'mac' ? 'macos' : 'windows',
     }).rail.map((s) => s.formula);
-  assert.deepEqual(formulas('win'), ['F1 – F3', 'Ctrl + 1–4', 'Alt + 1–4']);
+  // Windows 기본 빠른 캡처는 Ctrl+F1이라 F2가 비어 있다 — F1 – F3으로 쓰면 틀린 안내다. macOS 기본은 F1·F2·F3.
+  assert.deepEqual(formulas('win'), ['', 'Ctrl + 1–4', 'Alt + 1–4']);
   assert.deepEqual(formulas('mac'), ['F1 – F3', '⌃ + 1–4', '⌥ + 2–4']);
+  assert.equal(formulas('win', { window: 'F2' })[0], 'F1 – F3', 'Windows에서 빠른 캡처를 F2로 바꾸면 범위가 맞다');
+  assert.equal(formulas('mac', { window: 'Cmd+F2' })[0], '', 'macOS에서 빠른 캡처에 보조 키를 붙이면 범위가 아니다');
+  assert.equal(formulas('mac', { region: 'F3', record: 'F1' })[0], 'F1 – F3', '서로 바꿔도 쓰는 키는 F1~F3 그대로다');
+  assert.equal(formulas('win', { region: 'Ctrl+F1', window: 'Ctrl+F2', record: 'Ctrl+F3' })[0], 'Ctrl + F1–F3');
   assert.deepEqual(formulas('win', { record: 'Ctrl+Shift+R', board: 'Ctrl+Shift+B', pin: 'F9' }), ['', '', '']);
   assert.deepEqual(formulas('win', { board: '' })[1], 'Ctrl + 1–3');
   assert.deepEqual(formulas('win', { timer: '' })[1], '', '중간 번호가 비면 범위로 쓰지 않는다');

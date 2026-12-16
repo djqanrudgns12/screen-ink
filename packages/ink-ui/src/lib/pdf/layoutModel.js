@@ -360,18 +360,25 @@ function buildStaticRow(id, label, groups, tier = 'std', separator = '/') {
 }
 
 /**
- * 묶음 머리말의 키 범위 표기(`Ctrl + 1–4`)를 실제 단축키에서 만든다.
- * 모두 같은 보조 키 하나 + 숫자일 때만 쓰고, 하나라도 어긋나면 틀린 안내가 되므로 비운다.
+ * 묶음 머리말의 키 범위 표기(`F1 – F3`, `Ctrl + 1–4`)를 그 OS의 실제 단축키에서 만든다.
+ * 보조 키가 모두 같고 끝 키가 빈틈없이 이어진 숫자(1–4)나 F키(F1–F3)일 때만 쓴다.
+ * 하나라도 어긋나면(예: Windows 기본 `F1 · Ctrl+F1 · F3`) 틀린 안내가 되므로 비운다.
  * @param {string[]} ids
  */
-function digitRangeFormula(ids, byId, osKey) {
+function keyRangeFormula(ids, byId, osKey) {
   const combos = ids.filter((id) => byId.has(id)).map((id) => comboToTokens(byId.get(id).combo, osKey));
-  if (combos.length < 2) return '';
-  const mod = combos[0][0];
-  if (!combos.every((t) => t.length === 2 && t[0] === mod && /^[0-9]$/.test(t[1]))) return '';
-  const digits = combos.map((t) => Number(t[1])).sort((a, b) => a - b);
-  if (!digits.every((d, i) => i === 0 || d === digits[i - 1] + 1)) return '';
-  return `${mod} + ${digits[0]}–${digits.at(-1)}`;
+  if (combos.length < 2 || combos[0].length === 0) return '';
+  const mods = combos[0].slice(0, -1);
+  if (!combos.every((t) => t.length === mods.length + 1 && mods.every((m, i) => t[i] === m))) return '';
+  const lasts = combos.map((t) => t.at(-1));
+  const isFKey = lasts.every((k) => /^F[1-9][0-9]?$/.test(k));
+  if (!isFKey && !lasts.every((k) => /^[0-9]$/.test(k))) return '';
+  const nums = lasts.map((k) => Number(isFKey ? k.slice(1) : k)).sort((a, b) => a - b);
+  if (!nums.every((d, i) => i === 0 || d === nums[i - 1] + 1)) return '';
+  const prefix = isFKey ? 'F' : '';
+  const range = `${prefix}${nums[0]}–${prefix}${nums.at(-1)}`;
+  if (mods.length > 0) return `${mods.join(' + ')} + ${range}`;
+  return `${prefix}${nums[0]} – ${prefix}${nums.at(-1)}`;
 }
 
 function estimateExtraSectionHeight(sec) {
@@ -514,9 +521,7 @@ export function buildShortcutSheetModel({
     id: 'rail-capture',
     icon: 'capture',
     title: tr('pdf.sec.01'),
-    formula: ['region', 'window', 'record'].every((id) => byId.has(id) && !isShortcutModified(byId.get(id), osKey))
-      ? 'F1 – F3'
-      : '',
+    formula: keyRangeFormula(['region', 'window', 'record'], byId, osKey),
     rows: [
       buildSingleSlotRow('region', 'star', byId, l, osKey),
       buildSingleSlotRow('window', 'star', byId, l, osKey),
@@ -533,7 +538,7 @@ export function buildShortcutSheetModel({
     id: 'rail-tools',
     icon: 'tools',
     title: tr('pdf.sec.02'),
-    formula: digitRangeFormula(['draw', 'zoom', 'timer', 'board'], byId, osKey),
+    formula: keyRangeFormula(['draw', 'zoom', 'timer', 'board'], byId, osKey),
     rows: [
       buildSingleSlotRow('draw', 'star', byId, l, osKey),
       buildSingleSlotRow('zoom', 'star', byId, l, osKey),
@@ -550,7 +555,7 @@ export function buildShortcutSheetModel({
     id: 'rail-window',
     icon: 'window',
     title: tr('pdf.sec.03'),
-    formula: digitRangeFormula(['clipboardVault', 'pin', 'topmost', 'pinToggle'], byId, osKey),
+    formula: keyRangeFormula(['clipboardVault', 'pin', 'topmost', 'pinToggle'], byId, osKey),
     rows: [
       buildSingleSlotRow('clipboardVault', 'star', byId, l, osKey),
       buildSingleSlotRow('pin', 'star', byId, l, osKey),

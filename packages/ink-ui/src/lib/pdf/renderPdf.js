@@ -473,11 +473,11 @@ function measureGroup(group, spec, merged, fonts) {
   return { caps, mute, modified: Boolean(group.modified), w };
 }
 
-/** 묶음들을 폭 안에 줄로 나눈다. 묶음 하나가 폭보다 넓으면 null. */
-function packGroups(groups, avail, sepW) {
+/** 묶음들을 폭 안에 줄로 나눈다. 묶음 하나가 폭보다 넓으면 null(`overflow`면 그 묶음만 한 줄에 넘친 채 둔다). */
+function packGroups(groups, avail, sepW, overflow = false) {
   const lines = [];
   for (const g of groups) {
-    if (g.w > avail) return null;
+    if (g.w > avail && !overflow) return null;
     const cur = lines.at(-1);
     if (cur && cur.w + sepW + g.w <= avail) {
       cur.groups.push(g);
@@ -489,13 +489,17 @@ function packGroups(groups, avail, sepW) {
   return lines;
 }
 
+/** 키캡 글자의 최소 크기(pt). 안전망에서도 이보다 줄이지 않는다. */
+const KEY_MIN_SIZE = 3;
+
 /**
  * 키 묶음이 들어갈 줄·키캡 크기를 정한다.
  * @param {{ groups?: any[], separator?: string }} row
- * @param {{ specOf: (compact: boolean) => any, sepSize: number, avail: number, full: number, fonts: any }} opt
+ * @param {{ specOf: (compact: boolean) => any, sepSize: number, avail: number, full: number, fonts: any, oneLine?: boolean }} opt
  *   `avail`은 이름 옆 남는 폭, `full`은 이름 아래 줄을 통째로 쓸 때의 폭.
+ *   `oneLine`이면 높이가 고정된 자리(보조 칩)라 줄을 나누거나 이름 아래로 내리지 않고 한 줄 안에서만 줄인다.
  */
-function planKeys(row, { specOf, sepSize, avail, full, fonts }) {
+function planKeys(row, { specOf, sepSize, avail, full, fonts, oneLine = false }) {
   const src = (row.groups ?? []).filter((g) => (g.tokens ?? []).length > 0);
   const sep = row.separator || '/';
   const sepW = src.length > 1 ? measureMixedText(sep, sepSize, 'body', fonts) + (sep.length > 1 ? 4 : 5) : 0;
@@ -513,24 +517,31 @@ function planKeys(row, { specOf, sepSize, avail, full, fonts }) {
     [dense, false],
     [compact, true],
   ];
-  for (const [spec, merged] of src.length === 1 ? sizes : sizes.slice(0, 3)) {
+  for (const [spec, merged] of src.length === 1 || oneLine ? sizes : sizes.slice(0, 3)) {
     const hit = attempt(spec, merged, avail, 1, false);
     if (hit) return hit;
   }
-  for (const above of [false, true]) {
-    for (const [spec, merged] of sizes) {
-      const hit = attempt(spec, merged, above ? full : avail, Infinity, above);
-      if (hit) return hit;
+  if (!oneLine) {
+    for (const above of [false, true]) {
+      for (const [spec, merged] of sizes) {
+        const hit = attempt(spec, merged, above ? full : avail, Infinity, above);
+        if (hit) return hit;
+      }
     }
   }
   // 마지막 안전망: 그래도 넓으면 글자를 줄여서라도 칸 안에 둔다
+  const lastWidth = oneLine ? avail : full;
+  const lastLines = oneLine ? 1 : Infinity;
   let spec = { ...compact };
-  while (spec.size > 3) {
-    spec = { ...spec, size: spec.size - 0.2, padX: 2 };
-    const hit = attempt(spec, true, full, Infinity, true);
+  while (spec.size > KEY_MIN_SIZE) {
+    spec = { ...spec, size: Math.max(KEY_MIN_SIZE, spec.size - 0.2), padX: 2 };
+    const hit = attempt(spec, true, lastWidth, lastLines, !oneLine);
     if (hit) return hit;
   }
-  return { lines: [], spec, sep, sepSize, sepW, above: false };
+  // 최소 크기로도 넓으면 넘치더라도 그린다 — 키가 조용히 사라지는 것보다 낫다
+  const groups = src.map((g) => measureGroup(g, spec, true, fonts));
+  const lines = packGroups(groups, oneLine ? Infinity : full, sepW, true) ?? [];
+  return { lines, spec, sep, sepSize, sepW, above: !oneLine };
 }
 
 const KEY_LINE_GAP = 2;
@@ -736,6 +747,7 @@ function planMinorChips(chips, { w, fonts }) {
       avail: w - 5 - 3.5 - labelW,
       full: w - 5 - 3.5 - labelW,
       fonts,
+      oneLine: true,
     });
     const keysW = keys.lines[0]?.w ?? 0;
     const chipW = keysW + 3.5 + labelW;
