@@ -570,8 +570,21 @@ fn apply_autostart<R: Runtime>((app, on): (AppHandle<R>, bool), generation: u64)
             return;
         }
     }
-    use tauri_plugin_autostart::ManagerExt;
-    let manager = app.autolaunch();
+    #[cfg(windows)]
+    let manager = {
+        let Some(manager) = windows_user_autolaunch(&app) else {
+            return;
+        };
+        if !move_machine_autostart_to_user(&app, &manager, on) {
+            return;
+        }
+        manager
+    };
+    #[cfg(not(windows))]
+    let manager = {
+        use tauri_plugin_autostart::ManagerExt;
+        app.autolaunch()
+    };
     for attempt in 0..2 {
         let result = match manager.is_enabled() {
             Ok(true) if !on => manager.disable(),
@@ -589,6 +602,61 @@ fn apply_autostart<R: Runtime>((app, on): (AppHandle<R>, bool), generation: u64)
         if attempt == 1 {
             log::warn!("autostart state differs after retry");
         }
+    }
+}
+
+/// Windows 직접 설치본·포터블의 자동 실행 등록기. 자동 실행 플러그인과 이름·경로·인자가 같고, 등록은 현재 사용자 키(HKCU)에만 한다.
+///
+/// 플러그인 기본값(`Dynamic`)은 관리자 권한으로 돌면 컴퓨터 전체 키(HKLM)에 쓴다. 관리자 앱 위에서 쓰려고 한 번 관리자 권한으로
+/// 켜면 그 뒤 일반 권한에서는 설정의 자동 실행을 꺼도 HKLM 값을 지우지 못해 계속 자동 실행되고, 제거해도 값이 남았다(노드 실측).
+#[cfg(windows)]
+fn windows_user_autolaunch<R: Runtime>(app: &AppHandle<R>) -> Option<auto_launch::AutoLaunch> {
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => {
+            log::warn!("autostart: current_exe failed: {e}");
+            return None;
+        }
+    };
+    let mut builder = auto_launch::AutoLaunchBuilder::new();
+    builder
+        .set_app_name(&app.package_info().name)
+        .set_app_path(&exe.display().to_string())
+        .set_args(&["--autostart"])
+        .set_windows_enable_mode(auto_launch::WindowsEnableMode::CurrentUser);
+    match builder.build() {
+        Ok(manager) => Some(manager),
+        Err(e) => {
+            log::warn!("autostart: builder failed: {e}");
+            None
+        }
+    }
+}
+
+/// 옛 판이 HKLM에 쓴 이 앱의 자동 실행 값을 현재 사용자 키로 옮긴다. 계속 진행해도 되면 `true`.
+///
+/// 지우기는 관리자 권한일 때만 된다(`disable`이 HKLM·HKCU를 함께 지우고 HKLM 거부는 넘긴다). 켜야 하는데 HKLM 값을 못 지웠으면
+/// HKCU에 또 쓰지 않는다 — 로그인 때 두 번 뜬다. 그 값이 이미 자동 실행을 맡고 있다.
+#[cfg(windows)]
+fn move_machine_autostart_to_user<R: Runtime>(app: &AppHandle<R>, manager: &auto_launch::AutoLaunch, on: bool) -> bool {
+    let name = &app.package_info().name;
+    let ours = |v: &str| {
+        std::env::current_exe().is_ok_and(|exe| v.to_ascii_lowercase().contains(&exe.display().to_string().to_ascii_lowercase()))
+    };
+    if !ink_platform_windows::package::hklm_run_value(name).is_some_and(|v| ours(&v)) {
+        return true;
+    }
+    let _ = manager.disable();
+    if ink_platform_windows::package::hklm_run_value(name).is_none() {
+        log::info!("autostart: moved machine-wide Run value to current user");
+        return true;
+    }
+    if on {
+        log::info!("autostart: machine-wide Run value kept (not elevated); it already starts the app");
+        false
+    } else {
+        log::warn!("autostart: machine-wide Run value needs admin rights to remove");
+        true
     }
 }
 
