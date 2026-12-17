@@ -16,6 +16,7 @@
     resolveUpdateErrorText,
     shouldEmphasizeManualDownload,
     trackDownloadFailureCount,
+    updatePanelFitScale,
   } from '../models/updatePopup.js';
   import { runAction } from '../models/command.js';
   import { attachSelfLayoutReporter } from '../models/selfLayoutReporter.js';
@@ -80,6 +81,14 @@
   }
 
   $effect(() => attachSelfLayoutReporter(panelEl, client, 'ink-update'));
+
+  // 창이 설계 크기(548×304)보다 작게 보이면 패널 전체를 같은 비율로 줄여 잘리는 곳이 없게 한다.
+  let fitScale = $state(1);
+  function refit() {
+    if (typeof window === 'undefined') return;
+    fitScale = updatePanelFitScale(window.innerWidth, window.innerHeight);
+  }
+  onMount(refit);
 
   onMount(() => {
     let alive = true;
@@ -496,7 +505,7 @@
   }
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<svelte:window onkeydown={handleKeydown} onresize={refit} />
 
 {#snippet noteRow(category, uid, title, desc)}
   <div class="ink-upd-note-row">
@@ -647,6 +656,8 @@
 <article
   bind:this={panelEl}
   class="ink-update-panel"
+  class:is-fit={fitScale < 1}
+  style:--ink-upd-fit={fitScale < 1 ? String(fitScale) : null}
   data-platform={platform}
   data-status={ui.status}
   aria-label={t('plugin.window.update')}
@@ -896,6 +907,12 @@
 
   .ink-update-panel[data-platform='windows'] {
     border-radius: 9px;
+  }
+
+  /* 창이 설계 크기보다 작을 때: 설계 크기 그대로 그린 뒤 통째로 줄인다(글자·단추가 잘리거나 겹치지 않게). */
+  .ink-update-panel.is-fit {
+    width: 548px;
+    zoom: var(--ink-upd-fit, 1);
   }
 
   /* ── 좌측 스튜디오 스테이지 (194px) ── */

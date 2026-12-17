@@ -527,3 +527,23 @@ export function shouldEmphasizeManualDownload(norm, downloadFailCount) {
 export function canOfferManualDownload(norm, hasLiveOffer) {
   return Boolean(hasLiveOffer || (typeof norm?.releaseUrl === 'string' && norm.releaseUrl.trim().length > 0));
 }
+
+/** 업데이트 창 패널의 설계 크기(논리 px). Rust `UPDATE_WINDOW_W`·`UPDATE_WINDOW_H`와 같다. */
+export const UPDATE_PANEL_SIZE = Object.freeze({ width: 548, height: 304 });
+
+/**
+ * 창의 보이는 영역이 패널 설계 크기보다 작을 때 패널 전체를 줄여 맞출 비율. 넉넉하면 1.
+ * 창은 100% 배율 픽셀로 잡혔는데 화면이 125%로 그려지는 경우(배율이 다른 모니터 이동, 화면 확대)에도
+ * 오른쪽 단추나 아래 줄이 잘리지 않게 한다. 반올림으로 생기는 1px 안팎 차이는 무시한다.
+ * @param {number} viewW
+ * @param {number} viewH
+ * @returns {number}
+ */
+export function updatePanelFitScale(viewW, viewH) {
+  const w = Number(viewW);
+  const h = Number(viewH);
+  if (!(w > 0) || !(h > 0)) return 1;
+  const s = Math.min(1, w / UPDATE_PANEL_SIZE.width, h / UPDATE_PANEL_SIZE.height);
+  if (s >= 0.995) return 1;
+  return Math.max(0.5, Math.floor(s * 1000) / 1000);
+}
