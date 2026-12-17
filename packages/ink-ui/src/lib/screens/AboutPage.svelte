@@ -183,7 +183,8 @@
     }
     if (checkNotice) return checkNotice;
     if (updateStatus === 'upToDate') return t('update.latest');
-    return t('about.headerSub');
+    // 바로 위 카드의 앱 소개 문구를 되풀이하지 않는다(2.1.9 실기 검수).
+    return t('updateUi.checkNowSub');
   });
 </script>
 

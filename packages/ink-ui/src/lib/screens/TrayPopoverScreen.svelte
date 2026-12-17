@@ -1158,7 +1158,10 @@
   /* 4. 하단 3열 정밀 유틸리티 레일 */
   .ink-tray-rail3 {
     display: grid;
-    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.12fr) minmax(0, 0.68fr);
+    /* 세 칸을 글자 폭에 맞추고 남는 폭을 고르게 나눈다. 고정 비율(1.3 : 1.12 : 0.68)은 언어·글꼴마다
+       모자란 칸이 달라 Windows 한국어에서 「더 보기」 왼쪽이 테두리에 잘렸다(2.1.9 실기).
+       폭이 모자라면 칸이 늘어나지 않고 줄어들어(최소 0) 팝오버 밖으로 넘치지 않는다. */
+    grid-template-columns: repeat(3, minmax(0, auto));
     gap: 4px;
   }
 
@@ -1187,7 +1190,6 @@
   }
 
   .ink-tray-rail-btn.is-more {
-    padding: 0 3px;
     gap: 2px;
     color: var(--ink-sub);
     font-weight: 500;
