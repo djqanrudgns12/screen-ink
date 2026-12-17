@@ -3,7 +3,8 @@
 export const SNAP_DEBOUNCE_MS = 200;
 export const PROGRAMMATIC_MOVE_LOCK_MS = 220;
 
-export const DEFAULT_NORMAL_BOUNDS = Object.freeze({ width: 560, height: 380 });
+/** 처음 열리는 크기. Rust `timer.rs`의 `DEFAULT_W`·`DEFAULT_H`와 같아야 한다. */
+export const DEFAULT_NORMAL_BOUNDS = Object.freeze({ width: 720, height: 490 });
 export const MIN_TIMER_SIZE = Object.freeze({ width: 220, height: 124 });
 export const WIDGET_FORM_PRESETS = Object.freeze({
   bar: { id: 'bar', label: '가로 막대', labelKey: 'timer.widgetPreset.bar', width: 340, height: 148 },

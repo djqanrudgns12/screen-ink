@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import {
   CLOCK_FACES,
@@ -41,7 +42,7 @@ import {
   roundDownNoteMaxHeight,
 } from './smartLayout.js';
 import { createDisplaySyncController, fromRustSettings, toRustSettingValue } from './timerDisplayPreferences.js';
-import { WIDGET_FORM_PRESETS, createWindowModeTracker, ensureRectOnScreen, snapWindowPosition } from './windowBounds.js';
+import { DEFAULT_NORMAL_BOUNDS, WIDGET_FORM_PRESETS, createWindowModeTracker, ensureRectOnScreen, snapWindowPosition } from './windowBounds.js';
 
 test('카운트다운·스톱워치 경계 및 정수초 알람 계산이 한 박자도 누락하지 않는다', () => {
   // PRD §8 AC: rem=1000.5ms / elapsed=999.5ms -> 다음 경계 0.5ms
@@ -539,4 +540,11 @@ test('4상태 windowBounds 전이 및 4형태 히스테리시스 데드밴드가
   const negRect = { x: -1200, y: 100, width: 560, height: 380 };
   assert.deepEqual(ensureRectOnScreen(negRect, null), negRect);
   assert.deepEqual(snapWindowPosition(negRect, null), negRect);
+});
+
+test('기본 창 크기는 Rust와 같고, 줄이지 않은 표준 배치로 열린다', () => {
+  const rust = readFileSync(new URL('../../../../../../crates/tauri-plugin-screen-ink/src/timer.rs', import.meta.url), 'utf8');
+  const constant = (name) => Number(rust.match(new RegExp(`const ${name}: f64 = ([\\d.]+);`))?.[1]);
+  assert.deepEqual({ ...DEFAULT_NORMAL_BOUNDS }, { width: constant('DEFAULT_W'), height: constant('DEFAULT_H') });
+  assert.equal(classifyTimerSurface(DEFAULT_NORMAL_BOUNDS.width, DEFAULT_NORMAL_BOUNDS.height).kind, 'standard');
 });
