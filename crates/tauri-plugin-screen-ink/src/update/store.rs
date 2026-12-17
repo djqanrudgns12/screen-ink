@@ -12,6 +12,13 @@ pub(crate) const ACT_INSTALL_SUCCEEDED: &str = "store_install_succeeded";
 pub(crate) const ACT_INSTALL_FAILED: &str = "store_install_failed";
 #[cfg(all(windows, feature = "store-build"))]
 pub(crate) const ACT_OPENED: &str = "store_opened";
+/// 실행 직후 첫 확인 뒤 Store에 새 판을 다시 묻는 간격(초). 처음 6시간이었으나 게시 뒤 알림이 반나절씩
+/// 늦어 1시간으로 줄였다(2026-12-17). 우리 서버가 아니라 Windows Store 서비스에 묻는 호출이다.
+#[cfg_attr(not(all(windows, feature = "store-build")), allow(dead_code))]
+pub(crate) const CHECK_INTERVAL_SECS: u64 = 60 * 60;
+/// Store가 설치하며 앱을 끈 뒤 Windows가 다시 켤 때 넘기는 인자(일반판과 같다: 시작 '실행 중' 안내 생략).
+#[cfg_attr(not(all(windows, feature = "store-build")), allow(dead_code))]
+pub(crate) const RESTART_ARGS: &str = "--restarted-after-update";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StoreOffer {
@@ -60,7 +67,7 @@ pub(crate) enum StoreEvent {
     },
     Progress(u8),
     InstallFinished(InstallResult),
-    /// 업데이트 창을 실제로 띄웠다(발표·작업 중이라 못 띄우면 다음 확인에서 다시 시도).
+    /// 업데이트 창을 실제로 띄웠다(발표·작업 중이라 못 띄우면 잠시 뒤 다시 시도).
     PopupShown(String),
 }
 
@@ -86,6 +93,12 @@ pub(crate) struct StoreCore {
 }
 
 impl StoreCore {
+    /// 새 판을 알렸는데 그 판의 업데이트 창을 아직 못 띄웠다(판서·발표 중이라 미룬 경우 → 곧 다시 시도).
+    #[cfg_attr(not(all(windows, feature = "store-build")), allow(dead_code))]
+    pub(crate) fn popup_pending(&self) -> bool {
+        matches!(&self.phase, StorePhase::Available(o) if self.popup_shown_for.as_ref() != Some(&o.version))
+    }
+
     fn offer(&self) -> Option<&StoreOffer> {
         match &self.phase {
             StorePhase::Idle | StorePhase::Checking | StorePhase::Unavailable => None,
@@ -278,7 +291,9 @@ mod runtime {
     pub(crate) static SHORTCUT_CAPTURE: AtomicBool = AtomicBool::new(false);
     static STOPPING: AtomicBool = AtomicBool::new(false);
     static SENDER: OnceLock<mpsc::Sender<Message>> = OnceLock::new();
-    const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+    const INTERVAL: Duration = Duration::from_secs(CHECK_INTERVAL_SECS);
+    /// 판서·발표 중이라 업데이트 창을 못 띄웠을 때 다시 시도하는 간격(일반판과 같다).
+    const POPUP_RETRY: Duration = Duration::from_millis(ink_app::update::SHOW_RETRY_DELAY_MS);
 
     enum Message {
         Open,
@@ -288,6 +303,8 @@ mod runtime {
         Progress(u64, u8),
         Finished(u64, InstallResult),
         Shown(String),
+        /// 방해 조건으로 업데이트 창을 못 띄웠다 → 잠시 뒤 다시 시도.
+        PopupBlocked,
         Stop,
     }
 
@@ -318,6 +335,7 @@ mod runtime {
                     checking: false,
                     manual: vec![],
                     check_failed: false,
+                    popup_retry_at: None,
                 }
                 .run(rx);
             });
@@ -383,6 +401,7 @@ mod runtime {
         checking: bool,
         manual: Vec<Option<String>>,
         check_failed: bool,
+        popup_retry_at: Option<Instant>,
     }
 
     impl<R: Runtime> Driver<R> {
@@ -395,7 +414,14 @@ mod runtime {
                     }
                     next = Instant::now() + INTERVAL;
                 }
-                match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                if self.popup_retry_at.is_some_and(|at| Instant::now() >= at) {
+                    self.popup_retry_at = None;
+                    if self.core.popup_pending() && self.manual.is_empty() {
+                        self.show(false);
+                    }
+                }
+                let wake = self.popup_retry_at.map_or(next, |at| at.min(next));
+                match rx.recv_timeout(wake.saturating_duration_since(Instant::now())) {
                     Ok(Message::Open) => {
                         if self.check_failed {
                             self.event(StoreEvent::ShowUnavailable);
@@ -423,12 +449,24 @@ mod runtime {
                         busy: busy(&self.app),
                     }),
                     Ok(Message::Finished(attempt, result)) if attempt == self.attempt => {
+                        if result != InstallResult::Completed {
+                            // 설치하지 않았으니 '업데이트 뒤 다시 켜기' 등록을 푼다.
+                            let _ = ink_platform_windows::package::unregister_application_restart();
+                        }
                         self.event(StoreEvent::InstallFinished(result))
                     }
                     Ok(Message::Progress(attempt, percent)) if attempt == self.attempt => {
                         self.event(StoreEvent::Progress(percent))
                     }
-                    Ok(Message::Shown(v)) => self.event(StoreEvent::PopupShown(v)),
+                    Ok(Message::Shown(v)) => {
+                        self.popup_retry_at = None;
+                        self.event(StoreEvent::PopupShown(v))
+                    }
+                    Ok(Message::PopupBlocked) => {
+                        if self.popup_retry_at.is_none() {
+                            self.popup_retry_at = Some(Instant::now() + POPUP_RETRY);
+                        }
+                    }
                     Ok(Message::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     _ => {}
                 }
@@ -568,6 +606,8 @@ mod runtime {
                         || ink_platform_windows::events::secure_desktop_active()
                         || probe.probe() != PresentationState::Clear
                     {
+                        // 예전엔 다음 정기 확인(6시간 뒤)까지 기다렸다. 방해가 풀리면 곧 띄우도록 다시 시도한다.
+                        send(Message::PopupBlocked);
                         return;
                     }
                 }
@@ -605,6 +645,9 @@ mod runtime {
                         unavailable();
                         return;
                     };
+                    // Store는 설치하면서 실행 중인 앱을 끈다. 등록해 두지 않으면 업데이트 뒤 앱이 다시 켜지지 않는다
+                    // (2.1.5 → 2.1.8 실기 재현). 끄기가 시작되기 전에 등록해야 하므로 설치 요청 직전에 한다.
+                    let _ = ink_platform_windows::package::register_application_restart(RESTART_ARGS);
                     let result = packages.install(
                         hwnd.0 as isize,
                         move |p| send(Message::Progress(attempt, p)),
@@ -671,10 +714,35 @@ mod tests {
         );
         assert_eq!(core.revision, 1);
 
-        // 창을 띄운 뒤 같은 판을 다시 확인하면 아무 일도 없다(6시간마다 같은 알림 반복 금지).
+        // 창을 띄운 뒤 같은 판을 다시 확인하면 아무 일도 없다(1시간마다 같은 알림 반복 금지).
         core.handle(StoreEvent::PopupShown("2.0.6".into()));
         assert!(found(&mut core, "2.0.6").is_empty());
         assert_eq!(core.revision, 1);
+    }
+
+    #[test]
+    fn store_확인_주기는_1시간이고_재시작_인자는_일반판과_같다() {
+        assert_eq!(CHECK_INTERVAL_SECS, 60 * 60);
+        assert_eq!(RESTART_ARGS, "--restarted-after-update");
+        let setup = include_str!("../setup.rs");
+        assert!(setup.contains(&format!("a == \"{RESTART_ARGS}\"")), "시작 코드가 같은 인자를 읽어야 한다");
+    }
+
+    #[test]
+    fn 창을_띄우기_전까지만_미룬_알림을_다시_시도할_대상으로_본다() {
+        let mut core = StoreCore::default();
+        assert!(!core.popup_pending());
+        found(&mut core, "2.0.6");
+        assert!(core.popup_pending(), "새 판을 알렸지만 창은 아직");
+        core.handle(StoreEvent::PopupShown("2.0.6".into()));
+        assert!(!core.popup_pending(), "창을 띄운 뒤엔 다시 띄우지 않는다");
+        found(&mut core, "2.0.7");
+        assert!(core.popup_pending(), "더 높은 판은 다시 알린다");
+        core.handle(StoreEvent::InstallRequested {
+            offer_id: None,
+            busy: false,
+        });
+        assert!(!core.popup_pending(), "설치 중엔 알림 창을 다시 띄우지 않는다");
     }
 
     #[test]
