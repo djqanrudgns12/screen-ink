@@ -466,7 +466,7 @@ export function buildShortcutSheetModel({
   lang = 'ko',
   os = 'windows',
   date,
-  version = '2.1.5',
+  version = '2.1.7',
   region,
   fkeyStandardConfirmed = false,
 } = {}) {
@@ -476,7 +476,7 @@ export function buildShortcutSheetModel({
   const tr = (key, params) => translate(l, key, params, osKey);
 
   const dateStr = date || localDateStamp();
-  const verRaw = String(version || '2.1.5').trim();
+  const verRaw = String(version || '2.1.7').trim();
   const verStr = verRaw.startsWith('v') ? verRaw : `v${verRaw}`;
   const osLabel = tr(isMac ? 'pdf.os.mac' : 'pdf.os.win');
   const useLetter = l === 'en' && isUsRegion(region);

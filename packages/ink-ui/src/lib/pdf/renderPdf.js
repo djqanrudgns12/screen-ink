@@ -1452,8 +1452,8 @@ export async function buildShortcutSheetPdf(options = {}) {
   const pdfDoc = await withTimeout(PDFDocument.create(), 15000, 'PDFDocument.create');
   pdfDoc.registerFontkit(fontkit);
   pdfDoc.setTitle(model.header.title);
-  pdfDoc.setCreator('ShookShok');
-  pdfDoc.setProducer('ShookShok PDF Generator');
+  pdfDoc.setCreator('Shookshok');
+  pdfDoc.setProducer('Shookshok PDF Generator');
 
   const fonts = {
     display: await withTimeout(pdfDoc.embedFont(rawFonts.display, { subset: true }), 15000, 'embedFont(display)'),

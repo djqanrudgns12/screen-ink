@@ -99,7 +99,7 @@ export function generateNoticesText(rootDir = ROOT) {
     lines.push('');
   };
 
-  lines.push('ShookShok (screen-ink) - Third-Party Software, Font & Asset Notices');
+  lines.push('Shookshok (screen-ink) - Third-Party Software, Font & Asset Notices');
   lines.push('');
   lines.push('Important Archive & License Notice (CC BY 4.0 Section 2(a)(5)(C) & 3(a)(1)(B)):');
   lines.push('- The bundled element archive files (*.pak) use an unencrypted, openly documented');
@@ -107,7 +107,7 @@ export function generateNoticesText(rootDir = ROOT) {
   lines.push('  without DRM or technological protection measures.');
   lines.push('- Elements licensed under CC BY 4.0 / CC BY 3.0 remain governed strictly by their');
   lines.push('  respective Creative Commons licenses, independent of application or store EULAs.');
-  lines.push('- Modifications made by ShookShok for compatibility, quality, and offline size');
+  lines.push('- Modifications made by Shookshok for compatibility, quality, and offline size');
   lines.push('  are documented per asset pack below.');
   lines.push('');
 
@@ -169,7 +169,7 @@ export function generateNoticesText(rootDir = ROOT) {
 
   pushSep('6. FULL OPEN-SOURCE LICENSE TEXTS & UPSTREAM NOTICES');
   lines.push('--- MIT LICENSE ---');
-  lines.push('Applies to ShookShok (screen-ink) and the following bundled libraries/asset packs:');
+  lines.push('Applies to Shookshok (screen-ink) and the following bundled libraries/asset packs:');
   for (const x of bySpdx('MIT')) {
     lines.push(`Copyright (c) ${x.author} — ${x.name} (${x.sourceUrl})`);
   }

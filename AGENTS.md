@@ -1,4 +1,4 @@
-# screen-ink (ShookShok) Agent Guidelines
+# screen-ink (Shookshok) Agent Guidelines
 
 ## 1. Entry Paths & Generated Files
 - **Branch**: `main` (keep clean; do not touch `patches/tao/*`, `target/mac-dr.txt`).

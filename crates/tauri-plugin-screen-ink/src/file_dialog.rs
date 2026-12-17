@@ -145,9 +145,10 @@ mod tests {
             ("commands/settings.rs", include_str!("commands/settings.rs")),
             ("export.rs", include_str!("export.rs")),
             ("admin_stats.rs", include_str!("admin_stats.rs")),
+            ("clipboard_vault.rs", include_str!("clipboard_vault.rs")),
         ];
         for (name, src) in sources {
-            for needle in ["blocking_save_file", "blocking_pick_file", "blocking_pick_folder"] {
+            for needle in ["blocking_save_file", "blocking_pick_file", "blocking_pick_folder", "rfd::FileDialog"] {
                 assert!(!src.contains(needle), "{name}: `{needle}` — 파일 대화상자는 file_dialog::ask로 연다");
             }
         }

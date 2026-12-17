@@ -137,7 +137,7 @@
   "help.troubleshoot.item2Desc~win": "Check the taskbar menu to confirm shortcuts are enabled and resolve any orange conflicts.",
   "help.troubleshoot.item3Title": "Zoom won’t start or freezes",
   "help.troubleshoot.item3Desc": "Verify permission or scroll zoom level",
-  "help.troubleshoot.item3Desc~mac": "Screen Recording permission is required for Zoom. Relaunch ShookShok after enabling it.",
+  "help.troubleshoot.item3Desc~mac": "Screen Recording permission is required for Zoom. Relaunch Shookshok after enabling it.",
   "help.troubleshoot.item3Desc~win": "Scroll the wheel up to zoom in; protected DRM windows may appear hidden for privacy.",
   "help.troubleshoot.item4Title": "Want to reset everything to defaults",
   "help.troubleshoot.item4Desc": "Open Settings › General › Data and click [Reset all]",

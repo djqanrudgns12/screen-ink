@@ -1,4 +1,4 @@
-ShookShok (screen-ink) - Third-Party Software, Font & Asset Notices
+Shookshok (screen-ink) - Third-Party Software, Font & Asset Notices
 
 Important Archive & License Notice (CC BY 4.0 Section 2(a)(5)(C) & 3(a)(1)(B)):
 - The bundled element archive files (*.pak) use an unencrypted, openly documented
@@ -6,7 +6,7 @@ Important Archive & License Notice (CC BY 4.0 Section 2(a)(5)(C) & 3(a)(1)(B)):
   without DRM or technological protection measures.
 - Elements licensed under CC BY 4.0 / CC BY 3.0 remain governed strictly by their
   respective Creative Commons licenses, independent of application or store EULAs.
-- Modifications made by ShookShok for compatibility, quality, and offline size
+- Modifications made by Shookshok for compatibility, quality, and offline size
   are documented per asset pack below.
 
 ================================================================================
@@ -452,9 +452,9 @@ Creative Commons Attribution 4.0 International: https://creativecommons.org/lice
 Creative Commons Attribution 3.0 Unported:      https://creativecommons.org/licenses/by/3.0/
 CC0 1.0 Universal Public Domain Dedication:    https://creativecommons.org/publicdomain/zero/1.0/
 
-* ShookShok Original Signature Pack [shookshok-signature]
+* Shookshok Original Signature Pack [shookshok-signature]
   Archive: graphics.pak | License: MIT | User Output Attribution Required: No
-  Copyright / Rights Holder: Copyright (c) ShookShok Contributors
+  Copyright / Rights Holder: Copyright (c) Shookshok Contributors
   Source: https://github.com/djqanrudgns12/screen-ink
   Pinned Revision: self-authored
   Modifications: Original watercolor clouds, paper ribbons, masking tape, Korean classroom stamps, and mascot stickers
@@ -774,9 +774,9 @@ CC0 1.0 Universal Public Domain Dedication:    https://creativecommons.org/publi
   Pinned Revision: 1b864dc6f8891fdcc87ecdd08ef3b2204941db00
   Modifications: Rendered pencil-stroke sketch SVGs normalized for currentColor recoloring and zstd-block packed
 
-* ShookShok Hand-Drawn Brush & Highlight Pack [shookshok-handdrawn]
+* Shookshok Hand-Drawn Brush & Highlight Pack [shookshok-handdrawn]
   Archive: illust.pak | License: MIT | User Output Attribution Required: No
-  Copyright / Rights Holder: Copyright (c) ShookShok Contributors (strokes generated with perfect-freehand by Steve Ruiz)
+  Copyright / Rights Holder: Copyright (c) Shookshok Contributors (strokes generated with perfect-freehand by Steve Ruiz)
   Source: https://github.com/steveruizok/perfect-freehand
   Pinned Revision: self-authored
   Modifications: 56 deterministic pressure-sensitive highlighter markers, arrows, underlines, and hand-drawn emphasis frames
@@ -1489,8 +1489,8 @@ JavaScript Workspace Packages:
 ================================================================================
 
 --- MIT LICENSE ---
-Applies to ShookShok (screen-ink) and the following bundled libraries/asset packs:
-Copyright (c) ShookShok Contributors — ShookShok Original Signature Pack (https://github.com/djqanrudgns12/screen-ink)
+Applies to Shookshok (screen-ink) and the following bundled libraries/asset packs:
+Copyright (c) Shookshok Contributors — Shookshok Original Signature Pack (https://github.com/djqanrudgns12/screen-ink)
 Copyright (c) Microsoft Corporation — Microsoft Fluent UI Emoji (3D) (https://github.com/microsoft/fluentui-emoji)
 Copyright (c) Microsoft Corporation — Microsoft Fluent UI Emoji (Color SVG) (https://github.com/microsoft/fluentui-emoji)
 Copyright (c) Microsoft Corporation — Microsoft Fluent UI Emoji (Flat SVG) (https://github.com/microsoft/fluentui-emoji)
@@ -1514,7 +1514,7 @@ Copyright (c) Pablo Stanley (Open Doodles CC0-1.0) / Leonardo Cardoso (react-ope
 Copyright (c) Gravity UI Contributors — Gravity UI Illustrations (https://github.com/gravity-ui/illustrations)
 Copyright (c) GitLab Inc. — GitLab Pajamas Illustrations (https://gitlab.com/gitlab-org/gitlab-svgs)
 Copyright (c) herocreativ (Matita Icons) — Matita Sketch Icons (https://github.com/matita-dev/icons)
-Copyright (c) ShookShok Contributors (strokes generated with perfect-freehand by Steve Ruiz) — ShookShok Hand-Drawn Brush & Highlight Pack (https://github.com/steveruizok/perfect-freehand)
+Copyright (c) Shookshok Contributors (strokes generated with perfect-freehand by Steve Ruiz) — Shookshok Hand-Drawn Brush & Highlight Pack (https://github.com/steveruizok/perfect-freehand)
 Copyright (c) Iconito Contributors — Iconito Free Food Graphics (https://github.com/iconi-to/free-food)
 Copyright (c) Gorango (Glyphs Contributors) — Glyphs Poly Color Graphics (https://github.com/gorango/glyphs)
 Copyright (c) Marketeq Icons Contributors — Marketeq Pastel Graphics (https://github.com/iconify/icon-sets)

@@ -181,7 +181,7 @@ pub const UPDATE: &str = "ink-update";
 pub(crate) const TRAY_ID: &str = "screen-ink";
 /// 화면에 보이는 앱 이름(docs/brand/README.md). 내부 식별자(플러그인·이벤트·트레이 ID)는 `screen-ink` 그대로.
 pub const APP_NAME: &str = "슉쇽";
-/// 폴더·파일 이름에 쓰는 영문 이름(사진\Shookshok, %APPDATA%\Shookshok). 화면에 보이는 영문은 `ShookShok`.
+/// 영문 이름. 폴더·파일 이름(사진\Shookshok, %APPDATA%\Shookshok)과 화면에 보이는 영문 표기가 모두 `Shookshok`이다.
 pub const APP_DIR: &str = "Shookshok";
 /// 이름을 바꾸기 전 설정 폴더 — 새 폴더가 없으면 한 번 옮긴다.
 pub(crate) const LEGACY_DIR: &str = "screen-ink";
@@ -572,11 +572,11 @@ mod tests {
     #[test]
     fn 트레이_툴팁은_언어와_상태에_따라_바뀐다() {
         assert_eq!(tooltip_for(Lang::Ko, true, 0, 0), "슉쇽");
-        assert_eq!(tooltip_for(Lang::En, true, 0, 0), "ShookShok");
+        assert_eq!(tooltip_for(Lang::En, true, 0, 0), "Shookshok");
         assert_eq!(tooltip_for(Lang::Ko, false, 2, 1), "슉쇽 · 단축키 꺼짐 · 맨 위 창 1개");
-        assert_eq!(tooltip_for(Lang::En, false, 2, 1), "ShookShok · Shortcuts paused · 1 window on top");
+        assert_eq!(tooltip_for(Lang::En, false, 2, 1), "Shookshok · Shortcuts paused · 1 window on top");
         assert_eq!(tooltip_for(Lang::Ko, true, 1, 3), "슉쇽 · 키 1개 겹침 · 맨 위 창 3개");
-        assert_eq!(tooltip_for(Lang::En, true, 2, 2), "ShookShok · 2 key conflicts · 2 windows on top");
+        assert_eq!(tooltip_for(Lang::En, true, 2, 2), "Shookshok · 2 key conflicts · 2 windows on top");
     }
 
     #[test]

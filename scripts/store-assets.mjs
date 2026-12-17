@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 슉쇽(ShookShok) Microsoft Store 제출용 로고 PNG 생성 스크립트.
+ * 슉쇽(Shookshok) Microsoft Store 제출용 로고 PNG 생성 스크립트.
  *
  * 원본 아이콘(`apps/screen-ink/src-tauri/icons/app-icon.png`, 1024×1024 RGBA)을
  * 읽기 전용으로만 참조하여 공식 Store 가이드에 맞는 PNG 자산을 `output/store-assets/`에 만든다.

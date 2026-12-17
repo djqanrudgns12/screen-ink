@@ -34,13 +34,13 @@
   "approved": [
     {
       "id": "shookshok-signature",
-      "name": "ShookShok Original Signature Pack",
+      "name": "Shookshok Original Signature Pack",
       "kind": "original",
       "pak": "graphics.pak",
       "spdx": "MIT",
       "tier": "1B",
       "requiresUserAttribution": false,
-      "author": "ShookShok Contributors",
+      "author": "Shookshok Contributors",
       "sourceUrl": "https://github.com/djqanrudgns12/screen-ink",
       "commitSha": "self-authored",
       "modifiedNote": "Original watercolor clouds, paper ribbons, masking tape, Korean classroom stamps, and mascot stickers"
@@ -744,7 +744,7 @@
     },
     {
       "id": "shookshok-handdrawn",
-      "name": "ShookShok Hand-Drawn Brush & Highlight Pack",
+      "name": "Shookshok Hand-Drawn Brush & Highlight Pack",
       "kind": "npm",
       "npmPackage": "perfect-freehand",
       "npmVersion": "1.2.3",
@@ -753,7 +753,7 @@
       "spdx": "MIT",
       "tier": "1B",
       "requiresUserAttribution": false,
-      "author": "ShookShok Contributors (strokes generated with perfect-freehand by Steve Ruiz)",
+      "author": "Shookshok Contributors (strokes generated with perfect-freehand by Steve Ruiz)",
       "sourceUrl": "https://github.com/steveruizok/perfect-freehand",
       "commitSha": "self-authored",
       "modifiedNote": "56 deterministic pressure-sensitive highlighter markers, arrows, underlines, and hand-drawn emphasis frames"

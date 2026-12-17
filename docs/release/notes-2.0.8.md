@@ -2,7 +2,7 @@
 
 - **작성 기준**: `v2.0.6` → `main` (`v2.0.8`, 2026-12-10). 2.0.7은 태그 없이 건너뛰었다.
 - **상태**: 2.0.6에서 Windows 확대 중 클릭 판서가 실패하던 결함의 긴급 수정과 기본 단축키 2판을 담은 릴리스. Windows(NSIS·Portable·서명 피드·Store MSIX)와 macOS 자산을 함께 낸다.
-- **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md) · [notes-2.0.6.md](notes-2.0.6.md)
+- **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md)
 
 ---
 

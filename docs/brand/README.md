@@ -6,7 +6,7 @@
 |---|---|---|
 | 공식 앱 아이콘 | 최종 시안 **22번 검은 조리개** | **반영 끝**(이 문서 1장) |
 | 한글 앱 이름 | **`슉쇽`** — 한글로 쓸 수 있는 곳은 전부(앱 화면, 시작 메뉴·설치된 앱 목록, 한국어 문서) | **반영 끝**(3장) |
-| 영문 표기 | **`ShookShok`** — 영어로만 쓰는 곳(영어 스토어 설명·사이트 영어 부분·영문 병기) | **반영 끝**(3장) |
+| 영문 표기 | **`Shookshok`** — 영어로만 쓰는 곳(앱 영어 화면·영어 스토어 설명·사이트 영어 부분·영문 병기). 2.1.7에서 옛 `ShookShok`을 바꿨다. 예외: MSIX 패키지 ID `C9149C5D.ShookShok`·winget ID `SsamUniverse.ShookShok`·Partner Center 예약 이름과 MSIX 표시 이름 `슉쇽 (ShookShok)`(예약 이름을 새로 잡기 전까지) | **반영 끝**(3장) |
 | 파일·폴더 이름 | **`Shookshok`** — 실행 파일·설치 폴더·사진 폴더·설정 폴더·캡처 파일 이름 틀·내보내기 파일 | **반영 끝**(3장) |
 | 앱 고유 ID | **`com.ssamuniverse.shookshok`** (가진 도메인 `ssamuniverse.com`을 거꾸로, ID는 소문자 관례) | **반영 끝**(3장). 배포 뒤에는 바꾸지 않는다 |
 | 개발자 | **`찰떡쌤 · 스파크쌤`** | **반영 끝**(2장) |
@@ -92,7 +92,7 @@
 
 ## 3. 앱 이름 — 바꾼 자리(2026-11-26)
 
-**표기 규칙(사용자):** 한글로 쓸 수 있는 곳은 **슉쇽**, 영어로만 쓰는 곳은 **ShookShok**, 파일·폴더 이름은 **Shookshok**, 앱 고유 ID는 소문자 `com.ssamuniverse.shookshok`.
+**표기 규칙(사용자):** 한글로 쓸 수 있는 곳은 **슉쇽**, 영어로만 쓰는 곳은 **Shookshok**, 파일·폴더 이름은 **Shookshok**, 앱 고유 ID는 소문자 `com.ssamuniverse.shookshok`.
 
 이름 상수: `crates/tauri-plugin-screen-ink/src/lib.rs`의 `APP_NAME = "슉쇽"`(화면 문구), `APP_DIR = "Shookshok"`(폴더·파일 이름). Rust 화면 문구는 이 둘을 쓴다.
 
@@ -112,10 +112,10 @@
 | 파일 이름 기본 틀 · 이름이 비면 쓰는 이름 | `screen-ink_{yyyy}…`, `screen-ink` | `Shookshok_{yyyy}…`, `Shookshok` |
 | 설정 내보내기 파일 · `"app"` 칸 | `screen-ink-settings-날짜.json`, `screen-ink` | `Shookshok-settings-날짜.json`, `shookshok`(파일 안의 식별 값이라 ID처럼 소문자. 가져오기는 이 칸을 보지 않아 옛 파일도 그대로 읽힌다) |
 | 오류 문구 | `이 파일은 screen-ink 설정이 아니에요` | `이 파일은 슉쇽 설정이 아니에요` |
-| 섬·오버레이·핀 창 제목(안 보임) · 로그 문장 | `screen-ink island` 등 | `ShookShok island` 등 |
-| 안내 사이트(`site/`) | `screen-ink`, 주황 점 | 한국어 `슉쇽`·영어 `ShookShok`, 제목·바닥 `슉쇽 ShookShok`, 앱 아이콘(`site/icon.png`, 파비콘 겸) |
-| 스토어 등록 자료 | 앱 이름 미정, `© 2026 screen-ink contributors` | 한국어 `슉쇽`·영어 `ShookShok`, `© 2026 찰떡쌤 · 스파크쌤. MIT License.` |
-| `LICENSE` · `README.md` 제목 | `djqanrudgns12`, `screen-ink (가칭)` | `찰떡쌤 · 스파크쌤`, `슉쇽 (ShookShok)` |
+| 섬·오버레이·핀 창 제목(안 보임) · 로그 문장 | `screen-ink island` 등 | `Shookshok island` 등 |
+| 안내 사이트(`site/`) | `screen-ink`, 주황 점 | 한국어 `슉쇽`·영어 `Shookshok`, 제목·바닥 `슉쇽 Shookshok`, 앱 아이콘(`site/icon.png`, 파비콘 겸) |
+| 스토어 등록 자료 | 앱 이름 미정, `© 2026 screen-ink contributors` | 한국어 `슉쇽`·영어 `Shookshok`, `© 2026 찰떡쌤 · 스파크쌤. MIT License.` |
+| `LICENSE` · `README.md` 제목 | `djqanrudgns12`, `screen-ink (가칭)` | `찰떡쌤 · 스파크쌤`, `슉쇽 (Shookshok)` |
 | 브랜드 그림 파일 | `shookshok-icon-*.png` | `docs/brand/official/Shookshok-icon-1024.png` · `-256.png` |
 
 그대로 둔 것(사용자에게 안 보임): 저장소·폴더 이름 `screen-ink`, 크레이트 `tauri-plugin-screen-ink`·`ink-*`, npm `@screen-ink/*`, 플러그인 이름과 명령 `plugin:screen-ink|…`, 이벤트 `screen-ink://…`, 트레이 ID, 스레드 이름. GitHub 주소(`djqanrudgns12/screen-ink`)도 그대로.
@@ -131,5 +131,5 @@ ID를 바꾸면서 달라지는 것: Tauri가 ID로 정하는 폴더(로그 `%LO
 
 - 실제 앱에서 이름·아이콘·정보 페이지 확인(트레이 풍선말, 설치 폴더 이름).
 - 맥판: 둥근 사각 아이콘 원본, 트레이 단색 템플릿.
-- Partner Center 앱 이름 예약(계정 승인 뒤): `슉쇽`, 영어 `ShookShok`.
+- Partner Center 앱 이름 예약(계정 승인 뒤): `슉쇽`, 영어 `ShookShok`. 영문 표기를 `Shookshok`으로 바꾼 뒤에도 예약 이름과 MSIX 표시 이름 `슉쇽 (ShookShok)`은 그대로다(새 이름을 예약해야 바꿀 수 있다).
 - NSIS 설치본의 시작 메뉴·설치된 앱 이름을 `슉쇽`으로(설치 후크, 실제 설치로 시험).

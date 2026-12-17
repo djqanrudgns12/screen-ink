@@ -69,7 +69,7 @@ async function bootstrap() {
   } else {
     const root = document.getElementById('app');
     if (root) {
-      root.textContent = 'ShookShok 운영 번들은 Tauri 앱 안에서만 실행됩니다 (Tauri runtime required).';
+      root.textContent = 'Shookshok 운영 번들은 Tauri 앱 안에서만 실행됩니다 (Tauri runtime required).';
     }
     return;
   }

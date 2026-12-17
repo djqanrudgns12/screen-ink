@@ -123,7 +123,7 @@ pub(crate) mod diag {
             .map(|m| json!({ "w": m.bounds.w, "h": m.bounds.h, "scale": m.scale, "primary": m.primary }))
             .collect();
         let env_json = json!({
-            "app": "ShookShok",
+            "app": "Shookshok",
             "version": input.version,
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,

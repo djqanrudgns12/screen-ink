@@ -1,19 +1,19 @@
-# ShookShok Privacy Policy
+# Shookshok Privacy Policy
 
-- **App Name**: ShookShok (Korean: 슉쇽)
+- **App Name**: Shookshok (Korean: 슉쇽)
 - **Package ID**: `com.ssamuniverse.shookshok`
 - **Publisher**: 찰떡쌤 (Chaltteok-ssaem; Microsoft Store publisher account)
 - **Developers**: 찰떡쌤 · 스파크쌤 (Chaltteok-ssaem & Spark-ssaem)
 - **Effective Date**: 2026-12-10
 - **Support / Contact**: `https://github.com/djqanrudgns12/screen-ink/issues`
 
-ShookShok is an offline-first desktop screen capture, screen drawing, live magnifier, and screen recording tool built for presenters and teachers. This Privacy Policy explains what personal data ShookShok does not collect, how captures and drawings are processed locally on your device, and how optional update checks and opt-out anonymous feature statistics operate.
+Shookshok is an offline-first desktop screen capture, screen drawing, live magnifier, and screen recording tool built for presenters and teachers. This Privacy Policy explains what personal data Shookshok does not collect, how captures and drawings are processed locally on your device, and how optional update checks and opt-out anonymous feature statistics operate.
 
 ---
 
 ## 1. Personal Information Collected: None
 
-ShookShok **does not collect, store on external servers, or transmit any personally identifiable information.**
+Shookshok **does not collect, store on external servers, or transmit any personally identifiable information.**
 
 - No user accounts, sign-in, advertisements, or persistent cross-day device identifiers.
 - No screenshots, drawn/typed text, window titles, personal file paths, or IP addresses are collected or transmitted.
@@ -42,7 +42,7 @@ All screen capture, annotation, drawing, magnification, and recording features r
 
 ## 3. Diagnostic Logs and Zero Window-Title Policy
 
-To help troubleshoot issues, ShookShok writes a local diagnostic log file (`Shookshok.log`, capped at 2 MB with 1 rotated backup) on your device.
+To help troubleshoot issues, Shookshok writes a local diagnostic log file (`Shookshok.log`, capped at 2 MB with 1 rotated backup) on your device.
 
 - **What is never logged**: **Window titles of other apps, on-screen text or document contents, personal file names, and your system font list** are never written to log files.
 - **What is logged**: Non-identifying technical diagnostics such as launch status, mode transitions, error codes, performance timings, and monitor dimensions/DPI scales.
@@ -52,7 +52,7 @@ To help troubleshoot issues, ShookShok writes a local diagnostic log file (`Shoo
 
 ## 4. Network Requests (Update Checks & Opt-Out Anonymous Feature Statistics)
 
-All core features work offline. The only outbound HTTPS requests ShookShok can perform are **release update checks** and **opt-out anonymous feature statistics**:
+All core features work offline. The only outbound HTTPS requests Shookshok can perform are **release update checks** and **opt-out anonymous feature statistics**:
 
 1. **Update checks**
    - **Microsoft Store edition (`MsixStore`)**: Updates are managed solely by **Microsoft Store**. External updater code is excluded at compile time from Store builds, so the app initiates zero external update requests.
@@ -84,14 +84,14 @@ You have full control over all locally stored data:
 
 ## 6. Children's Privacy and Policy Updates
 
-- ShookShok does not collect personal information from users of any age.
+- Shookshok does not collect personal information from users of any age.
 - If we update this Privacy Policy due to regulatory, Store policy, or feature changes, we will update this document and its effective date.
 
 ---
 
 ## 7. Contact
 
-For questions regarding this Privacy Policy or data handling in ShookShok, please open an issue in the public repository:
+For questions regarding this Privacy Policy or data handling in Shookshok, please open an issue in the public repository:
 
 - **GitHub Issues**: `https://github.com/djqanrudgns12/screen-ink/issues`
 

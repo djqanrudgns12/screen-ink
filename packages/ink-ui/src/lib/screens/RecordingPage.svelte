@@ -50,7 +50,33 @@
     mounted = false;
     micReqSeq += 1;
     settingUpdater.dispose();
+    stopMicWatch();
   });
+
+  /** @type {ReturnType<typeof setInterval> | null} */
+  let micWatch = null;
+  function stopMicWatch() {
+    if (micWatch) clearInterval(micWatch);
+    micWatch = null;
+  }
+  function refreshMicPermission() {
+    fireAndLog(client, 'recording.permRefresh', () => client.run('perm.refresh'));
+  }
+  /** 마이크 [허용 요청]·[열기] 뒤 30초 동안 1.5초마다 다시 읽어, OS 허용 창·설정에서 켠 순간 안내 줄이 사라지게 한다(일반 탭과 같은 방식). */
+  function requestMicPermission() {
+    fireAndLog(client, 'recording.permMic', () => client.run('perm.microphone'));
+    stopMicWatch();
+    let left = 20;
+    micWatch = setInterval(() => {
+      refreshMicPermission();
+      left -= 1;
+      if (left <= 0 || microphone === 'granted') stopMicWatch();
+    }, 1500);
+  }
+  /** 시스템 설정에서 돌아오면 안내 줄을 다시 맞춘다 — 권한이 아직 없을 때만 읽는다. */
+  function handleWindowFocus() {
+    if (microphone === 'denied' || microphone === 'notDetermined') refreshMicPermission();
+  }
 
   async function loadAudioInputs() {
     const seq = ++micReqSeq;
@@ -148,6 +174,8 @@
     micSheetOpen = false;
   }
 </script>
+
+<svelte:window onfocus={handleWindowFocus} />
 
 <div class="ink-page">
   <PageHeader
@@ -264,7 +292,7 @@
   {#if microphone === 'denied' || microphone === 'notDetermined'}
     <p class="ink-mic-perm-note">
       <span>{microphone === 'notDetermined' ? t('general.checkup.micAsk') : t('general.checkup.micOff')}</span>
-      <button type="button" class="ink-btn ink-focus" onclick={() => fireAndLog(client, 'recording.permMic', () => client.run('perm.microphone'))}>
+      <button type="button" class="ink-btn ink-focus" onclick={requestMicPermission}>
         {microphone === 'denied' ? t('general.checkup.openBtn') : t('general.checkup.micRequestBtn')}
       </button>
     </p>

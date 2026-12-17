@@ -173,16 +173,20 @@ pub fn app_installer_uri() -> Option<String> {
 }
 
 fn read_hkcu_sz(subkey: &str, value_name: &str) -> Option<String> {
-    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    read_reg_sz(windows_sys::Win32::System::Registry::HKEY_CURRENT_USER, subkey, value_name)
+}
+
+fn read_reg_sz(hkey: windows_sys::Win32::System::Registry::HKEY, subkey: &str, value_name: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_SZ};
     let key_w = wide(subkey);
     let val_w = wide(value_name);
     let mut bytes: u32 = 0;
-    let rc = unsafe { RegGetValueW(HKEY_CURRENT_USER, key_w.as_ptr(), val_w.as_ptr(), RRF_RT_REG_SZ, null_mut(), null_mut(), &mut bytes) };
+    let rc = unsafe { RegGetValueW(hkey, key_w.as_ptr(), val_w.as_ptr(), RRF_RT_REG_SZ, null_mut(), null_mut(), &mut bytes) };
     if rc != ERROR_SUCCESS as u32 || bytes < 2 {
         return None;
     }
     let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
-    let rc = unsafe { RegGetValueW(HKEY_CURRENT_USER, key_w.as_ptr(), val_w.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr().cast(), &mut bytes) };
+    let rc = unsafe { RegGetValueW(hkey, key_w.as_ptr(), val_w.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr().cast(), &mut bytes) };
     if rc != ERROR_SUCCESS as u32 {
         return None;
     }
@@ -215,6 +219,15 @@ fn read_reg_dword(hkey: windows_sys::Win32::System::Registry::HKEY, subkey: &str
 /// 현재 사용자 Run 레지스트리(`HKCU\...\Run\<value_name>`) 값을 읽는다.
 pub fn hkcu_run_value(value_name: &str) -> Option<String> {
     read_hkcu_sz(r"Software\Microsoft\Windows\CurrentVersion\Run", value_name)
+}
+
+/// 컴퓨터 전체 Run 레지스트리(`HKLM\...\Run\<value_name>`) 값을 읽는다. 옛 판이 관리자 권한으로 돌 때 여기에 쓴 값을 찾는 데 쓴다.
+pub fn hklm_run_value(value_name: &str) -> Option<String> {
+    read_reg_sz(
+        windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE,
+        r"Software\Microsoft\Windows\CurrentVersion\Run",
+        value_name,
+    )
 }
 
 /// 관리자 정책(`HKLM/HKCU\...\Policies\...` `DisableOnboarding=1`) 또는 설정 폴더 `.disable-onboarding` 마커 여부를 반환한다.

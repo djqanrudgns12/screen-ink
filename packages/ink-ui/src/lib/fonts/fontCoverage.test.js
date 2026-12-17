@@ -48,7 +48,7 @@ test('카탈로그(ko·en)의 모든 가시 글자가 본문·제목 글꼴 부�
   const ko = JSON.parse(readFileSync(join(I18N_DIR, 'ko.json'), 'utf8'));
   const en = JSON.parse(readFileSync(join(I18N_DIR, 'en.json'), 'utf8'));
 
-  const allValues = [...Object.values(ko), ...Object.values(en), '슉쇽', 'ShookShok'];
+  const allValues = [...Object.values(ko), ...Object.values(en), '슉쇽', 'Shookshok'];
   const missingBody = [];
   const missingDisplay = [];
 
