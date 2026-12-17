@@ -3706,6 +3706,7 @@
   "updateUi.autoLabel": "Check for updates automatically",
   "updateUi.autoSub": "Automatically checks on launch and about every 15 minutes. Clicking 'Check now' connects once even when off.",
   "updateUi.checkBtn": "Check now",
+  "updateUi.checkNowSub": "See right away whether a new version is out",
   "updateUi.checkResult.active": "An update is already in progress.",
   "updateUi.checkResult.deferred": "Will notify once your current presentation or task ends.",
   "updateUi.checkResult.failed": "Could not check for updates · please try again shortly.",
