@@ -13,8 +13,9 @@ pub const EVT_AUDIO_OWNER: &str = "screen-ink://timer-audio-owner";
 pub const EVT_CLOSE_ALL: &str = "screen-ink://timer-close-all";
 pub const EVT_MODE_CHANGED: &str = "screen-ink://timer-mode-changed";
 
-pub(crate) const DEFAULT_W: f64 = 560.0;
-pub(crate) const DEFAULT_H: f64 = 380.0;
+/// 처음 열리는 크기. 화면 쪽 `DEFAULT_NORMAL_BOUNDS`(`windowBounds.js`)와 같아야 한다.
+pub(crate) const DEFAULT_W: f64 = 720.0;
+pub(crate) const DEFAULT_H: f64 = 490.0;
 pub(crate) const MIN_W: f64 = 220.0;
 pub(crate) const MIN_H: f64 = 124.0;
 const CASCADE_STEP: f64 = 32.0;
@@ -647,6 +648,8 @@ fn build_timer_webview<R: Runtime>(
     let mut builder = crate::app_window(app, label, WebviewUrl::App(url.into()))
         .title(title)
         .inner_size(DEFAULT_W, DEFAULT_H)
+        // 낮은 해상도·높은 배율 화면에서는 작업 영역에 맞춰 줄인다.
+        .prevent_overflow()
         .resizable(false)
         .minimizable(true)
         .maximizable(false)
