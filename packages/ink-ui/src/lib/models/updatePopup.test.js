@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   RETRY_COOLDOWN_MS,
+  UPDATE_PANEL_SIZE,
+  updatePanelFitScale,
   canOfferManualDownload,
   formatBytes,
   formatEta,
@@ -240,4 +242,24 @@ test('trackDownloadFailureCount와 브라우저 직접 받기 강조 조건을 �
   const ready = normalizeUpdateState({ revision: 6, offerId: 'win:35:1.9.9:nsis', status: 'ready' });
   state = trackDownloadFailureCount(state, ready);
   assert.equal(state.count, 0);
+});
+
+test('업데이트 창이 설계 크기보다 작게 보이면 패널을 같은 비율로 줄이고, 넉넉하면 그대로 둔다', () => {
+  assert.deepEqual({ ...UPDATE_PANEL_SIZE }, { width: 548, height: 304 });
+  assert.equal(updatePanelFitScale(548, 304), 1);
+  assert.equal(updatePanelFitScale(900, 600), 1);
+  assert.equal(updatePanelFitScale(547, 303), 1, '반올림 1px 차이는 줄이지 않는다');
+  // 100% 기준 548px 창에 125% 배율 화면: 보이는 영역 438×243
+  const s = updatePanelFitScale(438, 243);
+  assert.ok(s < 1 && 548 * s <= 438 && 304 * s <= 243, `비율 ${s}`);
+  assert.ok(548 * s > 430, '필요 이상으로 줄이지 않는다');
+  assert.equal(updatePanelFitScale(200, 100), 0.5, '아주 작아도 절반 아래로는 줄이지 않는다');
+  assert.equal(updatePanelFitScale(0, 0), 1);
+  assert.equal(updatePanelFitScale(Number.NaN, 304), 1);
+});
+
+test('Rust 업데이트 창 크기 상수가 패널 설계 크기와 같다', () => {
+  const rust = readFileSync(new URL('../../../../../crates/tauri-plugin-screen-ink/src/update.rs', import.meta.url), 'utf8');
+  const constant = (name) => Number(rust.match(new RegExp(`const ${name}: f64 = ([\\d.]+);`))?.[1]);
+  assert.deepEqual({ width: constant('UPDATE_WINDOW_W'), height: constant('UPDATE_WINDOW_H') }, { ...UPDATE_PANEL_SIZE });
 });

@@ -85,6 +85,10 @@ fn position_update_window<R: Runtime>(w: &tauri::WebviewWindow<R>, rect: ink_dom
         }
     }
     let _ = w.set_position(tauri::PhysicalPosition::new(rect.x, rect.y));
+    // 배율이 다른 모니터로 옮기면 창 라이브러리가 크기를 새 배율로 다시 맞추지 않을 때가 있다
+    // (Windows '끄는 동안 창 내용 표시'가 꺼져 있으면 옛 픽셀 크기를 그대로 둔다). 그러면 창은 100% 기준
+    // 픽셀인데 화면은 125%로 그려져 오른쪽·아래가 잘린다. 옮긴 뒤 목표 모니터 배율의 픽셀 크기를 다시 준다.
+    let _ = w.set_size(tauri::PhysicalSize::new(rect.w.max(1) as u32, rect.h.max(1) as u32));
 }
 #[cfg(any(target_os = "macos", windows))]
 const CHECK_RESULTS_CAPACITY: usize = 16;
