@@ -43,13 +43,13 @@ jobs:
             echo "ok=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: 사이트 로직 시험(내려받기 링크·www 이동·방문 통계)
+      - name: 사이트 로직 시험(내려받기 링크·www 이동·방문 통계·검색 정보)
         if: steps.creds.outputs.ok == 'true'
-        run: node --test scripts/site-release-links.test.mjs scripts/site-worker.test.mjs scripts/site-stats.test.mjs
+        run: node --test scripts/site-release-links.test.mjs scripts/site-worker.test.mjs scripts/site-stats.test.mjs scripts/site-seo.test.mjs
 
-      - name: 사이트맵·RSS 만들기
+      - name: 사이트맵·RSS 만들기(안내 페이지 수정일도 마지막 커밋 날짜로 맞춤)
         if: steps.creds.outputs.ok == 'true'
-        run: node scripts/site-seo.mjs
+        run: node scripts/site-seo.mjs --stamp
 
       - name: Cloudflare에 배포
         if: steps.creds.outputs.ok == 'true'

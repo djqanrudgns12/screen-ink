@@ -6,11 +6,12 @@ Shookshok is a free, open-source (MIT) desktop tool for Windows and macOS: draw 
 
 ## 안내
 - [공식 사이트](https://shookshok.link/): 기능 소개와 내려받기
-- [화면 위에 판서하기](https://shookshok.link/guides/screen-annotation/): PPT·PDF·영상 위 판서
+- [화면 위에 판서하기](https://shookshok.link/guides/screen-annotation/): PPT·PDF·영상 위 판서·필기·그림 그리기
 - [무료 화면 캡처](https://shookshok.link/guides/screen-capture/): 커서 아래 요소 자동 인식, 스크롤·지연 캡처
 - [화면 확대](https://shookshok.link/guides/screen-zoom/): 커서를 따라 1~8배 실시간 확대
 - [화면 녹화](https://shookshok.link/guides/screen-recording/): 범위·모니터 전체 MP4 녹화
 - [선생님 수업 도구](https://shookshok.link/guides/classroom/): 칠판 10종, 교실 타이머 4종
+- [교실 타이머](https://shookshok.link/guides/timer/): 시계 4종·스톱워치, 활동 제목·안내 문구, 전체 화면·위젯
 - [발표·회의에 쓰기](https://shookshok.link/guides/presentation/): PPT 발표, 화상회의 화면 공유, 회의록 캡처
 - [Mac에서 쓰기](https://shookshok.link/guides/mac/): 설치와 권한 설정
 - [단축키 모음](https://shookshok.link/guides/shortcuts/): Windows·macOS 전체 단축키
