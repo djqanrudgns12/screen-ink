@@ -310,6 +310,9 @@ html[lang="en"] .brand__name { gap: 4px; }
   .hero__cta { justify-content: flex-start; }
 }
 .hero__copy .eyebrow--pill { margin-bottom: 22px; }
+/* 작은 제목은 h1 안에 있다: 큰 글자 줄 높이를 물려받지 않게 한 줄 블록으로 둔다 */
+.hero__title .eyebrow--pill { display: flex; width: fit-content; max-width: 100%; margin-inline: auto; }
+@media (min-width: 900px) { .hero__title .eyebrow--pill { margin-inline: 0; } }
 .hero__title { margin: 0; font: 700 clamp(52px, 7vw, 108px)/1.02 var(--f-display); letter-spacing: -0.045em; }
 .hero__title .line { display: block; overflow: hidden; padding: 0.04em 0.02em 0.08em; }
 .hero__title .line > span { display: block; background: linear-gradient(180deg, #fff 30%, rgba(255, 255, 255, 0.6)); -webkit-background-clip: text; background-clip: text; color: transparent; }

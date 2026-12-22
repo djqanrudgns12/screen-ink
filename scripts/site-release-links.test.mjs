@@ -176,7 +176,8 @@ test('영문 랜딩도 동일한 키노트 계약(handheld·인라인 설치 안
 });
 
 test('한/영 랜딩 모두 브랜드 락업·언어 스위처·소통 창구·JSON-LD FAQ 일치를 갖는다', () => {
-  for (const rel of ['../site/index.html', '../site/en/index.html']) {
+  // 한국어 홈에만 이름 표기 안내(검색 사이트가 '슉쇽'을 다른 말로 고치는 문제)가 한 문항 더 있다.
+  for (const [rel, faqCount] of [['../site/index.html', 9], ['../site/en/index.html', 8]]) {
     const html = fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
     assert.match(html, /class="lang-seg"[\s\S]*href="\/\?lang=ko"[\s\S]*href="\/en\/\?lang=en"/, `${rel}: 상단 KO/EN 스위처`);
     assert.match(html, /mailto:sccoding12@gmail\.com/, `${rel}: 공동 문의 이메일 링크`);
@@ -190,7 +191,7 @@ test('한/영 랜딩 모두 브랜드 락업·언어 스위처·소통 창구·J
     assert.ok(ldRaw, `${rel}: JSON-LD 존재`);
     const ld = JSON.parse(ldRaw[1]);
     const faqNode = ld['@graph'].find((n) => n['@type'] === 'FAQPage');
-    assert.ok(faqNode && faqNode.mainEntity.length === 8, `${rel}: FAQPage 8문항`);
+    assert.ok(faqNode && faqNode.mainEntity.length === faqCount, `${rel}: FAQPage ${faqCount}문항`);
     const faqBlock = html.match(/<div class="faq__list">[\s\S]*?<\/div>\s*<\/div>\s*<\/section>/);
     assert.ok(faqBlock, `${rel}: FAQ 목록 영역`);
     const domSummaries = [...faqBlock[0].matchAll(/<summary>([\s\S]*?)<\/summary>/g)]
