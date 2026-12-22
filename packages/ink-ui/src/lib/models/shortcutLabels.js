@@ -11,6 +11,13 @@ export const SLOT_I18N_KEYS = {
   last: 'shortcuts.slot.last',
   active: 'shortcuts.slot.active',
   delay: 'shortcuts.slot.delay',
+  // 확장 캡처 6칸은 트레이 '캡처 더 보기'와 같은 이름을 쓴다(따로 두면 두 곳의 말이 갈린다).
+  desktop: 'tray.capture.desktop',
+  pickWindow: 'tray.capture.pickWindow',
+  fixed: 'tray.capture.fixed',
+  freehand: 'tray.capture.freehand',
+  scroll: 'tray.capture.scroll',
+  repeat: 'tray.capture.repeat',
   restore: 'shortcuts.slot.restore',
   pause: 'shortcuts.slot.pause',
   topmost: 'shortcuts.slot.topmost',

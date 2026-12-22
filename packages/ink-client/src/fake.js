@@ -799,7 +799,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       platform, theme: settings['general.theme'], hotkeysEnabled, pinnedCount: 2, pins: pins.size, hiddenPins, recording: { active: false, elapsedMs: 0, micSupported: isMac },
       recentCaptures: recent.filter((entry) => Date.now() - entry.at < recentTtl)
         .map(({ id, at, thumbUrl }) => ({ id, capturedAt: Math.floor(at / 1000), thumbUrl })),
-      settings: { ...settings }, settingsRevision, shortcuts: r, version: '2.1.9',
+      settings: { ...settings }, settingsRevision, shortcuts: r, version: '2.1.10',
       conflicts: { count: bad.length, app: owners.length === 1 && owners[0] !== '슉쇽' ? owners[0] : undefined, combos: bad.map((x) => x.combo) },
       readonly: false,
       location: {
@@ -984,16 +984,16 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   /** @type {import('./index.js').UpdateState} */
   let updateState = {
     revision: 1,
-    offerId: `fake:1:2.1.9:${defaultUpdateChannel}`,
+    offerId: `fake:1:2.1.10:${defaultUpdateChannel}`,
     actionKind: defaultUpdateChannel === 'win-portable' ? 'downloadPortable' : 'install',
     status: 'available',
     channel: defaultUpdateChannel,
-    currentVersion: '2.1.9',
-    nextVersion: '2.1.9',
+    currentVersion: '2.1.10',
+    nextVersion: '2.1.10',
     releaseDate: '2026-12-17',
     sizeBytes: defaultTotalBytes,
     signatureState: 'trusted',
-    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v2.1.9',
+    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v2.1.10',
     notes: {
       highlights: [
         '클립보드 보관함: 최근 복사한 글과 그림을 한곳에서 바로 다시 써요',

@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { translate } from '../i18n/core.js';
-import { slotLabel, withSlotLabels } from './shortcutLabels.js';
+import { SLOT_I18N_KEYS, slotLabel, withSlotLabels } from './shortcutLabels.js';
 import { searchSettings } from './settingsSearch.js';
+import catalog from '../../../../../docs/shortcuts/catalog-v1.json' with { type: 'json' };
 
 const ko = (/** @type {string} */ k) => translate('ko', k);
 const en = (/** @type {string} */ k) => translate('en', k);
@@ -25,5 +26,14 @@ test('설정 찾기에서 옛 이름으로 찾아도 결과에는 지금 이름�
     for (const r of results) {
       assert.ok(!/판서|실시간 확대/.test(r.title), `${lang}: 옛 이름 결과 ${r.title}`);
     }
+  }
+});
+
+test('카탈로그의 모든 칸에 화면 이름이 있고, 영어 화면에 한글이 남지 않는다', () => {
+  const slots = catalog.slots;
+  assert.ok(slots.length > 0);
+  for (const slot of slots) {
+    assert.ok(/** @type {Record<string, string>} */ (SLOT_I18N_KEYS)[slot.id], `${slot.id}: 번역 키 없음`);
+    assert.ok(!/[가-힣]/.test(slotLabel(slot, en)), `${slot.id}: 영어 이름에 한글 ${slotLabel(slot, en)}`);
   }
 });
