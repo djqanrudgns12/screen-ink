@@ -156,44 +156,50 @@
   if (!doc || !loc || !nav || SITE_HOSTS.indexOf(loc.hostname) === -1) return;
   if (shouldSkip(nav, root)) return;
 
-  var storage = null;
-  try { storage = root.sessionStorage; } catch (e) { storage = null; }
-  var distinctId = visitId(storage, root.crypto);
-  var device = deviceType(nav.userAgent, nav.maxTouchPoints || 0);
-  var is404 = !!doc.querySelector('script[data-page="404"]');
-  var path = normalizePath(loc.pathname, is404);
+  // 주소창에 입력하는 동안 Chrome이 미리 그려 둔 페이지는 아직 방문이 아니다(열리지 않고 버려질 수 있다). 실제로 열릴 때 시작한다.
+  if (doc.prerendering) doc.addEventListener('prerenderingchange', start, { once: true });
+  else start();
 
-  // fetch의 keepalive를 아는 브라우저인지. 모르면 페이지를 떠날 때 요청이 끊길 수 있어 sendBeacon을 쓴다.
-  var canKeepAlive = typeof root.fetch === 'function' && !!root.Request && 'keepalive' in root.Request.prototype;
+  function start() {
+    var storage = null;
+    try { storage = root.sessionStorage; } catch (e) { storage = null; }
+    var distinctId = visitId(storage, root.crypto);
+    var device = deviceType(nav.userAgent, nav.maxTouchPoints || 0);
+    var is404 = !!doc.querySelector('script[data-page="404"]');
+    var path = normalizePath(loc.pathname, is404);
 
-  function send(event, props) {
-    var body = payload(event, distinctId, props);
-    // sendBeacon을 먼저 쓰지 않는다: 비콘(ping) 요청을 통째로 막는 브라우저가 있고, 막혀도 true를 돌려줘 예비 경로가 돌지 않는다.
-    // referrerPolicy를 'no-referrer'로 두면 Safari가 Origin을 null로 보내 통계 프록시가 415로 거절한다. strict-origin은 사이트 주소만 보낸다.
-    if (canKeepAlive) {
+    // fetch의 keepalive를 아는 브라우저인지. 모르면 페이지를 떠날 때 요청이 끊길 수 있어 sendBeacon을 쓴다.
+    var canKeepAlive = typeof root.fetch === 'function' && !!root.Request && 'keepalive' in root.Request.prototype;
+
+    function send(event, props) {
+      var body = payload(event, distinctId, props);
+      // sendBeacon을 먼저 쓰지 않는다: 비콘(ping) 요청을 통째로 막는 브라우저가 있고, 막혀도 true를 돌려줘 예비 경로가 돌지 않는다.
+      // referrerPolicy를 'no-referrer'로 두면 Safari가 Origin을 null로 보내 통계 프록시가 415로 거절한다. strict-origin은 사이트 주소만 보낸다.
+      if (canKeepAlive) {
+        try {
+          root.fetch(ENDPOINT, { method: 'POST', body: body, headers: { 'Content-Type': 'text/plain' }, mode: 'no-cors', credentials: 'omit', keepalive: true, referrerPolicy: 'strict-origin' }).catch(function () {});
+          return;
+        } catch (e) { /* 아래 sendBeacon으로 */ }
+      }
       try {
-        root.fetch(ENDPOINT, { method: 'POST', body: body, headers: { 'Content-Type': 'text/plain' }, mode: 'no-cors', credentials: 'omit', keepalive: true, referrerPolicy: 'strict-origin' }).catch(function () {});
-        return;
-      } catch (e) { /* 아래 sendBeacon으로 */ }
+        if (nav.sendBeacon) nav.sendBeacon(ENDPOINT, body);
+      } catch (e) { /* 통계는 실패해도 사이트에 영향 없음 */ }
     }
-    try {
-      if (nav.sendBeacon) nav.sendBeacon(ENDPOINT, body);
-    } catch (e) { /* 통계는 실패해도 사이트에 영향 없음 */ }
-  }
 
-  var view = { path: path, referrer_host: referrerHost(doc.referrer, loc.hostname), device: device };
-  var utm = utmParams(loc.search);
-  Object.keys(utm).forEach(function (k) { view[k] = utm[k]; });
-  send('site_pageview', view);
+    var view = { path: path, referrer_host: referrerHost(doc.referrer, loc.hostname), device: device };
+    var utm = utmParams(loc.search);
+    Object.keys(utm).forEach(function (k) { view[k] = utm[k]; });
+    send('site_pageview', view);
 
-  function onClick(event) {
-    if (event.type === 'auxclick' && event.button !== 1) return;
-    var a = event.target && event.target.closest ? event.target.closest('a[href]') : null;
-    if (!a) return;
-    var target = classifyDownload(a.href, a.getAttribute('data-dl'));
-    if (!target) return;
-    send('site_download_click', { path: path, target: target, placement: placementOf(a), device: device });
+    function onClick(event) {
+      if (event.type === 'auxclick' && event.button !== 1) return;
+      var a = event.target && event.target.closest ? event.target.closest('a[href]') : null;
+      if (!a) return;
+      var target = classifyDownload(a.href, a.getAttribute('data-dl'));
+      if (!target) return;
+      send('site_download_click', { path: path, target: target, placement: placementOf(a), device: device });
+    }
+    doc.addEventListener('click', onClick, true);
+    doc.addEventListener('auxclick', onClick, true);
   }
-  doc.addEventListener('click', onClick, true);
-  doc.addEventListener('auxclick', onClick, true);
 })(typeof window !== 'undefined' ? window : globalThis);
