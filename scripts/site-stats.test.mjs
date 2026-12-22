@@ -16,12 +16,13 @@ function loadModule() {
 }
 
 // 브라우저 흉내: 비컨·클릭 수신기를 기록한다.
-function runInPage({ host = 'shookshok.link', pathname = '/', search = '', referrer = '', nav = {}, is404 = false, sessionStorage } = {}) {
+function runInPage({ host = 'shookshok.link', pathname = '/', search = '', referrer = '', nav = {}, is404 = false, sessionStorage, globals = {} } = {}) {
   const beacons = [];
   const listeners = {};
   const store = new Map();
   const context = vm.createContext({
     ...BASE,
+    ...globals,
     crypto: globalThis.crypto,
     location: { hostname: host, pathname, search },
     navigator: {
@@ -226,6 +227,55 @@ test('조회 비컨·내려받기 비컨이 통계 프록시 사이트 규칙을
     assert.equal(out.properties.$ip, '0.0.0.0');
     assert.equal(out.properties.environment, 'production');
   }
+});
+
+test('비콘을 막는 브라우저에서도 빠지지 않게 fetch를 먼저 쓰고, keepalive를 모르거나 fetch가 던지면 비콘을 한 번만 쓴다', () => {
+  const withKeepAlive = class {
+    get keepalive() {
+      return false;
+    }
+  };
+  const run = (fetchImpl, Request = withKeepAlive) => {
+    const calls = [];
+    const { beacons } = runInPage({
+      globals: {
+        Request,
+        fetch: (url, init) => {
+          calls.push({ url, init });
+          return fetchImpl();
+        },
+      },
+    });
+    return { calls, beacons };
+  };
+  const ok = run(() => Promise.resolve());
+  assert.deepEqual([ok.calls.length, ok.beacons.length], [1, 0]);
+  assert.equal(ok.calls[0].url, 'https://telemetry.ssamuniverse.com/v1/batch');
+  // 사전 요청(OPTIONS)이 없는 단순 요청이어야 하고 쿠키를 싣지 않는다. no-referrer면 Safari가 Origin을 null로 보내 프록시가 거절한다.
+  const { method, headers, mode, credentials, keepalive, referrerPolicy } = ok.calls[0].init;
+  assert.deepEqual([method, headers['Content-Type'], mode, credentials, keepalive, referrerPolicy], ['POST', 'text/plain', 'no-cors', 'omit', true, 'strict-origin']);
+  assert.equal(JSON.parse(ok.calls[0].init.body).batch[0].event, 'site_pageview');
+  const old = run(() => Promise.resolve(), class {});
+  assert.deepEqual([old.calls.length, old.beacons.length], [0, 1]);
+  const thrown = run(() => {
+    throw new Error('blocked');
+  });
+  assert.equal(thrown.beacons.length, 1);
+  const rejected = run(() => Promise.reject(new TypeError('Failed to fetch')));
+  assert.equal(rejected.beacons.length, 0, '막힌 요청을 다시 보내 두 번 세지 않는다');
+});
+
+test('릴리스 목록으로 가는 "macOS용 받기" 단추는 모두 data-dl="mac"을 달아 맥 내려받기로 센다', () => {
+  const root = new URL('../site/', import.meta.url);
+  let found = 0;
+  for (const rel of fs.readdirSync(root, { recursive: true }).map(String).filter(f => f.endsWith('.html'))) {
+    const html = fs.readFileSync(new URL(rel.split('\\').join('/'), root), 'utf8');
+    for (const [tag] of html.matchAll(/<a\b[^>]*releases\/latest"[^>]*>\s*macOS용 받기/g)) {
+      found += 1;
+      assert.match(tag, /data-dl="mac"/, rel);
+    }
+  }
+  assert.ok(found >= 19, `단추를 ${found}개만 찾았다`);
 });
 
 test('404 페이지는 실제 주소 대신 /404로 보낸다', () => {

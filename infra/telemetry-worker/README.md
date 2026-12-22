@@ -53,7 +53,7 @@ PostHog 프로젝트 쓰기 토큰(`POSTHOG_PROJECT_TOKEN`)을 클라이언트 �
 
 ## 안내 사이트(shookshok.link) 방문 경로
 
-- 같은 `POST /v1/batch`에서 **`Origin: https://shookshok.link`(또는 `www`) + `Content-Type: text/plain`**일 때만 열린다. 브라우저 `navigator.sendBeacon`의 단순 요청이라 CORS 사전 요청(OPTIONS — WAF가 막는 메서드)이 생기지 않는다. 보내는 쪽은 [`site/assets/site-stats.js`](../../site/assets/site-stats.js).
+- 같은 `POST /v1/batch`에서 **`Origin: https://shookshok.link`(또는 `www`) + `Content-Type: text/plain`**일 때만 열린다. 브라우저 `fetch`(keepalive·`no-cors`, 모르는 브라우저는 `navigator.sendBeacon`)의 단순 요청이라 CORS 사전 요청(OPTIONS — WAF가 막는 메서드)이 생기지 않는다. 비콘 요청을 통째로 막는 브라우저가 있어 `fetch`를 먼저 쓰며, `referrerPolicy`는 `strict-origin`이어야 한다(`no-referrer`면 Safari가 `Origin: null`을 보내 `415`). 보내는 쪽은 [`site/assets/site-stats.js`](../../site/assets/site-stats.js).
 - 통과 이벤트·속성: `site_pageview`(`path`·`referrer_host`·`utm_source`·`utm_medium`·`utm_campaign`·`device`), `site_download_click`(`path`·`target`·`placement`·`device`). 값은 문자·숫자·`/_.:+-` 64자 이하만 받고(공백·`@`·`?`·`&`·`=` 불가) 나머지는 버린다.
 - `environment`는 `production`으로 고정, 브라우저 `timestamp`는 버리고 수신 시각을 쓴다. `$ip: '0.0.0.0'`·GeoIP 끔·프로필 생성 차단은 앱과 같다. Kill Switch도 똑같이 적용된다.
 - 앱 경로(`application/json`)는 `site_*`를 받지 않고, 공식 Origin이 아닌 `text/plain`은 계속 `415`다(`verify:prod`의 v2 판별 유지). `verify:prod`는 사이트 경로가 `400 invalid_batch`(본문 검사 단계)까지 가는지도 확인한다 — `415`면 사이트 경로가 배포되지 않은 것이다.
