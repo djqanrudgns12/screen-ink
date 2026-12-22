@@ -16,7 +16,7 @@ function loadModule() {
 }
 
 // 브라우저 흉내: 비컨·클릭 수신기를 기록한다.
-function runInPage({ host = 'shookshok.link', pathname = '/', search = '', referrer = '', nav = {}, is404 = false, sessionStorage, globals = {} } = {}) {
+function runInPage({ host = 'shookshok.link', pathname = '/', search = '', referrer = '', nav = {}, is404 = false, sessionStorage, globals = {}, doc = {} } = {}) {
   const beacons = [];
   const listeners = {};
   const store = new Map();
@@ -41,6 +41,7 @@ function runInPage({ host = 'shookshok.link', pathname = '/', search = '', refer
       addEventListener: (type, fn) => {
         listeners[type] = fn;
       },
+      ...doc,
     },
   });
   context.window = context;
@@ -276,6 +277,16 @@ test('릴리스 목록으로 가는 "macOS용 받기" 단추는 모두 data-dl="
     }
   }
   assert.ok(found >= 19, `단추를 ${found}개만 찾았다`);
+});
+
+test('Chrome이 미리 그려 둔 페이지는 실제로 열릴 때만 한 번 센다', () => {
+  const { beacons, listeners } = runInPage({ doc: { prerendering: true } });
+  assert.equal(beacons.length, 0);
+  assert.equal(listeners.click, undefined);
+  listeners.prerenderingchange();
+  assert.equal(beacons.length, 1);
+  assert.equal(beacons[0].body.batch[0].event, 'site_pageview');
+  assert.equal(typeof listeners.click, 'function');
 });
 
 test('404 페이지는 실제 주소 대신 /404로 보낸다', () => {
