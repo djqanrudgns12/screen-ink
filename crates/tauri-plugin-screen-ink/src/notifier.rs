@@ -496,7 +496,7 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
     fn play_shutter_sound(&self) {
         adapters::display_capture(&self.app, &(), |_app, _| {
             #[cfg(target_os = "macos")]
-            let _ = _app.run_on_main_thread(ink_platform_macos::sound::play_shutter);
+            ink_platform_macos::sound::play_shutter();
             #[cfg(windows)]
             ink_platform_windows::sound::play_shutter();
         });

@@ -191,6 +191,9 @@ pub(crate) const EVT_ISLAND_DOCK: &str = "screen-ink://island-dock";
 pub(crate) const EVT_ISLAND_GEN: &str = "screen-ink://island-gen";
 pub(crate) const EVT_CAPTURE_TOAST: &str = "screen-ink://capture-toast";
 pub(crate) const EVT_CAPTURE_TOAST_DIALOG: &str = "screen-ink://capture-toast-dialog";
+/// 맥 카드 창의 실제 커서 안/밖(`{ inside }`). 맥에서만 보낸다.
+#[cfg(target_os = "macos")]
+pub(crate) const EVT_CAPTURE_TOAST_HOVER: &str = "screen-ink://capture-toast-hover";
 pub(crate) const EVT_CAPTURE: &str = "screen-ink://capture";
 pub(crate) const EVT_CAPTURE_GESTURE: &str = "screen-ink://capture-gesture";
 pub(crate) const EVT_CAPTURE_COMMAND: &str = "screen-ink://capture-command";

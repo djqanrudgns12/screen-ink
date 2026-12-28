@@ -29,6 +29,13 @@
   let entering = $state(false);
   let leaving = $state(false);
   let hovered = $state(false);
+  /**
+   * 앱이 알려 준 실제 커서 안/밖. 한 번도 오지 않았으면 `null`(Windows·미리보기 → DOM 사건을 쓴다).
+   * 맥의 비활성 패널에서는 웹뷰가 옛 클릭 자리로 `mouseenter`를 만들고 `mouseleave`는 보내지 않아,
+   * 신호가 오기 시작하면 이 값만 믿는다. 클릭은 신호가 `true`일 때만 카드에 닿으므로 신호가 항상 먼저다.
+   * @type {boolean | null}
+   */
+  let hostHover = null;
   let focused = $state(false);
   let dialogOpen = $state(false);
   let optionsOpen = $state(false);
@@ -255,6 +262,7 @@
     const wasOpen = Boolean(current) && !leaving;
     leaving = false;
     entering = !wasOpen && !reducedMotion;
+    if (hostHover !== null) hovered = hostHover;
     focused = false;
     optionsOpen = false;
     clearSavingState();
@@ -295,6 +303,13 @@
       syncPauseToHost(false, current?.id);
       startFrameLoop();
     }
+  }
+
+  /** @param {boolean} inside */
+  function handleHostHover(inside) {
+    hostHover = inside;
+    if (inside) handleMouseEnter();
+    else handleMouseLeave();
   }
 
   function handleFocusIn() {
@@ -503,6 +518,8 @@
         void acceptToast(ev.toast);
       } else if (ev.type === 'captureToastDialog') {
         handleDialogState(ev.open);
+      } else if (ev.type === 'captureToastHover') {
+        handleHostHover(ev.inside);
       } else if (ev.type === 'island' && ev.island?.kind === 'problem') {
         clearSavingState();
       }
@@ -552,8 +569,12 @@
       onSaveWith={handleSaveWith}
       onSaveAsWith={handleSaveAsWith}
       onDismiss={() => dismiss(false)}
-      onmouseenter={handleMouseEnter}
-      onmouseleave={handleMouseLeave}
+      onmouseenter={() => {
+        if (hostHover === null) handleMouseEnter();
+      }}
+      onmouseleave={() => {
+        if (hostHover === null) handleMouseLeave();
+      }}
       onfocusin={handleFocusIn}
       onfocusout={handleFocusOut}
     />
