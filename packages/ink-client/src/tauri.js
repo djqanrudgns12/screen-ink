@@ -30,7 +30,7 @@ const VIEW_EVENTS = Object.freeze({
   clipboard: ['screen-ink://state', 'screen-ink://vault'],
   wizard: ['screen-ink://state', 'screen-ink://afterimage', 'screen-ink://island', 'screen-ink://capture-toast'],
   island: ['screen-ink://state', 'screen-ink://island', 'screen-ink://capture'],
-  'capture-toast': ['screen-ink://state', 'screen-ink://capture-toast', 'screen-ink://capture-toast-dialog', 'screen-ink://island'],
+  'capture-toast': ['screen-ink://state', 'screen-ink://capture-toast', 'screen-ink://capture-toast-dialog', 'screen-ink://capture-toast-hover', 'screen-ink://island'],
   overlay: [
     'screen-ink://state',
     'screen-ink://overlay',

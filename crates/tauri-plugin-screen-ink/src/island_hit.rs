@@ -249,6 +249,23 @@ fn schedule_set_ignore<R: Runtime>(entry: &mut WindowEntry<R>, next_receiving: b
     }
 }
 
+/// 맥의 비활성 패널은 웹뷰에 마우스 이동·이탈을 보내지 않고, 웹뷰는 옛 클릭 자리로 `mouseenter`를 만들어 낸다.
+/// 카드가 그걸 믿으면 카운트다운이 멈춘 채 닫히지 않으므로, 여기서 읽은 실제 커서 안/밖을 카드에 알린다.
+#[cfg(target_os = "macos")]
+fn report_toast_hover<R: Runtime>(entry: &WindowEntry<R>, inside: bool) {
+    use tauri::Emitter;
+    if entry.receiving == inside || entry.window.label() != crate::CAPTURE_TOAST {
+        return;
+    }
+    if let Err(e) = entry.window.emit_to(
+        crate::CAPTURE_TOAST,
+        crate::EVT_CAPTURE_TOAST_HOVER,
+        serde_json::json!({ "inside": inside }),
+    ) {
+        log::warn!("카드 커서 안/밖 알림 실패: {e}");
+    }
+}
+
 #[cfg(windows)]
 fn place_contact_surface<R: Runtime>(entry: &WindowEntry<R>, mode: Mode) {
     let Some(surface) = entry.contact_surface else { return };
@@ -378,6 +395,9 @@ fn run_hit_worker<R: Runtime>(_app: AppHandle<R>, mut mode: Mode, rx: mpsc::Rece
                 pressed,
                 entry.receiving,
             );
+            // 입력을 받기 시작하기 전에 알려, 카드가 첫 클릭보다 이 신호를 먼저 받게 한다.
+            #[cfg(target_os = "macos")]
+            report_toast_hover(entry, next_receiving);
             schedule_set_ignore(entry, next_receiving);
         }
     }
