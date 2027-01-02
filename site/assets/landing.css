@@ -689,7 +689,7 @@ code { font: 500 0.88em var(--f-mono); padding: 2px 6px; border-radius: 6px; bac
 @media (min-width: 900px) { .hero__cta .handheld-note { justify-items: start; text-align: left; } }
 
 .footer { border-top: 1px solid var(--line); padding: 48px 0 calc(48px + env(safe-area-inset-bottom)); color: var(--text-3); font-size: 14px; }
-.footer__inner { display: grid; grid-template-columns: 1fr auto; gap: 28px 40px; align-items: center; }
+.footer__inner { display: grid; grid-template-columns: max-content 1fr; gap: 28px 40px; align-items: center; }
 .footer__brand { display: flex; align-items: center; gap: 14px; }
 .footer__brand div { display: grid; gap: 4px; }
 .footer__brand b { color: var(--text); font-weight: 600; }
@@ -955,6 +955,9 @@ html[lang="en"] .maker-name-row h3 { font-size: 19px; }
 .social-pill:hover { transform: translateY(-2px); background: rgba(255, 255, 255, 0.055); box-shadow: inset 0 0 0 1px var(--line-2); }
 .social-pill__ico { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; flex: none; }
 .social-pill--yt .social-pill__ico { background: rgba(255, 59, 48, 0.14); color: #ff453a; }
+/* 두 제작자 카드의 줄 수를 맞춘다: 채널 둘은 한 줄씩, 셋은 2 + 1 */
+.maker-card:not(.maker-card--spark) .social-grid { grid-template-columns: 1fr; }
+.maker-card--spark .social-pill--kakao { grid-column: 1 / -1; }
 .social-pill--kakao .social-pill__ico { background: #fee500; color: #191600; box-shadow: 0 6px 16px -8px rgba(254, 229, 0, 0.55); }
 .social-pill--kakao:hover { box-shadow: inset 0 0 0 1px rgba(254, 229, 0, 0.32); }
 .social-pill--ig .social-pill__ico { background: linear-gradient(135deg, rgba(255, 106, 26, 0.18), rgba(225, 48, 108, 0.18)); color: #fb923c; }

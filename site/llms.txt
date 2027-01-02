@@ -25,3 +25,4 @@ Shookshok is a free, open-source (MIT) desktop tool for Windows and macOS: draw 
 - [지원·문의](https://shookshok.link/support/) · 이메일: sccoding12@gmail.com
 - [공식 카카오톡 오픈채팅 (스파크쌤's HUB / SparkT's Hub)](https://open.kakao.com/o/glkl2vZi)
 - [찰떡쌤 YouTube](https://www.youtube.com/channel/UCjv6N0MMoHqUd_5Ze8AE_9w) · [찰떡쌤 Instagram](https://www.instagram.com/chaltteokteacher/)
+- [스파크쌤 Instagram](https://www.instagram.com/spark._ssam/)
